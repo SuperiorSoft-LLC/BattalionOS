@@ -270,7 +270,12 @@ fn renderer_memory(wv: &tauri::webview::PlatformWebview, reply: Box<dyn FnOnce(O
                     if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
                         continue;
                     }
-                    let it = ext.AssociatedFrameInfos()?.GetIterator()?;
+                    // BOS-POPOUT-CRASH-1: the collection is held while its iterator is used. Iterating a temporary
+                    // (`AssociatedFrameInfos()?.GetIterator()?`) frees it at the end of that line, and `GetCurrent` then reads
+                    // freed memory inside WebView2 (0xC0000005 in EmbeddedBrowserWebView.dll: the whole OS went down on the
+                    // first `os_win_list` after a native window opened).
+                    let frames = ext.AssociatedFrameInfos()?;
+                    let it = frames.GetIterator()?;
                     let mut more = windows_core::BOOL::default();
                     it.HasCurrent(&mut more)?;
                     while more.as_bool() {

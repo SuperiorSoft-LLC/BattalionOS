@@ -31,6 +31,9 @@ pub fn work_area_inset(win: (i32, i32, u32, u32), area: (i32, i32, u32, u32), sc
 }
 
 /// BOS-LAYOUT-1: the OS window's overflow past the work area (see `work_area_inset`); all zero while it is not maximized.
+/// BOS-TASKBAR-GAP-1: measured on the CLIENT area (`inner_*`), the part the page draws in. The outer rect of a maximized undecorated
+/// window still reaches 8 px past the work area on every side, but tao already fits its client area to the work area
+/// (WM_NCCALCSIZE), so measuring the outer rect padded the shell by a frame that is not there: an empty strip under the taskbar.
 #[tauri::command]
 pub async fn os_main_inset(window: WebviewWindow) -> R<Value> {
     authorize_shell(window.label(), "os_main_inset").map_err(|e| e.to_string())?;
@@ -38,7 +41,7 @@ pub async fn os_main_inset(window: WebviewWindow) -> R<Value> {
     if !window.is_maximized().unwrap_or(false) {
         return Ok(zero);
     }
-    let (Ok(pos), Ok(size), Ok(Some(mon))) = (window.outer_position(), window.outer_size(), window.current_monitor()) else { return Ok(zero) };
+    let (Ok(pos), Ok(size), Ok(Some(mon))) = (window.inner_position(), window.inner_size(), window.current_monitor()) else { return Ok(zero) };
     let wa = mon.work_area();
     let [t, r, b, l] = work_area_inset((pos.x, pos.y, size.width, size.height), (wa.position.x, wa.position.y, wa.size.width, wa.size.height), mon.scale_factor());
     Ok(json!({"top": t, "right": r, "bottom": b, "left": l}))
@@ -53,6 +56,18 @@ mod work_area_tests {
         assert_eq!(work_area_inset((-8, -8, 1936, 1048), (0, 0, 1920, 1032), 1.0), [8.0, 8.0, 8.0, 8.0]);
         // 150 %: physical 12 px is 8 logical px.
         assert_eq!(work_area_inset((-12, -12, 2904, 1572), (0, 0, 2880, 1548), 1.5), [8.0, 8.0, 8.0, 8.0]);
+    }
+    #[test]
+    fn a_maximized_client_fitted_to_the_work_area_needs_none() {
+        // BOS-TASKBAR-GAP-1, measured in the dev OS (1920x1080, 48 px Windows taskbar, 100 %): maximized, the outer rect is
+        // (-8, -8, 1936, 1048) but the client area is exactly the work area. Padding by the outer overflow left an 8 px strip under
+        // the BOS taskbar (and on the other sides); the client rect gives none.
+        assert_eq!(work_area_inset((0, 0, 1920, 1032), (0, 0, 1920, 1032), 1.0), [0.0; 4]);
+        // 125 % and 150 %, a second monitor to the right: same.
+        assert_eq!(work_area_inset((1920, 0, 3200, 1740), (1920, 0, 3200, 1740), 1.25), [0.0; 4]);
+        assert_eq!(work_area_inset((-2880, 0, 2880, 1548), (-2880, 0, 2880, 1548), 1.5), [0.0; 4]);
+        // A client that does overflow (a runtime that does not fit it) is still padded, so the taskbar is never cut off.
+        assert_eq!(work_area_inset((0, 0, 1920, 1080), (0, 0, 1920, 1032), 1.0), [0.0, 0.0, 48.0, 0.0]);
     }
     #[test]
     fn a_window_inside_the_work_area_needs_none() {
