@@ -13,7 +13,7 @@ export const WIN_COMMANDS = ["os_win_open", "os_win_close", "os_win_minimize", "
 export type WinCommand = (typeof WIN_COMMANDS)[number];
 
 /** FS-API-2: the write side; the host checks `files.write` and every path (both ends of a rename or copy). */
-export const FS_WRITE_COMMANDS = ["os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete"] as const;
+export const FS_WRITE_COMMANDS = ["os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete", "os_fs_cancel"] as const;
 
 /** FS-API-1: the file calls (read side) under the OS root. The host checks `files.read` and every path. */
 export const FS_COMMANDS = ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_roots", ...FS_WRITE_COMMANDS] as const;
@@ -154,6 +154,7 @@ export async function answer(frames: readonly FrameEntry[], ev: FrameEvent, be: 
       case "os_fs_copy":
       case "os_fs_trash":
       case "os_fs_delete":
+      case "os_fs_cancel":
         if (!be.fs) return reply({ ok: false, error: "file calls are not available on this device yet" });
         return reply({ ok: true, result: (await be.fs(frame.id, d.cmd as FsCommand, args)) ?? null });
       case "os_store_get":
@@ -189,7 +190,13 @@ export function closedFrames(before: readonly string[], after: readonly string[]
 /** FS-API-1: the host's `os://frame-fs-changed` event (`{id, watch, path, change}`; FS-REMOTE-2: `root` on a remote root's) for the frame of app `id` only, without `id`. */
 export function fsEventFor(frames: readonly FrameEntry[], payload: unknown): { to: unknown; origin: string; message: Record<string, unknown> } | null {
   const p = payload as Record<string, unknown> | null;
-  if (!p || typeof p !== "object" || typeof p.id !== "string" || typeof p.watch !== "string") return null;
+  if (!p || typeof p !== "object" || typeof p.id !== "string") return null;
+  // FS-REMOTE-3: a cross-root job's progress (`{id, job, progress}`) rides the same channel, as `os_fs_progress`.
+  if (typeof p.job === "string" && p.progress && typeof p.progress === "object") {
+    const pf = frames.find((f) => f.id === p.id && f.window != null);
+    return pf ? { to: pf.window, origin: pf.origin, message: { bos: 1, event: "os_fs_progress", job: p.job, ...(p.progress as Record<string, unknown>) } } : null;
+  }
+  if (typeof p.watch !== "string") return null;
   const frame = frames.find((f) => f.id === p.id && f.window != null);
   return frame ? { to: frame.window, origin: frame.origin, message: { bos: 1, event: "os_fs_changed", watch: p.watch, ...(typeof p.root === "string" ? { root: p.root } : {}), path: p.path ?? null, change: p.change ?? null } } : null;
 }

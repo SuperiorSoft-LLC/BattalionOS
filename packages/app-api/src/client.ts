@@ -2,7 +2,7 @@
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: the promise client. Every method is one documented OS call (docs/commands.md); errors are typed (errors.ts).
 import { toError } from "./errors";
-import type { FsChangedEvent, FsCopy, FsEncoding, FsEntry, FsList, FsRead, FsRoot, FsRootId, FsStat, FsWatch, FsWrite } from "./fs.gen";
+import type { FsChangedEvent, FsCopy, FsEncoding, FsProgressEvent, FsEntry, FsList, FsRead, FsRoot, FsRootId, FsStat, FsWatch, FsWrite } from "./fs.gen";
 import type { OpenWithResult } from "./open.gen";
 import type { Transport } from "./transport";
 import type { Opened, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
@@ -52,16 +52,35 @@ export interface FsApi {
   readText(path: string): Promise<string>;
   /** The whole file as bytes, read in base64 chunks. */
   readBytes(path: string): Promise<Uint8Array>;
-  write(path: string, data: string, opts?: { as?: FsEncoding; overwrite?: boolean }): Promise<FsWrite>;
+  /** FS-REMOTE-3: `append: true` adds `data` at the end of the file (created when missing; not atomic). */
+  write(path: string, data: string, opts?: { as?: FsEncoding; overwrite?: boolean; append?: boolean }): Promise<FsWrite>;
+  /** FS-REMOTE-3: add text at the end of a file (created when missing). */
+  appendText(path: string, text: string): Promise<FsWrite>;
   writeText(path: string, text: string, opts?: { overwrite?: boolean }): Promise<FsWrite>;
   writeBytes(path: string, bytes: Uint8Array, opts?: { overwrite?: boolean }): Promise<FsWrite>;
   mkdir(path: string): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
-  copy(from: string, to: string): Promise<FsCopy>;
+  /** FS-REMOTE-3: with `toRoot` other than this api's root, a move to that root: copied in chunks, checked, then the source
+   *  is deleted. See {@link XferOpts}. */
+  rename(from: string, to: string, opts?: XferOpts): Promise<void>;
+  /** FS-REMOTE-3: with `toRoot` other than this api's root, a copy to that root, in chunks. See {@link XferOpts}. */
+  copy(from: string, to: string, opts?: XferOpts): Promise<FsCopy>;
+  /** FS-REMOTE-3: stop a running cross-root copy or move by its `job` id; its call then fails with `cancelled`. */
+  cancel(job: string): Promise<void>;
   trash(path: string): Promise<void>;
   delete(path: string, opts?: { recursive?: boolean }): Promise<void>;
   /** Watch a file or folder; `fn` gets its changes. Resolves with the stop function. */
   watch(path: string, fn: (e: FsChangedEvent) => void): Promise<() => Promise<void>>;
+}
+
+/** FS-REMOTE-3: a copy or move to another root. */
+export interface XferOpts {
+  /** The root `to` is on (`"local"` = the OS's own root). Missing or this api's root = the one-step same-root call. */
+  toRoot?: FsRootId;
+  /** An id for this job (1 to 64 characters, unique among this app's running jobs): it gets progress and can be cancelled.
+   *  Made up for you when `onProgress` is given without one. */
+  job?: string;
+  /** Called with the job's progress (cross-root only). */
+  onProgress?: (p: FsProgressEvent) => void;
 }
 
 export interface StoreApi {
@@ -118,9 +137,24 @@ export function createBos(transport: Transport, backend: "os" | "local" = "os"):
     await call(cmd, args);
   };
 
+  let jobSeq = 0;
   const makeFs = (root: FsRootId | undefined): FsApi => {
     // `root` rides on every call; "local" and undefined are left out, so the local root's calls are what they were.
     const r = root === undefined || root === "local" ? undefined : root;
+    // FS-REMOTE-3: a copy or rename, with `toRoot`/`job` when given; progress events of the job go to `onProgress`.
+    const xfer = async <T = unknown>(cmd: string, from: string, to: string, o: XferOpts): Promise<T> => {
+      const job = o.job ?? (o.onProgress ? `job-${++jobSeq}-${Date.now().toString(36)}` : undefined);
+      const off = o.onProgress
+        ? transport.listen((m) => {
+            if (m.event === "os_fs_progress" && m.job === job) o.onProgress!(m as unknown as FsProgressEvent);
+          })
+        : undefined;
+      try {
+        return await call<T>(cmd, opt({ root: r, from, to, toRoot: o.toRoot, job }));
+      } finally {
+        off?.();
+      }
+    };
     const fs: FsApi = {
       rootId: r,
       roots: () => call<FsRoot[]>("os_fs_roots", {}),
@@ -165,12 +199,16 @@ export function createBos(transport: Transport, backend: "os" | "local" = "os"):
         }
         return out;
       },
-      write: (path, data, o = {}) => call<FsWrite>("os_fs_write", opt({ root: r, path, data, as: o.as, overwrite: o.overwrite })),
+      write: (path, data, o = {}) => call<FsWrite>("os_fs_write", opt({ root: r, path, data, as: o.as, overwrite: o.overwrite, append: o.append })),
+      appendText: (path, text) => fs.write(path, text, { as: "text", append: true }),
       writeText: (path, text, o = {}) => fs.write(path, text, { as: "text", overwrite: o.overwrite }),
       writeBytes: (path, bytes, o = {}) => fs.write(path, toBase64(bytes), { as: "base64", overwrite: o.overwrite }),
       mkdir: (path) => nothing("os_fs_mkdir", opt({ root: r, path })),
-      rename: (from, to) => nothing("os_fs_rename", opt({ root: r, from, to })),
-      copy: (from, to) => call<FsCopy>("os_fs_copy", opt({ root: r, from, to })),
+      rename: async (from, to, o = {}) => {
+        await xfer("os_fs_rename", from, to, o);
+      },
+      copy: (from, to, o = {}) => xfer<FsCopy>("os_fs_copy", from, to, o),
+      cancel: (job) => nothing("os_fs_cancel", { job }),
       trash: (path) => nothing("os_fs_trash", opt({ root: r, path })),
       delete: (path, o = {}) => nothing("os_fs_delete", opt({ root: r, path, recursive: o.recursive })),
       async watch(path, fn) {

@@ -286,3 +286,49 @@ describe("FS-REMOTE-5: roots", () => {
     expect(sent.at(-1)).toEqual(["os_fs_list", { path: "y" }]);
   });
 });
+
+describe("FS-REMOTE-3: copy and move between roots, append", () => {
+  it("sends toRoot and a job, hands that job's progress to onProgress only, and stops listening after", async () => {
+    const { createBos } = await import("../src/client");
+    const sent: [string, Record<string, unknown>][] = [];
+    const listeners = new Set<(m: Record<string, unknown>) => void>();
+    const emit = (m: Record<string, unknown>) => listeners.forEach((l) => l(m));
+    const t = {
+      send: async (cmd: string, args: Record<string, unknown>) => {
+        sent.push([cmd, args]);
+        emit({ bos: 1, event: "os_fs_progress", job: args.job, entries: 1, totalEntries: 2, bytes: 5, totalBytes: 10 });
+        emit({ bos: 1, event: "os_fs_progress", job: "someone-else", entries: 9, totalEntries: 9, bytes: 9, totalBytes: 9 });
+        return cmd === "os_fs_copy" ? { entries: 2, bytes: 10 } : null;
+      },
+      listen: (fn: (m: Record<string, unknown>) => void) => (listeners.add(fn), () => listeners.delete(fn)),
+    };
+    const bos = createBos(t);
+    const seen: unknown[] = [];
+    expect(await bos.fs.root("nas").copy("a", "b", { toRoot: "local", job: "j1", onProgress: (p) => seen.push(p) })).toEqual({ entries: 2, bytes: 10 });
+    expect(sent[0]).toEqual(["os_fs_copy", { root: "nas", from: "a", to: "b", toRoot: "local", job: "j1" }]);
+    expect(seen).toEqual([{ bos: 1, event: "os_fs_progress", job: "j1", entries: 1, totalEntries: 2, bytes: 5, totalBytes: 10 }]);
+    expect(listeners.size).toBe(0);
+    await bos.fs.rename("a", "b", { toRoot: "nas", onProgress: () => undefined });
+    expect(sent[1]![0]).toBe("os_fs_rename");
+    expect(sent[1]![1]).toMatchObject({ from: "a", to: "b", toRoot: "nas" });
+    expect(typeof sent[1]![1].job).toBe("string");
+    await bos.fs.rename("a", "b");
+    expect(sent[2]).toEqual(["os_fs_rename", { from: "a", to: "b" }]);
+    await bos.fs.cancel("j1");
+    expect(sent[3]).toEqual(["os_fs_cancel", { job: "j1" }]);
+  });
+
+  it("the local backend appends, and refuses another toRoot", async () => {
+    const { createBos } = await import("../src/client");
+    const { localTransport } = await import("../src/local");
+    const bos = createBos(localTransport({ files: { "log.txt": "one\n" } }), "local");
+    expect(await bos.fs.appendText("log.txt", "two\n")).toEqual({ size: 4, total: 8 });
+    expect(await bos.fs.readText("log.txt")).toBe("one\ntwo\n");
+    expect(await bos.fs.write("new.txt", "x", { append: true })).toEqual({ size: 1, total: 1 });
+    await bos.fs.mkdir("d");
+    await expect(bos.fs.appendText("d", "x")).rejects.toMatchObject({ code: "not_a_file" });
+    await expect(bos.fs.copy("log.txt", "c.txt", { toRoot: "nas" })).rejects.toMatchObject({ code: "no_root" });
+    expect((await bos.fs.copy("log.txt", "c.txt", { toRoot: "local" })).entries).toBe(1);
+    await expect(bos.fs.cancel("j")).rejects.toMatchObject({ code: "bad_args" });
+  });
+});

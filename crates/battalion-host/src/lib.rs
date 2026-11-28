@@ -16,6 +16,7 @@ pub mod openwith;
 pub mod paths;
 pub mod process;
 pub mod roots;
+pub mod xfer;
 pub mod state;
 pub mod store;
 pub mod supervisor;

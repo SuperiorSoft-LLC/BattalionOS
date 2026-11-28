@@ -355,6 +355,29 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
             return Ok(roots.list());
         }
         let rerr = |e: battalion_host::roots::RootError| e.to_string();
+        // FS-REMOTE-3: os_fs_cancel stops this app's cross-root job; a copy or rename with a `toRoot` other than its root is
+        // done by the host between the two roots. The same root (or no `toRoot`) is the root's own call, unchanged.
+        if cmd == battalion_host::fs::CANCEL {
+            return cancel_job(&id, &args);
+        }
+        let mut args = args;
+        if battalion_host::xfer::is_move(cmd).is_some() {
+            if let Some(to_root) = args.get("toRoot").cloned() {
+                let root_id = |v: Option<&Value>| match v {
+                    None | Some(Value::Null) => Some(battalion_host::roots::LOCAL.to_string()),
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(_) => None,
+                };
+                roots.target(&json!({"root": to_root})).map_err(rerr)?;
+                let (a, b) = (root_id(args.get("root")), root_id(Some(&to_root)));
+                if a != b {
+                    return cross_root(app, paths, roots, id, cmd, args).await;
+                }
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("toRoot");
+                }
+            }
+        }
         if let battalion_host::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
             return remote_fs(app, paths, roots, id, cmd, args).await;
         }
@@ -453,6 +476,86 @@ async fn remote_fs(app: AppHandle, paths: battalion_host::Paths, roots: battalio
     .await?
 }
 
+/// FS-REMOTE-3: every app's running cross-root jobs that have a page-given `job` id: (app id, job) -> its cancel flag.
+#[cfg(not(target_os = "android"))]
+static XFER_JOBS: std::sync::Mutex<Option<std::collections::HashMap<(String, String), std::sync::Arc<std::sync::atomic::AtomicBool>>>> = std::sync::Mutex::new(None);
+/// FS-REMOTE-3: the longest `job` id a page may give.
+#[cfg(not(target_os = "android"))]
+const XFER_JOB_MAX_CHARS: usize = 64;
+/// FS-REMOTE-3: the least time between two progress events of one job (the last one is always sent).
+#[cfg(not(target_os = "android"))]
+const XFER_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// FS-REMOTE-3: `os_fs_cancel {job}`: stop app `id`'s running job; its own call then fails with `cancelled`.
+#[cfg(not(target_os = "android"))]
+fn cancel_job(id: &str, args: &Value) -> R<Value> {
+    let job = args.get("job").and_then(Value::as_str).ok_or("os_fs_cancel needs a job [bad_args]")?;
+    let m = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner());
+    match m.as_ref().and_then(|m| m.get(&(id.to_string(), job.to_string()))) {
+        Some(flag) => {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Null)
+        }
+        None => Err("no such job [bad_args]".into()),
+    }
+}
+
+/// FS-REMOTE-3: `os_fs_copy` / `os_fs_rename` from `root` to another `toRoot`, done by the host in chunks (battalion-host::xfer).
+/// With a `job` id the page gets `os_fs_progress` events (on the fs event channel) and may `os_fs_cancel` it.
+#[cfg(not(target_os = "android"))]
+async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
+    use battalion_host::roots::Target;
+    use battalion_host::xfer::{transfer, End, Limits, LocalEnd};
+    let mv = battalion_host::xfer::is_move(cmd).unwrap_or(false);
+    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("{k} must be a string [bad_args]"));
+    let (from, to) = (s("from")?, s("to")?);
+    let job = match args.get("job") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(j)) if !j.is_empty() && j.chars().count() <= XFER_JOB_MAX_CHARS => Some(j.clone()),
+        Some(_) => return Err(format!("job must be a string of 1 to {XFER_JOB_MAX_CHARS} characters [bad_args]")),
+    };
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(j) = &job {
+        let mut m = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner());
+        let m = m.get_or_insert_with(Default::default);
+        if m.contains_key(&(id.clone(), j.clone())) {
+            return Err(format!("job '{j}' is already running [bad_args]"));
+        }
+        m.insert((id.clone(), j.clone()), cancel.clone());
+    }
+    let key = job.clone().map(|j| (id.clone(), j));
+    let out = blocking(move || -> R<Value> {
+        let settings = battalion_host::fs::Settings::load(&paths);
+        let local = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+        let le = LocalEnd(&local);
+        let end = |v: Value| -> R<&dyn End> {
+            Ok(match roots.target(&json!({"root": v})).map_err(|e| e.to_string())? {
+                Target::Local => &le as &dyn End,
+                Target::Remote(r) => r as &dyn End,
+            })
+        };
+        let src = end(args.get("root").cloned().unwrap_or(Value::Null))?;
+        let dst = end(args.get("toRoot").cloned().unwrap_or(Value::Null))?;
+        let mut last = std::time::Instant::now() - XFER_PROGRESS_EVERY;
+        let mut on_progress = |p: &battalion_host::xfer::Progress| {
+            let Some(j) = &job else { return };
+            let done = p.entries == p.total_entries && p.bytes == p.total_bytes;
+            if done || last.elapsed() >= XFER_PROGRESS_EVERY {
+                last = std::time::Instant::now();
+                let _ = app.emit(crate::events::FRAME_FS_CHANGED, json!({"id": id, "job": j, "progress": p.to_json()}));
+            }
+        };
+        transfer(src, &from, dst, &to, mv, Limits::from_settings(&settings), &cancel, &mut on_progress).map_err(|e| e.to_string())
+    })
+    .await;
+    if let Some(k) = key {
+        if let Some(m) = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            m.remove(&k);
+        }
+    }
+    out?
+}
+
 /// FS-API-2: drop every file watch of app `id` (its frame closed or the app stopped). No-op without watches.
 fn drop_fs_watches(id: &str) {
     #[cfg(not(target_os = "android"))]
@@ -463,6 +566,15 @@ fn drop_fs_watches(id: &str) {
     #[cfg(not(target_os = "android"))]
     if let Some(m) = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
         m.remove(id);
+    }
+    // FS-REMOTE-3: its running cross-root jobs stop (each removes its own temp; no source is touched).
+    #[cfg(not(target_os = "android"))]
+    if let Some(m) = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        for ((app, _), flag) in m.iter() {
+            if app == id {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
     }
     #[cfg(target_os = "android")]
     let _ = id;

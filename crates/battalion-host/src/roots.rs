@@ -39,7 +39,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// The error codes a service refusal may carry and that a page knows (`FsErrorCode` in fs.schema.json). Any other is `io`.
 pub const KNOWN_CODES: &[&str] = &[
     "no_root", "bad_path", "leaves_root", "not_found", "not_a_folder", "not_a_file", "not_text", "too_many_watches", "no_such_watch", "bad_args", "io", "is_root", "exists",
-    "too_large", "not_empty", "unauthorized", "origin", "busy", "no_route", "unsupported", "unreachable",
+    "too_large", "not_empty", "unauthorized", "origin", "busy", "no_route", "unsupported", "unreachable", "cancelled",
 ];
 
 /// One entry of `os.json` `fs.roots`.

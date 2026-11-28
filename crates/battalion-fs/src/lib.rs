@@ -46,7 +46,9 @@ pub const RENAME: &str = "os_fs_rename";
 pub const COPY: &str = "os_fs_copy";
 pub const TRASH: &str = "os_fs_trash";
 pub const DELETE: &str = "os_fs_delete";
-pub const WRITE_COMMANDS: &[&str] = &[WRITE, MKDIR, RENAME, COPY, TRASH, DELETE];
+/// FS-REMOTE-3: stop a running cross-root copy or move (`{job}`). Answered by the host, never by a root.
+pub const CANCEL: &str = "os_fs_cancel";
+pub const WRITE_COMMANDS: &[&str] = &[WRITE, MKDIR, RENAME, COPY, TRASH, DELETE, CANCEL];
 /// The manifest permission every write-side call needs (`files.read` does not grant it, nor it `files.read`).
 pub const WRITE_PERMISSION: &str = "files.write";
 
@@ -84,11 +86,13 @@ pub struct Settings {
     pub write_max_bytes: u64,
     /// FS-API-2: the most files and folders one `os_fs_copy` of a folder copies.
     pub copy_max_entries: usize,
+    /// FS-REMOTE-3: the most bytes one copy or move between two roots carries (all its files together).
+    pub cross_copy_max_bytes: u64,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000 }
+        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024 }
     }
 }
 
@@ -604,6 +608,42 @@ impl Fs {
             return Err(FsError::TooLarge(format!("more than {} bytes (fs.writeMaxBytes)", self.settings.write_max_bytes)));
         }
         let target = self.target_checked(rel)?;
+        self.write_new(&target, data, overwrite)
+    }
+
+    /// FS-REMOTE-3: `os_fs_write` with `append: true`: `data` is added at the end of the file, which is created when missing.
+    /// Not atomic (a reader may see a part of the new bytes); `overwrite` is not looked at. At most `fs.writeMaxBytes` a call.
+    /// An existing file is opened (never created through a link), THEN its real path is checked, like a read.
+    pub fn append(&self, rel: &str, data: &[u8]) -> Result<Value, FsError> {
+        use std::io::Write;
+        if data.len() as u64 > self.settings.write_max_bytes {
+            return Err(FsError::TooLarge(format!("more than {} bytes (fs.writeMaxBytes)", self.settings.write_max_bytes)));
+        }
+        let target = self.target_checked(rel)?;
+        let mut f = match std::fs::symlink_metadata(&target) {
+            Ok(m) if m.is_dir() || is_link(&m) && link_is_dir(&m) => return Err(FsError::NotAFile),
+            Ok(_) => {
+                let f = std::fs::OpenOptions::new().append(true).open(&target).map_err(io_err)?;
+                let real = final_path(&f, &target).map_err(io_err)?;
+                if !self.allowed(&real) {
+                    return Err(FsError::LeavesRoot);
+                }
+                if f.metadata().map_err(io_err)?.is_dir() {
+                    return Err(FsError::NotAFile);
+                }
+                f
+            }
+            // create_new never follows a link left at the name.
+            Err(_) => std::fs::OpenOptions::new().append(true).create_new(true).open(&target).map_err(io_err)?,
+        };
+        f.write_all(data).map_err(io_err)?;
+        f.sync_all().map_err(io_err)?;
+        let total = f.metadata().map_err(io_err)?.len();
+        Ok(json!({"size": data.len(), "total": total}))
+    }
+
+    fn write_new(&self, target: &Path, data: &[u8], overwrite: bool) -> Result<Value, FsError> {
+        let target = target.to_path_buf();
         match std::fs::symlink_metadata(&target) {
             Ok(m) if m.is_dir() || is_link(&m) && link_is_dir(&m) => return Err(FsError::NotAFile),
             Ok(_) if !overwrite => return Err(FsError::Exists),
@@ -775,7 +815,11 @@ impl Fs {
                     }
                     Some(o) => return Err(FsError::BadArgs(format!("as must be \"text\" or \"base64\", not '{o}'"))),
                 };
-                self.write(s("path")?, &bytes, flag("overwrite", true)?)
+                if flag("append", false)? {
+                    self.append(s("path")?, &bytes)
+                } else {
+                    self.write(s("path")?, &bytes, flag("overwrite", true)?)
+                }
             }
             MKDIR => self.mkdir(s("path")?),
             RENAME => self.rename(s("from")?, s("to")?),

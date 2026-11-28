@@ -132,6 +132,7 @@ export function localTransport(opts: LocalOptions = {}): Transport {
   const handle = (cmd: string, a: Record<string, unknown>): unknown => {
     // FS-REMOTE-5: the local backend has one root, "local"; any other root is refused as the OS refuses an unknown id.
     if (cmd.startsWith("os_fs_") && a.root !== undefined && a.root !== null && a.root !== "local") throw new Refusal(`no such root: ${String(a.root)}`, "no_root");
+    if (cmd.startsWith("os_fs_") && a.toRoot !== undefined && a.toRoot !== null && a.toRoot !== "local") throw new Refusal(`no such root: ${String(a.toRoot)}`, "no_root");
     switch (cmd) {
       case "os_fs_roots":
         return [{ id: "local", label: "This device", kind: "local", writable: true, trash: true }];
@@ -174,6 +175,17 @@ export function localTransport(opts: LocalOptions = {}): Transport {
         const p = segs(a.path);
         if (typeof a.data !== "string") throw new Refusal("os_fs_write needs data", "bad_args");
         const data = a.as === "base64" ? unb64(a.data) : enc.encode(a.data);
+        if (a.append === true) {
+          // FS-REMOTE-3: added at the end; created when missing.
+          const old = find(p);
+          if (old && old.kind !== "file") throw new Refusal("not a file", "not_a_file");
+          const prev = old && old.kind === "file" ? old.data : new Uint8Array(0);
+          const all = new Uint8Array(prev.length + data.length);
+          all.set(prev);
+          all.set(data, prev.length);
+          put(p, all);
+          return { size: data.length, total: all.length };
+        }
         if (a.overwrite === false && find(p)) throw new Refusal("that name is taken", "exists");
         put(p, data);
         return { size: data.length };
@@ -206,6 +218,9 @@ export function localTransport(opts: LocalOptions = {}): Transport {
         changed(to, "created");
         return null;
       }
+      case "os_fs_cancel":
+        // FS-REMOTE-3: the local backend has one root, so no cross-root job ever runs.
+        throw new Refusal("no such job", "bad_args");
       case "os_fs_trash":
       case "os_fs_delete": {
         const p = segs(a.path);

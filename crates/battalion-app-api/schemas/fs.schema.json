@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "FS-API-1/2 and FS-REMOTE-2 file calls of a page (os_fs_*), answers and events; the @battalionos/app-api TS types are generated from this file",
+  "title": "FS-API-1/2, FS-REMOTE-2 and FS-REMOTE-3 file calls of a page (os_fs_*), answers and events; the @battalionos/app-api TS types are generated from this file",
   "$defs": {
-    "FsCall": { "enum": ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_roots", "os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete"] },
-    "FsErrorCode": { "enum": ["no_root", "bad_path", "leaves_root", "not_found", "not_a_folder", "not_a_file", "not_text", "too_many_watches", "no_such_watch", "bad_args", "io", "is_root", "exists", "too_large", "not_empty", "unauthorized", "origin", "busy", "no_route", "unsupported", "unreachable"] },
+    "FsCall": { "enum": ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_roots", "os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete", "os_fs_cancel"] },
+    "FsErrorCode": { "enum": ["no_root", "bad_path", "leaves_root", "not_found", "not_a_folder", "not_a_file", "not_text", "too_many_watches", "no_such_watch", "bad_args", "io", "is_root", "exists", "too_large", "not_empty", "unauthorized", "origin", "busy", "no_route", "unsupported", "unreachable", "cancelled"] },
     "FsRootId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
     "FsRootKind": { "enum": ["local", "remote"] },
     "FsRoot": {
@@ -64,9 +64,24 @@
         "eof": { "type": "boolean" }
       }
     },
-    "FsWriteArgs": { "type": "object", "required": ["path", "data"], "properties": { "root": { "$ref": "#/$defs/FsRootId" }, "path": { "type": "string" }, "data": { "type": "string" }, "as": { "$ref": "#/$defs/FsEncoding" }, "overwrite": { "type": "boolean" } } },
-    "FsWrite": { "type": "object", "required": ["size"], "properties": { "size": { "type": "number" } } },
-    "FsCopy": { "type": "object", "required": ["entries"], "properties": { "entries": { "type": "number" } } },
+    "FsWriteArgs": { "type": "object", "required": ["path", "data"], "properties": { "root": { "$ref": "#/$defs/FsRootId" }, "path": { "type": "string" }, "data": { "type": "string" }, "as": { "$ref": "#/$defs/FsEncoding" }, "overwrite": { "type": "boolean" }, "append": { "type": "boolean" } } },
+    "FsWrite": { "type": "object", "required": ["size"], "properties": { "size": { "type": "number" }, "total": { "type": "number" } } },
+    "FsCopyArgs": { "type": "object", "required": ["from", "to"], "properties": { "root": { "$ref": "#/$defs/FsRootId" }, "from": { "type": "string" }, "to": { "type": "string" }, "toRoot": { "$ref": "#/$defs/FsRootId" }, "job": { "type": "string" } } },
+    "FsCopy": { "type": "object", "required": ["entries"], "properties": { "entries": { "type": "number" }, "bytes": { "type": "number" } } },
+    "FsCancelArgs": { "type": "object", "required": ["job"], "properties": { "job": { "type": "string" } } },
+    "FsProgressEvent": {
+      "type": "object",
+      "required": ["bos", "event", "job", "entries", "totalEntries", "bytes", "totalBytes"],
+      "properties": {
+        "bos": { "const": 1 },
+        "event": { "const": "os_fs_progress" },
+        "job": { "type": "string" },
+        "entries": { "type": "number" },
+        "totalEntries": { "type": "number" },
+        "bytes": { "type": "number" },
+        "totalBytes": { "type": "number" }
+      }
+    },
     "FsWatch": { "type": "object", "required": ["watch"], "properties": { "watch": { "type": "string" } } },
     "FsChange": { "enum": ["created", "changed", "removed"] },
     "FsChangedEvent": {

@@ -347,6 +347,34 @@ A remote root is a `bos-fs-service` (`tools/fs-service`, docs/plans/FS-REMOTE-PL
   app; closing the frame ends them all.
 - The shell route is the same `os_frame_fs`; `os://frame-fs-changed` carries `root` for a remote watch.
 
+
+### Copy and move between roots, append (FS-REMOTE-3)
+
+- `os_fs_write` takes **`append?`** (default false). `append: true` adds `data` at the end of the file and creates it when missing;
+  it is not atomic (a reader may see part of the new bytes) and `overwrite` is not looked at. At most `fs.writeMaxBytes` a call.
+  The answer is `{size, total}` (bytes added, the file's new length). An existing file is opened, then its real path checked (a
+  link out is `leaves_root`); a missing one is created without following a link. Same on a remote root (the service runs the same code).
+- `os_fs_copy` and `os_fs_rename` take **`toRoot?`** (a root id) and **`job?`** (1 to 64 characters). Missing `toRoot`, or the
+  same root as `root`, is the one-step same-root call, unchanged. Another root: the host carries it between the two roots with the
+  calls each root already answers, so each end keeps its own path rules:
+  1. the source is stat'ed and, for a folder, listed (every page) before anything is written; at most `fs.copyMaxEntries`
+     entries and `fs.crossCopyMaxBytes` bytes (default 8589934592), else `too_large`. A taken `to` is `exists`.
+  2. each file is read in chunks of `min(fs.readMaxBytes, fs.writeMaxBytes)` as base64 and written to a hidden temp beside `to`
+     (`.<name>.bos-xfer-...tmp`; the first chunk with `overwrite: false`, the rest with `append: true`);
+  3. each file is checked: its written size must be its source size; a file of one chunk is also read back and its sha-256
+     compared (a larger one is checked by size only);
+  4. the temp is renamed to `to` on its root. Any failure or a cancel removes the temp; the source is never changed.
+  5. a move (`os_fs_rename`) deletes the source (recursive) only now. If that delete fails, the error says the copy is in place.
+  The answer is `{entries, bytes}` for both (a move answers it too).
+- With a `job`, the frame gets **`os_fs_progress`** events `{bos: 1, event: "os_fs_progress", job, entries, totalEntries, bytes,
+  totalBytes}` (at most one per 100 ms, the last always), and may stop it:
+
+| Page message `cmd` | Args | Permission | Result |
+|---|---|---|---|
+| `os_fs_cancel` | `job` | `files.write` | nothing; the job's own call then fails with `cancelled`, its temp removed. A job not running (or another app's) is `bad_args` |
+
+Closing the app's frame cancels its running jobs. New error code: `cancelled`. New setting: `crossCopyMaxBytes`.
+
 ### The app's own store (APP-API-1)
 
 A small key/value store for each app (settings, the last folder, recent items), kept in the app's own state folder
