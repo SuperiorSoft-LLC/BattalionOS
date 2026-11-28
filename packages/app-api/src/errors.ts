@@ -47,6 +47,14 @@ export class BadArgsError extends BosError {
 export class NotAvailableError extends BosError {
   constructor(m: string, call: string) { super(m, "not_available", call); this.name = "NotAvailableError"; }
 }
+/** FS-REMOTE-4: a file service refused the token (missing or wrong). */
+export class UnauthorizedError extends BosError {
+  constructor(m: string, call: string) { super(m, "unauthorized", call); this.name = "UnauthorizedError"; }
+}
+/** FS-REMOTE-4: a file service that cannot be reached (down, wrong url, or this page's origin not allowed). */
+export class UnreachableError extends BosError {
+  constructor(m: string, call: string) { super(m, "unreachable", call); this.name = "UnreachableError"; }
+}
 /** No answer from the OS in time. */
 export class TimeoutError extends BosError {
   constructor(m: string, call: string) { super(m, "timeout", call); this.name = "TimeoutError"; }
@@ -58,6 +66,8 @@ const BY_CODE: Record<string, new (m: string, call: string) => BosError> = {
   exists: ExistsError,
   too_large: TooLargeError,
   bad_args: BadArgsError,
+  unauthorized: UnauthorizedError,
+  unreachable: UnreachableError,
 };
 
 /** The OS's refusal text for `call` as a typed error. */

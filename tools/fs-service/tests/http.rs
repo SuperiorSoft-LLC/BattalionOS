@@ -384,3 +384,36 @@ fn the_connection_cap_answers_busy() {
     assert!(wait_for(&rx, Duration::from_secs(5), |l| l == "event: ready").is_some());
     refused(&call(s.addr, "os_fs_list", json!({})), 429, "busy");
 }
+
+/// FS-REMOTE-4: a page in a plain browser (the Files or Writer dev server on 127.0.0.1:<vite port>) calls the service
+/// straight: the watch stream answers its origin too, `localhost` is a different origin, and a list of dev ports parses.
+#[test]
+fn cors_serves_the_browser_dev_origin_on_both_routes() {
+    let s = svr();
+    let a = auth();
+    // The preflight a browser sends before POST /v1/watch with a bearer token.
+    let r = raw(s.addr, "OPTIONS", "/v1/watch", &[("Origin", ORIGIN), ("Access-Control-Request-Method", "POST"), ("Access-Control-Request-Headers", "authorization, content-type")], b"");
+    assert_eq!(r.status, 204, "{}", r.head);
+    assert!(r.head.contains(&format!("Access-Control-Allow-Origin: {ORIGIN}")), "{}", r.head);
+    // The SSE stream itself carries the CORS header (else the browser hides every event).
+    let mut t = TcpStream::connect(s.addr).unwrap();
+    t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let body = json!({"path": ""}).to_string();
+    write!(t, "POST /v1/watch HTTP/1.1\r\nHost: {}\r\nAuthorization: {a}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", s.addr, body.len()).unwrap();
+    let mut rd = BufReader::new(t);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        rd.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        head.push_str(&line);
+    }
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains(&format!("Access-Control-Allow-Origin: {ORIGIN}")), "{head}");
+    // `localhost` is not `127.0.0.1` to a browser: refused unless listed too.
+    let r = raw(s.addr, "OPTIONS", "/v1/watch", &[("Origin", "http://localhost:5173")], b"");
+    refused(&r, 403, "origin");
+    assert_eq!(bos_fs_service::parse_origins(" http://127.0.0.1:5173/, http://127.0.0.1:5174 ,"), vec!["http://127.0.0.1:5173", "http://127.0.0.1:5174"]);
+}

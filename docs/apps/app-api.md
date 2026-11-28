@@ -8,8 +8,8 @@ repository (the template links it). A walkthrough: [Make your own app](make-your
 
 ```ts
 import { connect } from "@battalionos/app-api";
-const bos = connect();                // { backend: "auto" | "os" | "local", timeoutMs = 30000, local: LocalOptions }
-bos.backend;                          // "os" in an OS frame, "local" in a plain browser
+const bos = connect();                // { backend: "auto" | "os" | "local" | "remote", timeoutMs = 30000, local, remote }
+bos.backend;                          // "os" in an OS frame, "local" in a plain browser, "remote" on a file service
 ```
 
 Under the OS the page talks over the frame bridge: it posts `{bos: 1, id, cmd, args}` to its parent and gets
@@ -45,7 +45,7 @@ The shell answers only the frame's own app, so a page never acts for another app
 Paths are relative to the OS root folder, `/`-separated; `..`, absolute paths and links out are refused.
 FS-REMOTE-2: every `os_fs_*` call takes an optional `root` id (`FsRootId`); missing or `"local"` is the OS root, unchanged. A
 remote root is configured by the person in `os.json` and called by the OS, which keeps its token: the page only ever names the
-id. Until the client wraps it (FS-REMOTE-4), pass it with `bos.call(cmd, {root, ...})`; a remote watch's `os_fs_changed`
+id. Pass it with `bos.fs.root(id)` (FS-REMOTE-5); a remote watch's `os_fs_changed`
 carries `root`. Remote refusals use the same codes, plus `unauthorized`, `unreachable` and `unsupported` (a remote root has no
 trash). See [commands.md](../commands.md#file-roots-fs-remote-2).
 FS-REMOTE-3: `bos.fs.root("nas").copy("a", "b", {toRoot: "local", onProgress})` copies from a remote root to the OS root
@@ -70,6 +70,8 @@ the client maps it:
 | `BadArgsError` | `bad_args` | wrong or missing arguments |
 | `NotAvailableError` | `not_available` | not served on this device, this OS, or the local backend |
 | `TimeoutError` | `timeout` | no answer in `timeoutMs` |
+| `UnauthorizedError` | `unauthorized` | a file service refused the token (FS-REMOTE-4) |
+| `UnreachableError` | `unreachable` | a file service cannot be reached: down, wrong url, or the page's origin is not allowed |
 | `BosError` | the OS's code | any other (`not_a_folder`, `not_text`, `not_empty`, `is_root`, `io`, ...) |
 
 ## Types and schemas
@@ -86,3 +88,35 @@ serves.
 `connect()` in a plain browser, or `createBos(localTransport(opts))`: an in-memory file tree (`files: {path: text}`) and
 store (kept in `storage`, e.g. `localStorage`, under `storageKey`), with the OS's result shapes and refusal codes. It is for
 development: smaller limits, no links, and the native calls (pickers, windows, open external) are `NotAvailableError`.
+
+## Running your app in a browser
+
+FS-REMOTE-4. An app page runs in a plain browser (`pnpm dev`, no OS frame) on one of two backends:
+
+- **local** (default): the in-memory tree above. Nothing leaves the page.
+- **remote**: a file service (`tools/fs-service`, `bos-fs-service`, e.g. in Docker) and its one root folder.
+
+```ts
+import { connect, loadRemote, saveRemote } from "@battalionos/app-api";
+const bos = connect({ remote: { url: "http://127.0.0.1:47310", token, storage: localStorage, storageKey: "my-app" } });
+bos.backend;                          // "remote" (an OS frame still wins: under the OS this is "os")
+await bos.fs.roots();                 // [{id: "remote", label: "Remote", kind: "remote", writable: true, trash: false}]
+saveRemote({ url, token }, { remember: true });   // only when the person ticks "Remember on this device"
+loadRemote();                         // the remembered {url, token}, or null
+```
+
+- Files go to the service: `POST /v1/call` per `os_fs_*` call, and a watch is a `POST /v1/watch` event stream (closing it is
+  the unwatch). Results and refusals are the OS's (the service runs the same `battalion-fs` code), so the typed errors are
+  the same; a wrong token is `UnauthorizedError`, a service that cannot be reached is `UnreachableError`. `trash` is
+  `unsupported` (delete only), and a copy to another root needs the OS (`no_root`).
+- The store is the page's own (`storage`, else memory), as on the local backend. `notify` and `badge` do nothing. Every other
+  OS call (windows, pickers, open with, open external) is a `NotAvailableError`: "the page is not in the OS".
+- The token is kept in memory. `saveRemote(..., {remember: true})` writes url and token to `localStorage`; with
+  `remember: false` it removes them. Never put a token in the page's url.
+- The service must allow the page's origin: `FS_SERVICE_ORIGINS` (exact match: `http://127.0.0.1:5173` is not
+  `http://localhost:5173`). Otherwise the browser hides the answer and the call is `UnreachableError`.
+
+Try it: `tools/fs-service/try-browser.sh` builds and starts the container `fs-remote-try-browser` on `127.0.0.1:<free
+port>` with the Files (5173) and Writer (5174) dev origins allowed, and prints the url and token. Start Files or Writer with
+`pnpm dev` and paste them into its "Connect to a file service" form. `--stop` removes the container; `--reset` also its
+volume.

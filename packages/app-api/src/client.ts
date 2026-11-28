@@ -7,9 +7,13 @@ import type { OpenWithResult } from "./open.gen";
 import type { Transport } from "./transport";
 import type { Opened, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
 
+/** Which backend a client runs on. */
+export type BackendKind = "os" | "local" | "remote";
+
 export interface Bos {
-  /** `os`: under BattalionOS. `local`: the local backend (a plain browser, tests). */
-  readonly backend: "os" | "local";
+  /** `os`: under BattalionOS. `local`: the local backend (a plain browser, tests). `remote` (FS-REMOTE-4): a plain browser
+   *  page on a bos-fs-service. */
+  readonly backend: BackendKind;
   /** Any call by name (a newer OS call this client does not wrap yet). */
   call<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   /** Every OS event for this page. Returns the unsubscribe. */
@@ -125,7 +129,7 @@ function opt(o: Record<string, unknown>): Record<string, unknown> {
 }
 
 /** A client over `transport`. `connect()` (index.ts) picks the transport for you. */
-export function createBos(transport: Transport, backend: "os" | "local" = "os"): Bos {
+export function createBos(transport: Transport, backend: BackendKind = "os"): Bos {
   const call = async <T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     try {
       return (await transport.send(cmd, args)) as T;
