@@ -303,12 +303,9 @@ pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<
 }
 
 /// FS-API-1: every app's file watches; one poller thread looks at them every `fs.watchPollMs` while any exist.
-#[cfg(not(target_os = "android"))]
 static FS_WATCHES: std::sync::Mutex<Option<battalion_host::fs::Watches>> = std::sync::Mutex::new(None);
-#[cfg(not(target_os = "android"))]
 static FS_POLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(not(target_os = "android"))]
 fn fs_poller(app: AppHandle, paths: battalion_host::Paths) {
     if FS_POLLER.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -341,12 +338,6 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
         }
     }
     let paths = host.paths.clone();
-    #[cfg(target_os = "android")]
-    {
-        let _ = (app, paths, args);
-        Err("file calls are not on a phone yet".into())
-    }
-    #[cfg(not(target_os = "android"))]
     {
         // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `battalion-host::roots`; the
         // host holds the token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
@@ -418,13 +409,10 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
 }
 
 /// FS-REMOTE-2: every app's open remote watches: app id -> [(watch id, stream)]. Dropping one ends its stream.
-#[cfg(not(target_os = "android"))]
 static REMOTE_WATCHES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<(String, battalion_host::roots::RemoteWatch)>>>> = std::sync::Mutex::new(None);
-#[cfg(not(target_os = "android"))]
 static REMOTE_WATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// FS-REMOTE-2: end app `id`'s remote watch `w`; false when it has none of that id.
-#[cfg(not(target_os = "android"))]
 fn remote_unwatch(id: &str, w: &str) -> bool {
     let mut m = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner());
     let Some(list) = m.get_or_insert_with(Default::default).get_mut(id) else { return false };
@@ -436,7 +424,6 @@ fn remote_unwatch(id: &str, w: &str) -> bool {
 /// FS-REMOTE-2: a file call of app `id` on a remote root (`args.root` names one of `roots`). The call is made by the host,
 /// with the token it reads; the page gets the answer or the same `<text> [<code>]` refusal. A watch's changes come as the
 /// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app.
-#[cfg(not(target_os = "android"))]
 async fn remote_fs(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
     use battalion_host::fs::{UNWATCH, WATCH};
     use battalion_host::roots::Target;
@@ -477,17 +464,13 @@ async fn remote_fs(app: AppHandle, paths: battalion_host::Paths, roots: battalio
 }
 
 /// FS-REMOTE-3: every app's running cross-root jobs that have a page-given `job` id: (app id, job) -> its cancel flag.
-#[cfg(not(target_os = "android"))]
 static XFER_JOBS: std::sync::Mutex<Option<std::collections::HashMap<(String, String), std::sync::Arc<std::sync::atomic::AtomicBool>>>> = std::sync::Mutex::new(None);
 /// FS-REMOTE-3: the longest `job` id a page may give.
-#[cfg(not(target_os = "android"))]
 const XFER_JOB_MAX_CHARS: usize = 64;
 /// FS-REMOTE-3: the least time between two progress events of one job (the last one is always sent).
-#[cfg(not(target_os = "android"))]
 const XFER_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// FS-REMOTE-3: `os_fs_cancel {job}`: stop app `id`'s running job; its own call then fails with `cancelled`.
-#[cfg(not(target_os = "android"))]
 fn cancel_job(id: &str, args: &Value) -> R<Value> {
     let job = args.get("job").and_then(Value::as_str).ok_or("os_fs_cancel needs a job [bad_args]")?;
     let m = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner());
@@ -502,7 +485,6 @@ fn cancel_job(id: &str, args: &Value) -> R<Value> {
 
 /// FS-REMOTE-3: `os_fs_copy` / `os_fs_rename` from `root` to another `toRoot`, done by the host in chunks (battalion-host::xfer).
 /// With a `job` id the page gets `os_fs_progress` events (on the fs event channel) and may `os_fs_cancel` it.
-#[cfg(not(target_os = "android"))]
 async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
     use battalion_host::roots::Target;
     use battalion_host::xfer::{transfer, End, Limits, LocalEnd};
@@ -558,17 +540,14 @@ async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battali
 
 /// FS-API-2: drop every file watch of app `id` (its frame closed or the app stopped). No-op without watches.
 fn drop_fs_watches(id: &str) {
-    #[cfg(not(target_os = "android"))]
     if let Some(ws) = FS_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
         ws.clear_app(id);
     }
     // FS-REMOTE-2: its remote watch streams end too.
-    #[cfg(not(target_os = "android"))]
     if let Some(m) = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
         m.remove(id);
     }
     // FS-REMOTE-3: its running cross-root jobs stop (each removes its own temp; no source is touched).
-    #[cfg(not(target_os = "android"))]
     if let Some(m) = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         for ((app, _), flag) in m.iter() {
             if app == id {
@@ -576,8 +555,6 @@ fn drop_fs_watches(id: &str) {
             }
         }
     }
-    #[cfg(target_os = "android")]
-    let _ = id;
 }
 
 /// FS-API-2: the shell closed app `id`'s frame: its file watches end (the poller stops telling a frame that is gone). Main only.
@@ -594,7 +571,6 @@ pub async fn os_frame_fs_close(window: WebviewWindow, id: String) -> R<()> {
 static OPENS: std::sync::Mutex<Option<battalion_host::openwith::Opens>> = std::sync::Mutex::new(None);
 
 /// OPEN-WITH-1: the installed manifest of every installed app, by name (an app whose manifest no longer loads is left out).
-#[cfg(not(target_os = "android"))]
 fn installed_manifests(host: &Host) -> Vec<battalion_app_api::Manifest> {
     let list = host.armory.installed().unwrap_or_default();
     let mut out: Vec<_> = list.iter().filter_map(|a| crate::host::manifest_of(&host.paths, &a.id).ok()).collect();
@@ -604,7 +580,6 @@ fn installed_manifests(host: &Host) -> Vec<battalion_app_api::Manifest> {
 
 /// OPEN-WITH-1: hand file `rel` to app `target`: queue it, grant that one file when the app lacks files.read, open the app's
 /// view (`os://app-open`) and tell its frame (`os://open-file` `{id, path}`).
-#[cfg(not(target_os = "android"))]
 fn deliver_open(app: &AppHandle, host: &Host, target: &str, rel: &str) -> R<Value> {
     let perms = crate::host::permissions_of(&host.paths, target)?;
     let has_read = perms.iter().any(|p| p == battalion_host::fs::PERMISSION);
@@ -628,12 +603,6 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err("appId must be an app id [bad_args]".into()),
     };
-    #[cfg(target_os = "android")]
-    {
-        let _ = (app, host, args, app_id);
-        Err("open with is not on a phone yet".into())
-    }
-    #[cfg(not(target_os = "android"))]
     {
         use battalion_host::openwith::{candidates, decide, file_to_open, Decision, Defaults};
         let paths = host.paths.clone();
@@ -659,12 +628,6 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
 #[tauri::command]
 pub async fn os_open_with_pick(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: String, app_id: String, always: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_open_with_pick").map_err(|e| e.to_string())?;
-    #[cfg(target_os = "android")]
-    {
-        let _ = (app, host, path, app_id, always);
-        Err("open with is not on a phone yet".into())
-    }
-    #[cfg(not(target_os = "android"))]
     {
         use battalion_host::openwith::{candidates, decide, file_to_open, Defaults};
         let paths = host.paths.clone();

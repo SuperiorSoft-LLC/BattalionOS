@@ -55,6 +55,10 @@ FS-REMOTE-3: `bos.fs.root("nas").copy("a", "b", {toRoot: "local", onProgress})` 
 [commands.md](../commands.md#copy-and-move-between-roots-append-fs-remote-3).
 The full argument and result tables: [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1).
 
+On an Android phone (FS-API-AND-1) the file calls, `os_store_*` and open-with work the same; the root is the OS app's own
+storage (`<app data>/BattalionOS`), `os_fs_trash` is refused (use `os_fs_delete`), and a remote root must be reachable from the
+phone. See the Android table in [commands.md](../commands.md).
+
 ## Errors
 
 Every rejected call throws a `BosError` (`code`, `call`, `message`). The OS ends a refusal with its code (`... [not_found]`);

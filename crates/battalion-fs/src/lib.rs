@@ -111,8 +111,15 @@ impl Settings {
 
     /// The root this setting names: `fs.root` when set, else `<user home>/BattalionOS`.
     pub fn root_path(&self) -> Option<PathBuf> {
+        self.root_path_for(None)
+    }
+
+    /// FS-API-AND-1: as `root_path`, with the OS home known. On Android the default is `phone_root(os_home)` (the app's own
+    /// files, beside the OS home); elsewhere it is `default_root()`, unchanged.
+    pub fn root_path_for(&self, os_home: Option<&Path>) -> Option<PathBuf> {
         match self.root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => Some(PathBuf::from(r)),
+            None if cfg!(target_os = "android") => os_home.and_then(phone_root),
             None => default_root(),
         }
     }
@@ -122,6 +129,12 @@ impl Settings {
 pub fn default_root() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(DEFAULT_ROOT_NAME))
+}
+
+/// FS-API-AND-1: the default root on a phone: `BattalionOS` beside the OS home (`<app data>/os` -> `<app data>/BattalionOS`),
+/// so inside the app's own private storage, never under the OS home. A phone has no user home folder to put it in.
+pub fn phone_root(os_home: &Path) -> Option<PathBuf> {
+    os_home.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.join(DEFAULT_ROOT_NAME))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,7 +382,7 @@ impl Fs {
     /// The root from `os.json` (`fs.root`, else the default), created when missing; the OS home is kept out.
     pub fn open<P: OsPaths + ?Sized>(paths: &P) -> Result<Fs, FsError> {
         let settings = Settings::load(paths);
-        let root = settings.root_path().ok_or_else(|| FsError::NoRoot("no home folder to put it in; set fs.root in os.json".into()))?;
+        let root = settings.root_path_for(Some(paths.os_home())).ok_or_else(|| FsError::NoRoot("no home folder to put it in; set fs.root in os.json".into()))?;
         Fs::with_root(&root, Some(paths.os_home()), settings)
     }
 
@@ -954,6 +967,29 @@ impl Watches {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_root_is_beside_the_os_home() {
+        let home = std::path::Path::new("/data/user/0/app/os");
+        assert_eq!(super::phone_root(home), Some(std::path::PathBuf::from("/data/user/0/app/BattalionOS")));
+        assert_eq!(super::phone_root(std::path::Path::new("os")), None);
+    }
+
+    #[test]
+    fn phone_root_fs_keeps_path_rules() {
+        let t = std::env::temp_dir().join(format!("bos-fsand1-{}", std::process::id()));
+        let home = t.join("os");
+        std::fs::create_dir_all(&home).unwrap();
+        let fs = super::Fs::with_root(&super::phone_root(&home).unwrap(), Some(&home), super::Settings::default()).unwrap();
+        fs.call(super::WRITE, &serde_json::json!({"path": "a.txt", "data": "hi"})).unwrap();
+        assert_eq!(fs.call(super::READ, &serde_json::json!({"path": "a.txt", "as": "text"})).unwrap()["data"], "hi");
+        assert!(matches!(fs.call(super::READ, &serde_json::json!({"path": "../os/os.json"})), Err(super::FsError::BadPath(_))));
+        // No recycle bin off Windows (a phone): trash is refused, delete works.
+        #[cfg(not(windows))]
+        assert!(fs.call(super::TRASH, &serde_json::json!({"path": "a.txt"})).is_err());
+        fs.call(super::DELETE, &serde_json::json!({"path": "a.txt"})).unwrap();
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     use super::*;
 
     #[test]

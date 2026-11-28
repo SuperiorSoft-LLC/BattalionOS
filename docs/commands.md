@@ -292,10 +292,27 @@ The shell serves them with these main-only commands:
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_frame_fs` | `id`, `cmd` (one of the `os_fs_*` above), `args?` | main | the call's result; the host checks `files.read` in the installed manifest of app `id`. Desktop only for now |
+| `os_frame_fs` | `id`, `cmd` (one of the `os_fs_*` above), `args?` | main | the call's result; the host checks `files.read` in the installed manifest of app `id`. Desktop and Android (FS-API-AND-1) |
 | `os_fs_info` | | main | `{root}`: the OS root folder's real path (created when missing), for Settings |
 
 Event to the shell: `os://frame-fs-changed` `{id, watch, path, change}`; the shell sends it on to that app's frame only (above).
+
+**On Android (FS-API-AND-1).** The same calls, path rules, typed errors and permissions as the desktop; the phone registers the
+same main-only commands (`os_frame_fs`, `os_frame_fs_close`, `os_fs_info`, `os_frame_store`, `os_frame_open_with`,
+`os_open_with_pick`, `os_open_with_defaults`, `os_frame_open_file_take`).
+
+| Call | Desktop | Android |
+|---|---|---|
+| default root (`fs.root` unset) | `<user home>/BattalionOS` | `<app data>/BattalionOS`: the OS app's own private storage, beside the OS home (`<app data>/os`), never under it. Removed with the app. `fs.root` in os.json still overrides it |
+| `os_fs_list` / `stat` / `read` / `write` / `mkdir` / `rename` / `copy` / `delete` | yes | yes, same |
+| `os_fs_watch` / `unwatch` | poll every `fs.watchPollMs` | the same poll |
+| `os_fs_trash` | the recycle bin | refused `[io]` ("no recycle bin ... use os_fs_delete"): delete only |
+| `os_fs_roots` | local + os.json `roots` | the same list; a remote root works only when its url is reachable from the phone (a loopback `bos-fs-service` on a PC is not, so such a root answers its connection error) |
+| `os_store_*` | yes | yes (a file in the OS home) |
+| `os_open_with` | between installed apps | the same, between installed page apps |
+
+A shared folder picked once through Android's document picker (a persisted SAF tree URI) as the root is not done: SAF is not a
+path, so the path rules above cannot hold on it. Pick files from shared storage with `os_pick_file` / `os_pick_folder`.
 
 ### File calls, write side (FS-API-2)
 
