@@ -33,10 +33,15 @@ $pidFile = Join-Path $DevRoot 'pids.json'
 $logs = Join-Path $DevRoot 'logs'
 if (-not $OsTargetDir) { $OsTargetDir = Join-Path $env:LOCALAPPDATA 'bos-dev-target\os' }
 function Fail([string]$why) { Write-Host "bos-dev: $why" -ForegroundColor Red; exit 1 }
+# Run a native command with its output (stdout+stderr) in a log file. Windows PowerShell 5.1 turns a native
+# stderr line into an error record, which 'Stop' makes fatal (cargo prints progress on stderr), so the
+# preference is 'Continue' here (local to this function) and success is judged by the exit code alone.
+function Invoke-Logged([string]$log, [string]$exe) { $ErrorActionPreference = 'Continue'; & $exe @args 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Encoding utf8; $LASTEXITCODE }
+function Stop-Tree($id) { $ErrorActionPreference = 'Continue'; & taskkill.exe /PID $id /T /F 2>&1 | Out-Null }
 # A pid counts as ours only with the start time we recorded (a reused pid is someone else's process).
 function Test-Ours($p) { if (-not $p) { return $false }; $x = Get-Process -Id $p.id -ErrorAction SilentlyContinue; [bool]($x -and $x.StartTime.Ticks -eq [int64]$p.start) }
 function Mark($proc) { [pscustomobject]@{ id = $proc.Id; start = (Get-Process -Id $proc.Id).StartTime.Ticks } }
-function Stop-Ours($p) { if (Test-Ours $p) { & taskkill.exe /PID $p.id /T /F 2>&1 | Out-Null; return $true }; $false }
+function Stop-Ours($p) { if (Test-Ours $p) { Stop-Tree $p.id; return $true }; $false }
 
 if ($Stop) {
   if (-not (Test-Path $pidFile)) { Write-Host 'bos-dev: nothing to stop (no dev OS was started from this data folder).'; return }
@@ -70,8 +75,7 @@ $t0 = Get-Date
 # 1. The dev server of the OS's own screens, on loopback only.
 if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
   Write-Host 'Installing the OS screens packages (first start only)...'
-  & pnpm --dir $ui install --frozen-lockfile *> (Join-Path $logs 'pnpm-install.log')
-  if ($LASTEXITCODE -ne 0) { Fail "pnpm install failed (no network?). See $(Join-Path $logs 'pnpm-install.log'), fix it, and run this again." }
+  if ((Invoke-Logged (Join-Path $logs 'pnpm-install.log') pnpm --dir $ui install --frozen-lockfile) -ne 0) { Fail "pnpm install failed (no network?). See $(Join-Path $logs 'pnpm-install.log'), fix it, and run this again." }
 }
 $psi = [Diagnostics.ProcessStartInfo]::new('cmd.exe', "/c pnpm exec vite --host 127.0.0.1 --port $uiPort --strictPort > `"$(Join-Path $logs 'ui.log')`" 2>&1")
 $psi.WorkingDirectory = $ui; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
@@ -80,7 +84,7 @@ $psi.Environment['BOS_UI_PORT'] = "$uiPort"
 $vite = [Diagnostics.Process]::Start($psi)
 $up = $false
 for ($i = 0; $i -lt 150 -and -not $up -and -not $vite.HasExited; $i++) { try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $uiPort); $c.Close(); $up = $true } catch { Start-Sleep -Milliseconds 200 } }
-if (-not $up) { & taskkill.exe /PID $vite.Id /T /F 2>&1 | Out-Null; Fail "the screens' dev server did not start on port $uiPort (taken, or a build error). Run this again; details: $(Join-Path $logs 'ui.log')" }
+if (-not $up) { Stop-Tree $vite.Id; Fail "the screens' dev server did not start on port $uiPort (taken, or a build error). Run this again; details: $(Join-Path $logs 'ui.log')" }
 
 # 2. The OS: dev feature, its own identity and target folder; the window loads the dev server.
 $env:TAURI_CONFIG = (@{ identifier = 'org.battalionos.desktop.dev'; build = @{ devUrl = "http://127.0.0.1:$uiPort" } } | ConvertTo-Json -Compress -Depth 5)
@@ -89,13 +93,13 @@ $built = Test-Path (Join-Path $OsTargetDir 'debug\battalion-desktop.exe')
 function Build-Os {
   if ((Get-Item $OsTargetDir).PSDrive.Free / 1GB -lt $MinFreeGb) { throw "low disk (under $MinFreeGb GB free). Free some space and run this again." }
   Push-Location $repo
-  try { & cargo build -p battalion-desktop --features dev *> (Join-Path $logs 'os-build.log'); if ($LASTEXITCODE -ne 0) { throw "the OS did not build; the errors are at the end of $(Join-Path $logs 'os-build.log')" } } finally { Pop-Location }
+  try { if ((Invoke-Logged (Join-Path $logs 'os-build.log') cargo build -p battalion-desktop --features dev) -ne 0) { throw "the OS did not build; the errors are at the end of $(Join-Path $logs 'os-build.log')" } } finally { Pop-Location }
 }
 function Start-Os {
   # Run a COPY of the exe: cargo can then replace the built one while the OS runs.
   $exe = Join-Path $DevRoot 'run\battalion-desktop.exe'
   # A leftover copy still running (its launcher already gone) would lock the file: end it, by pid, by its own path under <DevRoot>.
-  Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $exe } | ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F 2>&1 | Out-Null }
+  Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $exe } | ForEach-Object { Stop-Tree $_.ProcessId }
   Copy-Item (Join-Path $OsTargetDir 'debug\battalion-desktop.exe') $exe -Force
   $q = { param($s) '"' + $s + '"' }
   $argLine = ''
@@ -117,10 +121,10 @@ function Save-Pids($os, $watcher) {
   [pscustomobject]@{ os = (Mark $os); ui = (Mark $vite); watcher = $watcher; uiPort = $uiPort; devRoot = $DevRoot; targetDir = $OsTargetDir } | ConvertTo-Json | Set-Content $pidFile
 }
 Write-Host ($(if ($built) { 'Building the OS (only what changed; the earlier build is reused)...' } else { "Building the OS for the first time (several minutes). It goes into $OsTargetDir ..." }))
-try { Build-Os } catch { & taskkill.exe /PID $vite.Id /T /F 2>&1 | Out-Null; Fail "$_" }
+try { Build-Os } catch { Stop-Tree $vite.Id; Fail "$_" }
 $os = Start-Os
 Start-Sleep -Milliseconds 800
-if ($os.HasExited) { & taskkill.exe /PID $vite.Id /T /F 2>&1 | Out-Null; Fail "the OS did not start. See $(Join-Path $logs 'os.log')" }
+if ($os.HasExited) { Stop-Tree $vite.Id; Fail "the OS did not start. See $(Join-Path $logs 'os.log')" }
 $watcherMark = $(if ($OsWatch) { Mark (Get-Process -Id $PID) } else { $null })
 Save-Pids $os $watcherMark
 if (-not $Quiet) {
