@@ -1,6 +1,9 @@
 # FS-REMOTE plan: a Docker-hosted file service as a second OS root
 
-Status: plan + local spike (FS-REMOTE-0, 2026-11-28). The spike is `tools/fs-service/`. No release, no remote host and no
+Status: plan + local spike (FS-REMOTE-0, 2026-11-28). FS-REMOTE-1 done: `crates/battalion-fs` (re-exported by
+`battalion-host::fs`), `bos-fs-service` a workspace member on a static musl scratch image, `stat.display` root-relative
+(`FS_SERVICE_LABEL/<rel>`), `os_fs_trash` refused with `unsupported` (501, delete-only), the transport codes in
+`fs.schema.json`, HTTP tests in `tools/fs-service/tests/http.rs`, and `tools/fs-service/check.sh` (Docker) runs the spike script. The spike is `tools/fs-service/`. No release, no remote host and no
 change to the OS, the Files app or app-api are made by this document. Where this page and the code disagree later, the code wins.
 
 **The owner's point (2026-11-28).** "Maybe we can set something up from a docker to interface with. The browser will

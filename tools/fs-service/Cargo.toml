@@ -3,16 +3,21 @@ name = "bos-fs-service"
 version = "0.0.1"
 edition = "2021"
 license = "MPL-2.0"
-description = "FS-REMOTE-0 spike: one folder served over HTTP with the os_fs_* calls, rules and errors of battalion-host::fs"
+description = "FS-REMOTE-1: one folder served over HTTP with the os_fs_* calls, rules and errors of battalion-fs"
 publish = false
 
-# Not a member of the root workspace: a spike, built on its own (and in its Docker image).
-[workspace]
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "bos-fs-service"
+path = "src/main.rs"
 
 [dependencies]
-battalion-host = { path = "../../crates/battalion-host" }
-serde_json = "1"
+# Only the file core: no host, no ureq/zip/libloading (FS-REMOTE-1), so the image is a small static musl build.
+battalion-fs.workspace = true
+serde_json.workspace = true
 tiny_http = "0.12"
 
-[profile.release]
-strip = true
+[dev-dependencies]
+tempfile = "3"

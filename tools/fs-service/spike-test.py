@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
-"""FS-REMOTE-0 spike checks against a running fs-service (standard library only).
+"""FS-REMOTE-0/1 checks against a running fs-service (standard library only). tools/fs-service/check.sh runs it on a
+throw-away container.
 
-    python -I tools/fs-service/spike-test.py http://127.0.0.1:<port> tools/fs-service/secrets/token [container]
+    python -I tools/fs-service/spike-test.py http://127.0.0.1:<port> <token file> [container | volume:<name>]
 
-With a container name it also plants links that point out of /data (docker exec) and checks they are refused.
+With a container name it also plants links (to /etc and /etc/hosts, which Docker mounts even in a scratch image) that point out of /data (docker exec) and checks they are refused. The image is
+FROM scratch (no shell), so for it pass `volume:<name>`: the links are planted by a short-lived alpine container that mounts
+the served volume. FS_SERVICE_LABEL (default "remote") is the label `stat.display` must start with.
 The escape paths are the ones of crates/battalion-host/tests/fs.rs, so the service is held to the same rules.
 """
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -16,6 +20,7 @@ import urllib.request
 
 BASE, TOKEN = sys.argv[1].rstrip("/"), open(sys.argv[2]).read().strip()
 CONTAINER = sys.argv[3] if len(sys.argv) > 3 else None
+LABEL = os.environ.get("FS_SERVICE_LABEL", "remote")
 results = []
 
 
@@ -65,6 +70,11 @@ s, b, _ = call("os_fs_list", path="spike")
 check("list", s == 200 and [e["name"] for e in b["result"]["entries"]] == ["hello.txt"], b)
 s, b, _ = call("os_fs_stat", path="spike/hello.txt")
 check("stat", s == 200 and b["result"]["kind"] == "file" and b["result"]["size"] == 18, b)
+check("stat.display is root-relative, never the server path", s == 200 and b["result"]["display"] == LABEL + "/spike/hello.txt"
+      and "/data" not in json.dumps(b), b)
+s, b, _ = call("os_fs_trash", path="spike/hello.txt")
+check("trash on a remote root -> unsupported (501), the file stays", s == 501 and b["code"] == "unsupported"
+      and b["error"].endswith("[unsupported]") and call("os_fs_stat", path="spike/hello.txt")[0] == 200, (s, b))
 s, b, _ = call("os_fs_copy", **{"from": "spike/hello.txt", "to": "spike/copy.txt"})
 check("copy", s == 200, b)
 s, b, _ = call("os_fs_rename", **{"from": "spike/copy.txt", "to": "spike/moved.txt"})
@@ -98,13 +108,16 @@ check("../../etc/passwd -> bad_path", b.get("code") == "bad_path", b)
 
 # --- links planted inside the volume that point out ---
 if CONTAINER:
-    for cmd in ("ln -sfn /etc /data/out-dir", "ln -sf /etc/passwd /data/out-file", "ln -sfn /data/spike /data/in-dir"):
-        subprocess.run(["docker", "exec", CONTAINER, "sh", "-c", cmd], check=True)
+    for cmd in ("ln -sfn /etc /data/out-dir", "ln -sf /etc/hosts /data/out-file", "ln -sfn /data/spike /data/in-dir"):
+        if CONTAINER.startswith("volume:"):
+            subprocess.run(["docker", "run", "--rm", "--name", f"fs-remote-ln-{os.getpid()}", "--network", "none", "-v", CONTAINER[7:] + ":/data", "alpine:3", "sh", "-c", cmd], check=True)
+        else:
+            subprocess.run(["docker", "exec", CONTAINER, "sh", "-c", cmd], check=True)
     s, b, _ = call("os_fs_list", path="out-dir")
     check("a symlink to /etc -> leaves_root", b.get("code") == "leaves_root", b)
     s, b, _ = call("os_fs_read", path="out-file")
-    check("a symlink to /etc/passwd -> leaves_root", b.get("code") == "leaves_root", b)
-    s, b, _ = call("os_fs_read", path="out-dir/passwd")
+    check("a symlink to /etc/hosts -> leaves_root", b.get("code") == "leaves_root", b)
+    s, b, _ = call("os_fs_read", path="out-dir/hosts")
     check("a file through a link out -> leaves_root", b.get("code") == "leaves_root", b)
     s, b, _ = call("os_fs_write", path="out-dir/evil", data="x")
     check("a write through a link out -> leaves_root", b.get("code") == "leaves_root", b)

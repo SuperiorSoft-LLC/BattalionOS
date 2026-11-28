@@ -3,7 +3,7 @@
   "title": "FS-API-1/2 file calls of a page (os_fs_*), answers and events; the @battalionos/app-api TS types are generated from this file",
   "$defs": {
     "FsCall": { "enum": ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete"] },
-    "FsErrorCode": { "enum": ["no_root", "bad_path", "leaves_root", "not_found", "not_a_folder", "not_a_file", "not_text", "too_many_watches", "no_such_watch", "bad_args", "io", "is_root", "exists", "too_large", "not_empty"] },
+    "FsErrorCode": { "enum": ["no_root", "bad_path", "leaves_root", "not_found", "not_a_folder", "not_a_file", "not_text", "too_many_watches", "no_such_watch", "bad_args", "io", "is_root", "exists", "too_large", "not_empty", "unauthorized", "origin", "busy", "no_route", "unsupported", "unreachable"] },
     "FsKind": { "enum": ["file", "dir", "link"] },
     "FsEncoding": { "enum": ["text", "base64"] },
     "FsEntry": {

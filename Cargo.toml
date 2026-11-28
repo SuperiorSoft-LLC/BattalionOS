@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/battalion-app-api", "crates/battalion-host", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app"]
+members = ["crates/battalion-app-api", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app", "tools/fs-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,3 +10,4 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 battalion-app-api = { path = "crates/battalion-app-api" }
+battalion-fs = { path = "crates/battalion-fs" }
