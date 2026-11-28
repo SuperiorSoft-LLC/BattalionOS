@@ -437,6 +437,10 @@ impl Supervisor {
         let token = process::random_token();
         store::write_atomic(&run.join("token"), token.as_bytes()).map_err(io_err)?;
         let log = paths.logs().join(format!("{id}.log"));
+        // LOG-TS-2: cap the log before the worker appends to it (os.json `logs`); a failed rotation only means a longer log.
+        if let Err(x) = crate::applog::rotate_if_over(&log, &crate::applog::Settings::load(paths)) {
+            eprintln!("battalion: could not rotate {}: {x}", log.display());
+        }
 
         cur.transition(&cur_path, AppState::Starting).map_err(io_err)?;
         // The OS's own BATTALION_* and whatever the manifest scrubs (`envScrub` prefixes) are not the

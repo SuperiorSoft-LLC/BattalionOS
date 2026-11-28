@@ -135,3 +135,9 @@ All under `armory` in `os.json`; a missing key takes the default.
 | `checkBusy` | `true` | Ask a running app whether it is busy before an update. |
 | `httpTimeoutMs` | 30000 | Network timeout. |
 | `pagesOnly` | `true` on Android, else `false` | Refuse `init` and native content ([android.md](android.md)). |
+
+## App logs
+
+Each app's worker writes its stdout and stderr to `<home>/logs/<id>.log`. Before a worker starts, a log at or over
+`logs.maxBytes` (os.json, default 10 MiB; 0 = off) is rotated to `<id>.log.1`, `.2`, ..., keeping at most `logs.files`
+files (default 5). The cap is applied only at start, so one long run is not capped yet (a live cap is later work).
