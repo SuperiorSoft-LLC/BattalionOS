@@ -254,3 +254,35 @@ describe("OPEN-WITH-1: open with", () => {
     await expect(bos.openWith("../x.md")).rejects.toBeInstanceOf(LeavesRootError);
   });
 });
+
+describe("FS-REMOTE-5: roots", () => {
+  it("roots() lists the local root on the local backend; root(id) names the root on every call", async () => {
+    const { createBos } = await import("../src/client");
+    const { localTransport } = await import("../src/local");
+    const bos = createBos(localTransport({ files: { "a.txt": "hi" } }), "local");
+    expect(await bos.fs.roots()).toEqual([{ id: "local", label: "This device", kind: "local", writable: true, trash: true }]);
+    expect(bos.fs.rootId).toBeUndefined();
+    expect(bos.fs.root("local").rootId).toBeUndefined();
+    expect(await bos.fs.root("local").readText("a.txt")).toBe("hi");
+    await expect(bos.fs.root("nas").list("")).rejects.toMatchObject({ code: "no_root" });
+  });
+
+  it("sends `root` with each fs call of a scoped api and leaves it out for local", async () => {
+    const { createBos } = await import("../src/client");
+    const sent: [string, Record<string, unknown>][] = [];
+    const t = { send: async (cmd: string, args: Record<string, unknown>) => { sent.push([cmd, args]); return cmd === "os_fs_watch" ? { watch: "w1" } : { entries: [], cursor: null }; }, listen: () => () => undefined };
+    const bos = createBos(t);
+    const nas = bos.fs.root("nas");
+    await nas.list("x");
+    await nas.mkdir("d");
+    await nas.rename("a", "b");
+    await nas.copy("a", "c");
+    await nas.trash("a");
+    await nas.delete("a", { recursive: true });
+    const stop = await nas.watch("x", () => undefined);
+    await stop();
+    await bos.fs.list("y");
+    expect(sent.slice(0, -1).every(([, a]) => a.root === "nas")).toBe(true);
+    expect(sent.at(-1)).toEqual(["os_fs_list", { path: "y" }]);
+  });
+});

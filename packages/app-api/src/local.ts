@@ -130,7 +130,11 @@ export function localTransport(opts: LocalOptions = {}): Transport {
   };
 
   const handle = (cmd: string, a: Record<string, unknown>): unknown => {
+    // FS-REMOTE-5: the local backend has one root, "local"; any other root is refused as the OS refuses an unknown id.
+    if (cmd.startsWith("os_fs_") && a.root !== undefined && a.root !== null && a.root !== "local") throw new Refusal(`no such root: ${String(a.root)}`, "no_root");
     switch (cmd) {
+      case "os_fs_roots":
+        return [{ id: "local", label: "This device", kind: "local", writable: true, trash: true }];
       case "os_fs_list": {
         const n = must(segs(a.path));
         if (n.kind !== "dir") throw new Refusal("not a folder", "not_a_folder");

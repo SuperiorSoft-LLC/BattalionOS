@@ -25,6 +25,8 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.fs.stat(path?)` | `os_fs_stat` | `files.read` |
 | `bos.fs.read(path, {offset?, length?, as?})`, `readText(path)`, `readBytes(path)` | `os_fs_read` (readText/readBytes read every chunk) | `files.read` |
 | `bos.fs.watch(path, fn)` -> `stop()` | `os_fs_watch`, `os_fs_changed` events, `os_fs_unwatch` | `files.read` |
+| `bos.fs.roots()` -> `FsRoot[]` | `os_fs_roots` (`local` first; a remote root's url and token stay with the OS) | `files.read` |
+| `bos.fs.root(id)` -> `FsApi` | every call above with `root: id` (`"local"` = the OS root, sent without `root`) | as the call |
 | `bos.fs.write(path, data, {as?, overwrite?})`, `writeText`, `writeBytes` | `os_fs_write` | `files.write` |
 | `bos.fs.mkdir`, `rename`, `copy`, `trash`, `delete(path, {recursive?})` | `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete` | `files.write` |
 | `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote", writable, trash}]`, local first | `files.read` |
