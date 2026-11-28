@@ -27,6 +27,7 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.fs.watch(path, fn)` -> `stop()` | `os_fs_watch`, `os_fs_changed` events, `os_fs_unwatch` | `files.read` |
 | `bos.fs.write(path, data, {as?, overwrite?})`, `writeText`, `writeBytes` | `os_fs_write` | `files.write` |
 | `bos.fs.mkdir`, `rename`, `copy`, `trash`, `delete(path, {recursive?})` | `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete` | `files.write` |
+| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote", writable, trash}]`, local first | `files.read` |
 | `bos.store.get(key)`, `set(key, value)`, `delete(key)`, `list(prefix?)` | `os_store_*` (the app's own store) | none |
 | `bos.notify(title, text?, {tag?, route?})` | `os_notify` | `notifications` |
 | `bos.badge(count?, text?)` | `os_badge` | none |
@@ -38,6 +39,11 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.call(cmd, args)`, `bos.onEvent(fn)` | any call / every event (a newer call this client does not wrap) | |
 
 Paths are relative to the OS root folder, `/`-separated; `..`, absolute paths and links out are refused.
+FS-REMOTE-2: every `os_fs_*` call takes an optional `root` id (`FsRootId`); missing or `"local"` is the OS root, unchanged. A
+remote root is configured by the person in `os.json` and called by the OS, which keeps its token: the page only ever names the
+id. Until the client wraps it (FS-REMOTE-4), pass it with `bos.call(cmd, {root, ...})`; a remote watch's `os_fs_changed`
+carries `root`. Remote refusals use the same codes, plus `unauthorized`, `unreachable` and `unsupported` (a remote root has no
+trash). See [commands.md](../commands.md#file-roots-fs-remote-2).
 The full argument and result tables: [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1).
 
 ## Errors
@@ -61,7 +67,7 @@ the client maps it:
 
 The types are generated from the contract's JSON schemas, `crates/battalion-app-api/schemas/fs.schema.json`,
 `store.schema.json`, `open.schema.json` and `window.schema.json` (the WM-5 pattern): `FsEntry`, `FsList`, `FsStat`, `FsRead`,
-`FsChangedEvent`, `StoreFile`, `OpenWithResult`, `OpenFileEvent`, `FileType`, `WindowSpec`, `WinEvent`, ... Other languages generate from the same files. `test/gen.test.ts` fails when a
+`FsChangedEvent`, `FsRoot`, `StoreFile`, `OpenWithResult`, `OpenFileEvent`, `FileType`, `WindowSpec`, `WinEvent`, ... Other languages generate from the same files. `test/gen.test.ts` fails when a
 generated file is stale; regenerate with `UPDATE_GEN=1 pnpm vitest run test/gen.test.ts`. A Rust test
 (`crates/battalion-host/tests/appstore.rs`, `tests/openwith.rs`) checks that the schemas name exactly the calls and codes the host
 serves.

@@ -77,7 +77,7 @@ describe("identity: the app is the frame that sent the message", () => {
 
 describe("only today's app commands", () => {
   it("lists exactly the six app commands", () => {
-    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info"]);
+    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info"]);
   });
   for (const cmd of ["os_frame_win_open", "os_win_exit", "os_list_apps", "os_start_app", "os_stop_app", "os_install_app", "os_remove_app", "os_update_app", "os_rollback_app", "os_open_app_window", "os_exit", "os_catalog", "os_open_login", "os_app_page", "os_frame_badge", "core:window:close", "__proto__", ""]) {
     it(`refuses ${JSON.stringify(cmd)}`, async () => {
@@ -250,6 +250,15 @@ describe("FS-API-1 file calls", () => {
     expect(e?.message).toEqual({ bos: 1, event: "os_fs_changed", watch: "w-1", path: "x/y", change: "created" });
     expect(fsEventFor(frames, { id: "nobody", watch: "w-1" })).toBeNull();
     expect(fsEventFor(frames, null)).toBeNull();
+  });
+  it("FS-REMOTE-2: a remote watch's event carries its root; os_fs_roots goes to the host", async () => {
+    expect(fsEventFor(frames, { id: "app-b", watch: "r1", root: "nas", path: "a", change: "changed" })?.message).toEqual({ bos: 1, event: "os_fs_changed", watch: "r1", root: "nas", path: "a", change: "changed" });
+    const seen: string[] = [];
+    const { be: be2 } = backend();
+    be2.fs = async (id, cmd) => (seen.push(`${id} ${cmd}`), [{ id: "local" }]);
+    const r = await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_fs_roots", {})), be2);
+    expect(r?.message).toMatchObject({ ok: true, result: [{ id: "local" }] });
+    expect(seen).toEqual(["app-a os_fs_roots"]);
   });
 });
 

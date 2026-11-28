@@ -321,6 +321,32 @@ When the shell closes an app's frame it calls `os_frame_fs_close` and the app's 
 |---|---|---|---|
 | `os_frame_fs_close` | `id` | main | nothing; drops every file watch of app `id` |
 
+### File roots (FS-REMOTE-2)
+
+Every `os_fs_*` call above takes an optional **`root`** (a root id, `^[a-z0-9][a-z0-9-]{0,31}$`). Missing, `null` or `"local"` is
+the OS root: the call is exactly what it was before roots existed. Any other id is a remote root configured in `os.json`, or
+`no_root`. Paths stay relative to the root they name, under the same rules. The same `files.read` / `files.write` apply on every
+root. An "open with" grant is of the local root only: a call naming another root is never allowed by it.
+
+| Page message `cmd` | Args | Permission | Result |
+|---|---|---|---|
+| `os_fs_roots` | | `files.read` | `[{id, label, kind: "local"\|"remote", writable, trash}]`, `local` ("This device") first. No url and no token |
+
+A remote root is a `bos-fs-service` (`tools/fs-service`, docs/plans/FS-REMOTE-PLAN.md) the host calls over HTTP:
+`os.json` `{"fs": {"roots": [{"id": "nas", "label": "Home NAS", "url": "http://127.0.0.1:47310", "tokenFile": "nas.token", "timeoutMs": 30000}]}}`.
+
+- `url` must be `http://127.0.0.1:<port>` or `http://[::1]:<port>` for now; any other entry (another host, `https`, a path, a bad
+  or repeated id, `local`, no `tokenFile`) is left out.
+- `tokenFile` (relative = beside `os.json`) is read by the host at each call. The token is never in an answer, an error or an event;
+  a page sees only the root id. A missing or wrong token is `unauthorized`.
+- The service's refusals keep their `<text> [<code>]` form (the same typed errors). More codes on a remote root: `unauthorized`,
+  `unreachable` (the service cannot be reached), `unsupported` (`os_fs_trash`: a remote root is delete-only, `trash: false`),
+  `busy`. `timeoutMs` (default 30000) bounds one call.
+- `os_fs_watch {root}` opens one `POST /v1/watch` stream (SSE) held by the host; its changes come as the same `os_fs_changed`
+  event with `root` added (a local root's event is unchanged). `os_fs_unwatch` ends it; at most `fs.watchMax` remote watches an
+  app; closing the frame ends them all.
+- The shell route is the same `os_frame_fs`; `os://frame-fs-changed` carries `root` for a remote watch.
+
 ### The app's own store (APP-API-1)
 
 A small key/value store for each app (settings, the last folder, recent items), kept in the app's own state folder

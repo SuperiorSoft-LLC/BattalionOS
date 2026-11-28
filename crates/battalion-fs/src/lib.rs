@@ -32,7 +32,10 @@ pub const STAT: &str = "os_fs_stat";
 pub const READ: &str = "os_fs_read";
 pub const WATCH: &str = "os_fs_watch";
 pub const UNWATCH: &str = "os_fs_unwatch";
-pub const COMMANDS: &[&str] = &[LIST, STAT, READ, WATCH, UNWATCH];
+/// FS-REMOTE-2: the roots a page may name in the `root` argument of every other file call. Answered by the OS host (it
+/// knows the configured roots), never by [`Fs::call`].
+pub const ROOTS: &str = "os_fs_roots";
+pub const COMMANDS: &[&str] = &[LIST, STAT, READ, WATCH, UNWATCH, ROOTS];
 /// The manifest permission every read-side call needs.
 pub const PERMISSION: &str = "files.read";
 

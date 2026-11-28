@@ -16,7 +16,7 @@ export type WinCommand = (typeof WIN_COMMANDS)[number];
 export const FS_WRITE_COMMANDS = ["os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete"] as const;
 
 /** FS-API-1: the file calls (read side) under the OS root. The host checks `files.read` and every path. */
-export const FS_COMMANDS = ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", ...FS_WRITE_COMMANDS] as const;
+export const FS_COMMANDS = ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_roots", ...FS_WRITE_COMMANDS] as const;
 export type FsCommand = (typeof FS_COMMANDS)[number];
 
 /** APP-API-1: the app's own key/value store. No permission; the store is always the frame's app's own. */
@@ -147,6 +147,7 @@ export async function answer(frames: readonly FrameEntry[], ev: FrameEvent, be: 
       case "os_fs_read":
       case "os_fs_watch":
       case "os_fs_unwatch":
+      case "os_fs_roots":
       case "os_fs_write":
       case "os_fs_mkdir":
       case "os_fs_rename":
@@ -185,12 +186,12 @@ export function closedFrames(before: readonly string[], after: readonly string[]
   return before.filter((id) => !now.has(id));
 }
 
-/** FS-API-1: the host's `os://frame-fs-changed` event (`{id, watch, path, change}`) for the frame of app `id` only, without `id`. */
+/** FS-API-1: the host's `os://frame-fs-changed` event (`{id, watch, path, change}`; FS-REMOTE-2: `root` on a remote root's) for the frame of app `id` only, without `id`. */
 export function fsEventFor(frames: readonly FrameEntry[], payload: unknown): { to: unknown; origin: string; message: Record<string, unknown> } | null {
   const p = payload as Record<string, unknown> | null;
   if (!p || typeof p !== "object" || typeof p.id !== "string" || typeof p.watch !== "string") return null;
   const frame = frames.find((f) => f.id === p.id && f.window != null);
-  return frame ? { to: frame.window, origin: frame.origin, message: { bos: 1, event: "os_fs_changed", watch: p.watch, path: p.path ?? null, change: p.change ?? null } } : null;
+  return frame ? { to: frame.window, origin: frame.origin, message: { bos: 1, event: "os_fs_changed", watch: p.watch, ...(typeof p.root === "string" ? { root: p.root } : {}), path: p.path ?? null, change: p.change ?? null } } : null;
 }
 
 /** OPEN-WITH-1: the host's `os://open-file` event (`{id, path}`) for the frame of app `id` only: `{bos:1, event:"os_open_file", path}`. */

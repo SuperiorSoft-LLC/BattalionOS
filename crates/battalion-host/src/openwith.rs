@@ -225,9 +225,16 @@ impl Opens {
         self.pending.remove(app).unwrap_or_default()
     }
     /// May `app` make file call `cmd` with `args` on a grant? Only `os_fs_read` / `os_fs_stat` of exactly a granted path.
+    /// FS-REMOTE-2: a grant is of the root the file was opened on, the local root (`os_open_with` is local only): a call that
+    /// names another root (`args.root`) is never allowed by it.
     pub fn grant_allows(&self, app: &str, cmd: &str, args: &Value) -> bool {
         if cmd != READ && cmd != STAT {
             return false;
+        }
+        match args.get("root") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(r)) if r == crate::roots::LOCAL => {}
+            Some(_) => return false,
         }
         let Some(path) = args.get("path").and_then(Value::as_str) else { return false };
         self.grants.get(app).is_some_and(|g| g.contains(path))

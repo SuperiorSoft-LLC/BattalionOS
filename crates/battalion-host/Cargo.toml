@@ -27,6 +27,9 @@ crash-points = []
 battalion-host = { path = ".", features = ["crash-points"] }
 ed25519-dalek = "2"
 tempfile = "3"
+# FS-REMOTE-2: the roots tests run a real file service in process (127.0.0.1:0), no Docker.
+bos-fs-service = { path = "../../tools/fs-service" }
+tiny_http = "0.12"
 blake2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]

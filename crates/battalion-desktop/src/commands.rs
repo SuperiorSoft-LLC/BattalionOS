@@ -333,6 +333,24 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
     }
     #[cfg(not(target_os = "android"))]
     {
+        // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `battalion-host::roots`; the
+        // host holds the token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
+        let roots = battalion_host::roots::Roots::load(&paths);
+        if cmd == battalion_host::fs::ROOTS {
+            return Ok(roots.list());
+        }
+        let rerr = |e: battalion_host::roots::RootError| e.to_string();
+        if let battalion_host::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
+            return remote_fs(app, paths, roots, id, cmd, args).await;
+        }
+        // A remote watch id passed to os_fs_unwatch without its root still ends that watch.
+        if cmd == battalion_host::fs::UNWATCH {
+            if let Some(w) = args.get("watch").and_then(Value::as_str) {
+                if remote_unwatch(&id, w) {
+                    return Ok(Value::Null);
+                }
+            }
+        }
         let out = blocking(move || -> R<Value> {
             use battalion_host::fs::{Fs, UNWATCH, WATCH};
             let err = |e: battalion_host::fs::FsError| format!("{e} [{}]", e.code());
@@ -361,11 +379,75 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
     }
 }
 
+/// FS-REMOTE-2: every app's open remote watches: app id -> [(watch id, stream)]. Dropping one ends its stream.
+#[cfg(not(target_os = "android"))]
+static REMOTE_WATCHES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<(String, battalion_host::roots::RemoteWatch)>>>> = std::sync::Mutex::new(None);
+#[cfg(not(target_os = "android"))]
+static REMOTE_WATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// FS-REMOTE-2: end app `id`'s remote watch `w`; false when it has none of that id.
+#[cfg(not(target_os = "android"))]
+fn remote_unwatch(id: &str, w: &str) -> bool {
+    let mut m = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(list) = m.get_or_insert_with(Default::default).get_mut(id) else { return false };
+    let before = list.len();
+    list.retain(|(wid, _)| wid != w);
+    before != list.len()
+}
+
+/// FS-REMOTE-2: a file call of app `id` on a remote root (`args.root` names one of `roots`). The call is made by the host,
+/// with the token it reads; the page gets the answer or the same `<text> [<code>]` refusal. A watch's changes come as the
+/// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app.
+#[cfg(not(target_os = "android"))]
+async fn remote_fs(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
+    use battalion_host::fs::{UNWATCH, WATCH};
+    use battalion_host::roots::Target;
+    blocking(move || -> R<Value> {
+        let Ok(Target::Remote(r)) = roots.target(&args) else { return Err("no such root [no_root]".into()) };
+        match cmd {
+            WATCH => {
+                let max = battalion_host::fs::Settings::load(&paths).watch_max;
+                let held = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).get(&id).map_or(0, Vec::len);
+                if held >= max {
+                    let e = battalion_host::fs::FsError::TooManyWatches(max);
+                    return Err(format!("{e} [{}]", e.code()));
+                }
+                let wid = format!("r{}", REMOTE_WATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+                let path = args.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                let (a, app_id, w2, root) = (app.clone(), id.clone(), wid.clone(), r.id.clone());
+                let stream = r
+                    .watch(&path, move |c| {
+                        let _ = a.emit(crate::events::FRAME_FS_CHANGED, json!({"id": app_id, "watch": w2, "root": root, "path": c["path"], "change": c["change"]}));
+                    })
+                    .map_err(|e| e.to_string())?;
+                REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).entry(id).or_default().push((wid.clone(), stream));
+                Ok(json!({"watch": wid}))
+            }
+            UNWATCH => {
+                let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch")?;
+                if remote_unwatch(&id, w) {
+                    Ok(Value::Null)
+                } else {
+                    let e = battalion_host::fs::FsError::NoSuchWatch;
+                    Err(format!("{e} [{}]", e.code()))
+                }
+            }
+            _ => r.call(cmd, &args).map_err(|e| e.to_string()),
+        }
+    })
+    .await?
+}
+
 /// FS-API-2: drop every file watch of app `id` (its frame closed or the app stopped). No-op without watches.
 fn drop_fs_watches(id: &str) {
     #[cfg(not(target_os = "android"))]
     if let Some(ws) = FS_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
         ws.clear_app(id);
+    }
+    // FS-REMOTE-2: its remote watch streams end too.
+    #[cfg(not(target_os = "android"))]
+    if let Some(m) = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        m.remove(id);
     }
     #[cfg(target_os = "android")]
     let _ = id;
