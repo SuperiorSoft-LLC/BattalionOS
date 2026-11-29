@@ -523,9 +523,13 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 ## Lifetime
 
 An app runs on its own worker, owned by the OS (see `docs/app-abi.md`). Closing the OS window only hides it:
-apps and agents keep working, and a new start of the OS shows the window again. An app's own window closing
-leaves the app running; its taskbar button stays, labelled "background" (BOS-EXIT-TASKBAR-1), and End on that button's
-menu (right-click) ends that app alone through `os_stop_app`. `os_exit` (the shell's Exit) is the only way the OS ends: the exit handler calls
+apps and agents keep working, and a new start of the OS shows the window again. Closing an app's main window
+(`bos:main`, any kind: the fill chrome X, its X in the taskbar's window list, a float's close, a native window's close or
+Alt+F4) ends the app: the host stops it as `os_stop_app` does (its `stop`, the timeout, then its job and its children),
+its other windows close, and its taskbar button goes; it starts again only when it is opened again (BOS-EXIT-TASKBAR-1).
+Minimize keeps the app running and on the taskbar. Closing a secondary window (a pop-out, any other key) closes that
+window only. So closing Infantry AI ends its daemon and its agents. An app running with no window (started, never
+opened) shows "background" on its button, and End on that button's menu (right-click) ends it through `os_stop_app`. `os_exit` (the shell's Exit) is the only way the OS ends: the exit handler calls
 `Armory::exit_os`, which stops every app cleanly (the app's `stop`, its `stopTimeoutMs`, then its job), and then
 the OS ends. If the OS ends any other way (it is killed), every worker's job and stdin close with it and the apps
 end too. Nothing is adopted at the next start; a leftover of an older run is stopped by its recorded pid and start

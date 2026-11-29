@@ -337,3 +337,21 @@ fn every_frame_call_of_a_native_window_is_a_shell_frame_call_and_granted_to_win_
         assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")), "{c} must accept a native window of its own app (access::authorize_frame)");
     }
 }
+
+/// BOS-EXIT-TASKBAR-1 (owner 11-29: "minimize keeps it in the taskbar, exit removes it from the task bar and its processes"):
+/// every main-window close ends the app through the one stop path, and the docs say so. The OS's window calls (`win_run_as`) and a
+/// native window closed from the OS (`native_tauri` Destroyed) both call `main_window_closed`, which stops as `os_stop_app` does.
+#[test]
+fn closing_the_main_window_ends_the_app_and_minimize_does_not() {
+    let commands = read("src/commands.rs");
+    let native = read("src/native_tauri.rs");
+    let wc = read("src/win_calls.rs");
+    assert!(commands.contains("if crate::win_calls::close_ends_app(cmd, before.as_ref()) {\n        main_window_closed(app, host, id).await;"), "win_run_as ends the app on a main close");
+    assert!(commands.contains("let s = stop_app(&app, &host, &id).await?;"), "os_stop_app and a main close share stop_app");
+    assert!(native.contains("crate::commands::main_window_closed(&h, &host, &app).await"), "a native main window closed from the OS ends its app");
+    assert!(wc.contains("cmd == CLOSE && before.is_some_and(|w| w.main)"), "only CLOSE of the main window ends the app");
+    let docs = std::fs::read_to_string(format!("{}/../../docs/commands.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    for line in ["Closing an app's main window", "Minimize keeps the app running and on the taskbar.", "Closing a secondary window"] {
+        assert!(docs.contains(line), "docs/commands.md Lifetime: {line}");
+    }
+}

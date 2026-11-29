@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// BOS-EXIT-TASKBAR-1: closing an app's window leaves an app with a process running (Infantry AI's daemon goes on), so its taskbar
-// button stays: it is real, not stale. The button says it runs in the background, and its menu ends the app (`os_stop_app`), after
-// which the button is gone.
+// BOS-EXIT-TASKBAR-1: closing an app's main window ends the app (the host stops it, `win_calls::close_ends_app`), so its button
+// goes; minimize keeps it running and on the taskbar; a secondary window's close keeps it. An app running with no window says it
+// runs in the background, and its menu ends the app (`os_stop_app`), after which the button is gone.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,5 +53,34 @@ describe("an app whose window was closed (BOS-EXIT-TASKBAR-1)", () => {
     vi.stubGlobal("__TAURI__", { core: { invoke }, event: { listen: async () => () => {} } });
     await hostOs.stopApp("infantry-ai");
     expect(invoke).toHaveBeenCalledWith("os_stop_app", { id: "infantry-ai" });
+  });
+});
+
+describe("close ends, minimize keeps (BOS-EXIT-TASKBAR-1 rework)", () => {
+  const main = (state = "normal") => ({ wid: "win-infantry-ai-1", app: "infantry-ai", key: "bos:main", main: true, kind: "fill", title: "Infantry AI", state }) as never;
+  const pop = { wid: "win-infantry-ai-2", app: "infantry-ai", key: "session.7", kind: "native", title: "Session", state: "normal" } as never;
+  const wm = (wins: unknown[], state = "running"): Model => {
+    let m = reduce(initial, { type: "wm", on: true });
+    m = reduce(m, { type: "installed-loaded", apps: [app(state)] });
+    return reduce(m, { type: "wins-loaded", id: "infantry-ai", wins: wins as never });
+  };
+
+  it("closing the main window: the host stops the app and the button goes", () => {
+    let m = reduce(wm([main()]), { type: "win-closed", id: "infantry-ai", wid: "win-infantry-ai-1" });
+    m = reduce(m, { type: "installed-loaded", apps: [app("stopped")] }); // os://app-state from the host's stop
+    expect(barItems(m)).toEqual([]);
+  });
+
+  it("minimize keeps the app running and on the taskbar", () => {
+    const [b] = barItems(wm([main("minimized")]));
+    expect(b).toMatchObject({ id: "infantry-ai", running: true });
+    expect(b!.main?.minimized).toBe(true);
+  });
+
+  it("closing a secondary window keeps the app and its main window", () => {
+    const m = reduce(wm([main(), pop]), { type: "win-closed", id: "infantry-ai", wid: "win-infantry-ai-2" });
+    const [b] = barItems(m);
+    expect(b).toMatchObject({ id: "infantry-ai", running: true });
+    expect(b!.main?.wid).toBe("win-infantry-ai-1");
   });
 });

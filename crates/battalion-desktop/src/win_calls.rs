@@ -296,6 +296,13 @@ pub async fn pop_out(wm: &Windows, app: &str, wid: &str) -> Result<(Value, Done)
     Ok((args, Done { result: Value::Null, event: Some(json!({"wid": wid, "change": "closed"})) }))
 }
 
+/// BOS-EXIT-TASKBAR-1 (owner 11-29: "minimize keeps it in the taskbar, exit removes it from the task bar and its processes"):
+/// closing an app's main window (`bos:main`, any kind: fill, float or native) ends the app. Minimize keeps it running, and closing
+/// a secondary window (a pop-out, another key) closes that window only. `before` is the row the call acted on.
+pub fn close_ends_app(cmd: &str, before: Option<&Window>) -> bool {
+    cmd == CLOSE && before.is_some_and(|w| w.main)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +587,23 @@ mod tests {
         call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!(null)), "Bb"), BIG, true).await.unwrap();
         let b = wm.list(Some("bb")).await.unwrap().remove(0);
         assert!(pop_out(&wm, "bb", &b.wid).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn closing_the_main_window_ends_the_app_minimize_and_secondary_close_do_not() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        for kind in ["fill", "windowed", "external"] {
+            let app = match kind { "fill" => "aa", "windowed" => "bb", _ => "cc" };
+            call_os(&wm, app, OPEN, &main_open_args(&ui(json!({"mode": kind})), "A"), BIG, true).await.unwrap();
+            let f = float(&wm, app, "pop").await;
+            let rows = wm.list(Some(app)).await.unwrap();
+            let main = rows.iter().find(|w| w.main).unwrap();
+            let second = rows.iter().find(|w| w.wid == f).unwrap();
+            assert!(close_ends_app(CLOSE, Some(main)), "{kind}: closing the main window ends the app");
+            assert!(!close_ends_app(MINIMIZE, Some(main)), "{kind}: minimize keeps it running");
+            assert!(!close_ends_app(CLOSE, Some(second)), "{kind}: a secondary window closes alone");
+            assert!(!close_ends_app(CLOSE, None));
+        }
     }
 }

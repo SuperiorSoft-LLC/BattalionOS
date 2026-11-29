@@ -69,9 +69,16 @@ impl TauriNative {
                     lowmem().lock().unwrap_or_else(|e| e.into_inner()).forget(win.label());
                     let h = handle.clone();
                     tauri::async_runtime::spawn(async move {
+                        // BOS-EXIT-TASKBAR-1: a main window closed from the OS (its X, Alt+F4, the OS taskbar) ends its app.
+                        let main = wm.list(Some(&app)).await.ok().and_then(|l| l.into_iter().find(|w| w.wid == wid)).is_some_and(|w| w.main);
                         // Already gone from the table when the OS closed it (os_win_close, the app stopped): nothing to tell.
                         if wm.close(&app, &wid).await.is_ok() {
                             crate::commands::emit_win(&h, &app, serde_json::json!({"wid": wid, "change": "closed"}));
+                            if main {
+                                if let Some(host) = h.try_state::<crate::host::Host>() {
+                                    crate::commands::main_window_closed(&h, &host, &app).await;
+                                }
+                            }
                         }
                     });
                 }

@@ -308,7 +308,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   );
   const exit = useCallback(() => void os.exit().catch((e) => setNotice(`Could not exit: ${errText(e)}`)), [os]);
   // BOS-EXIT-TASKBAR-1: End (the menu of an app's button) stops that app alone: its process ends and the host drops its windows
-  // (`os_stop_app`); its view closes and, no longer running, its button leaves the taskbar. Closing a window never stops an app.
+  // (`os_stop_app`); its view closes and, no longer running, its button leaves the taskbar. Closing an app's main window ends it
+  // the same way in the host (`win_calls::close_ends_app`; the shell hears `os://app-state`); minimize and a secondary window's close keep it.
   const end = useCallback(
     (id: string) =>
       void os.stopApp(id).then(

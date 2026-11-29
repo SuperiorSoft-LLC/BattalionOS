@@ -145,16 +145,34 @@ pub async fn os_start_app(window: WebviewWindow, app: AppHandle, host: State<'_,
 #[tauri::command]
 pub async fn os_stop_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_stop_app").map_err(|e| e.to_string())?;
-    let sup = host.sup.clone();
-    let id2 = id.clone();
-    let s = blocking(move || sup.stop(&id)).await?.map_err(|e| e.to_string())?;
-    if host.badges.set(&id2, None) {
-        paint_badge(&app, &id2, None);
-    }
-    close_native_of(&app, &host, &id2).await;
-    // FS-API-2: a stopped app keeps no file watches.
-    drop_fs_watches(&id2);
+    let s = stop_app(&app, &host, &id).await?;
     Ok(status_json(&s))
+}
+
+/// Stop app `id` (its `stop`, the timeout, then its job): its badge goes, its native windows close and its file watches drop.
+/// `os_stop_app` and BOS-EXIT-TASKBAR-1's closing of a main window both end an app here.
+async fn stop_app(app: &AppHandle, host: &Host, id: &str) -> R<AppStatus> {
+    let sup = host.sup.clone();
+    let id2 = id.to_string();
+    let s = blocking(move || sup.stop(&id2)).await?.map_err(|e| e.to_string())?;
+    if host.badges.set(id, None) {
+        paint_badge(app, id, None);
+    }
+    close_native_of(app, host, id).await;
+    // FS-API-2: a stopped app keeps no file watches.
+    drop_fs_watches(id);
+    Ok(s)
+}
+
+/// BOS-EXIT-TASKBAR-1: app `id`'s main window was closed (`win_calls::close_ends_app`, or a native main window closed from the OS):
+/// the app ends, and the shell hears `os://app-state` so its taskbar button goes. It starts again only when it is opened again.
+pub(crate) async fn main_window_closed(app: &AppHandle, host: &Host, id: &str) {
+    match stop_app(app, host, id).await {
+        Ok(_) => {
+            let _ = app.emit(crate::events::APP_STATE, json!({"id": id, "state": "stopped"}));
+        }
+        Err(e) => eprintln!("stop {id} after its main window closed: {e}"),
+    }
 }
 
 /// Open app `id` inside the OS window (it fills the app area above the taskbar). The window of an app of its own is not opened
@@ -1427,6 +1445,9 @@ async fn win_run_as(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, a
     }
     if let Some(ev) = done.event {
         emit_win(app, id, ev);
+    }
+    if crate::win_calls::close_ends_app(cmd, before.as_ref()) {
+        main_window_closed(app, host, id).await;
     }
     let mut result = done.result;
     if cmd == crate::win_calls::LIST {
