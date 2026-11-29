@@ -123,6 +123,40 @@ fn io_err(e: std::io::Error) -> SupError {
     SupError::Io(e.to_string())
 }
 
+/// What the run folder of an app says is left of an earlier process (REF-SUP-1). One reading of
+/// `proc.json` and `ready.json` for `recover`, `start_locked` and `stop`; each keeps its own action.
+enum Leftover {
+    /// No record and no live ready-file pid.
+    None,
+    /// The record matches a live process (pid and start time): ours.
+    Ours(Record),
+    /// A record whose process is gone; the field is a live ready-file pid (not ours), if any.
+    Stale(Option<u32>),
+    /// No record, but the ready-file pid is alive: somebody else's.
+    Foreign(u32),
+    /// `proc.json` could not be read.
+    Unreadable(String),
+}
+
+impl Leftover {
+    fn read(run: &std::path::Path) -> Leftover {
+        let rec: Option<Record> = match store::read_json(&run.join("proc.json")) {
+            Ok(r) => r,
+            Err(e) => return Leftover::Unreadable(e.to_string()),
+        };
+        let foreign = || -> Option<u32> {
+            let text = std::fs::read_to_string(run.join("ready.json")).ok()?;
+            let rf = serde_json::from_str::<ReadyFile>(&text).ok()?;
+            process::pid_running(rf.pid).then_some(rf.pid)
+        };
+        match rec {
+            Some(r) if process::is_alive(&r.id) => Leftover::Ours(r),
+            Some(_) => Leftover::Stale(foreign()),
+            None => foreign().map_or(Leftover::None, Leftover::Foreign),
+        }
+    }
+}
+
 /// What the supervisor can say about one app.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppStatus {
@@ -316,17 +350,23 @@ impl Supervisor {
             return Ok(false); // ours, this run
         }
         let run = self.run_dir(id)?;
-        let rec: Option<Record> = store::read_json(&run.join("proc.json")).map_err(io_err)?;
+        let left = Leftover::read(&run);
         let was_up = matches!(cur.state, AppState::Starting | AppState::Running | AppState::Stopping);
         let mut did = false;
-        if let Some(rec) = rec {
-            if process::is_alive(&rec.id) {
+        match left {
+            Leftover::Unreadable(x) => return Err(SupError::Io(x)),
+            Leftover::Ours(rec) => {
                 // Recorded by us (pid and start time match): ours to stop, by pid.
                 process::kill_tree(&rec.id);
                 process::wait_gone(&rec.id, Settings::ms(self.inner.settings.kill_wait_ms));
+                self.cleanup(&run);
+                did = true;
             }
-            self.cleanup(&run);
-            did = true;
+            Leftover::Stale(..) => {
+                self.cleanup(&run);
+                did = true;
+            }
+            Leftover::None | Leftover::Foreign(_) => {}
         }
         if was_up {
             self.mark_dead(&mut cur, &cur_path, "the app ended when the OS ended");
@@ -368,19 +408,13 @@ impl Supervisor {
 
         // Before anything is written: is something already there that is not ours?
         let ready_path = run.join("ready.json");
-        let rec: Option<Record> = store::read_json(&run.join("proc.json")).map_err(io_err)?;
-        if let Some(r) = &rec {
-            if process::is_alive(&r.id) {
-                // Ours and running although we hold no handle (e.g. adopt was not called): refuse a
-                // second copy; the caller adopts or stops it.
-                return Err(SupError::WrongState(format!("app '{id}' already has a running process (pid {}); adopt or stop it", r.id.pid)));
-            }
-        } else if let Ok(text) = std::fs::read_to_string(&ready_path) {
-            if let Ok(rf) = serde_json::from_str::<ReadyFile>(&text) {
-                if process::pid_running(rf.pid) {
-                    return Err(SupError::Foreign { pid: rf.pid });
-                }
-            }
+        match Leftover::read(&run) {
+            Leftover::Unreadable(x) => return Err(SupError::Io(x)),
+            // Ours and running although we hold no handle (e.g. adopt was not called): refuse a
+            // second copy; the caller adopts or stops it.
+            Leftover::Ours(r) => return Err(SupError::WrongState(format!("app '{id}' already has a running process (pid {}); adopt or stop it", r.id.pid))),
+            Leftover::Foreign(pid) => return Err(SupError::Foreign { pid }),
+            Leftover::Stale(..) | Leftover::None => {}
         }
         self.cleanup(&run); // stale files of a dead process
 
@@ -556,20 +590,21 @@ impl Supervisor {
         let live = e.live.lock().unwrap().clone();
         // `live` = a worker of this run. Without it only a leftover of an older run can be ours: the
         // record and the OS must agree on pid and start time.
-        let (rec, worker) = match live {
-            Some(l) => (Some(l.rec), Some(l.worker)),
-            None => {
-                let rec: Option<Record> = store::read_json(&run.join("proc.json")).map_err(io_err)?;
-                (rec.filter(|r| process::is_alive(&r.id)), None)
-            }
+        let (rec, worker, foreign) = match live {
+            Some(l) => (Some(l.rec), Some(l.worker), None),
+            None => match Leftover::read(&run) {
+                Leftover::Unreadable(x) => return Err(SupError::Io(x)),
+                Leftover::Ours(r) => (Some(r), None, None),
+                Leftover::Stale(f) => (None, None, f),
+                Leftover::Foreign(p) => (None, None, Some(p)),
+                Leftover::None => (None, None, None),
+            },
         };
         let Some(rec) = rec else {
             // Nothing of ours is running. A live ready-file pid here is somebody else's: say so, touch nothing.
-            if let Ok(text) = std::fs::read_to_string(run.join("ready.json")) {
-                if let Ok(rf) = serde_json::from_str::<ReadyFile>(&text) {
-                    if process::pid_running(rf.pid) && !matches!(cur.state, AppState::Stopped | AppState::Installed) {
-                        return Err(SupError::Foreign { pid: rf.pid });
-                    }
+            if let Some(pid) = foreign {
+                if !matches!(cur.state, AppState::Stopped | AppState::Installed) {
+                    return Err(SupError::Foreign { pid });
                 }
             }
             self.cleanup(&run);
