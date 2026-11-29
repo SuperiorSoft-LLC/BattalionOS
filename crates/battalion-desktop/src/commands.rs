@@ -915,6 +915,36 @@ pub async fn sync_shortcuts(host: &Host) {
     }
 }
 
+/// REF-AFTER-1: what an install, update or failed try changed, for [after_change].
+pub(crate) enum Change {
+    /// A new app, or its files changed with no version to reopen on.
+    Installed { id: String },
+    /// A different version (or a reinstall) is live: its open window reopens on it.
+    Updated(battalion_host::armory::Updated),
+    /// The try failed: the lists still hear it, so a half state shows.
+    Failed { id: String },
+}
+
+/// REF-AFTER-1: the one sequence after an app's files change, used by every install and update path: [announce] (every
+/// window, the Start menu, the badge), then for an update [updated] (the app's open window reopens on the new version).
+pub(crate) async fn after_change(app: &AppHandle, host: &Host, change: Change) {
+    match change {
+        Change::Installed { id } | Change::Failed { id } => announce(app, host, &id).await,
+        Change::Updated(u) => {
+            announce(app, host, &u.id).await;
+            updated(app, host, &u).await;
+        }
+    }
+}
+
+/// The [Change] an answer names: `from` and `version` set = an update (or a reinstall), else an install.
+fn change_of(id: &str, from: Option<&str>, version: Option<&str>) -> Change {
+    match (from, version) {
+        (Some(from), Some(to)) => Change::Updated(battalion_host::armory::Updated { id: id.into(), from: from.into(), to: to.into() }),
+        _ => Change::Installed { id: id.into() },
+    }
+}
+
 /// Tell every window that app `id` changed: the shell reloads its list.
 async fn announce(app: &AppHandle, host: &Host, id: &str) {
     sync_shortcuts(host).await;
@@ -939,14 +969,23 @@ pub async fn os_update_app(window: WebviewWindow, app: AppHandle, host: State<'_
     let id2 = id.clone();
     let opts = UpdateOptions { now: now.unwrap_or(false), ..Default::default() };
     let r = blocking(move || a.update(&id, &opts)).await?;
-    announce(&app, &host, &id2).await;
     match r {
         Ok(u) => {
-            updated(&app, &host, &u).await;
-            Ok(json!({"id": u.id, "from": u.from, "to": u.to}))
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(&app, &host, Change::Updated(u)).await;
+            Ok(out)
         }
-        Err(ArmoryError::NotReady { version, reason, eta_ms }) => Ok(json!({"id": id2, "notReady": true, "version": version, "reason": reason, "etaMs": eta_ms})),
-        Err(e) => Err(e.to_string()),
+        Err(e) => {
+            after_change(&app, &host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
+fn update_err(id2: String, e: ArmoryError) -> R<Value> {
+    match e {
+        ArmoryError::NotReady { version, reason, eta_ms } => Ok(json!({"id": id2, "notReady": true, "version": version, "reason": reason, "etaMs": eta_ms})),
+        e => Err(e.to_string()),
     }
 }
 
@@ -1009,10 +1048,7 @@ pub async fn apply_pending_updates(app: &AppHandle, host: &Host) {
         let a = host.armory.clone();
         let id2 = id.clone();
         match blocking(move || a.apply_pending(&id2)).await {
-            Ok(Ok(Some(u))) => {
-                announce(app, host, &id).await;
-                updated(app, host, &u).await;
-            }
+            Ok(Ok(Some(u))) => after_change(app, host, Change::Updated(u)).await,
             Ok(Err(e)) => eprintln!("pending update of {id}: {e}"),
             _ => {}
         }
@@ -1802,11 +1838,8 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
     let a = host.armory.clone();
     let r = blocking(move || a.personal_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
     if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
-        announce(&app, &host, id).await;
         // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
-        if let (Some(from), Some(to)) = (&r.from, &r.version) {
-            updated(&app, &host, &battalion_host::armory::Updated { id: id.clone(), from: from.clone(), to: to.clone() }).await;
-        }
+        after_change(&app, &host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
     }
     Ok(json!(r))
 }
