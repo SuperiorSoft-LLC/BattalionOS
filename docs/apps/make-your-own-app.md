@@ -87,7 +87,7 @@ does):
 ```
 
 - `mode`: `fill` (default), `windowed` (a window inside the desktop, as the Files app), `external` (its own OS window).
-- `chrome`: the title-bar controls (`minimize`, `maximize`, `close`, `popOut`); none by default for `fill`, all for the others.
+- `chrome`: the title-bar controls (`minimize`, `maximize`, `close`, `popOut`); minimize and close by default for `fill` (close is Exit: the app stops and leaves the taskbar; minimize keeps it running there), all for the others.
   `popOut` lets the person move the window into its own OS window.
 - `resizable`, `minWidth`/`minHeight`, `x`/`y`, `taskbar` (default true).
 - Its taskbar and title icon is your `icon` (png or ico), else the OS icon; every window of your app uses it.

@@ -41,8 +41,8 @@ export function barClick(t: BarItem): { task: boolean; win: { wid: string; op: W
   return { task: true, win: w && (t.wid || w.minimized) ? { wid: w.wid, op: "focus" } : null };
 }
 
-/** BOS-EXIT-TASKBAR-1: the menu of an app's button (right-click): End stops the app itself (`os_stop_app`), not just its window.
- *  Closing a window leaves an app with a process running (its background work goes on); this is the one way to end it alone. */
+/** BOS-EXIT-TASKBAR-1: the menu of an app's button (right-click): End exits the app (as closing its main window does): its process
+ *  stops and its button goes. Useful for an app running with no window (started in the background). */
 export function AppMenu({ app, background, phone, onEnd }: { app: string; background: boolean; phone: boolean; onEnd: () => void }) {
   return (
     <div role="menu" aria-label={`${app} menu`} className={`absolute z-20 flex flex-col gap-1 rounded-lg border bg-popover p-2 shadow-lg ${phone ? "inset-x-2 bottom-16" : "bottom-12 w-64"}`}>

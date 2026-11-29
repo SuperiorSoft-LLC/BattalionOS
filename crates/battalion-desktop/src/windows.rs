@@ -33,12 +33,25 @@ pub enum Kind {
 pub const MAIN_KEY: &str = "bos:main";
 pub const OS_KEY_PREFIX: &str = "bos:";
 
+/// BOS-EXIT-TASKBAR-2: closing an app's MAIN window is Exit for that app (it stops; its taskbar button goes). Closing any other
+/// window of it, and minimizing, leave the app running. `before` is the window as it was before `cmd`.
+pub fn closing_exits_app(cmd: &str, before: Option<&Window>) -> bool {
+    cmd == crate::win_calls::CLOSE && before.is_some_and(|w| w.main)
+}
+
 pub use battalion_app_api::windows::{Size, WindowChrome as Chrome};
 
 /// WINDOW-MODEL-1: every control of `c` resolved against a default (`on`): what the chrome draws.
 pub fn chrome_resolved(c: Option<Chrome>, on: bool) -> Chrome {
     let c = c.unwrap_or_default();
     Chrome { minimize: Some(c.minimize.unwrap_or(on)), maximize: Some(c.maximize.unwrap_or(on)), close: Some(c.close.unwrap_or(on)), pop_out: Some(c.pop_out.unwrap_or(on)) }
+}
+/// BOS-EXIT-TASKBAR-2: a fill main window shows minimize (the app stays on the taskbar, running) and close (Exit: the app stops and
+/// its button goes) unless the app says no; maximize and pop out stay off unless it asks. Before, it showed none, so the only buttons
+/// on screen were the OS window's own, and both only hid BattalionOS: "exit" and minimize did the same.
+pub fn chrome_fill(c: Option<Chrome>) -> Chrome {
+    let c = c.unwrap_or_default();
+    Chrome { minimize: Some(c.minimize.unwrap_or(true)), maximize: Some(c.maximize.unwrap_or(false)), close: Some(c.close.unwrap_or(true)), pop_out: Some(c.pop_out.unwrap_or(false)) }
 }
 fn yes() -> bool {
     true
@@ -459,8 +472,8 @@ impl WindowManager {
             z: self.z,
             route: if kind == Kind::Inline { None } else { spec.route },
             main: spec.main,
-            // A fill main window shows no controls unless the app asks; every other window shows them all unless it says no.
-            chrome: chrome_resolved(spec.chrome, kind != Kind::Fill),
+            // A fill main window shows minimize and close unless the app says no (BOS-EXIT-TASKBAR-2); every other window shows them all.
+            chrome: if kind == Kind::Fill { chrome_fill(spec.chrome) } else { chrome_resolved(spec.chrome, true) },
             resizable: spec.resizable.unwrap_or(true),
             min_size: spec.min_size,
             taskbar: spec.taskbar.unwrap_or(true),
@@ -559,6 +572,19 @@ mod tests {
         let wm2 = start(&p, 10_000);
         let w2 = wm2.open("demo-app", OpenSpec { key: "session.e7".into(), ..Default::default() }, BIG).await.unwrap();
         assert_eq!((w2.bounds, w2.state), (r, WinState::Snap(Snap::Left)));
+    }
+
+    // BOS-EXIT-TASKBAR-2: closing the main window is Exit for the app; closing another window or minimizing the main one is not.
+    #[tokio::test]
+    async fn only_closing_the_main_window_exits_the_app() {
+        let (_d, p) = home();
+        let wm = start(&p, 10_000);
+        let main = wm.open("infantry-ai", OpenSpec { key: MAIN_KEY.into(), main: true, ..spec(MAIN_KEY) }, BIG).await.unwrap();
+        let other = wm.open("infantry-ai", spec("popout.1"), BIG).await.unwrap();
+        assert!(closing_exits_app(crate::win_calls::CLOSE, Some(&main)));
+        assert!(!closing_exits_app(crate::win_calls::CLOSE, Some(&other)));
+        assert!(!closing_exits_app(crate::win_calls::MINIMIZE, Some(&main)));
+        assert!(!closing_exits_app(crate::win_calls::CLOSE, None), "a window already gone (the app stopped) exits nothing again");
     }
 
     #[tokio::test]

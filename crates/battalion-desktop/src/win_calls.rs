@@ -515,12 +515,12 @@ mod tests {
     async fn the_main_window_is_a_window_like_any_other() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        // Nothing set: fill, no chrome, a taskbar entry, opened by the OS without the `window` permission.
+        // Nothing set: fill, minimize and close only (BOS-EXIT-TASKBAR-2), a taskbar entry, opened by the OS without the `window` permission.
         let r = call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!(null)), "Aa"), BIG, true).await.unwrap().result;
         assert_eq!(r["kind"], "fill");
         let w = wm.list(Some("aa")).await.unwrap().remove(0);
         assert!(w.main && w.taskbar && w.key == MAIN_KEY && w.route.as_deref() == Some("/ui/index.html"));
-        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(false), Some(false), Some(false), Some(false)));
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(true), Some(false), Some(true), Some(false)));
         // Minimize and restore it through the same calls as any window.
         let wid = json!({"wid": w.wid});
         assert_eq!(call_os(&wm, "aa", MINIMIZE, &wid, BIG, true).await.unwrap().result["state"], "minimized");

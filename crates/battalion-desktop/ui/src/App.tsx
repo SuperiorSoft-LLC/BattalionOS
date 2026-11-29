@@ -227,7 +227,15 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const showRef = useRef(showNow);
   showRef.current = showNow;
   const minimize = useCallback((id: string) => { if (!mainCall(id, "os_win_minimize")) dispatch({ type: "view-minimize", id }); }, [mainCall]);
-  const closeView = useCallback((id: string) => { if (!mainCall(id, "os_win_close")) dispatch({ type: "view-close", id }); }, [mainCall]);
+  // BOS-EXIT-TASKBAR-2: close is Exit: closing the main window makes the host stop the app (its button goes until it is opened again).
+  // Without a main window (no window manager) the view closes and the app is stopped here. A phone slot ends with its view already.
+  // Minimize (above) keeps the app running and on the taskbar.
+  const exitApp = useCallback((id: string) => {
+    if (mainCall(id, "os_win_close")) return dispatch({ type: "view-close", id });
+    dispatch({ type: "view-close", id });
+    if (!phone) void os.stopApp(id).then(() => loadInstalled(), (e) => setNotice(`Could not end ${labelOf(mRef.current, id)}: ${errText(e)}`));
+  }, [mainCall, os, phone, loadInstalled]);
+  const closeView = exitApp;
   const endedView = useCallback((id: string) => dispatch({ type: "view-ended", id }), []);
   // AND-6: phone Settings ("Apps open at once"); the host owns the value and reports it with the slots.
   const [settings, setSettings] = useState(false);
@@ -307,20 +315,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     [os],
   );
   const exit = useCallback(() => void os.exit().catch((e) => setNotice(`Could not exit: ${errText(e)}`)), [os]);
-  // BOS-EXIT-TASKBAR-1: End (the menu of an app's button) stops that app alone: its process ends and the host drops its windows
-  // (`os_stop_app`); its view closes and, no longer running, its button leaves the taskbar. Closing a window never stops an app.
-  const end = useCallback(
-    (id: string) =>
-      void os.stopApp(id).then(
-        async () => {
-          dispatch({ type: "view-close", id });
-          dispatch({ type: "wins-loaded", id, wins: [] });
-          await loadInstalled();
-        },
-        (e) => setNotice(`Could not end ${labelOf(m, id)}: ${errText(e)}`),
-      ),
-    [os, m, loadInstalled],
-  );
+  // BOS-EXIT-TASKBAR-1/2: End (the menu of an app's button) is the same Exit as closing the app's main window.
+  const end = exitApp;
 
   // BOS-34: X hides the window; the first time it says so first, with Exit beside it.
   const [closeNotice, setCloseNotice] = useState(false);

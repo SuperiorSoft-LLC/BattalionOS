@@ -107,7 +107,7 @@ export interface Os {
   rollback(id: string): Promise<void>;
   startApp(id: string): Promise<void>;
   /** BOS-EXIT-TASKBAR-1: end one app (`os_stop_app`): its process stops (its `stop`, the timeout, then its job) and the host drops
-   *  its windows. Closing an app's window never does this: an app with a process part keeps running for its background work. */
+   *  its windows. BOS-EXIT-TASKBAR-2: closing the app's main window does the same in the host (Exit); minimizing never does. */
   stopApp(id: string): Promise<void>;
   /** `os_open_app_window`: opens the app inside this window (the host checks it, then emits `os://app-open`, heard by `onOpen`). */
   openAppWindow(id: string): Promise<void>;

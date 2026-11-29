@@ -133,7 +133,7 @@ pub struct WindowSpec {
     pub min_width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_height: Option<u32>,
-    /// Which title-bar controls show. Absent: none for `fill`, all for `windowed` and `external`.
+    /// Which title-bar controls show. Absent: minimize and close for `fill` (BOS-EXIT-TASKBAR-2: close is Exit), all for `windowed` and `external`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<crate::windows::WindowChrome>,
     /// The main window has a taskbar entry (default true).
