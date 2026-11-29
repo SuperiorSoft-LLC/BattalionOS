@@ -98,15 +98,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load<P: OsPaths + ?Sized>(paths: &P) -> Settings {
-        #[derive(Deserialize, Default)]
-        struct Os {
-            #[serde(default)]
-            fs: Settings,
-        }
-        match std::fs::read(paths.os_json()).ok().and_then(|b| serde_json::from_slice::<Os>(&b).ok()) {
-            Some(o) => o.fs,
-            None => Settings::default(),
-        }
+        battalion_app_api::settings::section(&paths.os_json(), "fs")
     }
 
     /// The root this setting names: `fs.root` when set, else `<user home>/BattalionOS`.

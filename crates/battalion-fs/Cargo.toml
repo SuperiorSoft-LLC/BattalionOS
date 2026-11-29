@@ -6,6 +6,7 @@ license = "MPL-2.0"
 description = "The OS file API core: path rules, the root check and the os_fs_* calls (re-exported by battalion-host::fs)"
 
 [dependencies]
+battalion-app-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"

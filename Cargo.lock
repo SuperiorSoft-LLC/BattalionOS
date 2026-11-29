@@ -288,6 +288,7 @@ name = "battalion-fs"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "battalion-app-api",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
