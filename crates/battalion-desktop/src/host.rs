@@ -104,9 +104,7 @@ pub fn page_of(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String, Pa
 
 /// [`page_of`], with the way the page is served given (`intercept`: the host serves the files itself, no server is started).
 pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String, Page>>, id: &str, intercept: bool) -> Result<PageInfo, String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
+    let cur = installed(paths, id)?;
     let mut pages = pages.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(p) = pages.get(id) {
         if p.version == cur.version {
@@ -115,8 +113,7 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
     }
     pages.remove(id); // drops the old server: its port is free for the new one
     let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
+    let m = manifest_in(&vdir)?;
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no page"))?;
     let entry = ui.entry.trim_start_matches('/').to_string();
     let page_dir = std::path::Path::new(&entry).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
@@ -150,46 +147,39 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
 
 /// Is app `id` installed with a page? (`os_open_app_window` checks it before the shell opens a view.)
 pub fn page_exists(paths: &Paths, id: &str) -> Result<(), String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
-    let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
+    let m = manifest_of(paths, id)?;
     m.ui.as_ref().map(|_| ()).ok_or_else(|| format!("app '{id}' has no page"))
 }
 
 /// The permissions the installed manifest of app `id` declares (BOS-25: the native calls of a frame check them). Read at every call,
 /// so an update that changes them is followed.
 pub fn permissions_of(paths: &Paths, id: &str) -> Result<Vec<String>, String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
-    let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
-    Ok(m.permissions.clone())
+    Ok(manifest_of(paths, id)?.permissions)
 }
 
 /// OPEN-WITH-1: the installed manifest of app `id` (its `fileTypes`, name and permissions).
 pub fn manifest_of(paths: &Paths, id: &str) -> Result<Manifest, String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
+    let cur = installed(paths, id)?;
+    manifest_in(&paths.content_dir(id, &cur.version).map_err(|e| e.0)?)
+}
+
+/// REF-MAN-1: the `current.json` of installed app `id` (the one place "is not installed" is said).
+fn installed(paths: &Paths, id: &str) -> Result<battalion_host::Current, String> {
+    battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
-    let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
+        .ok_or_else(|| format!("app '{id}' is not installed"))
+}
+
+/// REF-MAN-1: the `app.json` in an installed version folder, parsed for this platform.
+fn manifest_in(vdir: &std::path::Path) -> Result<Manifest, String> {
     let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
     Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))
 }
 
 /// BOS-NOTIFY-1: the installed manifest's permissions and name of app `id` (a desktop notice names the app it is for).
 pub fn permissions_and_name(paths: &Paths, id: &str) -> Result<(Vec<String>, String), String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
-    let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
-    Ok((m.permissions.clone(), m.name.clone()))
+    let m = manifest_of(paths, id)?;
+    Ok((m.permissions, m.name))
 }
 
 /// The app's own url while it runs, asked at every request of the page server: an app that restarts listens on a new port, and the
