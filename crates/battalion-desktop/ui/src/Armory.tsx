@@ -125,7 +125,12 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
       },
     );
   };
-  const agree = () => ask && run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : { ...ask.req, replaceCatalog: true });
+  // The person answered: the ask goes at once (a further ask from the host shows again); the progress takes its place.
+  const agree = () => {
+    if (!ask) return;
+    setAsk(null);
+    run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : { ...ask.req, replaceCatalog: true });
+  };
   const view = (
     <>
       {busy && <Progress m={m} id={folderProgressId(m, [OS_ROW, ...before.current]) ?? ""} fallback="Installing" />}
