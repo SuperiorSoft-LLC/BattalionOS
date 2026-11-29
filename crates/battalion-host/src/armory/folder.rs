@@ -17,6 +17,7 @@
 //! same folder as the package proves only that the files match each other, so it counts as unsigned.
 //! What was installed this way is remembered in `apps/<id>/local.json`; the Armory marks such an app "Local".
 
+use super::update::ApplyOptions;
 use super::*;
 use crate::journal::Journal;
 use crate::state::{AppState, Current};
@@ -326,7 +327,7 @@ impl Armory {
 
     /// Installed already: a different version goes through the update switch (rollback keeps working); the same
     /// version is replaced in place.
-    fn local_replace(&self, dir: &Path, m: &Manifest, mut cur: Current, key: String) -> Result<Option<String>> {
+    fn local_replace(&self, dir: &Path, m: &Manifest, cur: Current, key: String) -> Result<Option<String>> {
         let id = m.id.as_str();
         if !matches!(cur.state, AppState::Stopped | AppState::Running | AppState::Installed | AppState::Failed(_)) {
             return Err(ArmoryError::WrongState(format!("app '{id}' is {}; it must be stopped or running to reinstall", cur.state.name())));
@@ -336,8 +337,8 @@ impl Armory {
         let was_running = cur.state == AppState::Running;
         let meta = self.load_meta(id).unwrap_or(Meta { channel: LOCAL_CHANNEL.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None });
         let meta = Meta { channel: LOCAL_CHANNEL.into(), ..meta };
-        let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{}", m.version))?;
         if old == m.version {
+            let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{}", m.version))?;
             let r = (|| -> Result<()> {
                 self.step(&j, tx, "stop")?;
                 if was_running {
@@ -367,29 +368,20 @@ impl Armory {
                 }
             };
         }
-        let vdir = self.paths.version_dir(id, &m.version)?;
-        let placed = (|| -> Result<()> {
-            self.step(&j, tx, "place")?;
-            remove_tree(&vdir)?;
-            copy_tree(dir, &vdir)
-        })();
-        if let Err(e) = placed {
-            let _ = remove_tree(&vdir);
-            let _ = j.abort(tx, &e.to_string());
-            return Err(e);
-        }
-        cur.public_key = key;
-        match self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, &m.version, was_running, &meta, install::schema_of(m)) {
-            Ok(()) => {
-                j.commit(tx)?;
-                self.prune_versions(id);
-                Ok(Some(old))
+        // REF-UPD-2: a different version goes through the one update sequence, with today's folder rules.
+        let u = self.apply_version(id, cur, key, &m.version, meta, &ApplyOptions::folder(), &mut |j, tx, vdir| {
+            let placed = (|| -> Result<()> {
+                self.step(j, tx, "place")?;
+                remove_tree(vdir)?;
+                copy_tree(dir, vdir)
+            })();
+            if let Err(e) = placed {
+                let _ = remove_tree(vdir);
+                return Err(e);
             }
-            Err(e) => {
-                let _ = j.abort(tx, &e.to_string());
-                Err(e)
-            }
-        }
+            Ok(m.clone())
+        })?;
+        Ok(Some(u.from))
     }
 }
 
