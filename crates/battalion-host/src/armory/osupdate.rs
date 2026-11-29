@@ -8,7 +8,6 @@
 
 use super::*;
 use minisign_verify::{PublicKey, Signature};
-use std::io::Write;
 
 /// Where the OS looks for itself. Data, read from the OS's config; the key is the one in `tauri.conf.json`
 /// (`plugins.updater.pubkey`: base64 of a minisign `.pub` file).
@@ -117,31 +116,9 @@ impl Armory {
     }
 
     /// Stream `url` into `dest` (capped at `MAX_OS_PACKAGE`); returns the sha256 (hex) of what was written.
+    /// BOS-UPDATE-1: the announced size gives the bar a percent (0 = unknown, the bar stays indeterminate).
     fn os_fetch_to(&self, fetcher: &dyn Fetcher, url: &str, dest: &Path, what: &'static str, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<String> {
-        let (mut rd, total) = fetcher.open_sized(url).map_err(|e| ArmoryError::Fetch { url: url.to_string(), reason: e.to_string() })?;
-        let mut out = std::fs::File::create(dest)?;
-        let (mut buf, mut got) = (vec![0u8; 64 * 1024], 0u64);
-        let mut hash = Sha256::new();
-        let mut pace = progress::Pace::new();
-        loop {
-            let n = rd.read(&mut buf).map_err(|e| ArmoryError::Fetch { url: url.to_string(), reason: format!("connection lost after {got} bytes: {e}") })?;
-            if n == 0 {
-                break;
-            }
-            got += n as u64;
-            if got > MAX_OS_PACKAGE {
-                return Err(ArmoryError::TooLarge { what, limit: MAX_OS_PACKAGE });
-            }
-            out.write_all(&buf[..n])?;
-            hash.update(&buf[..n]);
-            // BOS-UPDATE-1: the announced size gives the bar a percent (0 = unknown, the bar stays indeterminate).
-            if pace.tick(got, total).is_some() {
-                on_bytes(got, total);
-            }
-        }
-        out.sync_all()?;
-        on_bytes(got, got);
-        Ok(hex(&hash.finalize()))
+        net::fetch_to(fetcher, url, dest, net::Size::AtMost(MAX_OS_PACKAGE, what), None, on_bytes)
     }
 
     fn os_download(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {

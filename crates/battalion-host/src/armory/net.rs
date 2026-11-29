@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MPL-2.0
+//! REF-NET-1..3: the network pieces an app package and the OS package share: a capped, hashed download
+//! (`fetch_to`), a small capped read (`fetch_small`), the version compare and the file-name sanitiser.
+
+use super::*;
+use std::io::Write;
+
+/// How many bytes a download may have.
+pub(crate) enum Size {
+    /// Exactly this many (a feed's `size`): more or fewer is a `SizeMismatch`.
+    Exact(u64),
+    /// At most this many (`what` names the thing in the `TooLarge` error); the server's announced size is the total
+    /// for progress, and a last `on_bytes(got, got)` reports the end.
+    AtMost(u64, &'static str),
+}
+
+/// Stream `url` into `dest`, capped by `size`, hashing as it goes; `expected_sha` (hex, any case) is checked at the
+/// end (`ShaMismatch`). Returns the sha256 (hex) of what was written. `on_bytes(got, total)` is paced; total is 0
+/// while unknown. A failed download leaves `dest` for the caller to remove.
+pub(crate) fn fetch_to(fetcher: &dyn Fetcher, url: &str, dest: &Path, size: Size, expected_sha: Option<&str>, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<String> {
+    let (mut rd, announced) = fetcher.open_sized(url).map_err(|e| ArmoryError::Fetch { url: url.to_string(), reason: e.to_string() })?;
+    let total = match size {
+        Size::Exact(n) => n,
+        Size::AtMost(..) => announced,
+    };
+    let mut out = std::fs::File::create(dest)?;
+    let mut sha = Sha256::new();
+    let (mut buf, mut got) = (vec![0u8; 64 * 1024], 0u64);
+    let mut pace = progress::Pace::new();
+    loop {
+        let n = rd.read(&mut buf).map_err(|e| ArmoryError::Fetch { url: url.to_string(), reason: format!("connection lost after {got} bytes: {e}") })?;
+        if n == 0 {
+            break;
+        }
+        got += n as u64;
+        match size {
+            Size::Exact(n) if got > n => return Err(ArmoryError::SizeMismatch { expected: n, got }),
+            Size::AtMost(limit, what) if got > limit => return Err(ArmoryError::TooLarge { what, limit }),
+            _ => {}
+        }
+        sha.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        if let Some(p) = pace.tick(got, total) {
+            on_bytes(p.0, p.1);
+        }
+    }
+    match size {
+        Size::Exact(n) if got != n => return Err(ArmoryError::SizeMismatch { expected: n, got }),
+        _ => {}
+    }
+    out.sync_all()?;
+    if let Size::AtMost(..) = size {
+        on_bytes(got, got);
+    }
+    let h = hex(&sha.finalize());
+    if expected_sha.is_some_and(|e| !h.eq_ignore_ascii_case(e)) {
+        return Err(ArmoryError::ShaMismatch);
+    }
+    Ok(h)
+}

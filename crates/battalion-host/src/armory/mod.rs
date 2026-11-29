@@ -28,6 +28,7 @@ pub mod folder;
 pub mod info;
 pub mod install;
 pub mod localrepo;
+pub(crate) mod net;
 pub mod osupdate;
 pub mod package;
 pub mod personal;

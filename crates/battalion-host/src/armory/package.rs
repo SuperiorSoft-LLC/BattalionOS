@@ -11,7 +11,7 @@ use battalion_app_api::manifest::safe_rel_path;
 use battalion_app_api::{CatalogApp, Feed, FeedPlatform, Manifest, ManifestError, CONTRACT};
 use minisign_verify::{PublicKey, Signature};
 use progress::Progress;
-use std::io::{Read, Write};
+use std::io::Read;
 
 impl Armory {
     /// Checks that need no download: the app's and the feed's contract, then the platform entry.
@@ -46,33 +46,8 @@ impl Armory {
         if let Some(d) = dest.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mut rd = self.fetcher.open(&plat.url).map_err(|e| ArmoryError::Fetch { url: plat.url.clone(), reason: e.to_string() })?;
-        let mut out = std::fs::File::create(dest)?;
-        let mut sha = Sha256::new();
-        let (mut buf, mut got) = (vec![0u8; 64 * 1024], 0u64);
-        let mut pace = progress::Pace::new();
-        loop {
-            let n = rd.read(&mut buf).map_err(|e| ArmoryError::Fetch { url: plat.url.clone(), reason: format!("connection lost after {got} bytes: {e}") })?;
-            if n == 0 {
-                break;
-            }
-            got += n as u64;
-            if got > plat.size {
-                return Err(ArmoryError::SizeMismatch { expected: plat.size, got });
-            }
-            sha.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
-            if let Some(p) = pace.tick(got, plat.size) {
-                self.report(Progress::bytes(who.0, who.1, p.0, p.1));
-            }
-        }
-        if got != plat.size {
-            return Err(ArmoryError::SizeMismatch { expected: plat.size, got });
-        }
-        out.sync_all()?;
-        if !hex(&sha.finalize()).eq_ignore_ascii_case(&plat.sha256) {
-            return Err(ArmoryError::ShaMismatch);
-        }
+        let mut report = |got: u64, total: u64| self.report(Progress::bytes(who.0, who.1, got, total));
+        net::fetch_to(&*self.fetcher, &plat.url, dest, net::Size::Exact(plat.size), Some(&plat.sha256), &mut report)?;
         Ok(())
     }
 
