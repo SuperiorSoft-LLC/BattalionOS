@@ -106,7 +106,7 @@ impl Armory {
         self.paths.app_dir(id)?;
         let _lock = self.lock_app(id)?;
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        let meta = self.load_meta(id).unwrap_or(Meta { channel: "stable".into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None });
+        let meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
         let channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
         let entry = self.find(id)?;
         let key = entry.app.public_key.trim().to_string();

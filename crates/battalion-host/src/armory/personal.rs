@@ -139,12 +139,6 @@ pub fn next_version(manifest: &str, taken: &[String]) -> Option<String> {
     })
 }
 
-fn file_url(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.trim_start_matches("//?/").to_string();
-    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
-}
-
 /// REF-WR-2: the app-request inbox under the OS root (shared with `bos-app`, which writes into it).
 pub fn inbox_dir(paths: &Paths) -> PathBuf {
     paths.root().join("inbox")

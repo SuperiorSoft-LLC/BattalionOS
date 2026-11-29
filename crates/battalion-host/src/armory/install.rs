@@ -116,7 +116,7 @@ impl Armory {
             return Err(ArmoryError::NoChannel { id: id.into(), channel: channel.into() });
         }
         let path = meta_path(&self.paths, id)?;
-        let mut meta = self.load_meta(id).unwrap_or(Meta { channel: "stable".into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None });
+        let mut meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
         meta.channel = channel.into();
         store::write_json(&path, &meta)?;
         Ok(())

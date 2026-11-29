@@ -246,8 +246,8 @@ impl Armory {
             (Some(sig), Some(key)) => {
                 self.verify_signature(&picked.package, sig, key)?;
                 // A whole .pub file holds a comment line; the key is its base64 line (what catalogs and pins carry).
-                let line = key.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("untrusted comment")).unwrap_or(key.trim());
-                Some(line.to_string())
+                let line = localrepo::device_key_line(key).unwrap_or_else(|| key.trim().to_string());
+                Some(line)
             }
             (Some(_), None) if rule == KeyRule::Strict => {
                 return Err(ArmoryError::BadSignature("the package has a signature but no public.key or catalog-entry.json beside it".into()))
@@ -328,7 +328,7 @@ impl Armory {
         let cur_path = self.paths.current_json(id)?;
         let old = cur.version.clone();
         let was_running = cur.state == AppState::Running;
-        let meta = self.load_meta(id).unwrap_or(Meta { channel: LOCAL_CHANNEL.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None });
+        let meta = self.load_meta(id).unwrap_or(Meta::default_for(LOCAL_CHANNEL));
         let meta = Meta { channel: LOCAL_CHANNEL.into(), ..meta };
         if old == m.version {
             let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{}", m.version))?;

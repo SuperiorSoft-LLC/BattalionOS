@@ -7,6 +7,7 @@
 import { checkRel } from "./pathrule";
 import type { Transport } from "./transport";
 import { Refusal } from "./errors";
+import { fromBase64 as unb64, toBase64 as b64 } from "./client"; // REF-SMALL-1: the one base64 copy
 
 type Node = { kind: "dir"; children: Map<string, Node>; modified: number } | { kind: "file"; data: Uint8Array; modified: number };
 
@@ -29,18 +30,6 @@ export interface LocalOptions {
 
 const enc = new TextEncoder();
 const dec = new TextDecoder("utf-8", { fatal: true });
-
-function b64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-function unb64(s: string): Uint8Array {
-  const t = atob(s);
-  const out = new Uint8Array(t.length);
-  for (let i = 0; i < t.length; i++) out[i] = t.charCodeAt(i);
-  return out;
-}
 
 /** A relative path as segments, by the OS's own rules (REF-PATH-2, `checkRel`): refused with the OS's `bad_path`. */
 function segs(path: unknown): string[] {

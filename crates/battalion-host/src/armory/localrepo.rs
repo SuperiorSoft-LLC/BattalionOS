@@ -261,8 +261,7 @@ pub(crate) fn resolve_relative(text: &str, base: &Path, at: &[&str]) -> String {
         let Some((first, rest)) = at.split_first() else {
             if let Some(s) = v.as_str() {
                 if !s.is_empty() && !s.contains(':') && !s.starts_with('/') && !s.starts_with('\\') {
-                    let p = base.join(s).display().to_string().replace('\\', "/");
-                    *v = (if p.starts_with('/') { format!("file://{p}") } else { format!("file:///{p}") }).into();
+                    *v = file_url(&base.join(s)).into();
                     *changed = true;
                 }
             }

@@ -263,6 +263,13 @@ pub struct DefaultFetcher {
 
 pub use battalion_app_api::catalog::is_loopback_http;
 
+/// A local path as a `file://` url (forward slashes, a `\\?\` prefix dropped). REF-SMALL-1: the one copy.
+pub(crate) fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_start_matches("//?/").to_string();
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
 /// `file:///C:/x/y`, `file:///x/y`, `file:C:\x\y` -> a path.
 pub fn file_url_path(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file:")?;
@@ -380,6 +387,13 @@ pub struct Meta {
     /// UPDATE-LIVE-1: "Later" was chosen for this version; it is applied at the app's next start or next idle moment.
     #[serde(default, rename = "pendingUpdate", skip_serializing_if = "Option::is_none")]
     pub pending_update: Option<String>,
+}
+
+impl Meta {
+    /// REF-SMALL-1: the sidecar of an app that has none yet, on `channel`.
+    pub fn default_for(channel: &str) -> Meta {
+        Meta { channel: channel.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None }
+    }
 }
 
 pub(crate) fn meta_path(paths: &Paths, id: &str) -> Result<PathBuf> {
