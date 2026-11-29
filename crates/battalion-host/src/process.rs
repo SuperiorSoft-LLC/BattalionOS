@@ -33,6 +33,8 @@ pub struct WorkerSpec {
     pub log: PathBuf,
     /// The app's context JSON (one line).
     pub context: String,
+    /// LOG-TS-2: the log's cap (os.json `logs`), applied before the worker appends.
+    pub rotate: Option<crate::applog::Settings>,
 }
 
 /// An app worker the OS started and owns: its child process, the write end of its stdin and the
@@ -60,34 +62,91 @@ impl Worker {
     }
 }
 
-/// Start the app worker as the OS's own child: no console window, its own process group, in its
-/// own job from before it reads its first line (it does nothing until the handshake below), with
-/// its stdin held by us.
-pub fn spawn_worker(spec: &WorkerSpec) -> io::Result<Worker> {
+/// REF-PROC-1: the one spawn of app code (the worker, an install's `init`). The program runs as the OS's own child with no
+/// console window, in its own process group and its own job (so killing the job ends everything it started), with the
+/// listed variables removed from the inherited environment, its own set on top, and stdout and stderr appended to `log`
+/// (rotated first when `rotate` is given).
+pub struct Spec<'a> {
+    pub exe: &'a Path,
+    pub args: Vec<std::ffi::OsString>,
+    pub cwd: &'a Path,
+    pub env: &'a [(String, String)],
+    /// Names removed from the inherited environment (see [`os_env_remove`]).
+    pub env_remove: &'a [String],
+    pub log: &'a Path,
+    /// LOG-TS-2: cap the log before the program appends to it; a failed rotation only means a longer log.
+    pub rotate: Option<&'a crate::applog::Settings>,
+    /// The stdin is a pipe we hold (the worker's handshake); otherwise it is empty.
+    pub stdin_piped: bool,
+}
+
+/// A program [`spawn`] started: its child process and the job it lives in. Dropping the job ends the whole group.
+pub struct Spawned {
+    pub child: std::process::Child,
+    pub job: crate::job::Job,
+}
+
+/// Start `spec` (see [`Spec`]).
+pub fn spawn(spec: &Spec) -> io::Result<Spawned> {
     if let Some(d) = spec.log.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(&spec.log)?;
-    let nonce = random_token();
-    let mut cmd = Command::new(&spec.exe);
-    cmd.arg(crate::worker::ARG).arg(&spec.library).current_dir(&spec.cwd).stdin(Stdio::piped()).stdout(log.try_clone()?).stderr(log);
-    for k in &spec.env_remove {
+    if let Some(r) = spec.rotate {
+        if let Err(x) = crate::applog::rotate_if_over(spec.log, r) {
+            eprintln!("battalion: could not rotate {}: {x}", spec.log.display());
+        }
+    }
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(spec.log)?;
+    let mut cmd = Command::new(spec.exe);
+    cmd.args(&spec.args).current_dir(spec.cwd).stdin(if spec.stdin_piped { Stdio::piped() } else { Stdio::null() }).stdout(log.try_clone()?).stderr(log);
+    for k in spec.env_remove {
         cmd.env_remove(k);
     }
-    for (k, v) in &spec.env {
+    for (k, v) in spec.env {
         cmd.env(k, v);
     }
-    cmd.env(crate::worker::NONCE_ENV, &nonce);
     group(&mut cmd);
     let job = crate::job::Job::new()?;
     let mut child = cmd.spawn()?;
-    let pid = child.id();
-    // The worker is blocked on its stdin: nothing of the app exists yet. Put it in the job first.
-    if let Err(e) = job.assign(pid) {
+    if let Err(e) = job.assign(child.id()) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(e);
     }
+    Ok(Spawned { child, job })
+}
+
+/// The inherited variables that are not an app's: the OS's own `BATTALION_*` and whatever starts with one of the
+/// manifest's `envScrub` prefixes (any case). The rest (the user's tools) passes through.
+pub fn os_env_remove(scrub: &[String]) -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| {
+            let u = k.to_ascii_uppercase();
+            u.starts_with("BATTALION_") || scrub.iter().any(|p| u.starts_with(&p.to_ascii_uppercase()))
+        })
+        .collect()
+}
+
+/// Start the app worker as the OS's own child: no console window, its own process group, in its
+/// own job from before it reads its first line (it does nothing until the handshake below), with
+/// its stdin held by us.
+pub fn spawn_worker(spec: &WorkerSpec) -> io::Result<Worker> {
+    let nonce = random_token();
+    let mut env = spec.env.clone();
+    env.push((crate::worker::NONCE_ENV.to_string(), nonce.clone()));
+    let Spawned { mut child, job } = spawn(&Spec {
+        exe: &spec.exe,
+        args: vec![crate::worker::ARG.into(), spec.library.clone().into_os_string()],
+        cwd: &spec.cwd,
+        env: &env,
+        env_remove: &spec.env_remove,
+        log: &spec.log,
+        rotate: spec.rotate.as_ref(),
+        stdin_piped: true,
+    })?;
+    let pid = child.id();
+    // The worker is blocked on its stdin: nothing of the app exists yet, and it is in the job already.
     let mut stdin = child.stdin.take().expect("piped stdin");
     if let Err(e) = writeln!(stdin, "{nonce}").and_then(|_| writeln!(stdin, "{}", spec.context)).and_then(|_| stdin.flush()) {
         job.kill();

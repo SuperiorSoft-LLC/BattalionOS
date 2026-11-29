@@ -437,22 +437,11 @@ impl Supervisor {
         let token = process::random_token();
         store::write_atomic(&run.join("token"), token.as_bytes()).map_err(io_err)?;
         let log = paths.logs().join(format!("{id}.log"));
-        // LOG-TS-2: cap the log before the worker appends to it (os.json `logs`); a failed rotation only means a longer log.
-        if let Err(x) = crate::applog::rotate_if_over(&log, &crate::applog::Settings::load(paths)) {
-            eprintln!("battalion: could not rotate {}: {x}", log.display());
-        }
-
         cur.transition(&cur_path, AppState::Starting).map_err(io_err)?;
         // The OS's own BATTALION_* and whatever the manifest scrubs (`envScrub` prefixes) are not the
         // app's; the contract values are set, the manifest's own values next, and the rest (the
         // user's tools) passes through.
-        let env_remove: Vec<String> = std::env::vars_os()
-            .filter_map(|(k, _)| k.into_string().ok())
-            .filter(|k| {
-                let u = k.to_ascii_uppercase();
-                u.starts_with("BATTALION_") || spec.env_scrub.iter().any(|p| u.starts_with(&p.to_ascii_uppercase()))
-            })
-            .collect();
+        let env_remove = process::os_env_remove(&spec.env_scrub);
         let mut envs: Vec<(String, String)> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         // BOS-31: what a developer registered for this dev app (a free port for its server, say) goes on top of its manifest's own.
         if let Some(d) = crate::dev::load(paths, id) {
@@ -490,6 +479,8 @@ impl Supervisor {
             cwd: vdir.clone(),
             log: log.clone(),
             context: serde_json::to_string(&context).unwrap_or_default(),
+            // LOG-TS-2: cap the log before the worker appends to it (os.json `logs`).
+            rotate: Some(crate::applog::Settings::load(paths)),
         });
         let worker = match spawn {
             Ok(w) => Arc::new(w),
