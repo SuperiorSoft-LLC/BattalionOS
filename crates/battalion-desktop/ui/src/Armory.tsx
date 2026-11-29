@@ -3,7 +3,7 @@
 // and Retry), and an offline notice. An install that succeeds puts the icon on the desktop by itself; the page then offers Open.
 import { ArrowLeft, Boxes, CloudOff, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, Chip, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
+import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
@@ -212,24 +212,17 @@ function AppPage({ m, id, a, back, folder }: { m: Model; id: string; a: ArmoryAc
       <OpError m={m} id={id} a={a} />
       {reinstall.view}
       {confirm && !busy && (
-        <div role="alertdialog" aria-label={`Remove ${labelOf(m, id)}`} className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
-          <span>Remove {labelOf(m, id)}? Its data stays, so installing it again finds it.</span>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={() => {
-                setConfirm(false);
-                a.remove(id);
-              }}
-            >
-              Remove
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
+        <ConfirmBlock
+          label={`Remove ${labelOf(m, id)}`}
+          text={`Remove ${labelOf(m, id)}? Its data stays, so installing it again finds it.`}
+          confirm="Remove"
+          destructive
+          onConfirm={() => {
+            setConfirm(false);
+            a.remove(id);
+          }}
+          onCancel={() => setConfirm(false)}
+        />
       )}
       <div className="flex flex-wrap gap-2">
         {v.kind === "available" && <Button onClick={() => a.install(id)}>Install</Button>}
@@ -559,24 +552,17 @@ export function LocalRepos({ r }: { r: LocalRepoActions }) {
             />
           )}
           {confirm === repo.name && (
-            <div role="alertdialog" aria-label={`Remove ${repo.name}`} className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
-              <span>{repo.linked ? `Stop listing ${repo.name}? The folder and its files stay; apps installed from it stay installed.` : `Remove ${repo.name} and its packages? Apps installed from it stay installed.`}</span>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  onClick={() => {
-                    setConfirm(null);
-                    void run(r.remove(repo.name));
-                  }}
-                >
-                  Remove
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </div>
+            <ConfirmBlock
+              label={`Remove ${repo.name}`}
+              text={repo.linked ? `Stop listing ${repo.name}? The folder and its files stay; apps installed from it stay installed.` : `Remove ${repo.name} and its packages? Apps installed from it stay installed.`}
+              confirm="Remove"
+              destructive
+              onConfirm={() => {
+                setConfirm(null);
+                void run(r.remove(repo.name));
+              }}
+              onCancel={() => setConfirm(null)}
+            />
           )}
         </div>
       ))}

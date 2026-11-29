@@ -30,6 +30,7 @@ export * from "./blocks/panel-card";
 export * from "./blocks/progress-line";
 export * from "./blocks/refusal-banner";
 export * from "./blocks/notice-card";
+export * from "./blocks/confirm-block";
 export * from "./blocks/segmented-bar";
 export * from "./blocks/selected-stripes";
 export * from "./blocks/status-dot";
