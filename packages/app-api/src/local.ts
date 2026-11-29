@@ -2,8 +2,9 @@
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: the local backend. Runs the page in a plain browser (or a test) with no OS: an in-memory file tree under one
 // root and an in-memory store (optionally kept in a `Storage` such as localStorage). It answers the same calls with the
-// same result shapes and the same `... [code]` refusals as the OS, so code written against it runs under BattalionOS as is.
+// same result shapes and the same `... [code]` refusals as the OS (paths by the OS's own rules, `pathrule.ts`), so code written against it runs under BattalionOS as is.
 // It is a development aid, not the OS's rules: limits are small fixed defaults and there are no links.
+import { checkRel } from "./pathrule";
 import type { Transport } from "./transport";
 
 type Node = { kind: "dir"; children: Map<string, Node>; modified: number } | { kind: "file"; data: Uint8Array; modified: number };
@@ -46,14 +47,13 @@ function unb64(s: string): Uint8Array {
   return out;
 }
 
-/** A relative path as segments; `..`, absolute paths and empty segments are refused like the OS refuses them. */
+/** A relative path as segments, by the OS's own rules (REF-PATH-2, `checkRel`): refused with the OS's `bad_path`. */
 function segs(path: unknown): string[] {
-  if (path === undefined || path === null || path === "") return [];
+  if (path === undefined || path === null) return [];
   if (typeof path !== "string") throw new Refusal("path is a string", "bad_args");
-  if (/^([a-zA-Z]:|[\\/])/.test(path)) throw new Refusal("path refused: an absolute path", "leaves_root");
-  const out = path.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
-  if (out.includes("..")) throw new Refusal("path refused: '..'", "leaves_root");
-  return out;
+  const r = checkRel(path);
+  if ("refused" in r) throw new Refusal(`path refused: ${r.refused}`, "bad_path");
+  return r.segs;
 }
 
 export function localTransport(opts: LocalOptions = {}): Transport {

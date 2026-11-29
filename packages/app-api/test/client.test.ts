@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BadArgsError,
+  BadPathError,
   BosError,
   createBos,
   ExistsError,
@@ -154,7 +155,8 @@ describe("the local backend", () => {
   });
   it("refuses paths out of the root like the OS", async () => {
     const bos = local();
-    for (const p of ["../x", "a/../../x", "/etc/passwd", "C:\\Windows"]) await expect(bos.fs.readText(p)).rejects.toBeInstanceOf(LeavesRootError);
+    // REF-PATH-2: the OS (check_rel) answers these with bad_path, as remote.test.ts "typed errors as under the OS" expects.
+    for (const p of ["../x", "a/../../x", "/etc/passwd", "C:\\Windows"]) await expect(bos.fs.readText(p)).rejects.toBeInstanceOf(BadPathError);
   });
   it("reads in chunks on character boundaries, and bytes round-trip", async () => {
     const bos = createBos(localTransport({ files: { "u.txt": "ééééé" }, readMaxBytes: 3 }));
@@ -251,7 +253,7 @@ describe("OPEN-WITH-1: open with", () => {
     await tick();
     expect(got).toEqual(["notes/a.md"]);
     await expect(bos.openWith("gone.md")).rejects.toBeInstanceOf(NotFoundError);
-    await expect(bos.openWith("../x.md")).rejects.toBeInstanceOf(LeavesRootError);
+    await expect(bos.openWith("../x.md")).rejects.toBeInstanceOf(BadPathError);
   });
 });
 
