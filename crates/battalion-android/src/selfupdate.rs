@@ -132,12 +132,25 @@ pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: Stat
     })
     .await?;
     match r {
-        Ok(apk) => Ok(json!({"apk": apk.to_string_lossy(), "sha256": upd.sha256, "version": upd.version})),
+        Ok(apk) => Ok(json!({"apk": apk.to_string_lossy(), "sha256": upd.sha256, "version": upd.version, "installWaitMs": install_wait_ms(&host.armory.paths().os_json())})),
         Err(e) => {
             host.os_update.lock().unwrap_or_else(|p| p.into_inner()).installing = false;
             Err(friendly(&e.to_string()))
         }
     }
+}
+
+/// REF-CH-1: `os.json` -> `"osUpdate": {"installWaitMs": N}`, how long the shell waits for Android's installer to answer (a shown
+/// confirm starts the wait again). Missing or 0: the default.
+pub const INSTALL_WAIT_MS: u64 = 120_000;
+
+pub fn install_wait_ms(os_json: &std::path::Path) -> u64 {
+    std::fs::read_to_string(os_json)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("osUpdate")?.get("installWaitMs")?.as_u64())
+        .filter(|&n| n > 0)
+        .unwrap_or(INSTALL_WAIT_MS)
 }
 
 /// Android did not install it (cancelled, wrong signature, no permission): start the apps again, drop the APK, keep the offer.
@@ -174,6 +187,19 @@ pub fn friendly(e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_install_wait_is_a_setting_with_a_default() {
+        let d = std::env::temp_dir().join(format!("bos-iwm-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("os.json");
+        assert_eq!(install_wait_ms(&f), INSTALL_WAIT_MS);
+        std::fs::write(&f, r#"{"osUpdate":{"installWaitMs":5000}}"#).unwrap();
+        assert_eq!(install_wait_ms(&f), 5000);
+        std::fs::write(&f, r#"{"osUpdate":{"installWaitMs":0}}"#).unwrap();
+        assert_eq!(install_wait_ms(&f), INSTALL_WAIT_MS);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn the_feed_is_data_and_points_at_this_repos_android_feed() {

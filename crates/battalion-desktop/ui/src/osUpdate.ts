@@ -2,6 +2,7 @@
 // BOS-30: BattalionOS's own update, as the Armory shows it. The OS is not an app: one row in Installed, "Update to X", no Open,
 // no Remove. The host does the work (os_update_*); this is only what the row needs to say and do.
 import type { InstalledApp } from "./os";
+import { hostChannel, request, WAIT, type HostChannel } from "./channel";
 
 export const OS_ROW = "battalionos";
 
@@ -50,28 +51,28 @@ export function osReadyText(info: OsUpdateInfo | null, putOff: string | null): s
 export interface AndroidInstallResult { ok: boolean; error?: string }
 
 /** The channel the Android host gives the shell page for its own update (absent elsewhere). */
-export interface UpdateChannel {
-  postMessage(message: string): void;
-  onmessage: ((e: { data: string }) => void) | null;
-}
+export type UpdateChannel = HostChannel;
 
 export function updateChannel(w: unknown = typeof window === "undefined" ? undefined : window): UpdateChannel | null {
-  const c = (w as { bosUpdate?: UpdateChannel } | undefined)?.bosUpdate;
-  return c && typeof c.postMessage === "function" ? c : null;
+  return hostChannel("bosUpdate", w);
 }
 
+/** REF-CH-1: the setting `osUpdate.installWaitMs` (os.json), its default when the host names none. Android's confirm being shown
+ *  ("pending") starts the wait again, so this only ends an installer that never answers. */
+export const INSTALL_WAIT_MS = 120_000;
+
 /** Hand the checked APK to Android's installer and wait for its answer. Success ends this process (Android replaces the app), so a
- *  return is a failure, or a confirm Android is still showing ("pending"). */
-export function androidInstall(c: UpdateChannel, apk: string, sha256: string): Promise<AndroidInstallResult> {
-  return new Promise((resolve) => {
-    c.onmessage = (e) => {
-      let r: { ev?: string; ok?: boolean; error?: string; pending?: boolean };
-      try { r = JSON.parse(e.data); } catch { return; }
-      if (r.ev !== "osInstall" || r.pending) return;
-      c.onmessage = null;
-      resolve({ ok: r.ok === true, error: r.error });
-    };
-    c.postMessage(JSON.stringify({ op: "osInstall", apk, sha256 }));
+ *  return is a failure, or no answer within `waitMs` (then the apps start again, as on any failure). */
+export function androidInstall(c: UpdateChannel, apk: string, sha256: string, waitMs: number = INSTALL_WAIT_MS): Promise<AndroidInstallResult> {
+  return request<AndroidInstallResult>(c, { op: "osInstall", apk, sha256 }, {
+    timeoutMs: waitMs > 0 ? waitMs : INSTALL_WAIT_MS,
+    match: (m) => {
+      const r = m as { ev?: string; ok?: boolean; error?: string; pending?: boolean } | null;
+      if (!r || r.ev !== "osInstall") return undefined;
+      if (r.pending) return WAIT;
+      return { ok: r.ok === true, error: r.error };
+    },
+    onTimeout: () => ({ ok: false, error: "Android's installer did not answer." }),
   });
 }
 

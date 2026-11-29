@@ -336,10 +336,10 @@ export const hostOs: Os = {
   osUpdateInstall: async () => {
     // Desktop: the host hands over to the installer and ends. Android (BOS-AND-SELFUPDATE-1): it answers the checked APK, which
     // goes to Android's installer here; when that does not install it, the apps start again and the reason is the error.
-    const r = await call<{ apk?: string; sha256?: string } | null>("os_update_install");
+    const r = await call<{ apk?: string; sha256?: string; installWaitMs?: number } | null>("os_update_install");
     const c = updateChannel();
     if (!r?.apk || !c) return;
-    const res = await androidInstall(c, r.apk, r.sha256 ?? "");
+    const res = await androidInstall(c, r.apk, r.sha256 ?? "", r.installWaitMs);
     if (res.ok) return;
     await call("os_update_abort").catch(() => {});
     throw new Error(res.error ?? "Android did not install the update.");

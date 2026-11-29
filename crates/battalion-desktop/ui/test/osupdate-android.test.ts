@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // BOS-AND-SELFUPDATE-1: the phone's own update in the shared Armory row: the confirm says Android asks once more, the one-line
 // "is ready" notice, and the hand-off to Android's installer.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { androidInstall, confirmText, osReadyText, updateChannel, type OsUpdateInfo, type UpdateChannel } from "../src/osUpdate";
 
 const info = (over: Partial<OsUpdateInfo> = {}): OsUpdateInfo => ({ current: "0.1.5", available: { version: "0.1.6", notes: "" }, installing: false, busy: [], running: [], ...over });
@@ -32,5 +32,24 @@ describe("BattalionOS on Android updates itself", () => {
     c.onmessage!({ data: JSON.stringify({ ev: "osInstall", ok: false, error: "You cancelled the update." }) });
     expect(await p).toEqual({ ok: false, error: "You cancelled the update." });
     expect(c.onmessage).toBeNull();
+  });
+  it("REF-CH-1: gives up when Android never answers, and a shown confirm starts the wait again", async () => {
+    vi.useFakeTimers();
+    try {
+      const c: UpdateChannel = { postMessage() {}, onmessage: null };
+      let done: unknown = null;
+      void androidInstall(c, "/x.apk", "ab", 1000).then((r) => (done = r));
+      vi.advanceTimersByTime(900);
+      c.onmessage!({ data: JSON.stringify({ ev: "osInstall", pending: true }) });
+      vi.advanceTimersByTime(900);
+      await Promise.resolve();
+      expect(done).toBeNull();
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      expect(done).toEqual({ ok: false, error: "Android's installer did not answer." });
+      expect(c.onmessage).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
