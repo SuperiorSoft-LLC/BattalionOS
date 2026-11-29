@@ -20,7 +20,9 @@ fn main() {
     let _ = paths.ensure();
     // The installer's first-run.json may name the catalog; seed it before the Armory reads os.json.
     if let Some(plan) = battalion_host::firstrun::plan_path_beside_exe() {
-        let _ = battalion_host::firstrun::seed_sources(&paths, &plan);
+        if let Err(e) = battalion_host::firstrun::seed_sources(&paths, &plan) {
+            eprintln!("first run: {e}");
+        }
     }
     // BOS-31, developer builds only: `--dev-app <folder> [--dev-url <loopback url>]` (repeatable) takes an app from its folder.
     #[cfg(feature = "dev")]

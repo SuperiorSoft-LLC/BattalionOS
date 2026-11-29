@@ -209,7 +209,16 @@ pub fn seed_source_list(paths: &Paths, sources: &[String]) -> std::io::Result<bo
     if plan.sources.is_empty() {
         return Ok(false);
     }
-    let mut os: serde_json::Value = store::read_json(&paths.os_json()).ok().flatten().unwrap_or_else(|| serde_json::json!({}));
+    // A corrupt os.json is the person's file: refuse and leave it as it was (REF-SET-5), never write `{}` over it.
+    let mut os: serde_json::Value = match store::read_json(&paths.os_json()) {
+        Ok(v) => v.unwrap_or_else(|| serde_json::json!({})),
+        Err(e) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("os.json is unreadable, left as it was; catalog sources not seeded: {e}"),
+            ))
+        }
+    };
     let Some(obj) = os.as_object_mut() else { return Ok(false) };
     let armory = obj.entry("armory").or_insert_with(|| serde_json::json!({}));
     let Some(armory) = armory.as_object_mut() else { return Ok(false) };

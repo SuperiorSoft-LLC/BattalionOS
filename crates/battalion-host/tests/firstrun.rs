@@ -445,13 +445,12 @@ fn the_plan_seeds_the_catalog_source_once_and_never_over_the_persons_own() {
 /// settings are theirs to fix, not ours to replace). Fails today: `seed_source_list` reads the error as `{}` and writes
 /// back only `{armory: {sources}}`. Fix: REF-SET-5 (`section_mut`).
 #[test]
-#[ignore = "REF-SET-5: seed_source_list writes over a corrupt os.json (repro of REF-SET-0)"]
 fn ref_set_0_a_corrupt_os_json_is_not_written_over() {
     let w = World::new("fr-corrupt");
     let p = w.root.join("first-run.json");
     std::fs::write(&p, r#"{"sources":["https://example.org/catalog.json"]}"#).unwrap();
     let broken = r#"{"supervisor":{"maxRestarts":9},"#;
     std::fs::write(w.paths.os_json(), broken).unwrap();
-    let _ = firstrun::seed_sources(&w.paths, &p);
+    assert!(firstrun::seed_sources(&w.paths, &p).is_err());
     assert_eq!(std::fs::read_to_string(w.paths.os_json()).unwrap(), broken);
 }
