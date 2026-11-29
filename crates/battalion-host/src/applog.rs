@@ -5,7 +5,6 @@
 //! The cap is applied at start only: one long run can still grow its log past it (a live cap is later work).
 
 use crate::paths::Paths;
-use crate::store;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -27,15 +26,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(paths: &Paths) -> Settings {
-        #[derive(Deserialize, Default)]
-        struct Os {
-            #[serde(default)]
-            logs: Settings,
-        }
-        match store::read_json::<Os>(&paths.os_json()) {
-            Ok(Some(o)) => o.logs,
-            _ => Settings::default(),
-        }
+        battalion_app_api::settings::section(&paths.os_json(), "logs")
     }
 }
 

@@ -39,15 +39,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(paths: &Paths) -> Settings {
-        #[derive(Deserialize, Default)]
-        struct Os {
-            #[serde(default)]
-            store: Settings,
-        }
-        match store::read_json::<Os>(&paths.os_json()) {
-            Ok(Some(o)) => o.store,
-            _ => Settings::default(),
-        }
+        battalion_app_api::settings::section(&paths.os_json(), "store")
     }
 }
 

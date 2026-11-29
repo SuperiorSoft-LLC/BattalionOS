@@ -270,13 +270,8 @@ impl Roots {
             #[serde(default)]
             roots: Vec<Value>,
         }
-        #[derive(Deserialize, Default)]
-        struct Os {
-            #[serde(default)]
-            fs: Fs,
-        }
         let file = paths.os_json();
-        let list = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Os>(&b).ok()).unwrap_or_default().fs.roots;
+        let list = battalion_app_api::settings::section::<Fs>(&file, "fs").roots;
         Roots::from_config(&list, file.parent().unwrap_or(Path::new(".")))
     }
 
