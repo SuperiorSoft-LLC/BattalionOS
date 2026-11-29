@@ -417,3 +417,23 @@ fn cors_serves_the_browser_dev_origin_on_both_routes() {
     refused(&r, 403, "origin");
     assert_eq!(bos_fs_service::parse_origins(" http://127.0.0.1:5173/, http://127.0.0.1:5174 ,"), vec!["http://127.0.0.1:5173", "http://127.0.0.1:5174"]);
 }
+
+/// REF-ERR-2: every code that `status_of` names is in `FsErrorCode` (fs.schema.json), and every schema code has a status
+/// (the default 500 for the rest). The keys are read from `status_of`'s own source, so a new arm is checked too.
+#[test]
+fn ref_err_2_status_of_names_only_schema_codes() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!("../../../crates/battalion-app-api/schemas/fs.schema.json")).unwrap();
+    let codes: Vec<String> = schema["$defs"]["FsErrorCode"]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
+    let src = include_str!("../src/lib.rs");
+    let start = src.find("pub fn status_of(").expect("status_of in src/lib.rs");
+    let body = &src[start..start + src[start..].find("\n}").expect("end of status_of")];
+    let keys: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    assert!(keys.len() > 10, "read too few keys from status_of: {keys:?}");
+    for k in &keys {
+        assert!(codes.iter().any(|c| c == k), "status_of names '{k}', which is not in FsErrorCode");
+    }
+    for c in &codes {
+        let s = bos_fs_service::status_of(c);
+        assert!((400..600).contains(&s), "{c} -> {s}");
+    }
+}

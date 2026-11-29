@@ -225,3 +225,33 @@ fn open_with_grants_are_of_the_local_root() {
     assert!(!o.grant_allows("notes", "os_fs_read", &json!({"path": "docs/a.md", "root": "nas"})));
     assert!(!o.grant_allows("notes", "os_fs_read", &json!({"path": "docs/a.md", "root": 1})));
 }
+
+/// REF-ERR-2: the fs error-code tables are one list. `FsErrorCode` in fs.schema.json == `roots::KNOWN_CODES` (as sets), and
+/// every `FsError::code` is in it. The variant list below is an exhaustive match, so a new `FsError` variant fails to compile
+/// here until it is added. (The keys of bos-fs-service's `status_of` are checked in tools/fs-service/tests/http.rs.)
+#[test]
+fn ref_err_2_fs_error_codes_are_one_list() {
+    use battalion_fs::FsError;
+    use std::collections::BTreeSet;
+    let v: Value = serde_json::from_str(battalion_app_api::schemas::FS_JSON).unwrap();
+    let schema: BTreeSet<String> = v["$defs"]["FsErrorCode"]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
+    let known: BTreeSet<String> = battalion_host::roots::KNOWN_CODES.iter().map(|s| s.to_string()).collect();
+    assert_eq!(schema, known, "FsErrorCode (fs.schema.json) and roots::KNOWN_CODES differ");
+    assert_eq!(battalion_host::roots::KNOWN_CODES.len(), known.len(), "KNOWN_CODES has a duplicate");
+    fn every(e: &FsError) {
+        match e {
+            FsError::NoRoot(_) | FsError::BadPath(_) | FsError::LeavesRoot | FsError::NotFound | FsError::NotAFolder | FsError::NotAFile
+            | FsError::NotText | FsError::TooManyWatches(_) | FsError::NoSuchWatch | FsError::BadArgs(_) | FsError::Io(_) | FsError::IsRoot
+            | FsError::Exists | FsError::TooLarge(_) | FsError::NotEmpty => {}
+        }
+    }
+    let all = [
+        FsError::NoRoot(String::new()), FsError::BadPath(String::new()), FsError::LeavesRoot, FsError::NotFound, FsError::NotAFolder,
+        FsError::NotAFile, FsError::NotText, FsError::TooManyWatches(1), FsError::NoSuchWatch, FsError::BadArgs(String::new()),
+        FsError::Io(String::new()), FsError::IsRoot, FsError::Exists, FsError::TooLarge(String::new()), FsError::NotEmpty,
+    ];
+    for e in &all {
+        every(e);
+        assert!(schema.contains(e.code()), "FsError::code '{}' is not in FsErrorCode", e.code());
+    }
+}
