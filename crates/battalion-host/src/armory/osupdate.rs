@@ -89,10 +89,7 @@ impl Armory {
     pub fn os_check(&self, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
         let bytes = self.fetch_small(&feed.url, MAX_OS_FEED, "OS feed")?;
         let latest: Latest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
-        let newer = match (Version::parse(&latest.version), Version::parse(current)) {
-            (Some(n), Some(o)) => n > o,
-            _ => return Err(ArmoryError::Feed(format!("OS feed version '{}' or own version '{current}' is not major.minor.patch", latest.version))),
-        };
+        let newer = net::os_newer(&latest.version, current)?;
         if !newer {
             return Ok(None);
         }
@@ -105,7 +102,7 @@ impl Armory {
     pub fn os_stage(&self, feed: &OsFeed, upd: &OsUpdate, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
         let dir = self.paths.staging();
         std::fs::create_dir_all(&dir)?;
-        let safe: String = upd.version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+        let safe = net::safe_name(&upd.version);
         let dest = dir.join(format!("BattalionOS-{safe}.msi"));
         let r = self.os_download(feed, upd, &dest, on_bytes);
         if r.is_err() {
@@ -138,17 +135,9 @@ impl Armory {
     /// BOS-AND-SELFUPDATE-1: is a newer BattalionOS for Android offered? `Ok(None)`: same or older. An error (no feed, 404,
     /// offline, a broken file) is the caller's to keep quiet about, as with [`Armory::os_check`].
     pub fn os_check_apk(&self, feed: &ApkFeed, current: &str) -> Result<Option<OsUpdate>> {
-        let rd = self.apk_fetcher(feed).open(&feed.url).map_err(|e| ArmoryError::Fetch { url: feed.url.clone(), reason: e.to_string() })?;
-        let mut bytes = Vec::new();
-        rd.take(MAX_OS_FEED + 1).read_to_end(&mut bytes).map_err(|e| ArmoryError::Fetch { url: feed.url.clone(), reason: e.to_string() })?;
-        if bytes.len() as u64 > MAX_OS_FEED {
-            return Err(ArmoryError::TooLarge { what: "OS feed", limit: MAX_OS_FEED });
-        }
+        let bytes = net::fetch_small(&*self.apk_fetcher(feed), &feed.url, MAX_OS_FEED, "OS feed")?;
         let latest: ApkLatest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
-        let newer = match (Version::parse(&latest.version), Version::parse(current)) {
-            (Some(n), Some(o)) => n > o,
-            _ => return Err(ArmoryError::Feed(format!("OS feed version '{}' or own version '{current}' is not major.minor.patch", latest.version))),
-        };
+        let newer = net::os_newer(&latest.version, current)?;
         if !newer {
             return Ok(None);
         }
@@ -172,7 +161,7 @@ impl Armory {
                 }
             }
         }
-        let safe: String = upd.version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+        let safe = net::safe_name(&upd.version);
         let dest = dir.join(format!("BattalionOS-{safe}.apk"));
         let r = self.os_fetch_to(&*self.apk_fetcher(feed), &upd.url, &dest, "APK", on_bytes).and_then(|got| {
             if got == upd.sha256 {

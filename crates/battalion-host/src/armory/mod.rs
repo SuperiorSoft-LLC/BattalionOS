@@ -360,13 +360,7 @@ impl Armory {
 
     /// Read a small remote document, capped.
     pub(crate) fn fetch_small(&self, url: &str, max: u64, what: &'static str) -> Result<Vec<u8>> {
-        let rd = self.fetcher.open(url).map_err(|e| ArmoryError::Fetch { url: url.into(), reason: e.to_string() })?;
-        let mut buf = Vec::new();
-        rd.take(max + 1).read_to_end(&mut buf).map_err(|e| ArmoryError::Fetch { url: url.into(), reason: e.to_string() })?;
-        if buf.len() as u64 > max {
-            return Err(ArmoryError::TooLarge { what, limit: max });
-        }
-        Ok(buf)
+        net::fetch_small(&*self.fetcher, url, max, what)
     }
 }
 

@@ -58,3 +58,27 @@ pub(crate) fn fetch_to(fetcher: &dyn Fetcher, url: &str, dest: &Path, size: Size
     }
     Ok(h)
 }
+
+/// Read a small remote document through `fetcher`, capped at `max` bytes (`what` names it in `TooLarge`).
+pub(crate) fn fetch_small(fetcher: &dyn Fetcher, url: &str, max: u64, what: &'static str) -> Result<Vec<u8>> {
+    let rd = fetcher.open(url).map_err(|e| ArmoryError::Fetch { url: url.into(), reason: e.to_string() })?;
+    let mut buf = Vec::new();
+    rd.take(max + 1).read_to_end(&mut buf).map_err(|e| ArmoryError::Fetch { url: url.into(), reason: e.to_string() })?;
+    if buf.len() as u64 > max {
+        return Err(ArmoryError::TooLarge { what, limit: max });
+    }
+    Ok(buf)
+}
+
+/// Is the OS feed's `latest` newer than the running `current`? Both must be major.minor.patch.
+pub(crate) fn os_newer(latest: &str, current: &str) -> Result<bool> {
+    match (Version::parse(latest), Version::parse(current)) {
+        (Some(n), Some(o)) => Ok(n > o),
+        _ => Err(ArmoryError::Feed(format!("OS feed version '{latest}' or own version '{current}' is not major.minor.patch"))),
+    }
+}
+
+/// A version as part of a file name: ASCII letters, digits and dots kept, anything else `_`.
+pub(crate) fn safe_name(version: &str) -> String {
+    version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect()
+}
