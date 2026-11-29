@@ -154,7 +154,7 @@ export function remoteTransport(opts: RemoteOptions): Transport {
         return null;
       }
       case "os_fs_cancel":
-        throw new Refusal("no job runs here: a copy between roots needs the OS", "not_found");
+        throw new Refusal("no job runs here: a copy between roots needs the OS", "bad_args");
     }
     const r = await post("/v1/call", { cmd, args });
     let j: { ok?: boolean; result?: unknown; error?: unknown };

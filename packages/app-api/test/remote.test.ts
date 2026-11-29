@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   connect,
   createBos,
+  BadArgsError,
   BadPathError,
   ExistsError,
   forgetRemote,
@@ -65,6 +66,10 @@ describe("remote backend without a service", () => {
     const t = remoteTransport({ url: "http://127.0.0.1:1", token: TOKEN, fetch: fake });
     await expect(t.send("os_fs_list", {})).rejects.toThrow(/\[origin\]$/);
     await expect(t.send("os_fs_watch", {})).rejects.toThrow(/\[origin\]$/);
+  });
+  it("REF-RC-2: os_fs_cancel with no job is bad_args, as under the OS", async () => {
+    const bos = createBos(remoteTransport({ url: "http://127.0.0.1:1", token: TOKEN }));
+    await expect(bos.call("os_fs_cancel", { job: "j1" })).rejects.toBeInstanceOf(BadArgsError);
   });
   it("a bad url is refused", () => {
     expect(() => remoteTransport({ url: "file:///x", token: TOKEN })).toThrow(/bad_args/);
