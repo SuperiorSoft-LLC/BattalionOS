@@ -47,7 +47,7 @@
       "properties": { "dir": { "type": "object", "additionalProperties": { "type": "string" } }, "schema": { "type": "integer", "minimum": 1 } }
     },
     "cli": { "type": "array", "items": { "type": "object", "required": ["name", "exec"], "properties": { "name": { "type": "string" }, "exec": { "type": "string" } } } },
-    "permissions": { "type": "array", "items": { "enum": ["process.spawn", "network", "files.user", "window", "login.window"] } },
+    "permissions": { "type": "array", "items": { "enum": ["process.spawn", "network", "files.user", "window", "login.window", "notifications", "scan.code", "files.read", "files.write"] } },
     "fileTypes": {
       "type": "array",
       "items": {

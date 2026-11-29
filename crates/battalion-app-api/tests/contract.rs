@@ -210,7 +210,6 @@ fn ui_window_mode_and_options() {
 /// accepts also passes a catalog repo's CI. Fails today: the schema lists 5 of the 9 (no `notifications`, `scan.code`,
 /// `files.read`, `files.write`). Fix: the rest of REF-PERM-1 (add the 4 names to app.schema.json).
 #[test]
-#[ignore = "REF-PERM-1: app.schema.json lacks notifications, scan.code, files.read, files.write"]
 fn ref_perm_1_schema_permissions_equal_the_os_list() {
     let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
     let mut schema: Vec<String> = v["properties"]["permissions"]["items"]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
