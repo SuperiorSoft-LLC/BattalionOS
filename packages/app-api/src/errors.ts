@@ -65,6 +65,14 @@ export class TimeoutError extends BosError {
   constructor(m: string, call: string) { super(m, "timeout", call); this.name = "TimeoutError"; }
 }
 
+/** REF-ERR-1: the one refusal the client backends (local, remote) throw: the message with its stable code appended,
+ * `message [code]`, the same form the OS answers in, so `toError` reads both the same way. */
+export class Refusal extends Error {
+  constructor(message: string, code: string) {
+    super(`${message} [${code}]`);
+  }
+}
+
 const BY_CODE: Record<string, new (m: string, call: string) => BosError> = {
   leaves_root: LeavesRootError,
   bad_path: BadPathError,

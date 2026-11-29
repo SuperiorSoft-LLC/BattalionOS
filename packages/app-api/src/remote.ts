@@ -8,6 +8,7 @@
 // The token stays in this object (memory) unless the caller saves it with `saveRemote(..., {remember: true})`.
 import { localTransport } from "./local";
 import type { Transport } from "./transport";
+import { Refusal } from "./errors";
 
 export interface RemoteOptions {
   /** The service's base url, e.g. `http://127.0.0.1:47310`. */
@@ -30,12 +31,6 @@ export interface RemoteOptions {
 export const REMOTE_ROOT_ID = "remote";
 
 const NOT_IN_OS = "is not available: the page is not in the OS (remote file service backend)";
-
-class Refusal extends Error {
-  constructor(message: string, code: string) {
-    super(`${message} [${code}]`);
-  }
-}
 
 /** The service url without a trailing slash; only http(s). */
 export function normalizeServiceUrl(url: string): string {

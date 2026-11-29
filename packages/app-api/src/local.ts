@@ -6,6 +6,7 @@
 // It is a development aid, not the OS's rules: limits are small fixed defaults and there are no links.
 import { checkRel } from "./pathrule";
 import type { Transport } from "./transport";
+import { Refusal } from "./errors";
 
 type Node = { kind: "dir"; children: Map<string, Node>; modified: number } | { kind: "file"; data: Uint8Array; modified: number };
 
@@ -24,12 +25,6 @@ export interface LocalOptions {
   appId?: string;
   /** Called for `os_notify` (default: nothing). */
   onNotify?: (title: string, text?: string) => void;
-}
-
-class Refusal extends Error {
-  constructor(message: string, code: string) {
-    super(`${message} [${code}]`);
-  }
 }
 
 const enc = new TextEncoder();
