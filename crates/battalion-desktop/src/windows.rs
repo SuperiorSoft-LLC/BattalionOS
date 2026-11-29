@@ -182,15 +182,7 @@ pub fn taskbar_group_windows(paths: &Paths) -> bool {
     struct Taskbar {
         group_windows: Option<bool>,
     }
-    #[derive(Deserialize, Default)]
-    struct Os {
-        #[serde(default)]
-        taskbar: Taskbar,
-    }
-    match store::read_json::<Os>(&paths.os_json()) {
-        Ok(Some(o)) => o.taskbar.group_windows.unwrap_or(true),
-        _ => true,
-    }
+    battalion_app_api::settings::section::<Taskbar>(&paths.os_json(), "taskbar").group_windows.unwrap_or(true)
 }
 
 /// The window settings (os.json `windows` section).
@@ -214,15 +206,7 @@ impl Default for WindowSettings {
 
 impl WindowSettings {
     pub fn load(paths: &Paths) -> WindowSettings {
-        #[derive(Deserialize, Default)]
-        struct Os {
-            #[serde(default)]
-            windows: WindowSettings,
-        }
-        match store::read_json::<Os>(&paths.os_json()) {
-            Ok(Some(o)) => o.windows,
-            _ => WindowSettings::default(),
-        }
+        battalion_app_api::settings::section(&paths.os_json(), "windows")
     }
 }
 
