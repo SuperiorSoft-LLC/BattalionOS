@@ -1,0 +1,53 @@
+// GENERATED from packages/app-api/src/transport.ts (the one frame transport, REF-BOS-T1) by packages/app-api/test/plain.test.ts.
+// Do not edit: change transport.ts, then run UPDATE_GEN=1 pnpm vitest run test/plain.test.ts in packages/app-api.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) SuperiorSoft LLC
+// APP-API-1: how a call reaches the OS. A page in an OS frame sends `{bos: 1, id, cmd, args}` to its parent and gets
+// `{bos: 1, id, ok, result | error}`; events (`os_fs_changed`, `os_win`, `os_notify_click`, ...) come as `{bos: 1, event, ...}`
+// (docs/commands.md, "The page in a frame"). REF-BOS-T1: this is the one frame transport; the kit's window client (WM-5,
+// `ui/kit/lib/windows/os-backend.ts`) imports it with `idPrefix: "win"` and `forwardAll`.
+export function frameTransport(parent, self, opts = {}) {
+    let n = 0;
+    const prefix = opts.idPrefix ?? "app-api";
+    const pending = new Map();
+    const listeners = new Set();
+    self.addEventListener("message", (e) => {
+        if (e.source !== undefined && e.source !== parent)
+            return;
+        const d = e.data;
+        if (!d || typeof d !== "object" || d.bos !== 1)
+            return;
+        if (d.event === undefined && typeof d.id === "string" && (pending.has(d.id) || !opts.forwardAll)) {
+            const p = pending.get(d.id);
+            if (!p)
+                return;
+            pending.delete(d.id);
+            if (d.ok === true)
+                p.ok(d.result);
+            else
+                p.fail(new Error(typeof d.error === "string" ? d.error : "the OS refused the call"));
+            return;
+        }
+        if (opts.forwardAll || typeof d.event === "string")
+            for (const l of listeners)
+                l(d);
+    });
+    return {
+        send(cmd, args) {
+            const id = `${prefix}-${++n}`;
+            return new Promise((ok, fail) => {
+                pending.set(id, { ok, fail });
+                if (opts.timeoutMs)
+                    setTimeout(() => {
+                        if (pending.delete(id))
+                            fail(new Error(`${cmd}: no answer from the OS [timeout]`));
+                    }, opts.timeoutMs);
+                parent.postMessage({ bos: 1, id, cmd, args }, "*");
+            });
+        },
+        listen(fn) {
+            listeners.add(fn);
+            return () => void listeners.delete(fn);
+        },
+    };
+}

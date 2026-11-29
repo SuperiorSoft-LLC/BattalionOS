@@ -23,7 +23,6 @@ use crate::journal::Journal;
 use crate::state::{AppState, Current};
 use crate::supervisor::platform_key;
 use battalion_app_api::Manifest;
-use std::io::Write;
 
 /// How a folder package is signed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,40 +182,12 @@ impl Armory {
         Picked { package: file.to_path_buf(), signature, key, zipped: false }
     }
 
-    /// Zip an unpacked app folder (no links, the entry and size limits apply).
+    /// Zip an unpacked app folder (no links, the entry and size limits apply). BOS-SDK-LIGHT-1: the one writer of
+    /// [`super::pack`], the one `bos-pack` uses.
     pub(super) fn zip_folder(&self, dir: &Path, dest: &Path) -> Result<()> {
         std::fs::create_dir_all(self.paths.staging())?;
-        if let Some(p) = dest.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        let out = std::fs::File::create(dest)?;
-        let mut w = zip::ZipWriter::new(out);
-        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let (mut count, mut total) = (0usize, 0u64);
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d)?.flatten() {
-                let ft = e.file_type()?;
-                let p = e.path();
-                if ft.is_symlink() {
-                    return Err(ArmoryError::ZipPath(format!("{} (a link)", p.display())));
-                }
-                if ft.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                count += 1;
-                total += e.metadata()?.len();
-                if count > self.settings.max_entries || total > self.settings.max_package_bytes {
-                    return Err(ArmoryError::TooLarge { what: "app folder", limit: self.settings.max_package_bytes });
-                }
-                let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-                w.start_file(rel, o).map_err(|e| ArmoryError::Zip(e.to_string()))?;
-                w.write_all(&std::fs::read(&p)?)?;
-            }
-        }
-        w.finish().map_err(|e| ArmoryError::Zip(e.to_string()))?;
-        Ok(())
+        let files = super::pack::app_files(dir, None, self.settings.max_entries, self.settings.max_package_bytes)?;
+        super::pack::write_zip(&files, dest, 0)
     }
 
     fn install_picked(&self, path: &Path, picked: &Picked, opts: &FolderOptions) -> Result<FolderInstalled> {

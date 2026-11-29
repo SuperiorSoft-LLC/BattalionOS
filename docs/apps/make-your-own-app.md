@@ -3,6 +3,7 @@
 Anyone can build a BattalionOS app from three public pieces in this repository: the **template**
 (`templates/page-app`), the **client package** [`@battalionos/app-api`](app-api.md) (`packages/app-api`) and the **packer**
 (`templates/page-app/scripts/package.mjs`). You need Node 22+ and pnpm. No Rust, no Python, no other repository.
+No Node at all: [Build an app with no Node](no-node.md) (plain HTML and JS, packed by `bos-pack`).
 
 This page builds a page app: a web page (React + TypeScript + Vite here, any web stack works) that the OS shows in a
 window. The same package runs on Windows and on Android, since it holds no native code.

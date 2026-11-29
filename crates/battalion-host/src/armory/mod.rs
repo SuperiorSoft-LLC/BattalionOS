@@ -30,6 +30,7 @@ pub mod install;
 pub mod localrepo;
 pub(crate) mod net;
 pub mod osupdate;
+pub mod pack;
 pub mod package;
 pub mod personal;
 pub mod progress;
