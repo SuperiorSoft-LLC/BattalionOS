@@ -338,4 +338,13 @@ B", "body": "x".repeat(900), "tag": "ticket:7", "route": "board"})).unwrap();
         assert_eq!(phone_call("aa", &perms(&["login.window"]), LOGIN_WINDOW_CLOSE, &json!({})).unwrap()["call"], "login_close");
         assert!(phone_call("aa", &all, "os_exit", &json!({})).is_err());
     }
+    /// REF-NOTE-0 (repro): an app that writes `os_notify({title, body})` must keep its text on a phone, as the desktop
+    /// `notice()` does. Fails today: `phone_call` reads only `text`, so `body` is dropped. Fix: REF-NOTE-1.
+    #[test]
+    #[ignore = "REF-NOTE-1: phone_call's NOTIFY arm drops `body` (repro of REF-NOTE-0)"]
+    fn a_phone_notice_keeps_the_body_text() {
+        use serde_json::json;
+        let n = phone_call("aa", &perms(&["notifications"]), NOTIFY, &json!({"title": "t", "body": "hello"})).unwrap();
+        assert_eq!(n["args"]["text"], "hello", "{n}");
+    }
 }
