@@ -279,7 +279,7 @@ export function localTransport(opts: LocalOptions = {}): Transport {
       case "os_open_file_take":
         return opened.splice(0);
       default:
-        throw new Error(`'${cmd}' is not available in the local backend (run the app under BattalionOS)`);
+        throw new Refusal(`'${cmd}' is not available in the local backend (run the app under BattalionOS)`, "not_available");
     }
   };
 

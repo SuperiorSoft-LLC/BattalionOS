@@ -66,7 +66,7 @@ export function remoteTransport(opts: RemoteOptions): Transport {
         signal: ctl.signal,
       });
     } catch (e) {
-      if (timer !== undefined && ctl.signal.aborted && !signal?.aborted) throw new Error(`${route}: no answer from the OS (file service, ${timeoutMs} ms)`);
+      if (timer !== undefined && ctl.signal.aborted && !signal?.aborted) throw new Error(`${route}: no answer from the OS (file service, ${timeoutMs} ms) [timeout]`);
       // A network failure, or a browser that hid a CORS refusal: both mean the page cannot reach the service.
       throw new Refusal(`the file service at ${base} cannot be reached (${(e as Error).message || "network error"}; is it running, and is this page's origin in FS_SERVICE_ORIGINS?)`, "unreachable");
     } finally {
@@ -169,7 +169,7 @@ export function remoteTransport(opts: RemoteOptions): Transport {
       if (cmd.startsWith("os_fs_")) return fsCall(cmd, a);
       if (cmd.startsWith("os_store_")) return store.send(cmd, a);
       if (cmd === "os_notify" || cmd === "os_badge") return null;
-      throw new Error(`'${cmd}' ${NOT_IN_OS}`);
+      throw new Refusal(`'${cmd}' ${NOT_IN_OS}`, "not_available");
     },
     listen(fn) {
       listeners.add(fn);

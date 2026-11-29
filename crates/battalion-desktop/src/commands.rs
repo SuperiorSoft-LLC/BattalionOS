@@ -226,7 +226,7 @@ pub async fn os_frame_pick_folder(window: WebviewWindow, host: State<'_, Host>, 
     #[cfg(target_os = "android")]
     {
         let _ = (title, w);
-        Err("choosing a file is not available on this device yet".into())
+        Err("choosing a file is not available on this device yet [not_available]".into())
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -246,7 +246,7 @@ pub async fn os_frame_pick_file(window: WebviewWindow, host: State<'_, Host>, id
     #[cfg(target_os = "android")]
     {
         let _ = (title, w);
-        Err("choosing a file is not available on this device yet".into())
+        Err("choosing a file is not available on this device yet [not_available]".into())
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -1745,7 +1745,7 @@ async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option
     #[cfg(target_os = "android")]
     {
         let _ = (w, title, file);
-        Err("choosing a folder is not available on this device yet".into())
+        Err("choosing a folder is not available on this device yet [not_available]".into())
     }
     #[cfg(not(target_os = "android"))]
     {

@@ -45,7 +45,7 @@ export function frameTransport(parent: MessageTarget, self: MessageSource, opts:
         pending.set(id, { ok, fail });
         if (opts.timeoutMs)
           setTimeout(() => {
-            if (pending.delete(id)) fail(new Error(`${cmd}: no answer from the OS`));
+            if (pending.delete(id)) fail(new Error(`${cmd}: no answer from the OS [timeout]`));
           }, opts.timeoutMs);
         parent.postMessage({ bos: 1, id, cmd, args }, "*");
       });

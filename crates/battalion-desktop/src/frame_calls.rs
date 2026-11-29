@@ -35,7 +35,7 @@ pub fn require(id: &str, permissions: &[String], cmd: &str) -> Result<(), String
     if permissions.iter().any(|p| p == need) {
         Ok(())
     } else {
-        Err(format!("app '{id}' has no '{need}' permission in its manifest, so '{cmd}' is refused"))
+        Err(format!("app '{id}' has no '{need}' permission in its manifest, so '{cmd}' is refused [permission]"))
     }
 }
 
@@ -126,7 +126,7 @@ pub fn phone_call(id: &str, permissions: &[String], cmd: &str, args: &serde_json
     if cmd == PHONE_NEVER || cmd.contains("spawn") {
         return Err("starting a program is never allowed on a phone (Android does not let an app run a program it downloaded)".into());
     }
-    let call = phone_call_name(cmd).ok_or_else(|| format!("'{cmd}' is not available on this device"))?;
+    let call = phone_call_name(cmd).ok_or_else(|| format!("'{cmd}' is not available on this device [not_available]"))?;
     require(id, permissions, cmd)?;
     let args = match cmd {
         PICK_FOLDER => json!({"title": dialog_title(args.get("title").and_then(|t| t.as_str()), "Choose a folder")}),
