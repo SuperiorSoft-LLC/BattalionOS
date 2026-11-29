@@ -203,17 +203,20 @@ const win = () => (tauri() as unknown as { window: { getCurrentWindow(): TauriWi
 
 /** BOS-31: a developer build says so (the window mark), and reports its dev apps' reloads and load failures. Absent in a release build. */
 export interface DevAppEvent { id: string; status: "started" | "restarted" | "failed"; ms?: number; error?: string }
-export const devMark = (): Promise<boolean> => (call<{ dev?: boolean }>("os_window_info").then((r) => r.dev === true, () => false));
-/** AND-UI-1: the platform the host runs on (`android`, `windows`, ...), or null when the host does not say (or is absent). */
-/** WM-3: the setting `bos.taskbar.groupWindows` (os.json `{"taskbar": {"groupWindows": false}}`); true unless the host says false. */
-export const taskbarGroupWindows = (): Promise<boolean> => call<{ groupWindows?: boolean }>("os_window_info").then((r) => r.groupWindows !== false, () => true);
-export const hostPlatform = (): Promise<string | null> => {
+/** REF-UI-6: the one reader of `os_window_info`. Never throws: no host (a browser, a test) or a refused call reads as `{}`. */
+export interface WindowInfo { dev?: boolean; groupWindows?: boolean; platform?: string }
+export const windowInfo = (): Promise<WindowInfo> => {
   try {
-    return call<{ platform?: string }>("os_window_info").then((r) => r.platform ?? null, () => null);
+    return call<WindowInfo | null>("os_window_info").then((r) => r ?? {}, () => ({}));
   } catch {
-    return Promise.resolve(null);
+    return Promise.resolve({});
   }
 };
+export const devMark = (): Promise<boolean> => windowInfo().then((r) => r.dev === true);
+/** WM-3: the setting `bos.taskbar.groupWindows` (os.json `{"taskbar": {"groupWindows": false}}`); true unless the host says false. */
+export const taskbarGroupWindows = (): Promise<boolean> => windowInfo().then((r) => r.groupWindows !== false);
+/** AND-UI-1: the platform the host runs on (`android`, `windows`, ...), or null when the host does not say (or is absent). */
+export const hostPlatform = (): Promise<string | null> => windowInfo().then((r) => r.platform ?? null);
 export const onDevApp = (cb: (e: DevAppEvent) => void): (() => void) => {
   const sub = tauri().event.listen("os://dev-app", (e) => cb(e.payload as DevAppEvent));
   return () => void sub.then((off) => off());
