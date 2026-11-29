@@ -8,6 +8,7 @@ package org.battalionos.os
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -114,15 +115,27 @@ class NativeCalls(private val act: ComponentActivity, private val answer: (JSONO
     if (!NotificationManagerCompat.from(act).areNotificationsEnabled()) {
       return fail("Notifications are turned off for BattalionOS; turn them on in Android's settings to get notices from this app.")
     }
+    // REF-NOTE-3: as on the desktop, a repeat with the same `tag` replaces the shown notice, and a click opens this slot and hands
+    // `{tag, route}` back to the app's page (`os_notify_click`, AppSlot.onNewIntent). The host already checked both.
+    val tag = args.optString("tag").takeIf { args.has("tag") && !args.isNull("tag") && it.isNotEmpty() }
+    val route = args.optString("route").takeIf { args.has("route") && !args.isNull("route") && it.isNotEmpty() }
+    val id = if (tag != null) 1 else (System.currentTimeMillis() and 0x7fffffff).toInt()
+    val click = Intent(act, act.javaClass)
+      .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      .putExtra(NOTIFY_CLICK, app)
+      .putExtra(NOTIFY_TAG, tag)
+      .putExtra(NOTIFY_ROUTE, route)
+    val open = PendingIntent.getActivity(act, (tag ?: id.toString()).hashCode(), click, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     val n = NotificationCompat.Builder(act, channel)
       .setSmallIcon(act.applicationInfo.icon)
       .setContentTitle(args.optString("title"))
       .setContentText(args.optString("text"))
       .setSubText(name)
+      .setContentIntent(open)
       .setAutoCancel(true)
       .build()
     try {
-      NotificationManagerCompat.from(act).notify(channel, (System.currentTimeMillis() and 0x7fffffff).toInt(), n)
+      NotificationManagerCompat.from(act).notify(if (tag != null) "$channel:$tag" else channel, id, n)
       done(null)
     } catch (_: SecurityException) {
       fail("Notifications are turned off for BattalionOS; turn them on in Android's settings to get notices from this app.")
@@ -130,6 +143,11 @@ class NativeCalls(private val act: ComponentActivity, private val answer: (JSONO
   }
 
   companion object {
+    /** REF-NOTE-3: the extras of a notice's click intent: the app it belongs to, its tag and its route. */
+    const val NOTIFY_CLICK = "bosNotifyClick"
+    const val NOTIFY_TAG = "bosNotifyTag"
+    const val NOTIFY_ROUTE = "bosNotifyRoute"
+
     /** Google's code scanner, QR only, run in the OS's own process (see SlotHub.native); `done(ok, text-or-error)`. */
     fun scan(ctx: android.content.Context, done: (Boolean, String?) -> Unit) {
       MlKitContext.initializeIfNeeded(ctx.applicationContext)

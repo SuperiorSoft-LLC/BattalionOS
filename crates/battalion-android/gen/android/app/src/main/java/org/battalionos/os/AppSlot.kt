@@ -152,6 +152,18 @@ abstract class AppSlot(private val index: Int) : AppCompatActivity() {
     nativeDone(o.optString("req"), true)
   }
 
+  /** REF-NOTE-3: a click on a notice of this slot's app: `{tag, route}` to the app's page, as the desktop's `os_notify_click`. A
+   *  click meant for another app (the slot was given to another since) is dropped. */
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    val owner = intent.getStringExtra(NativeCalls.NOTIFY_CLICK) ?: return
+    if (owner != this.intent.getStringExtra("app")) return
+    val m = JSONObject().put("bos", 1).put("event", "os_notify_click")
+      .put("tag", intent.getStringExtra(NativeCalls.NOTIFY_TAG) ?: JSONObject.NULL)
+      .put("route", intent.getStringExtra(NativeCalls.NOTIFY_ROUTE) ?: JSONObject.NULL)
+    proxy?.postMessage(m.toString())
+  }
+
   private fun send(m: Message) {
     m.arg1 = index
     m.replyTo = inbox
