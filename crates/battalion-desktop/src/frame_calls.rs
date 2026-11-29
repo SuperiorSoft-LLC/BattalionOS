@@ -15,14 +15,15 @@ pub const SCAN_CODE: &str = "os_scan_code";
 
 /// The one manifest permission each call needs; `None` = not a native call (refused by the caller).
 pub fn permission_for(cmd: &str) -> Option<&'static str> {
+    use battalion_app_api::manifest::{PERM_FILES_USER, PERM_LOGIN_WINDOW, PERM_NETWORK, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_WINDOW};
     match cmd {
-        PICK_FOLDER | PICK_FILE => Some("files.user"),
-        OPEN_EXTERNAL => Some("network"),
-        LOGIN_WINDOW_OPEN | LOGIN_WINDOW_CLOSE => Some("login.window"),
-        NOTIFY => Some("notifications"),
-        SCAN_CODE => Some("scan.code"),
+        PICK_FOLDER | PICK_FILE => Some(PERM_FILES_USER),
+        OPEN_EXTERNAL => Some(PERM_NETWORK),
+        LOGIN_WINDOW_OPEN | LOGIN_WINDOW_CLOSE => Some(PERM_LOGIN_WINDOW),
+        NOTIFY => Some(PERM_NOTIFICATIONS),
+        SCAN_CODE => Some(PERM_SCAN_CODE),
         // WM-2 (OS-WINDOW-1 2.7): every window call needs `window`.
-        c if crate::win_calls::COMMANDS.contains(&c) => Some("window"),
+        c if crate::win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW),
         // FS-API-1: list, stat, read and watch under the OS root need `files.read`; FS-API-2: the write side needs `files.write`.
         c if battalion_host::fs::permission_for(c).is_some() => battalion_host::fs::permission_for(c),
         _ => None,

@@ -291,7 +291,18 @@ impl std::error::Error for ManifestError {}
 /// FS-API-1 adds `files.read` (list, stat, read and watch under the OS root folder).
 /// FS-API-2 adds `files.write` (write, mkdir, rename, copy, trash and delete under the OS root folder).
 /// AND-4 adds `notifications` (an app posts notices on its own channel) and `scan.code` (the OS scans a QR code for the page).
-pub const PERMISSIONS: &[&str] = &["process.spawn", "network", "files.user", "window", "login.window", "notifications", "scan.code", "files.read", "files.write"];
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE];
+
+// REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
+pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
+pub const PERM_NETWORK: &str = "network";
+pub const PERM_FILES_USER: &str = "files.user";
+pub const PERM_WINDOW: &str = "window";
+pub const PERM_LOGIN_WINDOW: &str = "login.window";
+pub const PERM_NOTIFICATIONS: &str = "notifications";
+pub const PERM_SCAN_CODE: &str = "scan.code";
+pub const PERM_FILES_READ: &str = "files.read";
+pub const PERM_FILES_WRITE: &str = "files.write";
 
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
