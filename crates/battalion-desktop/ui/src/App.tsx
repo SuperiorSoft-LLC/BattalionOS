@@ -98,10 +98,13 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     dispatch({ type: "catalog-loading" });
     try {
       dispatch({ type: "catalog-loaded", catalog: await os.catalog() });
+      // BOS-PRE-025: the host works out each installed app's `available` from the feed it just read, so the Installed row
+      // shows "Update to X" only once the installed list is read again.
+      void loadInstalled();
     } catch (e) {
       dispatch({ type: "catalog-failed", error: errText(e) });
     }
-  }, [os]);
+  }, [os, loadInstalled]);
 
   useEffect(() => {
     void loadInstalled();

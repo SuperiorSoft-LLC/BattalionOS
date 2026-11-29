@@ -182,7 +182,9 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
     // Every call checks the `window` permission, and there is no cap on the number of windows.
     let rules = read("src/win_calls.rs");
     assert!(rules.contains("frame_calls::require(app, permissions, cmd)"));
-    assert!(read("src/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(\"window\")"));
+    // REF-PERM-2 (3540ca7) named each permission once in manifest.rs: the rule maps to PERM_WINDOW, which must be "window".
+    assert!(read("src/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
+    assert_eq!(battalion_app_api::manifest::PERM_WINDOW, "window");
     let settings = read("src/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
     assert!(!settings.to_lowercase().contains("max"), "bos.windows.max stays unset: no cap");
 }
