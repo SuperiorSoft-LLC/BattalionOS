@@ -186,3 +186,78 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
     let settings = read("src/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
     assert!(!settings.to_lowercase().contains("max"), "bos.windows.max stays unset: no cap");
 }
+
+// ---- POPOUT-FIX-2: a command the UI calls is allowed for the window that calls it ----
+// build.rs names every os_* command in the app manifest, so Tauri refuses ("Command X not allowed by ACL") any of them a window's
+// capability does not grant. os_shell_win_pop_out (and os_shell_win_bounds, os_local_repo_*, os_install_from_folder) shipped
+// without a grant on `main`: the float's "Pop out to its own window" and the end of every float move/resize were refused.
+
+/// The permissions a capability file grants (every quoted `allow-...` / `core:...` string).
+fn granted(cap: &str) -> BTreeSet<String> {
+    read(cap).split('"').filter(|s| s.starts_with("allow-") || s.starts_with("core:")).map(str::to_string).collect()
+}
+
+/// `os_foo_bar` -> `allow-os-foo-bar` (Tauri's generated permission for an app-manifest command).
+fn perm(cmd: &str) -> String {
+    format!("allow-{}", cmd.replace('_', "-"))
+}
+
+/// Every `os_*` name a source passes as the FIRST argument of `call(` / `call<T>(` / `invoke(` (a direct Tauri invoke).
+fn invoked(src: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for opener in ["call(\"", "invoke(\"", ">(\""] {
+        for part in src.split(opener).skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+            if name.starts_with("os_") && part[name.len()..].starts_with('"') {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_shell_only_command_is_granted_to_main() {
+    // A command that only `main` may call (authorize_shell) is useless, and refused by the ACL, without main's grant.
+    let main = granted("capabilities/main.json");
+    let src = read("src/commands.rs");
+    for chunk in src.split("#[tauri::command]").skip(1) {
+        let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        if chunk.contains("authorize_shell(") {
+            assert!(main.contains(&perm(name)), "{name} is a shell command but capabilities/main.json does not grant {}", perm(name));
+        }
+    }
+}
+
+#[test]
+fn every_command_the_shell_ui_calls_is_granted_to_main() {
+    // The shell's screens (ui/src, all but the native window host page) run in `main` and call commands through os.ts.
+    let main = granted("capabilities/main.json");
+    let build = read("build.rs");
+    let calls = invoked(&read("ui/src/os.ts"));
+    assert!(calls.contains("os_shell_win_pop_out") && calls.contains("os_shell_win_bounds"), "the scan finds os.ts's calls");
+    for c in &calls {
+        assert!(build.contains(&format!("\"{c}\"")), "os.ts calls {c}, which is not in build.rs COMMANDS");
+        assert!(main.contains(&perm(c)), "the shell calls {c} but capabilities/main.json does not grant {}", perm(c));
+    }
+}
+
+#[test]
+fn every_command_and_window_call_of_a_native_window_is_granted_to_win_windows() {
+    // The native window host page (label win-*) is covered by app.json and native.json together.
+    let (app, native) = (read("capabilities/app.json"), read("capabilities/native.json"));
+    assert!(app.contains("\"win-*\"") && native.contains("\"win-*\""));
+    let mut win: BTreeSet<String> = granted("capabilities/app.json");
+    win.extend(granted("capabilities/native.json"));
+    let host = read("ui/src/window.tsx") + &read("ui/src/nativeWindow.ts");
+    let calls = invoked(&host);
+    assert!(calls.contains("os_app_status"), "the scan finds the host page's calls");
+    for c in calls.iter().chain(WIN_CALLS.iter().map(|c| format!("os_win_{c}")).collect::<Vec<_>>().iter()) {
+        assert!(win.contains(&perm(c)), "a native window calls {c} but no win-* capability grants {}", perm(c));
+    }
+    // Its bar drags the window and its edges resize it (decorations are off, so the page starts both).
+    for (js, p) in [("startDragging()", "core:window:allow-start-dragging"), ("startResizeDragging(", "core:window:allow-start-resize-dragging")] {
+        assert!(host.contains(js), "the native window host page calls {js}");
+        assert!(win.contains(p), "a native window calls {js} but no win-* capability grants {p}");
+    }
+}

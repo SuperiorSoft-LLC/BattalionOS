@@ -2,7 +2,8 @@
 // WM-6: a native window's host page: its identity, and the frame in it speaks for its own app and its own wid only.
 import { describe, expect, it } from "vitest";
 import { answer } from "../src/frames";
-import { identity, nativeBackend } from "../src/nativeWindow";
+import page from "../src/window.tsx?raw";
+import { identity, nativeBackend, NATIVE_FRAME_STYLE } from "../src/nativeWindow";
 
 const me = { app: "demo-app", wid: "w-demo-app-3", title: "Chat", origin: "http://127.0.0.1:4100", src: "http://127.0.0.1:4100/session/e7" };
 
@@ -40,5 +41,14 @@ describe("native window host page", () => {
     expect((await ask("os_win_list", { id: "other" }))?.message).toMatchObject({ ok: false });
     expect(await answer(frames, { source: child, origin: "http://127.0.0.1:9", data: { bos: 1, id: "r2", cmd: "os_win_list" } }, be)).toBeNull();
     expect((await ask("os_pick_file"))?.message).toMatchObject({ ok: false, error: "'os_pick_file' is not available in a native window" });
+  });
+
+  it("POPOUT-FIX-2: the app's frame fills the window (not the iframe's default 150px) and its edges resize the window", () => {
+    // The WindowFrame content box is a positioned block, not a flex container: the frame must be positioned to fill it.
+    expect(NATIVE_FRAME_STYLE).toMatchObject({ position: "absolute", inset: 0, width: "100%", height: "100%" });
+    expect(NATIVE_FRAME_STYLE).not.toHaveProperty("flex");
+    expect(page).toContain("style={NATIVE_FRAME_STYLE}");
+    // Decorations are off: the page starts the native resize from the frame's edge strips.
+    expect(page).toMatch(/onResizeStart=\{\(edge\) => void tauri\(\)\.window\.getCurrentWindow\(\)\.startResizeDragging\(edge\)\}/);
   });
 });

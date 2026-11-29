@@ -20,7 +20,11 @@ export function identity(v: unknown): NativeIdentity | null {
   return o as unknown as NativeIdentity;
 }
 
-type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+/** POPOUT-FIX-2: the app's frame fills the WindowFrame content box (positioned, like a float's frame). The content box is not a
+ *  flex container, so `flex: 1` gave the iframe its default 150px height: only a strip of the app drew. */
+export const NATIVE_FRAME_STYLE = { position: "absolute", inset: 0, width: "100%", height: "100%", border: 0 } as const;
+
+type Invoke =(cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 const notHere = (cmd: string) => () => Promise.reject(new Error(`'${cmd}' is not available in a native window`));
 

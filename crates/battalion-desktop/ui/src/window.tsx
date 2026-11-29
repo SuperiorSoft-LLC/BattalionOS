@@ -4,15 +4,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../kit/styles.css";
-import { WindowFrame } from "../kit/blocks/window-frame";
+import { WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
 import { winTokens } from "../kit/lib/win-tokens";
 import { answer, themeEvents, winEventFor, type FrameEntry } from "./frames";
-import { identity, nativeBackend } from "./nativeWindow";
+import { identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
 
 interface Tauri {
   core: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
   event: { listen(name: string, cb: (e: { payload: unknown }) => void): Promise<() => void> };
-  window: { getCurrentWindow(): { startDragging(): Promise<void> } };
+  window: { getCurrentWindow(): { startDragging(): Promise<void>; startResizeDragging(edge: WindowEdge): Promise<void> } };
 }
 const tauri = () => (window as unknown as { __TAURI__: Tauri }).__TAURI__;
 const me = identity((window as unknown as { __BOS_WIN?: unknown }).__BOS_WIN);
@@ -58,8 +58,9 @@ function NativeWindow() {
       onMaximize={() => call(maximized ? "os_win_restore" : "os_win_maximize")}
       onClose={() => call("os_win_close")}
       onDragStart={() => void tauri().window.getCurrentWindow().startDragging()}
+      onResizeStart={(edge) => void tauri().window.getCurrentWindow().startResizeDragging(edge)}
     >
-      <iframe ref={frame} title={me.title || me.app} src={me.src} onLoad={onLoad} style={{ flex: 1, border: 0, width: "100%" }} />
+      <iframe ref={frame} title={me.title || me.app} src={me.src} onLoad={onLoad} style={NATIVE_FRAME_STYLE} />
     </WindowFrame>
   );
 }
