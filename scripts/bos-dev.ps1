@@ -49,6 +49,8 @@ function Fail([string]$why) { Write-Host "bos-dev: $why" -ForegroundColor Red; e
 # stderr line into an error record, which 'Stop' makes fatal (cargo prints progress on stderr), so the
 # preference is 'Continue' here (local to this function) and success is judged by the exit code alone.
 function Invoke-Logged([string]$log, [string]$exe) { $ErrorActionPreference = 'Continue'; & $exe @args 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Encoding utf8; $LASTEXITCODE }
+# REF-SH-1: Test-Ours, Stop-Tree and Free-Port re-state in PowerShell the pid + start-time rules of
+# crates/battalion-host/src/process.rs (is_alive, kill_tree) and the free-port pick of crates/battalion-host/src/uiport.rs; keep them in step.
 function Stop-Tree($id) { $ErrorActionPreference = 'Continue'; & taskkill.exe /PID $id /T /F 2>&1 | Out-Null }
 # A pid counts as ours only with the start time we recorded (a reused pid is someone else's process).
 function Test-Ours($p) { if (-not $p) { return $false }; $x = Get-Process -Id $p.id -ErrorAction SilentlyContinue; [bool]($x -and $x.StartTime.Ticks -eq [int64]$p.start) }

@@ -26,16 +26,15 @@ case "${1:-}" in
   *) echo "usage: $0 [--stop|--reset]" >&2; exit 2 ;;
 esac
 
-py=""
-for c in python3 python; do "$c" -I -c pass >/dev/null 2>&1 && { py="$c"; break; }; done
-[ -n "$py" ] || { echo "try-browser.sh: python 3 is needed" >&2; exit 2; }
+. "$here/lib.sh"
+fs_python try-browser.sh
 docker info >/dev/null 2>&1 || { echo "try-browser.sh: Docker is not running" >&2; exit 2; }
 
 mkdir -p "$state"
 tok="$state/try-browser.token"
-[ -s "$tok" ] || "$py" -I -c 'import secrets,sys; open(sys.argv[1], "w").write(secrets.token_hex(32))' "$tok"
+[ -s "$tok" ] || fs_make_token "$tok"
 chmod 600 "$tok" 2>/dev/null || true
-port="$("$py" -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+port="$(fs_free_port)"
 
 echo "Building $image (the first time takes several minutes)..." >&2
 docker build -q -t "$image" -f "$here/Dockerfile" "$repo" >/dev/null
@@ -49,10 +48,7 @@ docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-pr
   -p "127.0.0.1:$port:8080" -v "$volume:/data" --env-file "$envf" \
   -e FS_SERVICE_LABEL=docker -e FS_SERVICE_ORIGINS="$origins" "$image" >/dev/null
 
-for _ in $(seq 1 50); do
-  "$py" -I -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1).close()' "$port" 2>/dev/null && break
-  sleep 0.2
-done
+fs_wait_port "$port" try-browser.sh
 
 cat <<EOF
 File service running: container $name, files in the Docker volume $volume.
