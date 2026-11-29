@@ -894,7 +894,8 @@ pub async fn os_install_app(window: WebviewWindow, app: AppHandle, host: State<'
     })
     .await?
     .map_err(|e| e.to_string());
-    announce(&app, &host, &id2).await;
+    // REF-AFTER-3: announced on failure too, so a half state shows in the lists.
+    after_change(&app, &host, if r.is_ok() { Change::Installed { id: id2 } } else { Change::Failed { id: id2 } }).await;
     r?;
     Ok(json!({"ok": true}))
 }
