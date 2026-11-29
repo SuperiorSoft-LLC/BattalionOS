@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   connect,
   createBos,
+  BadPathError,
   ExistsError,
   forgetRemote,
   loadRemote,
@@ -126,6 +127,7 @@ describe.skipIf(!hasCargo)("remote backend against bos-fs-service", () => {
   it("typed errors as under the OS", async () => {
     await expect(bos.fs.stat("nope.txt")).rejects.toBeInstanceOf(NotFoundError);
     await expect(bos.fs.read("../x")).rejects.toMatchObject({ code: "bad_path" }); // battalion-fs, as under the OS
+    await expect(bos.fs.read("../x")).rejects.toBeInstanceOf(BadPathError); // REF-PATH-1
     await bos.fs.writeText("e.txt", "1");
     await expect(bos.fs.writeText("e.txt", "2", { overwrite: false })).rejects.toBeInstanceOf(ExistsError);
     await expect(bos.fs.trash("e.txt")).rejects.toMatchObject({ code: "unsupported" });

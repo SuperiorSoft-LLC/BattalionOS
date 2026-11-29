@@ -28,6 +28,11 @@ export class PermissionError extends BosError {
 export class LeavesRootError extends BosError {
   constructor(m: string, call: string) { super(m, "leaves_root", call); this.name = "LeavesRootError"; }
 }
+/** REF-PATH-1: a path the OS's path rules refuse (`..`, `.`, an absolute path, `\`, `:`, an empty name, a device name,
+ * a character Windows does not allow, a name ending in a dot or a space, a control character, too long). */
+export class BadPathError extends BosError {
+  constructor(m: string, call: string) { super(m, "bad_path", call); this.name = "BadPathError"; }
+}
 export class NotFoundError extends BosError {
   constructor(m: string, call: string) { super(m, "not_found", call); this.name = "NotFoundError"; }
 }
@@ -62,6 +67,7 @@ export class TimeoutError extends BosError {
 
 const BY_CODE: Record<string, new (m: string, call: string) => BosError> = {
   leaves_root: LeavesRootError,
+  bad_path: BadPathError,
   not_found: NotFoundError,
   exists: ExistsError,
   too_large: TooLargeError,
