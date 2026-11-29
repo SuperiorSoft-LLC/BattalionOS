@@ -133,12 +133,10 @@ pub fn phone_call(id: &str, permissions: &[String], cmd: &str, args: &serde_json
         PICK_FILE => json!({"title": dialog_title(args.get("title").and_then(|t| t.as_str()), "Choose a file")}),
         LOGIN_WINDOW_OPEN => json!({"url": login_url(args.get("url").and_then(|u| u.as_str()).ok_or("os_login_window_open needs a url")?)?}),
         OPEN_EXTERNAL => json!({"url": external_link(args.get("url").and_then(|u| u.as_str()).ok_or("os_open_external needs a url")?)?}),
+        // REF-NOTE-1: the same check as the desktop (`notice`): `text` or `body`, `tag` and `route` all reach the slot.
         NOTIFY => {
-            let title = short(args.get("title"), 80);
-            if title.is_empty() {
-                return Err("os_notify needs a title".into());
-            }
-            json!({"title": title, "text": short(args.get("text"), 400)})
+            let n = notice(args)?;
+            json!({"title": n.title, "text": n.text, "tag": n.tag, "route": n.route})
         }
         _ => json!({}),
     };
@@ -341,8 +339,7 @@ B", "body": "x".repeat(900), "tag": "ticket:7", "route": "board"})).unwrap();
     /// REF-NOTE-0 (repro): an app that writes `os_notify({title, body})` must keep its text on a phone, as the desktop
     /// `notice()` does. Fails today: `phone_call` reads only `text`, so `body` is dropped. Fix: REF-NOTE-1.
     #[test]
-    #[ignore = "REF-NOTE-1: phone_call's NOTIFY arm drops `body` (repro of REF-NOTE-0)"]
-    fn a_phone_notice_keeps_the_body_text() {
+        fn a_phone_notice_keeps_the_body_text() {
         use serde_json::json;
         let n = phone_call("aa", &perms(&["notifications"]), NOTIFY, &json!({"title": "t", "body": "hello"})).unwrap();
         assert_eq!(n["args"]["text"], "hello", "{n}");
