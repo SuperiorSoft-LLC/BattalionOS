@@ -19,7 +19,7 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, reduce, runInstall, runOp, showFirstRun, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, reduce, runAppOp, showFirstRun, type Win } from "./store";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
@@ -270,17 +270,18 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     const up = m.wm && mainOf(m, id) ? barItems(m).find((t) => t.key === id)?.active === true : m.active === id;
     return up ? minimize(id) : void open(id);
   }, [m, minimize, open]);
-  const install = useCallback((id: string) => void runInstall(os, dispatch, id, errText), [os]);
+  // REF-UI-3: install is one more app op through the one runner.
   const op = useCallback(
     (id: string, kind: ArmoryOp) => {
       const run = { update: (i: string) => os.update(i), rollback: os.rollback, remove: os.remove, install: (i: string) => os.install(i) }[kind];
-      void runOp({ run: (i) => run(i), listApps: () => os.listApps() }, dispatch, id, kind, errText).then((ok) => ok && void loadCatalog());
+      void runAppOp({ run: (i) => run(i), listApps: () => os.listApps() }, dispatch, id, kind, errText).then((ok) => ok && void loadCatalog());
     },
     [os, loadCatalog],
   );
+  const install = useCallback((id: string) => op(id, "install"), [op]);
   // UPDATE-LIVE-1: "Update now" (the app checkpoints at once) and "Later" (applies at its next start or idle moment).
   const updateNow = useCallback(
-    (id: string) => void runOp({ run: (i) => os.update(i, true), listApps: () => os.listApps() }, dispatch, id, "update", errText).then((ok) => ok && void loadCatalog()),
+    (id: string) => void runAppOp({ run: (i) => os.update(i, true), listApps: () => os.listApps() }, dispatch, id, "update", errText).then((ok) => ok && void loadCatalog()),
     [os, loadCatalog],
   );
   const later = useCallback(

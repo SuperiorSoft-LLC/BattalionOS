@@ -358,29 +358,13 @@ export const channelText = (n: ChannelNote): string | null =>
 /** UPDATE-LIVE-1: the version "Later" was chosen for. */
 export const pendingOf = (m: Model, id: string): string | null => m.installed.find((a) => a.id === id)?.pendingUpdate ?? null;
 
-/** The install flow ("it auto installs then should appear on the desktop"): install, then reload the installed list so the icon appears. */
-export interface Flow { install(id: string): Promise<void>; listApps(): Promise<InstalledApp[]> }
-export async function runInstall(f: Flow, dispatch: (a: Action) => void, id: string, errText: (e: unknown) => string): Promise<boolean> {
-  dispatch({ type: "install-started", id });
-  try {
-    await f.install(id);
-  } catch (e) {
-    dispatch({ type: "install-failed", id, error: errText(e) });
-    return false;
-  }
-  try {
-    dispatch({ type: "installed-loaded", apps: await f.listApps() });
-  } catch (e) {
-    dispatch({ type: "installed-failed", error: errText(e) });
-  }
-  dispatch({ type: "install-done", id });
-  return true;
-}
-
-/** Update, rollback or remove: run it, reload the installed list, and keep the error for Retry when it fails. Only this app's phase changes. */
+/** REF-UI-3: the one runner of an app op (install, update, rollback, remove): run it, ALWAYS reload the installed list (a failed
+ *  install too, so the view shows what the host left), and keep the error for Retry when it fails. Only this app's phase changes.
+ *  An install keeps its own phase (`installs`: the view's installing / failed); the other ops keep theirs in `ops`. */
 export interface OpFlow { run(id: string, op: ArmoryOp): Promise<NotReady | void>; listApps(): Promise<InstalledApp[]> }
-export async function runOp(f: OpFlow, dispatch: (a: Action) => void, id: string, op: ArmoryOp, errText: (e: unknown) => string): Promise<boolean> {
-  dispatch({ type: "op-started", id, op });
+export async function runAppOp(f: OpFlow, dispatch: (a: Action) => void, id: string, op: ArmoryOp, errText: (e: unknown) => string): Promise<boolean> {
+  const install = op === "install";
+  dispatch(install ? { type: "install-started", id } : { type: "op-started", id, op });
   let ok = true;
   try {
     const r = await f.run(id, op);
@@ -390,16 +374,24 @@ export async function runOp(f: OpFlow, dispatch: (a: Action) => void, id: string
     }
   } catch (e) {
     ok = false;
-    dispatch({ type: "op-failed", id, op, error: errText(e) });
+    dispatch(install ? { type: "install-failed", id, error: errText(e) } : { type: "op-failed", id, op, error: errText(e) });
   }
   try {
     dispatch({ type: "installed-loaded", apps: await f.listApps() });
   } catch (e) {
     if (ok) dispatch({ type: "installed-failed", error: errText(e) });
   }
-  if (ok) dispatch({ type: "op-done", id });
+  if (ok) dispatch(install ? { type: "install-done", id } : { type: "op-done", id });
   return ok;
 }
+
+/** The install flow ("it auto installs then should appear on the desktop"): install, then reload the installed list so the icon appears. */
+export interface Flow { install(id: string): Promise<void>; listApps(): Promise<InstalledApp[]> }
+export const runInstall = (f: Flow, dispatch: (a: Action) => void, id: string, errText: (e: unknown) => string): Promise<boolean> =>
+  runAppOp({ run: (i) => f.install(i), listApps: () => f.listApps() }, dispatch, id, "install", errText);
+
+/** Update, rollback or remove (REF-UI-3: the same runner as install). */
+export const runOp = runAppOp;
 
 /** BOS-29: the Armory is part of the OS, not an app. Its desktop icon has this fixed id (a colon never occurs in an app id); nothing about it is stored in app.json or the catalog. */
 export const ARMORY_ICON = "os:armory";

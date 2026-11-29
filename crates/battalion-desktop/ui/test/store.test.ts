@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeCatalog, type AppStateName, type Catalog, type InstalledApp } from "../src/os";
 import { place } from "../src/grid";
-import { appLabel, appView, availableOf, browseIds, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, type Model, offline, previousOf, progressOf, reduce, runInstall, runOp, showFirstRun, taskItems, needsStart, waitText, aboutText, pendingOf } from "../src/store";
+import { appLabel, runAppOp, appView, availableOf, browseIds, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, type Model, offline, previousOf, progressOf, reduce, runInstall, runOp, showFirstRun, taskItems, needsStart, waitText, aboutText, pendingOf } from "../src/store";
 
 const app = (id: string, state: AppStateName): InstalledApp => ({ id, version: "1.0.0", state, channel: "stable" });
 const cat = (over: Partial<Catalog> = {}): Catalog => ({ apps: [{ id: "notes", source: "s", compatible: true }, { id: "old-one", source: "s", compatible: false }], rejected: [], sourceErrors: [], fromCache: false, ...over });
@@ -227,5 +227,17 @@ describe("an update that waits for the app (UPDATE-LIVE-1)", () => {
     const m = reduce(initial, { type: "installed-loaded", apps: [{ ...app("notes", "running"), pendingUpdate: "2.0.0" }] });
     expect(pendingOf(m, "notes")).toBe("2.0.0");
     expect(pendingOf(withInstalled(app("notes", "running")), "notes")).toBeNull();
+  });
+});
+
+describe("REF-UI-3 runAppOp", () => {
+  const err = (e: unknown) => String(e);
+  it("a failed install reloads the list too, like every op", async () => {
+    let m: Model = reduce(initial, { type: "installed-loaded", apps: [] });
+    let reloads = 0;
+    const ok = await runAppOp({ run: async () => { throw "network down"; }, listApps: async () => { reloads++; return []; } }, (a) => { m = reduce(m, a); }, "notes", "install", err);
+    expect(ok).toBe(false);
+    expect(reloads).toBe(1);
+    expect(appView(m, "notes")).toEqual({ kind: "failed", error: "network down" });
   });
 });
