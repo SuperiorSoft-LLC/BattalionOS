@@ -193,7 +193,7 @@ export const taskItems = (m: Model): TaskItem[] =>
 /** WM-3: `key` is unique per button; `windows` are the app's open windows (grouped), or the one window of an ungrouped button (`wid`).
  *  `mark` is the app badge (`os_badge`), or, when there is none, the sum of its windows' counts. `attention`: a window asks for it. */
 export interface BarWindow { wid: string; title: string; icon: string | null; mark: string | null; attention: boolean; minimized: boolean; memoryMb: number | null }
-export interface BarItem extends TaskItem { key: string; open: boolean; active: boolean; ended: boolean; windows: BarWindow[]; wid?: string; attention: boolean }
+export interface BarItem extends TaskItem { key: string; open: boolean; active: boolean; ended: boolean; windows: BarWindow[]; wid?: string; attention: boolean; /** MIN-FLOAT-1: the button of one float window (its own entry, never folded into its app's). */ float?: boolean }
 
 const winMark = (w: Win): string | null => (w.badge?.text ? w.badge.text : w.badge?.count ? String(w.badge.count) : null);
 const barWindow = (w: Win): BarWindow => ({ wid: w.wid, title: w.title, icon: w.icon ?? null, mark: winMark(w), attention: w.attention === true, minimized: w.state === "minimized" && w.kind !== "native", memoryMb: typeof w.memoryMb === "number" ? w.memoryMb : null });
@@ -209,16 +209,25 @@ export const barItems = (m: Model): BarItem[] => {
   const live = taskItems(m);
   const extra = [...m.views, ...(m.ended ?? [])].filter((id, i, all) => all.indexOf(id) === i && !live.some((t) => t.id === id)).map((id) => ({ id, running: false, badge: false, mark: m.installed.find((a) => a.id === id)?.badge ?? null }));
   const group = m.groupWindows !== false;
+  // The float on top of the float layer (the one a click on its button minimizes, as on Windows).
+  const topFloat = Object.values(m.wins ?? {}).flat().filter((w) => w.kind === "float" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1)?.wid;
   return [...live, ...extra].flatMap((t): BarItem[] => {
     const ended = (m.ended ?? []).includes(t.id) && !m.views.includes(t.id);
-    const wins = ended ? [] : [...(m.wins?.[t.id] ?? [])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+    const all = ended ? [] : [...(m.wins?.[t.id] ?? [])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+    // MIN-FLOAT-1: a float is drawn by the OS above every app view, so it is a window of the desktop, not of its app's view: it gets
+    // its own button (minimized or not), and the app's button never restores it (restoring the app keeps a minimized float hidden).
+    const wins = all.filter((w) => w.kind !== "float");
+    const floats = all.filter((w) => w.kind === "float").map((w): BarItem => {
+      const bw = barWindow(w);
+      return { ...t, running: false, open: false, active: !bw.minimized && w.wid === topFloat, ended: false, key: `${t.id}/${w.wid}`, wid: w.wid, float: true, mark: bw.mark, badge: false, windows: [bw], attention: bw.attention };
+    });
     const sum = winCountSum(wins);
     const base = { ...t, running: ended ? false : t.running, open: m.views.includes(t.id), active: m.active === t.id, ended };
     if (group || wins.length === 0) {
-      return [{ ...base, key: t.id, mark: t.mark ?? (sum === null ? null : String(sum)), windows: wins.map(barWindow), attention: wins.some((w) => w.attention === true) }];
+      return [{ ...base, key: t.id, mark: t.mark ?? (sum === null ? null : String(sum)), windows: wins.map(barWindow), attention: wins.some((w) => w.attention === true) }, ...floats];
     }
     // Ungrouped ("never combine"): one button per window, each with its own badge and attention.
-    return wins.map((w) => { const bw = barWindow(w); return { ...base, key: `${t.id}/${w.wid}`, wid: w.wid, mark: bw.mark, windows: [bw], attention: bw.attention }; });
+    return [...wins.map((w) => { const bw = barWindow(w); return { ...base, key: `${t.id}/${w.wid}`, wid: w.wid, mark: bw.mark, windows: [bw], attention: bw.attention }; }), ...floats];
   });
 };
 

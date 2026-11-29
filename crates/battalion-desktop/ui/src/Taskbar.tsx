@@ -9,7 +9,7 @@ import { AppIcon } from "./AppIcon";
 import type { BarItem, BarWindow } from "./store";
 
 /** WM-3: what a click on a window in the taskbar asks the WM for (`os_win_focus` restores a minimized one first). */
-export type WinOp = "focus" | "close";
+export type WinOp = "focus" | "close" | "minimize";
 
 /** WM-3: the windows of one app, above its button: title, icon, badge and a close X. A minimized window is always here. */
 export function WindowList({ app, appIcon, windows, phone, onWin }: { app: string; appIcon: string | null; windows: BarWindow[]; phone: boolean; onWin: (wid: string, op: WinOp) => void }) {
@@ -30,6 +30,15 @@ export function WindowList({ app, appIcon, windows, phone, onWin }: { app: strin
       ))}
     </div>
   );
+}
+
+/** What a click on a taskbar button with at most one window does: `task` shows or hides the app's view, `win` asks the WM.
+ *  One window (or an ungrouped button): the view toggles and the window is restored and focused. MIN-FLOAT-1: a float's own button
+ *  never touches the app's view: it restores the float on top (or raises it), and on the float that is on top it minimizes it. */
+export function barClick(t: BarItem): { task: boolean; win: { wid: string; op: WinOp } | null } {
+  if (t.float && t.wid) return { task: false, win: { wid: t.wid, op: t.active ? "minimize" : "focus" } };
+  const w = t.windows[0];
+  return { task: true, win: w && (t.wid || w.minimized) ? { wid: w.wid, op: "focus" } : null };
 }
 
 export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onExit, start, onStart: setStart, phone = false, onSettings, onWin }: { onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
@@ -54,12 +63,11 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
     onWin?.(id, wid, op);
   };
   const click = (t: BarItem) => {
-    if (t.windows.length > 1) return setList(list === t.key ? null : t.key);
+    if (t.windows.length > 1 && !t.float) return setList(list === t.key ? null : t.key);
     setList(null);
-    onTask(t.id);
-    // One window (or an ungrouped button): a click restores and focuses it through the WM.
-    const w = t.windows[0];
-    if (w && (t.wid || w.minimized)) onWin?.(t.id, w.wid, "focus");
+    const c = barClick(t);
+    if (c.task) onTask(t.id);
+    if (c.win) onWin?.(t.id, c.win.wid, c.win.op);
   };
   const pick = (f: () => void) => () => {
     setStart(false);
@@ -102,9 +110,9 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
         const title = t.wid ? t.windows[0]?.title || label(t.id) : label(t.id);
         const count = t.windows.length > 1 ? t.windows.length : 0;
         return (
-        <Button key={t.key} variant={t.active ? "secondary" : "ghost"} size={phone ? "lg" : "sm"} className={`relative flex-col gap-0 pb-1 ${phone ? "max-w-40 shrink-0" : ""} ${t.attention ? "motion-safe:animate-pulse" : ""}`} data-active={t.active} data-attention={t.attention || undefined} aria-haspopup={count ? "menu" : undefined} aria-expanded={count ? list === t.key : undefined} onClick={() => click(t)} data-ended={t.ended || undefined} aria-label={`${title}${count ? ` (${count} windows)` : ""}${t.ended ? " (ended, tap to open again)" : ""}${t.running ? " (running)" : ""}${t.badge ? " (needs attention)" : ""}${t.mark ? ` (${t.mark})` : ""}`}>
+        <Button key={t.key} variant={t.active ? "secondary" : "ghost"} size={phone ? "lg" : "sm"} className={`relative flex-col gap-0 pb-1 ${phone ? "max-w-40 shrink-0" : ""} ${t.attention ? "motion-safe:animate-pulse" : ""}`} data-active={t.active} data-attention={t.attention || undefined} aria-haspopup={count ? "menu" : undefined} aria-expanded={count ? list === t.key : undefined} onClick={() => click(t)} data-ended={t.ended || undefined} data-float={t.float || undefined} data-minimized={(t.float && t.windows[0]?.minimized) || undefined} aria-label={`${title}${t.float && t.windows[0]?.minimized ? " (minimized)" : ""}${count ? ` (${count} windows)` : ""}${t.ended ? " (ended, tap to open again)" : ""}${t.running ? " (running)" : ""}${t.badge ? " (needs attention)" : ""}${t.mark ? ` (${t.mark})` : ""}`}>
           <span className="flex items-center gap-1.5">
-            <AppIcon icon={(t.wid && t.windows[0]?.icon) || icon(t.id)} className={`size-4 ${t.ended ? "opacity-50" : ""}`} /> <span className={`truncate ${t.ended ? "text-muted-foreground" : ""}`}>{title}</span>
+            <AppIcon icon={(t.wid && t.windows[0]?.icon) || icon(t.id)} className={`size-4 ${t.ended ? "opacity-50" : ""}`} /> <span className={`truncate ${t.ended || (t.float && t.windows[0]?.minimized) ? "text-muted-foreground" : ""}`}>{title}</span>
             {count > 0 && <span className="text-[10px] text-muted-foreground" data-count={count}>{count}</span>}
             {t.ended && <span className="text-[10px] text-muted-foreground">ended</span>}
             {t.badge && <Badge variant="destructive">!</Badge>}

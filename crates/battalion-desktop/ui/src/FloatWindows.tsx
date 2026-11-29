@@ -2,7 +2,7 @@
 // WM-8 (OS-WINDOW-1 §2.2, owner 11-28): the float layer. Every app's `float` windows, drawn by the OS with WindowFrame over the work
 // area (the desktop area: above the app views, never under the taskbar). Each holds a frame of its app at its route on the app's own
 // origin, so it shares that app's renderer. The OS owns drag, resize, snap, z-order, maximize, close and minimize: a minimized float
-// is hidden but kept alive (its frame stays loaded) and listed under its app's taskbar button; restore brings it back at its bounds.
+// is hidden but kept alive (its frame stays loaded) and listed as its own taskbar entry (MIN-FLOAT-1); restore brings it back at its bounds.
 // The title bar's "Pop out to its own window" turns it into a native window (same key and route).
 import { ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";

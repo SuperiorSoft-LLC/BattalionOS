@@ -292,7 +292,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const viewIds = m.views.join(",");
   useEffect(() => { for (const id of m.views) loadWins(id); }, [viewIds, loadWins]); // eslint-disable-line react-hooks/exhaustive-deps
   const winOp = useCallback((id: string, wid: string, op: WinOp) => {
-    void os.frameWin(id, op === "focus" ? "os_win_focus" : "os_win_close", { wid }).then(() => {
+    void os.frameWin(id, op === "focus" ? "os_win_focus" : op === "minimize" ? "os_win_minimize" : "os_win_close", { wid }).then(() => {
       if (op === "close") dispatch({ type: "win-closed", id, wid });
       loadWins(id);
     }, (e) => setNotice(errText(e)));

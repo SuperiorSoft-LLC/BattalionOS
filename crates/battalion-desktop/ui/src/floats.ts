@@ -26,7 +26,7 @@ export function floatsOf(m: Model): Win[] {
     .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
 }
 
-/** Minimized = hidden but kept alive (its frame stays loaded), listed under its app's taskbar button. */
+/** Minimized = hidden but kept alive (its frame stays loaded), listed as its own taskbar entry, marked minimized (MIN-FLOAT-1). */
 export const floatShown = (w: Win): boolean => w.state !== "minimized";
 
 /** The box a float takes in work area `work` (the desktop area above the taskbar): maximized fills the work area and nothing more,

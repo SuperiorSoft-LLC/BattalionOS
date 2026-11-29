@@ -30,13 +30,13 @@ describe("float windows (WM-8)", () => {
     expect(off.y).toBeLessThan(WORK.h);
   });
 
-  it("minimize hides the float but keeps it, listed under its app's taskbar button; restore brings the same bounds", () => {
+  it("minimize hides the float but keeps it, listed as its own taskbar entry (MIN-FLOAT-1); restore brings the same bounds", () => {
     const min = float("w-a-1", { state: "minimized" });
     const m = model({ a: [min, float("w-a-2", { z: 1 })] });
     expect(floatsOf(m).map((w) => w.wid)).toEqual(["w-a-1", "w-a-2"]);
     expect(floatShown(min)).toBe(false);
-    const bar = barItems(m).find((t) => t.id === "a")!;
-    expect(bar.windows.map((w) => [w.wid, w.minimized])).toEqual([["w-a-1", true], ["w-a-2", false]]);
+    const bar = barItems(m).filter((t) => t.id === "a" && t.float);
+    expect(bar.map((t) => [t.wid, t.windows[0]!.minimized])).toEqual([["w-a-1", true], ["w-a-2", false]]);
     expect(floatBox({ ...min, state: "normal" }, WORK)).toEqual({ x: 100, y: 80, w: 600, h: 400 });
   });
 

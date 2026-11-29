@@ -94,7 +94,7 @@ The shell serves a frame's calls with main-only commands, one per call, the app 
 
 WM-8, the `float` kind: the shell draws a float with `WindowFrame` over the work area of the OS window (above app views, never under
 the taskbar), with a frame of the app at `route` on the app's own origin (the same renderer as its view). The OS owns drag, resize,
-snap, z-order, maximize (the work area), close and minimize (the window stays alive, hidden, listed under its app's taskbar button;
+snap, z-order, maximize (the work area), close and minimize (the window stays alive, hidden, listed as its own taskbar entry, marked minimized;
 restore keeps its bounds). Floats close when their app stops. The frame in a float may call the window calls, `os_window_info`,
 `os_app_status` and `os_app_health` for its own app only. Two main-only commands serve the chrome:
 
