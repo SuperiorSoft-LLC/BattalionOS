@@ -46,13 +46,6 @@ pub fn chrome_resolved(c: Option<Chrome>, on: bool) -> Chrome {
     let c = c.unwrap_or_default();
     Chrome { minimize: Some(c.minimize.unwrap_or(on)), maximize: Some(c.maximize.unwrap_or(on)), close: Some(c.close.unwrap_or(on)), pop_out: Some(c.pop_out.unwrap_or(on)) }
 }
-/// BOS-EXIT-TASKBAR-2: a fill main window shows minimize (the app stays on the taskbar, running) and close (Exit: the app stops and
-/// its button goes) unless the app says no; maximize and pop out stay off unless it asks. Before, it showed none, so the only buttons
-/// on screen were the OS window's own, and both only hid BattalionOS: "exit" and minimize did the same.
-pub fn chrome_fill(c: Option<Chrome>) -> Chrome {
-    let c = c.unwrap_or_default();
-    Chrome { minimize: Some(c.minimize.unwrap_or(true)), maximize: Some(c.maximize.unwrap_or(false)), close: Some(c.close.unwrap_or(true)), pop_out: Some(c.pop_out.unwrap_or(false)) }
-}
 fn yes() -> bool {
     true
 }
@@ -472,8 +465,9 @@ impl WindowManager {
             z: self.z,
             route: if kind == Kind::Inline { None } else { spec.route },
             main: spec.main,
-            // A fill main window shows minimize and close unless the app says no (BOS-EXIT-TASKBAR-2); every other window shows them all.
-            chrome: if kind == Kind::Fill { chrome_fill(spec.chrome) } else { chrome_resolved(spec.chrome, true) },
+            // A fill main window shows no controls unless the app asks (owner, WINDOW-MODEL); every other window shows them all unless it
+            // says no. Wherever a main window's close shows, it is Exit for the app (closing_exits_app).
+            chrome: chrome_resolved(spec.chrome, kind != Kind::Fill),
             resizable: spec.resizable.unwrap_or(true),
             min_size: spec.min_size,
             taskbar: spec.taskbar.unwrap_or(true),

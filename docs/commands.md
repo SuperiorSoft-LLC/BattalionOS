@@ -24,7 +24,7 @@ One `WindowManager` actor (`src/windows.rs`, a tokio task behind an mpsc) owns t
 | `key` | Chosen by the app, stable. Opening an open `(app, key)` focuses it instead of a duplicate; it is the unit of persistence. |
 | `kind` | `inline` \| `float` \| `native` \| `fill` (WINDOW-MODEL-1: an app's main window filling the desktop area above the taskbar). |
 | `main` | WINDOW-MODEL-1: `true` on the app's main window (key `bos:main`), opened by the OS from `ui.window`. Keys starting `bos:` are the OS's: `os_win_open` refuses them, and refuses `main` and `kind: "fill"` from an app. |
-| `chrome` | `{minimize, maximize, close, popOut}`, each resolved to a boolean: the title-bar controls the OS draws. Default all on; a `fill` main window minimize and close only (BOS-EXIT-TASKBAR-2: its close is Exit for the app). A window whose `popOut` is off does not pop out. |
+| `chrome` | `{minimize, maximize, close, popOut}`, each resolved to a boolean: the title-bar controls the OS draws. Default all on; a `fill` main window all off (it can declare them in `ui.window.chrome`). A main window's close, wherever it shows, is Exit for the app (BOS-EXIT-TASKBAR-2). A window whose `popOut` is off does not pop out. |
 | `resizable`, `minSize?` (`{w, h}`) | The person may resize it (default true); the OS never sizes it under `minSize`. |
 | `taskbar` | It has a taskbar entry (default true). |
 | `title`, `icon?`, `badge?` (`{count?, text?}`), `attention` | What the taskbar shows. |
@@ -122,7 +122,7 @@ opens or brings forward its main window. How it opens comes from the installed `
 | `width`, `height` | Initial size, 1 to 16384 (no longer required when `window` is set) | 1100 x 720 for `windowed` and `external` |
 | `x`, `y` | Initial position, 0 to 16384 | 40, 40 (`external`: placed on its monitor) |
 | `resizable`, `minWidth`, `minHeight` | Resize allowed; the smallest size (at most `width` / `height`) | true; none |
-| `chrome` | `{minimize?, maximize?, close?, popOut?}`: the controls that show | minimize and close for `fill`, all for the others |
+| `chrome` | `{minimize?, maximize?, close?, popOut?}`: the controls that show | none for `fill`, all for the others |
 | `taskbar` | A taskbar entry | true |
 
 A manifest asking for something else is refused (`ui.window: <reason>`). An app that sets nothing opens `fill` with no chrome, as
@@ -524,7 +524,7 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 
 An app runs on its own worker, owned by the OS (see `docs/app-abi.md`). Closing the OS window only hides it:
 apps and agents keep working, and a new start of the OS shows the window again. An app's own window closing
-leaves the app running, except its MAIN window (BOS-EXIT-TASKBAR-2): closing that (its X, the taskbar's close, a native
+leaves the app running, except its MAIN window (BOS-EXIT-TASKBAR-2): closing that (the taskbar window list's X, its own X when it shows one, a native
 window's own close) is Exit for the app: the host stops it (as `os_stop_app`) and emits `os://app-state`, so its button goes until
 it is opened again. Minimize keeps it running and on the taskbar. An app running with no window shows "background" on its
 button, and End on that button's menu (right-click) exits it the same way. `os_exit` (the shell's Exit) is the only way the OS ends: the exit handler calls

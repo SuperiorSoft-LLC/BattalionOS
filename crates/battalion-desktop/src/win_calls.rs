@@ -515,12 +515,12 @@ mod tests {
     async fn the_main_window_is_a_window_like_any_other() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        // Nothing set: fill, minimize and close only (BOS-EXIT-TASKBAR-2), a taskbar entry, opened by the OS without the `window` permission.
+        // Nothing set: fill, no chrome, a taskbar entry, opened by the OS without the `window` permission.
         let r = call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!(null)), "Aa"), BIG, true).await.unwrap().result;
         assert_eq!(r["kind"], "fill");
         let w = wm.list(Some("aa")).await.unwrap().remove(0);
         assert!(w.main && w.taskbar && w.key == MAIN_KEY && w.route.as_deref() == Some("/ui/index.html"));
-        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(true), Some(false), Some(true), Some(false)));
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(false), Some(false), Some(false), Some(false)));
         // Minimize and restore it through the same calls as any window.
         let wid = json!({"wid": w.wid});
         assert_eq!(call_os(&wm, "aa", MINIMIZE, &wid, BIG, true).await.unwrap().result["state"], "minimized");
@@ -580,5 +580,27 @@ mod tests {
         call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!(null)), "Bb"), BIG, true).await.unwrap();
         let b = wm.list(Some("bb")).await.unwrap().remove(0);
         assert!(pop_out(&wm, "bb", &b.wid).await.is_err());
+    }
+
+    // BOS-EXIT-TASKBAR-1/2 (PM rework 2): a fill main window shows no chrome unless its app.json declares it (owner, WINDOW-MODEL),
+    // and wherever a main window's close exists (declared fill chrome, the taskbar window list, a windowed/native window's own X) it
+    // is Exit for the app. Minimize and a secondary window's close are not.
+    #[tokio::test]
+    async fn a_main_close_is_exit_and_fill_chrome_stays_opt_in() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!(null)), "Aa"), BIG, true).await.unwrap();
+        let plain = wm.list(Some("aa")).await.unwrap().remove(0);
+        assert_eq!((plain.chrome.minimize, plain.chrome.close), (Some(false), Some(false)), "no bar by default on a fill main window");
+        call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!({"chrome": {"minimize": true, "close": true}})), "Bb"), BIG, true).await.unwrap();
+        let declared = wm.list(Some("bb")).await.unwrap().remove(0);
+        assert_eq!((declared.kind, declared.chrome.minimize, declared.chrome.close, declared.chrome.maximize), (Kind::Fill, Some(true), Some(true), Some(false)));
+        for w in [&plain, &declared] {
+            assert!(crate::windows::closing_exits_app(CLOSE, Some(w)));
+            assert!(!crate::windows::closing_exits_app(MINIMIZE, Some(w)));
+        }
+        call(&wm, "bb", &win(), OPEN, &json!({"key": "k", "kind": "float"}), BIG).await.unwrap();
+        let second = wm.list(Some("bb")).await.unwrap().into_iter().find(|w| !w.main).unwrap();
+        assert!(!crate::windows::closing_exits_app(CLOSE, Some(&second)));
     }
 }
