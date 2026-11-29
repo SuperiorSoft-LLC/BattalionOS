@@ -20,6 +20,7 @@
   "plugins": {
     "updater": {
       "endpoints": ["https://github.com/SuperiorSoft-LLC/BattalionOS/releases/latest/download/latest.json"],
+      "prereleaseList": "https://api.github.com/repos/SuperiorSoft-LLC/BattalionOS/releases?per_page=10",
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGOEFERjBCMzg3NDIzN0UKUldSK0kzUTRDOStLYjUzOUg5OXNzVVRnbjRMUEd4cCtpcHRLTGo5OTc3a3F6R2Zzc2JBUklRd2YK"
     }
   }

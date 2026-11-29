@@ -29,6 +29,11 @@ on:
         description: 'release notes (latest.json notes)'
         required: false
         default: ''
+      prerelease:
+        description: 'publish as a pre-release (BOS-NIGHTLY-CHANNEL-1: offered only to an OS on the prerelease channel; never marked latest)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -45,6 +50,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       IN_VERSION: ${{ inputs.version }}
       IN_NOTES: ${{ inputs.notes }}
+      IN_PRERELEASE: ${{ inputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
       - name: Version and notes from the tag or the inputs
@@ -87,5 +93,8 @@ jobs:
           $v = '${{ steps.ver.outputs.version }}'
           $out = Join-Path $env:RUNNER_TEMP 'out'
           $files = @("$out\BattalionOS_${v}_x64_en-US.msi", "$out\BattalionOS_${v}_x64_en-US.msi.sig", "$out\latest.json")
-          gh release create "v$v" @files --target $env:GITHUB_SHA --title "BattalionOS $v" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.txt') --latest
+          # BOS-NIGHTLY-CHANNEL-1: a pre-release keeps the tag v<version> and the asset name latest.json (the prerelease channel
+          # finds it in the release list) and is never latest, so the stable feed above is untouched.
+          $mark = if ($env:IN_PRERELEASE -eq 'true') { @('--prerelease', '--latest=false') } else { @('--latest') }
+          gh release create "v$v" @files --target $env:GITHUB_SHA --title "BattalionOS $v" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.txt') @mark
           if ($LASTEXITCODE) { throw 'gh release create failed' }

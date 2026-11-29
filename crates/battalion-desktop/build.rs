@@ -45,6 +45,7 @@ const COMMANDS: &[&str] = &[
     "os_take_open_request",
     "os_update_state",
     "os_update_check",
+    "os_update_set_channel",
     "os_update_install",
     "os_update_abort",
     "os_win_open",

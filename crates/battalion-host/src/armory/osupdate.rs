@@ -75,6 +75,16 @@ struct Resume {
 }
 
 const MAX_OS_FEED: u64 = 256 << 10;
+/// A page of the release list (10 releases with their assets is well under this).
+const MAX_OS_RELEASE_LIST: u64 = 2 << 20;
+
+/// BOS-NIGHTLY-CHANNEL-1: the channels the OS row offers; the first is the default.
+pub const OS_CHANNELS: [&str; 2] = ["stable", "prerelease"];
+
+#[derive(Serialize, Deserialize)]
+struct OsChannel {
+    channel: String,
+}
 const MAX_OS_PACKAGE: u64 = 1 << 30;
 
 fn decode_text(b64: &str, what: &str) -> Result<String> {
@@ -87,14 +97,100 @@ impl Armory {
     /// Is a newer BattalionOS offered? `Ok(None)`: same or older. An error (no feed, 404, offline, a broken file) is the caller's to
     /// keep quiet about: the Armory works without it.
     pub fn os_check(&self, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
-        let bytes = self.fetch_small(&feed.url, MAX_OS_FEED, "OS feed")?;
-        let latest: Latest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
+        let latest = self.os_read_latest(&feed.url)?;
+        Self::os_offer(latest, feed, current)
+    }
+
+    fn os_read_latest(&self, url: &str) -> Result<Latest> {
+        let bytes = self.fetch_small(url, MAX_OS_FEED, "OS feed")?;
+        serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))
+    }
+
+    fn os_offer(latest: Latest, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
         let newer = net::os_newer(&latest.version, current)?;
         if !newer {
             return Ok(None);
         }
         let plat = latest.platforms.get(&format!("{}-msi", feed.platform)).or_else(|| latest.platforms.get(&feed.platform)).ok_or_else(|| ArmoryError::NoPlatform(feed.platform.clone()))?;
         Ok(Some(OsUpdate { version: latest.version, notes: latest.notes, url: plat.url.clone(), signature: plat.signature.clone(), sha256: String::new() }))
+    }
+
+    /// BOS-NIGHTLY-CHANNEL-1: the check on the `prerelease` channel. `releases` is a release list in the GitHub releases API
+    /// shape (`[{tag_name, prerelease, draft, assets: [{name, browser_download_url}]}]`, read without a token); the newest
+    /// pre-release `v<version>` that carries a `latest.json` is read, and so is the stable feed, and the higher of the two by
+    /// the OS version compare is the one offered (a stable release that passed the pre-release wins). Either read may fail
+    /// alone; both failing is the error. The installer is checked against the same pinned key as on stable.
+    pub fn os_check_prerelease(&self, feed: &OsFeed, releases: &str, current: &str) -> Result<Option<OsUpdate>> {
+        let stable = self.os_read_latest(&feed.url);
+        let pre = self.os_newest_prerelease(releases).and_then(|url| self.os_read_latest(&url));
+        let latest = match (stable, pre) {
+            (Ok(s), Ok(p)) => {
+                if net::os_newer(&p.version, &s.version).unwrap_or(false) {
+                    p
+                } else {
+                    s
+                }
+            }
+            (Ok(s), Err(_)) => s,
+            (Err(_), Ok(p)) => p,
+            (Err(e), Err(_)) => return Err(e),
+        };
+        Self::os_offer(latest, feed, current)
+    }
+
+    /// The `latest.json` URL of the newest non-draft pre-release `v<major.minor.patch[-pre]>` in the release list.
+    fn os_newest_prerelease(&self, releases: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Asset {
+            name: String,
+            browser_download_url: String,
+        }
+        #[derive(Deserialize)]
+        struct Release {
+            tag_name: String,
+            #[serde(default)]
+            prerelease: bool,
+            #[serde(default)]
+            draft: bool,
+            #[serde(default)]
+            assets: Vec<Asset>,
+        }
+        let bytes = self.fetch_small(releases, MAX_OS_RELEASE_LIST, "OS release list")?;
+        let list: Vec<Release> = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS release list: {e}")))?;
+        let mut best: Option<(String, String)> = None;
+        for r in list.into_iter().filter(|r| r.prerelease && !r.draft) {
+            let Some(v) = r.tag_name.strip_prefix('v') else { continue };
+            let Some(a) = r.assets.into_iter().find(|a| a.name == "latest.json") else { continue };
+            let better = match &best {
+                None => net::os_newer(v, "0.0.0").is_ok(),
+                Some((bv, _)) => net::os_newer(v, bv).unwrap_or(false),
+            };
+            if better {
+                best = Some((v.to_string(), a.browser_download_url));
+            }
+        }
+        best.map(|(_, u)| u).ok_or_else(|| ArmoryError::Feed("OS release list: no pre-release with a latest.json".into()))
+    }
+
+    fn os_channel_path(&self) -> PathBuf {
+        self.paths.root().join("os-channel.json")
+    }
+
+    /// BOS-NIGHTLY-CHANNEL-1: the OS's update channel, one of [`OS_CHANNELS`] (the same names as an app's channels). `stable`
+    /// unless the person picked another.
+    pub fn os_channel(&self) -> String {
+        match store::read_json::<OsChannel>(&self.os_channel_path()) {
+            Ok(Some(c)) if OS_CHANNELS.contains(&c.channel.as_str()) => c.channel,
+            _ => OS_CHANNELS[0].to_string(),
+        }
+    }
+
+    pub fn set_os_channel(&self, channel: &str) -> Result<()> {
+        if !OS_CHANNELS.contains(&channel) {
+            return Err(ArmoryError::NoChannel { id: "battalionos".into(), channel: channel.into() });
+        }
+        store::write_json(&self.os_channel_path(), &OsChannel { channel: channel.into() })?;
+        Ok(())
     }
 
     /// Download the installer into `<home>/staging` and check its signature against the pinned key. A bad signature, a short

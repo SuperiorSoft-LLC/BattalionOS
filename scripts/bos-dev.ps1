@@ -34,7 +34,10 @@ param(
   [string]$Run = '',           # an app id: the dev OS window opens it
   [string]$Personal = '',      # an app folder: asked as a personal app (the dev window shows the approval prompt)
   [string]$Agent = 'an agent', # the name the personal-app prompt shows
-  [int]$WaitSec = 120          # how long a headless op waits for the dev OS's answer
+  [int]$WaitSec = 120,         # how long a headless op waits for the dev OS's answer
+  # BOS-NIGHTLY-CHANNEL-1: KEY=VALUE for the OS itself, to try its own update against a LOCAL feed. Builds with the `test-update`
+  # feature too. Only BATTALION_OS_UPDATE_* and WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS (a loopback CDP port) are accepted.
+  [string[]]$TestUpdateEnv = @()
 )
 $ErrorActionPreference = 'Stop'
 # Everything started below inherits this: no installed-app, daemon or OS variable reaches cargo, pnpm, vite, the OS or the app.
@@ -127,7 +130,7 @@ $built = Test-Path (Join-Path $OsTargetDir 'debug\battalion-desktop.exe')
 function Build-Os {
   if ((Get-Item $OsTargetDir).PSDrive.Free / 1GB -lt $MinFreeGb) { throw "low disk (under $MinFreeGb GB free). Free some space and run this again." }
   Push-Location $repo
-  try { if ((Invoke-Logged (Join-Path $logs 'os-build.log') cargo build -p battalion-desktop --features dev) -ne 0) { throw "the OS did not build; the errors are at the end of $(Join-Path $logs 'os-build.log')" } } finally { Pop-Location }
+  try { if ((Invoke-Logged (Join-Path $logs 'os-build.log') cargo build -p battalion-desktop --features $(if ($TestUpdateEnv.Count) { 'dev,test-update' } else { 'dev' })) -ne 0) { throw "the OS did not build; the errors are at the end of $(Join-Path $logs 'os-build.log')" } } finally { Pop-Location }
 }
 function Start-Os {
   # Run a COPY of the exe: cargo can then replace the built one while the OS runs.
@@ -147,6 +150,11 @@ function Start-Os {
   $a.UseShellExecute = $false; $a.CreateNoWindow = $true; $a.WorkingDirectory = $repo
 $a.RedirectStandardOutput = $true; $a.RedirectStandardError = $true
   $a.Environment['BATTALION_HOME'] = Join-Path $DevRoot 'os'
+  foreach ($kv in $TestUpdateEnv) {
+    $k, $v = $kv -split '=', 2
+    if ($k -notmatch '^(BATTALION_OS_UPDATE_[A-Z_]+|WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS)$') { throw "-TestUpdateEnv: $k is not an OS update test variable" }
+    $a.Environment[$k] = $v
+  }
   $a.Environment['HOME'] = Join-Path $DevRoot 'home'; $a.Environment['USERPROFILE'] = Join-Path $DevRoot 'home'
   $a.Environment['APPDATA'] = Join-Path $DevRoot 'roaming'; $a.Environment['LOCALAPPDATA'] = Join-Path $DevRoot 'local'
   [Diagnostics.Process]::Start($a)

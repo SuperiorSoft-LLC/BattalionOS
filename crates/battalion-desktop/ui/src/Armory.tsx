@@ -291,6 +291,8 @@ export interface OsRowProps {
   phase: OsPhase;
   install(): void;
   dismiss(): void;
+  /** BOS-NIGHTLY-CHANNEL-1: pick the OS's update channel (the app pages' channel picker). */
+  setChannel?(channel: string): void;
 }
 
 /** BOS-30: BattalionOS itself in Installed. Not an app: its version, "Update to X" (confirmed in words), progress, a plain error with
@@ -338,6 +340,7 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
           </div>
         </div>
       )}
+      {os.setChannel && (info.channels ?? []).length > 1 && <ChannelPicker id={OS_ROW} channels={info.channels!} channel={info.channel ?? "stable"} note={null} disabled={working} onPick={(c) => os.setChannel!(c)} />}
       {working && <Progress m={m} id={OS_ROW} fallback="Updating" />}
       {os.phase.kind === "failed" && (
         <RefusalBanner text={`Update failed: ${os.phase.error}`} onDismiss={os.dismiss} />

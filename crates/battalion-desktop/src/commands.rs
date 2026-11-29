@@ -1173,7 +1173,10 @@ async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
     };
     let a = host.armory.clone();
     let (busy, running) = blocking(move || (a.os_busy_apps(), a.os_running_apps())).await.unwrap_or_default();
-    json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running})
+    let a = host.armory.clone();
+    let channel = blocking(move || a.os_channel()).await.unwrap_or_else(|_| "stable".into());
+    let channels = battalion_host::armory::osupdate::OS_CHANNELS;
+    json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running, "channel": channel, "channels": channels})
 }
 
 /// What the OS knows about its own update now. No network.
@@ -1196,14 +1199,40 @@ pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<
 pub async fn check_os_update(app: &AppHandle, host: &Host) {
     let Some(feed) = crate::osupdate::feed() else { return };
     let (a, cur) = (host.armory.clone(), os_version(app));
+    // BOS-NIGHTLY-CHANNEL-1: the prerelease channel also reads the newest pre-release; stable reads the feed alone, as before.
+    let list = crate::osupdate::prerelease_list();
     // Only a real read changes what is known: "nothing newer" clears it, an error (no feed, 404, offline) keeps it.
-    match blocking(move || a.os_check(&feed, &cur)).await {
+    match blocking(move || match list {
+        Some(l) if a.os_channel() == "prerelease" => a.os_check_prerelease(&feed, &l, &cur),
+        _ => a.os_check(&feed, &cur),
+    })
+    .await
+    {
         Ok(Ok(found)) => host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = found,
         Ok(Err(e)) => eprintln!("os update check: {e}"),
         Err(e) => eprintln!("os update check: {e}"),
     }
     let state = os_update_json(app, host).await;
     let _ = app.emit(crate::events::OS_UPDATE, state);
+}
+
+/// BOS-NIGHTLY-CHANNEL-1: put the OS on another update channel (`stable` or `prerelease`, the names an app's channel picker
+/// uses), then check again at once. What the old channel offered is dropped first, so a stable OS never keeps a pre-release
+/// offer. Nothing is installed here; the update itself still needs the person's confirm and the pinned key.
+#[tauri::command]
+pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, channel: String) -> R<Value> {
+    authorize_shell(window.label(), "os_update_set_channel").map_err(|e| e.to_string())?;
+    {
+        let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+        if s.installing {
+            return Err("an update is running".into());
+        }
+    }
+    let a = host.armory.clone();
+    blocking(move || a.set_os_channel(&channel)).await?.map_err(|e| e.to_string())?;
+    host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = None;
+    check_os_update(&app, &host).await;
+    Ok(os_update_json(&app, &host).await)
 }
 
 /// Update BattalionOS: download and verify the signature BEFORE anything stops, then stop every app the normal way, hand over to the

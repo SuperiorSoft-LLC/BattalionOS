@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn the_update_commands_are_for_the_shell_only() {
         // BOS-30: an app window, the sign-in window or an unknown one may not read, check or run an OS update.
-        for c in ["os_update_state", "os_update_check", "os_update_install"] {
+        for c in ["os_update_state", "os_update_check", "os_update_install", "os_update_set_channel"] {
             assert_eq!(authorize_shell("main", c), Ok(()));
             for who in ["app-aa", "login", "evil"] {
                 assert!(authorize_shell(who, c).is_err(), "{who} must not call {c}");

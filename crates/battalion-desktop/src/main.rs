@@ -107,6 +107,7 @@ fn main() {
             os_take_open_request,
             os_update_state,
             os_update_check,
+            os_update_set_channel,
             os_update_install,
             os_win_open,
             os_win_close,

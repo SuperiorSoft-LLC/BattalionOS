@@ -182,3 +182,87 @@ fn the_download_reports_its_total_so_the_bar_has_a_percent() {
     assert!(seen.iter().all(|(_, t)| *t == size), "every report names the full size: {seen:?}");
     a.exit_os();
 }
+
+// ---- BOS-NIGHTLY-CHANNEL-1: the prerelease channel ----------------------------------------------------------------------
+
+impl World {
+    /// A signed `latest.json` for `ver` at `<root>/<name>`, its installer beside it.
+    fn latest_at(&self, name: &str, ver: &str, signer: u8) -> PathBuf {
+        let msi = format!("pretend installer {ver}").into_bytes();
+        let msi_path = self.root.join(format!("{name}.msi"));
+        std::fs::write(&msi_path, &msi).unwrap();
+        let latest = serde_json::json!({ "version": ver, "notes": name,
+            "platforms": { "windows-x86_64": { "signature": sign(&key(signer), &msi), "url": file_url(&msi_path) } } });
+        let p = self.root.join(name);
+        std::fs::write(&p, latest.to_string()).unwrap();
+        p
+    }
+    /// A release list in the GitHub API shape: (tag, prerelease, draft, latest.json path or none).
+    fn releases(&self, rels: &[(&str, bool, bool, Option<&Path>)]) -> String {
+        let list: Vec<_> = rels
+            .iter()
+            .map(|(tag, pre, draft, l)| {
+                let assets: Vec<_> = l.iter().map(|p| serde_json::json!({ "name": "latest.json", "browser_download_url": file_url(p) })).collect();
+                serde_json::json!({ "tag_name": tag, "prerelease": pre, "draft": draft, "assets": assets })
+            })
+            .collect();
+        let p = self.root.join("releases.json");
+        std::fs::write(&p, serde_json::Value::Array(list).to_string()).unwrap();
+        file_url(&p)
+    }
+}
+
+#[test]
+fn the_prerelease_channel_offers_the_newest_prerelease() {
+    let w = World::new("pre-pick");
+    let a = w.armory();
+    let feed = w.publish("0.2.4", 7, false);
+    let (p5, p6, d7) = (w.latest_at("p5.json", "0.2.5", 7), w.latest_at("p6.json", "0.2.6-10", 7), w.latest_at("d7.json", "0.2.7", 7));
+    let list = w.releases(&[
+        ("v0.2.5", true, false, Some(&p5)),
+        ("v0.2.6-10", true, false, Some(&p6)),
+        ("v0.2.7", true, true, Some(&d7)),               // a draft is never offered
+        ("bos-android-v0.9.0", true, false, Some(&d7)), // not a desktop tag
+        ("v0.2.9", true, false, None),                  // no latest.json
+    ]);
+    let u = a.os_check_prerelease(&feed, &list, "0.2.4").unwrap().expect("a pre-release is offered");
+    assert_eq!(u.version, "0.2.6-10");
+    // Stable on the same OS ignores the pre-releases.
+    assert_eq!(a.os_check(&feed, "0.2.4").unwrap(), None, "stable offers only the stable feed");
+    // A stable release that passed the pre-release wins.
+    let feed = w.publish("0.2.7", 7, false);
+    assert_eq!(a.os_check_prerelease(&feed, &list, "0.2.4").unwrap().unwrap().version, "0.2.7");
+    // The release list cannot be read: the stable feed still answers.
+    let gone = file_url(&w.root.join("no-list.json"));
+    assert_eq!(a.os_check_prerelease(&feed, &gone, "0.2.4").unwrap().unwrap().version, "0.2.7");
+    a.exit_os();
+}
+
+#[test]
+fn a_prerelease_with_a_bad_signature_is_refused() {
+    let w = World::new("pre-bad");
+    let a = w.armory();
+    w.running_app("alpha", &a.supervisor());
+    let pid = a.supervisor().status("alpha").unwrap().pid.unwrap();
+    let feed = w.publish("0.2.4", 7, false);
+    let p = w.latest_at("p5.json", "0.2.5", 8); // signed by a key the OS does not pin
+    let list = w.releases(&[("v0.2.5", true, false, Some(&p))]);
+    let upd = a.os_check_prerelease(&feed, &list, "0.2.4").unwrap().unwrap();
+    assert!(matches!(a.os_prepare(&feed, &upd, &mut |_, _| {}).unwrap_err(), ArmoryError::BadSignature(_)));
+    assert_eq!(a.supervisor().status("alpha").unwrap().pid, Some(pid), "the app was not touched");
+    assert!(!a.os_resume_pending());
+    a.exit_os();
+}
+
+#[test]
+fn the_os_channel_is_stable_by_default_and_kept() {
+    let w = World::new("pre-chan");
+    let a = w.armory();
+    assert_eq!(a.os_channel(), "stable");
+    a.set_os_channel("prerelease").unwrap();
+    assert_eq!(w.armory().os_channel(), "prerelease", "kept across starts");
+    assert!(matches!(a.set_os_channel("nightly-evil"), Err(ArmoryError::NoChannel { .. })));
+    a.set_os_channel("stable").unwrap();
+    assert_eq!(a.os_channel(), "stable");
+    a.exit_os();
+}

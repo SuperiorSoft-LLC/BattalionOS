@@ -15,6 +15,9 @@ export interface OsUpdateInfo {
   running: string[];
   /** BOS-AND-SELFUPDATE-1: what the host adds to the confirm (Android: its own installer asks once more). */
   confirmNote?: string;
+  /** BOS-NIGHTLY-CHANNEL-1: the OS's update channel and the ones it offers (absent where the host has no channels, e.g. Android). */
+  channel?: string;
+  channels?: string[];
 }
 
 export type OsPhase = { kind: "idle" } | { kind: "working" } | { kind: "failed"; error: string };

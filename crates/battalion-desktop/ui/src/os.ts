@@ -177,6 +177,8 @@ export interface Os {
   osUpdateState(): Promise<OsUpdateInfo>;
   /** Read the OS feed now (`os_update_check`). A missing feed is not an error: the answer is what was known. */
   osUpdateCheck(): Promise<OsUpdateInfo>;
+  /** BOS-NIGHTLY-CHANNEL-1: put the OS on another update channel and check again (`os_update_set_channel`). */
+  osUpdateSetChannel?(channel: string): Promise<OsUpdateInfo>;
   /** Download, verify, stop the apps, install, start again (`os_update_install`). Returns only when it did not work. */
   osUpdateInstall(): Promise<void>;
   /** A check of the OS feed finished (`os://os-update`); returns the unsubscribe. */
@@ -333,6 +335,7 @@ export const hostOs: Os = {
   },
   osUpdateState: () => call("os_update_state"),
   osUpdateCheck: () => call("os_update_check"),
+  osUpdateSetChannel: (channel) => call("os_update_set_channel", { channel }),
   osUpdateInstall: async () => {
     // Desktop: the host hands over to the installer and ends. Android (BOS-AND-SELFUPDATE-1): it answers the checked APK, which
     // goes to Android's installer here; when that does not install it, the apps start again and the reason is the error.

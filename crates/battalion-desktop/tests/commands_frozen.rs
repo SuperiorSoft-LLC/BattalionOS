@@ -126,7 +126,7 @@ fn the_os_update_commands_are_shell_only_and_never_granted_to_an_app_window() {
     let app = read("capabilities/app.json");
     let main = read("capabilities/main.json");
     let src = read("src/commands.rs");
-    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install")] {
+    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install"), ("os_update_set_channel", "os-update-set-channel")] {
         assert!(main.contains(&format!("allow-{perm}\"")), "main is granted {name}");
         assert!(!app.contains(perm), "{name} is not for app windows");
         let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();

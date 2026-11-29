@@ -42,6 +42,23 @@ pub fn feed() -> Option<OsFeed> {
     Some(f)
 }
 
+/// BOS-NIGHTLY-CHANNEL-1: the release list the `prerelease` channel reads (`plugins.updater.prereleaseList`: the GitHub releases
+/// API, no token). A test build may replace it with `BATTALION_OS_UPDATE_PRERELEASE_LIST`, as with the feed.
+pub fn prerelease_list_from(config: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(config).ok()?;
+    Some(v.get("plugins")?.get("updater")?.get("prereleaseList")?.as_str()?.to_string())
+}
+
+pub fn prerelease_list() -> Option<String> {
+    #[cfg(feature = "test-update")]
+    {
+        if let Ok(u) = std::env::var("BATTALION_OS_UPDATE_PRERELEASE_LIST") {
+            return Some(u);
+        }
+    }
+    prerelease_list_from(CONFIG)
+}
+
 /// What the Armory shows about the OS.
 #[derive(Default)]
 pub struct OsUpdateState {
@@ -91,6 +108,11 @@ mod tests {
         // The pinned key is key id 6F8ADF0B3874237E.
         use base64_text::decode;
         assert!(decode(&f.pubkey).contains("6F8ADF0B3874237E"));
+    }
+
+    #[test]
+    fn the_prerelease_list_is_data_in_the_config() {
+        assert_eq!(prerelease_list_from(CONFIG).as_deref(), Some("https://api.github.com/repos/SuperiorSoft-LLC/BattalionOS/releases?per_page=10"));
     }
 
     #[test]
