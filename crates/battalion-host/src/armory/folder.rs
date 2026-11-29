@@ -296,16 +296,14 @@ impl Armory {
             Ok(FolderInstalled { id: id.into(), version: m.version.clone(), from, signing })
         });
         drop(lock);
-        if r.is_err() && matches!(self.load_current(id), Ok(None)) {
-            if let Ok(d) = self.paths.app_dir(id) {
-                let _ = std::fs::remove_file(d.join("armory.lock"));
-                let _ = std::fs::remove_dir(d);
-            }
+        if r.is_err() {
+            self.tidy_empty_app_dir(id);
         }
         r
     }
 
-    /// A new app: the catalog install's place and init, journaled, undone on failure.
+    /// A new app: the catalog install's place and init (`place_new`), journaled, undone on failure, with the same
+    /// crash points (REF-NEW-2).
     fn local_fresh(&self, dir: &Path, m: &Manifest, key: String) -> Result<Option<String>> {
         let id = m.id.as_str();
         let (j, tx): (Journal, u64) = self.begin_tx(id, "install", &m.version)?;
@@ -315,33 +313,9 @@ impl Armory {
             // Downloaded and verified already (the picked file was checked before this): same states as a catalog install.
             cur.transition(&cur_path, AppState::Downloading)?;
             cur.transition(&cur_path, AppState::Verifying)?;
-            self.step(&j, tx, "place")?;
-            let vdir = self.paths.version_dir(id, &m.version)?;
-            remove_tree(&vdir)?;
-            copy_tree(dir, &vdir)?;
-            let custom = m.state.as_ref().and_then(|s| s.dir.get(std::env::consts::OS)).is_some_and(|d| !d.is_empty());
-            let meta = Meta { channel: LOCAL_CHANNEL.into(), state_schema: install::schema_of(m), previous_state_schema: None, custom_state_dir: custom, pending_update: None };
-            store::write_json(&meta_path(&self.paths, id)?, &meta)?;
-            cur.transition(&cur_path, AppState::Installed)?;
-            if let Some(init) = &m.init {
-                self.step(&j, tx, "init")?;
-                cur.transition(&cur_path, AppState::Initialising)?;
-                self.run_init(id, m, &vdir, &init.exec, &init.args)?;
-            }
-            cur.transition(&cur_path, AppState::Stopped)?;
-            Ok(())
+            self.place_new(&j, tx, &mut cur, dir, m, LOCAL_CHANNEL, install::Place::Copy)
         })();
-        match r {
-            Ok(()) => {
-                j.commit(tx)?;
-                Ok(None)
-            }
-            Err(e) => {
-                self.undo_install(id, &m.version);
-                let _ = j.abort(tx, &e.to_string());
-                Err(e)
-            }
-        }
+        self.end_new(&j, tx, id, &m.version, r).map(|()| None)
     }
 
     /// Installed already: a different version goes through the update switch (rollback keeps working); the same
