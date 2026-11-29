@@ -291,7 +291,13 @@ impl std::error::Error for ManifestError {}
 /// FS-API-1 adds `files.read` (list, stat, read and watch under the OS root folder).
 /// FS-API-2 adds `files.write` (write, mkdir, rename, copy, trash and delete under the OS root folder).
 /// AND-4 adds `notifications` (an app posts notices on its own channel) and `scan.code` (the OS scans a QR code for the page).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE];
+/// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
+/// ([`PRIVILEGED_PERMISSIONS`]).
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE];
+
+/// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
+/// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
 
 // REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
 pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
@@ -303,6 +309,7 @@ pub const PERM_NOTIFICATIONS: &str = "notifications";
 pub const PERM_SCAN_CODE: &str = "scan.code";
 pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
+pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();

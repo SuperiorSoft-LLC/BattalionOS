@@ -21,6 +21,7 @@
 //! One Armory action runs per app at a time (`apps/<id>/armory.lock`). Every number is a named
 //! setting in `os.json` under `"armory"` ([`Settings`]) with a default.
 
+pub mod bundled;
 pub mod catalog;
 pub mod devicekey;
 pub mod exit;
@@ -37,8 +38,10 @@ pub mod progress;
 pub mod recover;
 pub mod remove;
 pub(crate) mod sig;
+pub mod trust;
 pub mod update;
 
+pub use bundled::{Bundled, BundledOutcome, BUNDLED_DIR};
 pub use catalog::{CatalogEntry, Listing};
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
@@ -183,6 +186,8 @@ pub enum ArmoryError {
     Init(String),
     /// AND-1: refused on a platform that runs app pages only; the text says why.
     PagesOnly(String),
+    /// BOS-ARMORY-APP-1: the app asks for a privileged permission (`armory.manage`) and is not signed by the OS publisher.
+    Privileged { id: String, permission: String },
     Io(String),
 }
 
@@ -200,6 +205,7 @@ impl std::fmt::Display for ArmoryError {
             NoPlatform(p) if p.starts_with("android-") => write!(f, "not available on phones yet (the feed has no {p} package)"),
             NoPlatform(p) => write!(f, "the feed has no package for {p}"),
             PagesOnly(m) => write!(f, "not installed: {m}; on this device BattalionOS runs app pages only"),
+            Privileged { id, permission } => write!(f, "app '{id}' asks for the '{permission}' permission, which only an app signed by BattalionOS itself may have; refused"),
             ContractNotSupported { id, os, min, max } => write!(f, "app '{id}' needs contract {min}..{max}, this OS speaks {os}"),
             OsTooOld { need, have } => write!(f, "the app needs OS {need} or newer, this is {have}"),
             TooLarge { what, limit } => write!(f, "{what} is larger than the limit of {limit} bytes"),
@@ -310,6 +316,9 @@ pub struct Armory {
     pub(crate) settings: Settings,
     pub(crate) os_version: Version,
     pub(crate) sink: std::sync::Mutex<Option<ProgressSink>>,
+    /// BOS-ARMORY-APP-1: the OS publisher's key lines ([`trust`]): the only keys that may sign an app holding a privileged
+    /// permission. Empty = no app may hold one.
+    pub(crate) os_keys: std::sync::RwLock<Vec<String>>,
 }
 
 impl Armory {
@@ -327,7 +336,7 @@ impl Armory {
     }
     pub fn with_parts(paths: Paths, sup: Supervisor, os_version: &str, settings: Settings, fetcher: Arc<dyn Fetcher>) -> Armory {
         let os_version = Version::parse(os_version).unwrap_or(Version { parts: [0, 0, 0], pre: None });
-        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None) }
+        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None), os_keys: Default::default() }
     }
 
     pub fn settings(&self) -> &Settings {

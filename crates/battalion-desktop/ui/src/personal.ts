@@ -13,6 +13,7 @@ const PERMISSION_TEXT: Record<string, string> = {
   "scan.code": "scan codes with the camera",
   "files.read": "read files in the folders it is allowed",
   "files.write": "change files in the folders it is allowed",
+  "armory.manage": "install, update and remove apps and BattalionOS itself (only the Armory, signed by BattalionOS, may have it)",
 };
 
 /** Each permission exactly as the manifest names it, with what it lets the app do. */

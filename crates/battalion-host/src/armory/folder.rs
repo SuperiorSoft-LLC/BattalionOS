@@ -231,6 +231,7 @@ impl Armory {
         let (id, version) = (v.get("id").and_then(|x| x.as_str()).unwrap_or(""), v.get("version").and_then(|x| x.as_str()).unwrap_or(""));
         self.paths.app_dir(id)?;
         let manifest = self.check_manifest(dir, id, version)?;
+        self.check_privileged(&manifest, key.as_deref())?;
         if self.settings.pages_only {
             package::pages_only_check(dir, &manifest)?;
         }
@@ -259,8 +260,8 @@ impl Armory {
         }
         let local = LocalInstall { path: path.display().to_string(), signing };
         let r = match cur {
-            None => self.local_fresh(dir, m, key.unwrap_or_default()),
-            Some(c) => self.local_replace(dir, m, c, key.unwrap_or_default()),
+            None => self.local_fresh(dir, m, key.unwrap_or_default(), LOCAL_CHANNEL),
+            Some(c) => self.local_replace(dir, m, c, key.unwrap_or_default(), LOCAL_CHANNEL),
         };
         let r = r.and_then(|from| {
             store::write_json(&local_path(&self.paths, id)?, &local)?;
@@ -275,7 +276,8 @@ impl Armory {
 
     /// A new app: the catalog install's place and init (`place_new`), journaled, undone on failure, with the same
     /// crash points (REF-NEW-2).
-    fn local_fresh(&self, dir: &Path, m: &Manifest, key: String) -> Result<Option<String>> {
+    /// BOS-ARMORY-APP-1: `channel` is [`LOCAL_CHANNEL`] for a folder, the catalog channel for a bundled copy.
+    pub(super) fn local_fresh(&self, dir: &Path, m: &Manifest, key: String, channel: &str) -> Result<Option<String>> {
         let id = m.id.as_str();
         let (j, tx): (Journal, u64) = self.begin_tx(id, "install", &m.version)?;
         let r = (|| -> Result<()> {
@@ -284,14 +286,14 @@ impl Armory {
             // Downloaded and verified already (the picked file was checked before this): same states as a catalog install.
             cur.transition(&cur_path, AppState::Downloading)?;
             cur.transition(&cur_path, AppState::Verifying)?;
-            self.place_new(&j, tx, &mut cur, dir, m, LOCAL_CHANNEL, install::Place::Copy)
+            self.place_new(&j, tx, &mut cur, dir, m, channel, install::Place::Copy)
         })();
         self.end_new(&j, tx, id, &m.version, r).map(|()| None)
     }
 
     /// Installed already: a different version goes through the update switch (rollback keeps working); the same
     /// version is replaced in place.
-    fn local_replace(&self, dir: &Path, m: &Manifest, cur: Current, key: String) -> Result<Option<String>> {
+    pub(super) fn local_replace(&self, dir: &Path, m: &Manifest, cur: Current, key: String, channel: &str) -> Result<Option<String>> {
         let id = m.id.as_str();
         if !matches!(cur.state, AppState::Stopped | AppState::Running | AppState::Installed | AppState::Failed(_)) {
             return Err(ArmoryError::WrongState(format!("app '{id}' is {}; it must be stopped or running to reinstall", cur.state.name())));
@@ -299,8 +301,8 @@ impl Armory {
         let cur_path = self.paths.current_json(id)?;
         let old = cur.version.clone();
         let was_running = cur.state == AppState::Running;
-        let meta = self.load_meta(id).unwrap_or(Meta::default_for(LOCAL_CHANNEL));
-        let meta = Meta { channel: LOCAL_CHANNEL.into(), ..meta };
+        let meta = self.load_meta(id).unwrap_or(Meta::default_for(channel));
+        let meta = Meta { channel: channel.into(), ..meta };
         if old == m.version {
             let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{}", m.version))?;
             // REF-SAME-1: the live version folder is never written into. The new files go to `<v>.reinstall` first, then

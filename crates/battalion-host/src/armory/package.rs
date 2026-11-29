@@ -169,6 +169,7 @@ impl Armory {
             steps("unpack")?;
             self.unpack(&part, &dir)?;
             let m = self.check_manifest(&dir, &app.id, &feed.version)?;
+            self.check_privileged(&m, Some(key))?;
             if self.settings.pages_only {
                 pages_only_check(&dir, &m)?;
             }
