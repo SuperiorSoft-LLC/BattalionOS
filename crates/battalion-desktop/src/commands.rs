@@ -1759,7 +1759,8 @@ pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host:
     use battalion_host::armory::{ArmoryError, Confirm};
     match r {
         Ok(done) => {
-            announce(&app, &host, &done.id).await;
+            // REF-AFTER-2: picked again over an installed app (`from` set), its open window reopens on the new files.
+            after_change(&app, &host, change_of(&done.id, done.from.as_deref(), Some(&done.version))).await;
             Ok(json!({"ok": true, "id": done.id, "version": done.version, "from": done.from, "signing": done.signing}))
         }
         Err(ArmoryError::NeedsConfirm(c)) => {
@@ -1807,7 +1808,8 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
             InboxEvent::Answered(r) => {
                 if let Some(id) = &r.id {
                     if r.state == "done" {
-                        announce(app, host, id).await;
+                        // REF-AFTER-2: a dev-op update (or rollback) reopens the app's open window, as the Armory's does.
+                        after_change(app, host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
                     }
                 }
             }
