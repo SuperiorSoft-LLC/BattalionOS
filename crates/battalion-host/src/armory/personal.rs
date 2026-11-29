@@ -28,6 +28,7 @@
 //! files; the guarantee is that the OS itself installs from a request only on the person's click.
 
 use super::*;
+use super::folder::KeyRule;
 use battalion_app_api::Manifest;
 
 /// The ops a request may name. `personal` waits for the person; the rest run in a developer build only.
@@ -359,27 +360,18 @@ impl Armory {
 
     fn stage_personal(&self, req: &InboxRequest, agent: &str, folder: &Path, staged: &Path) -> Result<PersonalOffer> {
         let picked = self.pick_to(folder, &staged.join("source.zip"))?;
-        if let Some(sig) = &picked.signature {
-            // A signature that is there must hold; the OS signs again with its own key anyway.
-            if let Some(key) = &picked.key {
-                self.verify_signature(&picked.package, sig, key)?;
-            }
-        }
-        if std::fs::metadata(&picked.package)?.len() > self.settings.max_package_bytes {
-            return Err(ArmoryError::TooLarge { what: "package", limit: self.settings.max_package_bytes });
-        }
         let app = staged.join("app");
-        self.unpack(&picked.package, &app)?;
+        // A signature that is there must hold; with no key beside it, it is skipped: the OS signs again with its own key.
+        // Checked as built (contract, process library, minOs), so a bad manifest is named as the agent wrote it.
+        let checked = self.check_picked(&picked, KeyRule::Optional, &app);
         if picked.zipped {
             let _ = std::fs::remove_file(&picked.package);
         }
+        checked?;
         let text = std::fs::read_to_string(app.join("app.json")).map_err(|e| ArmoryError::Manifest(format!("app.json: {e}")))?;
         let mut raw: serde_json::Value = serde_json::from_str(&text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
         let id = raw.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let built = raw.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        self.paths.app_dir(&id)?;
-        // Checked as built first (contract, process library, minOs), so a bad manifest is named as the agent wrote it.
-        self.check_manifest(&app, &id, &built)?;
         if let Some(why) = self.personal_blocked(&id)? {
             return Err(ArmoryError::WrongState(why));
         }
