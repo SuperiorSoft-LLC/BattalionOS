@@ -183,3 +183,25 @@ fn file_types_validate() {
         assert!(matches!(refuse(|v| v["fileTypes"] = bad.clone()), ManifestError::BadFileType(_)), "{bad}");
     }
 }
+
+/// WINDOW-MODEL-1: `ui.window` launch mode, size and chrome. Nothing set = fill (every app before); old {width, height} still loads.
+#[test]
+fn ui_window_mode_and_options() {
+    use battalion_app_api::manifest::LaunchMode;
+    let with = |w: Value| -> Result<Manifest, ManifestError> {
+        let mut v = good();
+        v["ui"] = json!({"entry": "ui/index.html", "window": w});
+        Manifest::parse(&v.to_string(), P, CONTRACT)
+    };
+    let w = with(json!({"width": 1000, "height": 680})).unwrap().ui.unwrap().window.unwrap();
+    assert_eq!((w.launch_mode(), w.width, w.height), (LaunchMode::Fill, Some(1000), Some(680)));
+    assert_eq!(with(json!({})).unwrap().ui.unwrap().window.unwrap().launch_mode(), LaunchMode::Fill);
+    let full = with(json!({"mode": "windowed", "width": 900, "height": 600, "x": 10, "y": 20, "resizable": false, "minWidth": 400, "minHeight": 300, "chrome": {"maximize": false, "popOut": false}, "taskbar": true})).unwrap();
+    let w = full.ui.unwrap().window.unwrap();
+    assert_eq!(w.launch_mode(), LaunchMode::Windowed);
+    assert_eq!((w.resizable, w.min_width, w.chrome.unwrap().maximize, w.chrome.unwrap().minimize), (Some(false), Some(400), Some(false), None));
+    assert_eq!(with(json!({"mode": "external"})).unwrap().ui.unwrap().window.unwrap().launch_mode(), LaunchMode::External);
+    for bad in [json!({"mode": "fullscreen"}), json!({"width": 0}), json!({"height": 20000}), json!({"width": 500, "minWidth": 600}), json!({"height": 500, "minHeight": 501}), json!({"x": -1})] {
+        assert!(matches!(with(bad.clone()), Err(ManifestError::BadWindow(_))), "{bad}");
+    }
+}

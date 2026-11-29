@@ -30,6 +30,8 @@ pub struct NativeSpec {
     pub state: WinState,
     /// The app's own webview data directory (the same one `open_app_window` uses), so the content is not a second login.
     pub data_dir: PathBuf,
+    /// WINDOW-MODEL-1: the app's own icon file (app.json `icon`, png or ico), or None for the OS icon.
+    pub icon: Option<PathBuf>,
 }
 
 /// WM-7 sets a hidden native window's memory target through this; an engine without one answers `None`.
@@ -151,7 +153,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn native(wid: &str) -> Window {
-        Window { wid: wid.into(), app: "demo-app".into(), key: "k".into(), kind: Kind::Native, title: "T".into(), icon: None, badge: None, attention: false, state: WinState::Normal, bounds: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, z: 1, route: Some("/s".into()) }
+        Window { wid: wid.into(), app: "demo-app".into(), key: "k".into(), kind: Kind::Native, title: "T".into(), icon: None, badge: None, attention: false, state: WinState::Normal, bounds: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, z: 1, route: Some("/s".into()), main: false, chrome: crate::windows::chrome_resolved(None, true), resizable: true, min_size: None, taskbar: true }
     }
 
     #[test]

@@ -67,6 +67,8 @@ const COMMANDS: &[&str] = &[
     "os_frame_win_list",
     "os_shell_win_bounds",
     "os_shell_win_pop_out",
+    "os_shell_win_main",
+    "os_shell_win",
     "os_local_repos",
     "os_local_repo_add",
     "os_local_repo_rename",

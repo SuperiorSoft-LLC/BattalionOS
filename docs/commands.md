@@ -22,7 +22,11 @@ One `WindowManager` actor (`src/windows.rs`, a tokio task behind an mpsc) owns t
 | `wid` | `w-<app>-<n>`, given by the OS. Scoped to its app: a call naming another app's wid is refused (`NotYours`). |
 | `app` | The caller's identity (its window label or frame), never an argument. |
 | `key` | Chosen by the app, stable. Opening an open `(app, key)` focuses it instead of a duplicate; it is the unit of persistence. |
-| `kind` | `inline` \| `float` \| `native`. |
+| `kind` | `inline` \| `float` \| `native` \| `fill` (WINDOW-MODEL-1: an app's main window filling the desktop area above the taskbar). |
+| `main` | WINDOW-MODEL-1: `true` on the app's main window (key `bos:main`), opened by the OS from `ui.window`. Keys starting `bos:` are the OS's: `os_win_open` refuses them, and refuses `main` and `kind: "fill"` from an app. |
+| `chrome` | `{minimize, maximize, close, popOut}`, each resolved to a boolean: the title-bar controls the OS draws. Default all on; a `fill` main window all off. A window whose `popOut` is off does not pop out. |
+| `resizable`, `minSize?` (`{w, h}`) | The person may resize it (default true); the OS never sizes it under `minSize`. |
+| `taskbar` | It has a taskbar entry (default true). |
 | `title`, `icon?`, `badge?` (`{count?, text?}`), `attention` | What the taskbar shows. |
 | `state` | `normal` \| `minimized` \| `maximized` \| `{snap: left\|right\|tl\|tr\|bl\|br}`. |
 | `bounds` | `{x, y, w, h}` in its surface's coordinates. |
@@ -75,7 +79,7 @@ names only its own wids (`access::authorize_wid`): a wid of another app is refus
 
 | Command | Args | Result |
 |---|---|---|
-| `os_win_open` | `key`, `kind?` (`inline` default), `title?`, `icon?`, `route?`, `bounds?`, `state?` | `{wid, kind, state, bounds, restored}`. A `key` already open: that window is focused and returned (`restored: false`). Saved state for `(app, key)` wins over `bounds`/`state` (`restored: true`). `route` must be a path on the app's own origin (`/...`, no scheme or host); it is kept for `float`/`native` only |
+| `os_win_open` | `key`, `kind?` (`inline` default), `title?`, `icon?`, `route?`, `bounds?`, `state?`, `chrome?`, `resizable?`, `minSize?`, `taskbar?` (WINDOW-MODEL-1; keys starting `bos:`, `main` and `kind: "fill"` are refused) | `{wid, kind, state, bounds, restored}`. A `key` already open: that window is focused and returned (`restored: false`). Saved state for `(app, key)` wins over `bounds`/`state` (`restored: true`). `route` must be a path on the app's own origin (`/...`, no scheme or host); it is kept for `float`/`native` only |
 | `os_win_close` | `wid` | nothing. The window goes; its saved geometry is kept |
 | `os_win_minimize` / `os_win_restore` / `os_win_maximize` | `wid` | `{state}` |
 | `os_win_focus` | `wid` | `{state}`. Raises it to the top of its surface; a minimized window is restored first |
@@ -104,6 +108,41 @@ restore keeps its bounds). Floats close when their app stops. The frame in a flo
 | `os_shell_win_pop_out` | `id`, `wid` | The `os_win_open` answer of a native window with the float's key, route, title and size; the float closes first. |
 
 A native window is a real OS window: it shows in the Windows taskbar and minimizes there; the BOS taskbar does not list it as minimized.
+
+### The main window (WINDOW-MODEL-1)
+
+An app's main window is a row of the same table (`main: true`, key `bos:main`), opened, listed, minimized, restored and closed by
+the same calls as every other window; there is no second path. Opening an app (its icon, Start, the taskbar, `os_open_app_window`)
+opens or brings forward its main window. How it opens comes from the installed `app.json` `ui.window`
+(plan: `docs/plans/WINDOW-MODEL-PLAN.md`):
+
+| `ui.window` field | What | Default |
+|---|---|---|
+| `mode` | `fill` (kind `fill`: the desktop area above the taskbar), `windowed` (kind `float`: a window inside the desktop), `external` (kind `native`: its own OS window) | `fill` |
+| `width`, `height` | Initial size, 1 to 16384 (no longer required when `window` is set) | 1100 x 720 for `windowed` and `external` |
+| `x`, `y` | Initial position, 0 to 16384 | 40, 40 (`external`: placed on its monitor) |
+| `resizable`, `minWidth`, `minHeight` | Resize allowed; the smallest size (at most `width` / `height`) | true; none |
+| `chrome` | `{minimize?, maximize?, close?, popOut?}`: the controls that show | none for `fill`, all for the others |
+| `taskbar` | A taskbar entry | true |
+
+A manifest asking for something else is refused (`ui.window: <reason>`). An app that sets nothing opens `fill` with no chrome, as
+before. Saved geometry for `bos:main` wins over the size, as for any window. The app's own calls reach its main window like any of
+its windows (`os_win_minimize` with its wid needs the `window` permission as always; `os_show_desktop` and `os_close_app_window`
+from its page minimize and close it without one). An app stopping keeps a `fill` or `windowed` main window (it says the app stopped,
+with Retry); an `external` one closes, like every native window. A phone has no windows of its own: there the main window stays the
+slot view.
+
+Taskbar: every window whose `taskbar` is true is listed. The app's button stands for its main window (with its `inline` and
+`native` windows grouped under it) and is there while the app has any window, not only while its process runs; a float keeps its
+own entry (MIN-FLOAT-1).
+
+| Command | Args | Result |
+|---|---|---|
+| `os_shell_win_main` | `id` | The main window row of app `id`: opened from its `ui.window`, or the open one focused (a minimized one restored). Main only; as the OS, no `window` permission is asked. |
+| `os_shell_win` | `id`, `cmd`, `args?` | The OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws): `cmd` one of `os_win_close`, `os_win_minimize`, `os_win_restore`, `os_win_maximize`, `os_win_focus`, `os_win_snap`, `os_win_list`; same answers. Main only; no `window` permission of the app is asked. |
+
+`os_shell_win_pop_out` also takes a `fill` main window whose `chrome.popOut` is on; it reopens as the `native` main window. A window
+whose `chrome.popOut` is off is refused.
 
 Event `os://win`, emitted only to the owning app's windows (the shell, `app-<id>`, `win-<id>-<n>`): `{bos: 1, event: "os_win", id, wid,
 change, ...}` with `change` `state` (`state`, `bounds`: minimize, restore, maximize, snap, moved bounds), `closed`, or `focus` (`z`,

@@ -10,7 +10,7 @@ fn main() {
     }
     use battalion_desktop::{commands::*, host::Host};
     use battalion_host::Paths;
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{Manager, WebviewUrl};
 
     // A stale WebView2 registration (Windows Sandbox's image has one) would leave the window blank white.
     if let Some(dir) = battalion_desktop::webview2::apply_fallback() {
@@ -125,7 +125,9 @@ fn main() {
             os_frame_win_set,
             os_frame_win_list,
             os_shell_win_bounds,
-            os_shell_win_pop_out
+            os_shell_win_pop_out,
+            os_shell_win_main,
+            os_shell_win
         ])
         .setup(move |app| {
             #[cfg(feature = "dev")]
@@ -185,7 +187,8 @@ fn main() {
                 // Start menu: one shortcut per installed app (after first run, which may have installed some).
                 tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(&host));
             });
-            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon).
+            let win = battalion_desktop::os_window::builder(app, "main", WebviewUrl::App("index.html".into()), None)?
                 .title(if battalion_host::dev::ENABLED { "BattalionOS (dev)" } else { "BattalionOS" })
                 .inner_size(1200.0, 800.0)
                 // BOS-27: no Windows title bar; the shell draws the bar (the OS's own, or the app's when it has one).

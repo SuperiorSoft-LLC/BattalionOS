@@ -7,7 +7,7 @@ use crate::host::Host;
 use battalion_host::armory::{info::catalog_icon, ArmoryError, RemoveOptions, UpdateOptions};
 use battalion_host::supervisor::AppStatus;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow};
 
 type R<T> = Result<T, String>;
 
@@ -742,7 +742,8 @@ pub async fn os_frame_login_open(window: WebviewWindow, app: AppHandle, host: St
     let data = data.with_file_name(format!("{}-login", data.file_name().and_then(|n| n.to_str()).unwrap_or("app")));
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let (seen, app_id) = (app.clone(), id.clone());
-    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(target));
+    // WINDOW-MODEL-1: the sign-in window carries its app's icon (or the OS icon), never Tauri's default.
+    let win = crate::os_window::builder(&app, &label, WebviewUrl::External(target), crate::host::app_icon_path(&host.paths, &id).as_deref())?;
     // AND-1: title, size and placement are desktop calls; on a phone the window fills the screen.
     #[cfg(desktop)]
     let win = win.title("Sign in").inner_size(520.0, 760.0).center();
@@ -1065,7 +1066,7 @@ pub async fn os_open_login(window: WebviewWindow, app: AppHandle) -> R<()> {
     if let Some(w) = app.get_webview_window(crate::access::LOGIN) {
         return w.set_focus().map_err(|e| e.to_string());
     }
-    WebviewWindowBuilder::new(&app, crate::access::LOGIN, WebviewUrl::App("login.html".into()))
+    crate::os_window::builder(&app, crate::access::LOGIN, WebviewUrl::App("login.html".into()), None)?
         .title("Sign in")
         .inner_size(420.0, 560.0)
         .build()
@@ -1288,10 +1289,20 @@ pub(crate) fn emit_win(app: &AppHandle, id: &str, ev: Value) {
 const OS_WINDOWS: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 
 async fn win_run(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args: Value) -> R<Value> {
+    win_run_as(app, host, id, cmd, args, false).await
+}
+
+/// `win_run` as the app (`os` false: its `window` permission, no `bos:` keys) or as the OS (`os` true, WINDOW-MODEL-1: the shell
+/// acting on any window of the app, its main window included, from the OS's own taskbar and chrome).
+async fn win_run_as(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args: Value, os: bool) -> R<Value> {
     use crate::native::{self, NativeWindows, Step};
     crate::access::app_label(id).map_err(|e| e.to_string())?;
-    let (paths, id2) = (host.paths.clone(), id.to_string());
-    let perms = blocking(move || crate::host::permissions_of(&paths, &id2)).await??;
+    let perms = if os {
+        Vec::new()
+    } else {
+        let (paths, id2) = (host.paths.clone(), id.to_string());
+        blocking(move || crate::host::permissions_of(&paths, &id2)).await??
+    };
     let engine = crate::native_tauri::TauriNative(app.clone());
     // A native window lives on a monitor, not in the OS window: its surface is that monitor's work area (the saved one while it is
     // attached, else the primary), so a window whose monitor is gone is clamped back on screen.
@@ -1317,7 +1328,11 @@ async fn win_run(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args
         Some(wid) => host.windows.list(Some(id)).await.map_err(|e| e.to_string())?.into_iter().find(|w| w.wid == wid),
         None => None,
     };
-    let done = crate::win_calls::call_on(&host.windows, id, &perms, cmd, &args, surface, OS_WINDOWS).await?;
+    let done = if os {
+        crate::win_calls::call_os(&host.windows, id, cmd, &args, surface, OS_WINDOWS).await?
+    } else {
+        crate::win_calls::call_on(&host.windows, id, &perms, cmd, &args, surface, OS_WINDOWS).await?
+    };
     match native::step(cmd, &args, &done.result, before.as_ref()) {
         Some(Step::Create { wid }) => open_native(&engine, host, id, &wid, monitor).await?,
         Some(Step::Close(n)) => engine.close(&n),
@@ -1373,7 +1388,8 @@ async fn open_native(engine: &crate::native_tauri::TauriNative, host: &Host, id:
         let route = w.route.clone().unwrap_or_else(|| "/".into());
         let script = native::host_script(id, wid, &w.title, &page.origin, &route);
         let title = if w.title.is_empty() { id.to_string() } else { w.title.clone() };
-        let spec = native::NativeSpec { id: label, app: id.into(), wid: wid.into(), title, script, bounds: w.bounds, state: w.state, data_dir };
+        let icon = crate::host::app_icon_path(&host.paths, id);
+        let spec = native::NativeSpec { id: label, app: id.into(), wid: wid.into(), title, script, bounds: w.bounds, state: w.state, data_dir, icon };
         engine.create(&spec)
     }
     .await;
@@ -1573,7 +1589,47 @@ pub async fn os_shell_win_pop_out(window: WebviewWindow, app: AppHandle, host: S
     if let Some(ev) = done.event {
         emit_win(&app, &id, ev);
     }
-    win_run(&app, &host, &id, crate::win_calls::OPEN, args).await
+    // WINDOW-MODEL-1: a main window pops out as the OS's (its `bos:main` key, no `window` permission asked).
+    let main = args.get("main").and_then(Value::as_bool).unwrap_or(false);
+    win_run_as(&app, &host, &id, crate::win_calls::OPEN, args, main).await
+}
+
+/// WINDOW-MODEL-1: open app `id`'s main window from its installed `ui.window` (mode `fill` | `windowed` | `external`, size, chrome,
+/// taskbar), or bring the open one forward (a minimized one is restored). Main only; the OS owns every app's main window, so no
+/// `window` permission is asked. Answers the window row.
+#[tauri::command]
+pub async fn os_shell_win_main(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
+    authorize_shell(window.label(), "os_shell_win_main").map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let open = host.windows.list(Some(&id)).await.map_err(|e| e.to_string())?.into_iter().find(|w| w.main);
+    match open {
+        Some(w) => {
+            win_run_as(&app, &host, &id, crate::win_calls::FOCUS, json!({"wid": w.wid}), true).await?;
+        }
+        None => {
+            let (paths, id2) = (host.paths.clone(), id.clone());
+            let m = blocking(move || crate::host::manifest_of(&paths, &id2)).await??;
+            let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
+            let args = crate::win_calls::main_open_args(ui, &m.name);
+            win_run_as(&app, &host, &id, crate::win_calls::OPEN, args, true).await?;
+        }
+    }
+    let w = host.windows.list(Some(&id)).await.map_err(|e| e.to_string())?.into_iter().find(|w| w.main).ok_or_else(|| format!("app '{id}' has no main window"))?;
+    serde_json::to_value(w).map_err(|e| e.to_string())
+}
+
+/// WINDOW-MODEL-1: the OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws: focus, minimize,
+/// restore, maximize, snap, close, list). Main only. As the OS, it needs no `window` permission of the app, so an app that never asked
+/// for windows still has its main window listed and minimized. `os_win_open` is not served here (`os_shell_win_main` opens).
+#[tauri::command]
+pub async fn os_shell_win(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    authorize_shell(window.label(), "os_shell_win").map_err(|e| e.to_string())?;
+    let cmd: &'static str = crate::win_calls::COMMANDS.iter().copied().find(|c| *c == cmd && *c != crate::win_calls::OPEN && *c != crate::win_calls::SET).ok_or_else(|| format!("'{cmd}' is not a window call the OS makes here"))?;
+    let mut args = args.filter(|a| a.is_object()).unwrap_or_else(|| json!({}));
+    if let Some(o) = args.as_object_mut() {
+        o.remove("id");
+    }
+    win_run_as(&app, &host, &id, cmd, args, true).await
 }
 
 /// `stable` when the app has it, else its first channel.

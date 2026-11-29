@@ -16,13 +16,17 @@ import type { Model, Win } from "./store";
 import { DRAG_SLOP, domOverlay, edgeCursor, restoreUnder, trackDrag } from "./windowDrag";
 
 const SNAP_EDGE = 24;
+/** WINDOW-MODEL-1: a live resize never goes under the window's own minimum size (the WM keeps it there too). */
+const atLeast = (b: Box, min: { w: number; h: number } | undefined): Box => (min ? { ...b, w: Math.max(b.w, min.w), h: Math.max(b.h, min.h) } : b);
 /** RESIZE-UX-1: px the resize zones of a float reach outside its border (half of the 8px zone, as on Windows). */
 const FLOAT_RESIZE_OUTSET = 4;
 /** RESIZE-UX-1: `localStorage["bos.debugResizeZones"] = "1"` outlines every float's resize zones. */
 const debugZones = () => { try { return typeof localStorage !== "undefined" && localStorage.getItem("bos.debugResizeZones") === "1"; } catch { return false; } };
 const EDGE_OF: Record<WindowEdge, string> = { North: "n", South: "s", East: "e", West: "w", NorthEast: "ne", NorthWest: "nw", SouthEast: "se", SouthWest: "sw" };
 
-export function FloatWindows({ m, os, changed, notify }: { m: Model; os: Os; changed: (id: string) => void; notify?: (text: string) => void }) {
+/** WINDOW-MODEL-1: the windowed main window of an app is drawn here like any float (box, chrome, drag, resize, snap, z-order); its
+ *  content is the app's own frame, which AppFrames keeps (with the page's full bridge) and puts into the slot this layer gives it. */
+export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os: Os; changed: (id: string) => void; notify?: (text: string) => void; onSlot?: (wid: string, el: HTMLElement | null) => void }) {
   const floats = floatsOf(m);
   const root = useRef<HTMLDivElement>(null);
   const [work, setWork] = useState({ w: 1200, h: 800 });
@@ -45,6 +49,11 @@ export function FloatWindows({ m, os, changed, notify }: { m: Model; os: Os; cha
     if (!now || now !== held.was) setHeld(null);
   }, [m, held]);
   const frames = useRef<Record<string, Window | null>>({});
+  // One stable ref callback per main window slot (a new one per render would hand the slot out and back on every render).
+  const onSlotRef = useRef(onSlot);
+  onSlotRef.current = onSlot;
+  const slotRefs = useRef<Record<string, (el: HTMLElement | null) => void>>({});
+  const slotRef = (wid: string) => (slotRefs.current[wid] ??= (el) => onSlotRef.current?.(wid, el));
 
   useEffect(() => {
     const el = root.current;
@@ -56,7 +65,7 @@ export function FloatWindows({ m, os, changed, notify }: { m: Model; os: Os; cha
   }, []);
 
   // The page origin of every app that has a float.
-  const apps = [...new Set(floats.map((w) => w.app))].join(",");
+  const apps = [...new Set(floats.filter((w) => !w.main).map((w) => w.app))].join(",");
   useEffect(() => {
     for (const id of apps ? apps.split(",") : []) {
       if (pages[id]) continue;
@@ -65,13 +74,13 @@ export function FloatWindows({ m, os, changed, notify }: { m: Model; os: Os; cha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apps, os]);
 
-  const entries = useCallback((): FrameEntry[] => floatsOf(mRef.current).flatMap((w) => (pages[w.app] ? [{ id: w.app, origin: pages[w.app]!.origin, window: frames.current[w.wid] ?? null, wid: w.wid }] : [])), [pages]);
+  const entries = useCallback((): FrameEntry[] => floatsOf(mRef.current).filter((w) => !w.main).flatMap((w) => (pages[w.app] ? [{ id: w.app, origin: pages[w.app]!.origin, window: frames.current[w.wid] ?? null, wid: w.wid }] : [])), [pages]);
   const mRef = useRef(m);
   mRef.current = m;
 
   const call = useCallback(
     (app: string, cmd: string, args: Record<string, unknown>) =>
-      os.frameWin(app, cmd, args).then(
+      (os.shellWin ? os.shellWin(app, cmd, args) : os.frameWin(app, cmd, args)).then(
         (r) => { changed(app); return r; },
         (e) => { notify?.(errText(e)); throw e; },
       ),
@@ -199,8 +208,10 @@ export function FloatWindows({ m, os, changed, notify }: { m: Model; os: Os; cha
               resizeOutset={FLOAT_RESIZE_OUTSET}
               debugZones={debugZones()}
               snapPreview={top?.wid === w.wid && preview ? { x: preview.x - box.x, y: preview.y - box.y, w: preview.w, h: preview.h } : null}
+              controls={w.chrome}
+              resizable={w.resizable !== false}
               actions={
-                os.shellWinPopOut ? (
+                os.shellWinPopOut && w.chrome?.popOut !== false ? (
                   <ChromeButton label="Pop out to its own window" onClick={() => void os.shellWinPopOut!(w.app, w.wid).then(() => changed(w.app), (e) => notify?.(errText(e)))}>
                     <ExternalLink size={14} />
                   </ChromeButton>
@@ -237,10 +248,11 @@ export function FloatWindows({ m, os, changed, notify }: { m: Model; os: Os; cha
               onResizeStart={(edge, e) => {
                 const start = boxOf(w);
                 const ed = EDGE_OF[edge];
-                track(w, e, edgeCursor(ed), 0, (dx, dy) => resizeBox(start, ed, dx, dy, work), (b, _px, _py, didMove) => { if (didMove) moved(w, b); });
+                track(w, e, edgeCursor(ed), 0, (dx, dy) => atLeast(resizeBox(start, ed, dx, dy, work), w.minSize), (b, _px, _py, didMove) => { if (didMove) moved(w, b); });
               }}
             >
-              {page && (
+              {w.main && <div ref={slotRef(w.wid)} data-main-slot={w.wid} className="absolute inset-0" style={{ pointerEvents: dragging ? "none" : undefined }} />}
+              {page && !w.main && (
                 <iframe
                   ref={(el) => onFrame(w, el)}
                   title={w.title || w.app}

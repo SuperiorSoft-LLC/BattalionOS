@@ -6,7 +6,7 @@
 use crate::native::{MemoryLevel, Monitor, NativeId, NativeSpec, NativeWindows};
 use crate::windows::{Patch, WinState};
 use battalion_app_api::geometry::{snap_box, Rect, Surface};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WindowEvent};
 
 pub struct TauriNative(pub AppHandle);
 
@@ -91,7 +91,8 @@ impl NativeWindows for TauriNative {
             return Ok(s.id.clone());
         }
         std::fs::create_dir_all(&s.data_dir).map_err(|e| e.to_string())?;
-        let w = WebviewWindowBuilder::new(&self.0, &s.id.0, WebviewUrl::App(crate::native::HOST_PAGE.into()))
+        // WINDOW-MODEL-1: built by the one builder: a defined icon, the app's own (app.json `icon`) or the OS icon.
+        let w = crate::os_window::builder(&self.0, &s.id.0, WebviewUrl::App(crate::native::HOST_PAGE.into()), s.icon.as_deref())?
             .title(&s.title)
             .decorations(false)
             .skip_taskbar(crate::native::SKIP_TASKBAR)

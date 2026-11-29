@@ -25,6 +25,26 @@ pub enum Kind {
     Inline,
     Float,
     Native,
+    /// WINDOW-MODEL-1: fills the desktop area above the taskbar; only an app's main window is opened as `fill`.
+    Fill,
+}
+
+/// WINDOW-MODEL-1: the key of an app's main window. Keys starting `bos:` are the OS's; `os_win_open` refuses them.
+pub const MAIN_KEY: &str = "bos:main";
+pub const OS_KEY_PREFIX: &str = "bos:";
+
+pub use battalion_app_api::windows::{Size, WindowChrome as Chrome};
+
+/// WINDOW-MODEL-1: every control of `c` resolved against a default (`on`): what the chrome draws.
+pub fn chrome_resolved(c: Option<Chrome>, on: bool) -> Chrome {
+    let c = c.unwrap_or_default();
+    Chrome { minimize: Some(c.minimize.unwrap_or(on)), maximize: Some(c.maximize.unwrap_or(on)), close: Some(c.close.unwrap_or(on)), pop_out: Some(c.pop_out.unwrap_or(on)) }
+}
+fn yes() -> bool {
+    true
+}
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// `"normal" | "minimized" | "maximized" | {"snap": "left"|"right"|"tl"|"tr"|"bl"|"br"}`.
@@ -66,6 +86,18 @@ pub struct Window {
     pub z: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// WINDOW-MODEL-1: the app's main window (key `bos:main`), opened by the OS from the app's `ui.window`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+    /// WINDOW-MODEL-1: the title-bar controls it shows, every one resolved.
+    pub chrome: Chrome,
+    #[serde(default = "yes")]
+    pub resizable: bool,
+    #[serde(default, rename = "minSize", skip_serializing_if = "Option::is_none")]
+    pub min_size: Option<Size>,
+    /// WINDOW-MODEL-1: it has a taskbar entry (default true).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub taskbar: bool,
 }
 
 /// What an app asks for when it opens a window. The app id comes from the caller's identity, never from here.
@@ -83,6 +115,13 @@ pub struct OpenSpec {
     /// Used when nothing is saved for `(app, key)` (WM-2: `os_win_open`'s `state?`).
     pub state: Option<WinState>,
     pub monitor: Option<String>,
+    /// WINDOW-MODEL-1 (all absent = today's window): the main flag (set by the OS only), chrome, resize, minimum size, taskbar.
+    #[serde(skip)]
+    pub main: bool,
+    pub chrome: Option<Chrome>,
+    pub resizable: Option<bool>,
+    pub min_size: Option<Size>,
+    pub taskbar: Option<bool>,
 }
 
 /// A change to an open window. Absent fields stay as they are.
@@ -362,7 +401,8 @@ impl WindowManager {
                 let _ = reply.send(());
             }
             Cmd::AppStopped { app, reply } => {
-                let gone: Vec<String> = self.table.values().filter(|w| w.app == app && w.kind != Kind::Inline).map(|w| w.wid.clone()).collect();
+                // WINDOW-MODEL-1: a main window drawn by the shell (fill, float) stays: it shows "stopped" with Retry, as the view did.
+                let gone: Vec<String> = self.table.values().filter(|w| w.app == app && w.kind != Kind::Inline && !(w.main && w.kind != Kind::Native)).map(|w| w.wid.clone()).collect();
                 let v = gone.iter().filter_map(|wid| self.table.remove(wid)).collect();
                 let _ = reply.send(v);
             }
@@ -434,6 +474,12 @@ impl WindowManager {
             bounds: clamp_box(bounds, surface),
             z: self.z,
             route: if kind == Kind::Inline { None } else { spec.route },
+            main: spec.main,
+            // A fill main window shows no controls unless the app asks; every other window shows them all unless it says no.
+            chrome: chrome_resolved(spec.chrome, kind != Kind::Fill),
+            resizable: spec.resizable.unwrap_or(true),
+            min_size: spec.min_size,
+            taskbar: spec.taskbar.unwrap_or(true),
         };
         self.table.insert(w.wid.clone(), w.clone());
         self.remember(&w, spec.monitor);

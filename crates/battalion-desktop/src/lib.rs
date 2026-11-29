@@ -27,5 +27,7 @@ pub mod devmode;
 pub mod front;
 #[cfg(feature = "gui")]
 pub mod host;
+#[cfg(feature = "gui")]
+pub mod os_window;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 pub mod toast;

@@ -12,7 +12,24 @@
         "h": { "type": "number" }
       }
     },
-    "WindowKind": { "enum": ["inline", "float", "native"] },
+    "WindowKind": { "enum": ["inline", "float", "native", "fill"] },
+    "WindowChrome": {
+      "type": "object",
+      "properties": {
+        "minimize": { "type": "boolean" },
+        "maximize": { "type": "boolean" },
+        "close": { "type": "boolean" },
+        "popOut": { "type": "boolean" }
+      }
+    },
+    "Size": {
+      "type": "object",
+      "required": ["w", "h"],
+      "properties": {
+        "w": { "type": "number" },
+        "h": { "type": "number" }
+      }
+    },
     "SnapZone": { "enum": ["left", "right", "tl", "tr", "bl", "br"] },
     "WindowState": {
       "oneOf": [
@@ -41,7 +58,11 @@
         "icon": { "type": "string" },
         "route": { "type": "string", "pattern": "^/" },
         "bounds": { "$ref": "#/$defs/Rect" },
-        "state": { "$ref": "#/$defs/WindowState" }
+        "state": { "$ref": "#/$defs/WindowState" },
+        "chrome": { "$ref": "#/$defs/WindowChrome" },
+        "resizable": { "type": "boolean" },
+        "minSize": { "$ref": "#/$defs/Size" },
+        "taskbar": { "type": "boolean" }
       }
     },
     "Opened": {
@@ -69,7 +90,12 @@
         "state": { "$ref": "#/$defs/WindowState" },
         "bounds": { "$ref": "#/$defs/Rect" },
         "z": { "type": "integer", "minimum": 0 },
-        "route": { "type": "string" }
+        "route": { "type": "string" },
+        "main": { "type": "boolean" },
+        "chrome": { "$ref": "#/$defs/WindowChrome" },
+        "resizable": { "type": "boolean" },
+        "minSize": { "$ref": "#/$defs/Size" },
+        "taskbar": { "type": "boolean" }
       }
     },
     "WindowPatch": {

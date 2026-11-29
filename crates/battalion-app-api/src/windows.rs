@@ -17,6 +17,31 @@ pub enum WindowKind {
     Inline,
     Float,
     Native,
+    /// WINDOW-MODEL-1: fills the desktop area above the taskbar (an app's main window in `fill` mode). Not for a child window.
+    Fill,
+}
+
+/// WINDOW-MODEL-1: which title-bar controls a window shows. An absent control uses the window's default (all shown, except on a
+/// `fill` main window, which shows none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowChrome {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimize: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximize: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<bool>,
+    /// "Pop out to its own window".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pop_out: Option<bool>,
+}
+
+/// WINDOW-MODEL-1: a minimum size (px).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Size {
+    pub w: f64,
+    pub h: f64,
 }
 
 /// `"normal" | "minimized" | "maximized" | {"snap": zone}`.
@@ -58,7 +83,18 @@ pub struct WindowSpec {
     pub bounds: Option<Rect>,
     /// Used when nothing is saved for `(app, key)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<WindowState>,
+    pub state: Option<WindowState>,    /// WINDOW-MODEL-1: which title-bar controls show (absent: all).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<WindowChrome>,
+    /// WINDOW-MODEL-1: the person may resize it (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+    /// WINDOW-MODEL-1: the smallest size it may take.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "minSize")]
+    pub min_size: Option<Size>,
+    /// WINDOW-MODEL-1: it has a taskbar entry (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskbar: Option<bool>,
 }
 
 /// The answer of `os_win_open`.
@@ -91,6 +127,21 @@ pub struct WindowInfo {
     pub z: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// WINDOW-MODEL-1: the app's main window (key `bos:main`, opened by the OS from `ui.window`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+    /// WINDOW-MODEL-1: which title-bar controls show (absent: all).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<WindowChrome>,
+    /// WINDOW-MODEL-1: the person may resize it (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+    /// WINDOW-MODEL-1: the smallest size it may take.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "minSize")]
+    pub min_size: Option<Size>,
+    /// WINDOW-MODEL-1: it has a taskbar entry (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskbar: Option<bool>,
 }
 
 /// The `os_win_set` arguments besides `wid`. Absent fields stay; `badge: null` clears the badge.
@@ -187,7 +238,7 @@ mod tests {
         let defs = &schema["$defs"];
         let names = |v: &serde_json::Value| -> Vec<String> { v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect() };
         let wire = |v: serde_json::Value| v.as_str().unwrap().to_string();
-        let kinds: Vec<String> = [WindowKind::Inline, WindowKind::Float, WindowKind::Native].map(|k| wire(serde_json::to_value(k).unwrap())).into();
+        let kinds: Vec<String> = [WindowKind::Inline, WindowKind::Float, WindowKind::Native, WindowKind::Fill].map(|k| wire(serde_json::to_value(k).unwrap())).into();
         assert_eq!(names(&defs["WindowKind"]["enum"]), kinds);
         let zones: Vec<String> = [SnapZone::Left, SnapZone::Right, SnapZone::Tl, SnapZone::Tr, SnapZone::Bl, SnapZone::Br].map(|z| wire(serde_json::to_value(z).unwrap())).into();
         assert_eq!(names(&defs["SnapZone"]["enum"]), zones);

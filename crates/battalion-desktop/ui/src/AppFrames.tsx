@@ -2,13 +2,16 @@
 // The app area: one frame per open app, drawn from the app's own page origin. A frame is hidden (never reloaded) on minimize or switch
 // and removed only by Close. The page talks to the OS by messages (frames.ts); the app is the frame that sent it. While the app is not
 // running the area says so, with Retry, and the frame loads again once it runs; an update loads the new version.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ExternalLink } from "lucide-react";
+import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
 import { answer, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
-import { areaOf, labelOf, type Model } from "./store";
+import { areaOf, labelOf, mainOf, type Model } from "./store";
 import { NativeCalls, openOp, parseSlotEvent, send, slotChannel, slotLimit, SlotWindows, type SlotChannel } from "./slots";
 
 /** The query the shell adds to a page's url so the page knows it is shown inside the OS window (the frame is what the OS trusts, not this). */
@@ -38,7 +41,7 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
 /** OPEN-WITH-1: the shell's chooser: the app the person picked and whether to always use it, or null when cancelled. */
 export type ChooseOpenWith = (req: { path: string; ext: string; choose: OpenWithCandidate[] }) => Promise<{ appId: string; always: boolean } | null>;
 
-export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith }: { chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
+export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots }: { /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
   // AND-3: on Android every app's page runs in its own process slot (the host's channel); everywhere else in a frame here.
   const slots = useMemo(() => (given === undefined ? slotChannel() : given), [given]);
   const slotWin = useRef(new SlotWindows());
@@ -353,8 +356,15 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
         const area = areaOf(m, id);
         const active = m.active === id;
         const page = pages[id];
-        return (
-          <div key={id} className={`absolute inset-0 bg-background ${active ? "" : "hidden"}`} data-view={id}>
+        // WINDOW-MODEL-1: the view is the app's main window. Windowed (a float): its frame goes into the slot the float layer draws
+        // (box, chrome, drag, z-order); fill: the desktop area as before, with a slim chrome only when the app turns a control on.
+        const main = !slots ? mainOf(m, id) : undefined;
+        const windowed = main?.kind === "float";
+        const slot = windowed ? mainSlots?.[main!.wid] : undefined;
+        if (windowed && !slot) return null;
+        const chromeOn = main?.kind === "fill" && (main.chrome?.minimize || main.chrome?.close || main.chrome?.popOut);
+        const view = (
+          <div key={id} className={`absolute inset-0 bg-background ${active || windowed ? "" : "hidden"}`} data-view={id} data-kind={main?.kind}>
             {page && !slots && <Frame id={id} page={page} reload={reloads[id] ?? 0} active={active} onWindow={onWindow} />}
             {page && slots && area.kind !== "status" && !errors[id] && (
               <div className="absolute inset-0 grid place-items-center text-sm text-muted-foreground" data-slot-view={id}>
@@ -371,7 +381,33 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
             )}
           </div>
         );
+        if (slot) return createPortal(view, slot, id);
+        if (!chromeOn || !main) return view;
+        return (
+          <div key={id} className={`absolute inset-0 ${active ? "" : "hidden"}`} data-view-chrome={id}>
+            <FillChrome title={main.title || labelOf(m, id)} chrome={main.chrome!} onMinimize={() => minimize(id)} onClose={() => close(id)} onPopOut={os.shellWinPopOut ? () => void os.shellWinPopOut!(id, main.wid).then(() => winChanged?.(id), (e) => notify?.(errText(e))) : undefined}>
+              {view}
+            </FillChrome>
+          </div>
+        );
       })}
     </div>
+  );
+}
+
+/** WINDOW-MODEL-1: a fill main window whose app asked for controls: the one chrome, maximized (no drag, no resize, no maximize). */
+function FillChrome({ title, chrome, onMinimize, onClose, onPopOut, children }: { title: string; chrome: { minimize?: boolean; close?: boolean; popOut?: boolean }; onMinimize: () => void; onClose: () => void; onPopOut?: () => void; children: ReactNode }) {
+  return (
+    <WindowFrame
+      title={title}
+      maximized
+      resizable={false}
+      controls={{ minimize: chrome.minimize === true, maximize: false, close: chrome.close === true }}
+      onMinimize={onMinimize}
+      onClose={onClose}
+      actions={chrome.popOut && onPopOut ? <ChromeButton label="Pop out to its own window" onClick={onPopOut}><ExternalLink size={14} /></ChromeButton> : undefined}
+    >
+      {children}
+    </WindowFrame>
   );
 }

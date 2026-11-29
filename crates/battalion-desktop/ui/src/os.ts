@@ -50,6 +50,7 @@ export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
 import type { FirstRunEvent } from "./firstRunNotice";
 import { androidInstall, updateChannel, type OsUpdateInfo } from "./osUpdate";
+import type { Win } from "./store";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
 export interface ArmoryProgress { id: string; op: ArmoryOp; stage: string; bytes?: number | null; total?: number | null; percent?: number | null; reason?: string | null; etaMs?: number | null }
@@ -153,6 +154,10 @@ export interface Os {
   shellWinBounds?(id: string, wid: string, bounds: { x: number; y: number; w: number; h: number }): Promise<unknown>;
   /** WM-8: "Pop out to its own window": float `wid` becomes a native window, same key and route (`os_shell_win_pop_out`). */
   shellWinPopOut?(id: string, wid: string): Promise<unknown>;
+  /** WINDOW-MODEL-1: open (from its `ui.window`) or bring forward app `id`'s main window; the window row. Absent: no window manager (a phone). */
+  shellWinMain?(id: string): Promise<Win>;
+  /** WINDOW-MODEL-1: the OS's own window call on a window of app `id` (taskbar, OS-drawn chrome); no `window` permission of the app. */
+  shellWin?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
   /** WM-2: `os://win` (the payload as the host sent it, `{bos:1, event:"os_win", id, wid, change, ...}`); returns the unsubscribe. */
   onWin(cb: (payload: unknown) => void): () => void;
   /** The sign-in window of an app reached an address (`os://frame-login-url`) or ended (`os://frame-login-closed`); returns the unsubscribe. */
@@ -297,6 +302,8 @@ export const hostOs: Os = {
   frameWin: (id, cmd, args) => call(cmd.replace(/^os_win_/, "os_frame_win_"), { id, args }),
   shellWinBounds: (id, wid, bounds) => call("os_shell_win_bounds", { id, wid, bounds }),
   shellWinPopOut: (id, wid) => call("os_shell_win_pop_out", { id, wid }),
+  shellWinMain: (id) => call("os_shell_win_main", { id }),
+  shellWin: (id, cmd, args) => call("os_shell_win", { id, cmd, args }),
   onWin(cb) {
     const sub = tauri().event.listen("os://win", (e) => cb(e.payload));
     return () => void sub.then((off) => off());

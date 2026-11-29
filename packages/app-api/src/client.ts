@@ -108,6 +108,9 @@ export interface WindowsApi {
   snap(wid: string, zone: SnapZone): Promise<void>;
   set(wid: string, patch: WindowPatch): Promise<void>;
   list(): Promise<WindowInfo[]>;
+  /** WINDOW-MODEL-1: this app's main window (opened by the OS from app.json `ui.window`), or undefined while it has none. Minimize,
+   *  restore and close it with its wid like any window. */
+  main(): Promise<WindowInfo | undefined>;
   onEvent(fn: (e: WinEvent) => void): () => void;
 }
 
@@ -250,6 +253,7 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
     snap: (wid, zone) => nothing("os_win_snap", { wid, zone }),
     set: (wid, patch) => nothing("os_win_set", { wid, ...patch }),
     list: () => call<WindowInfo[]>("os_win_list", {}),
+    main: async () => (await call<WindowInfo[]>("os_win_list", {})).find((w) => w.main === true),
     onEvent: (fn) =>
       transport.listen((m) => {
         if (m.event !== "os_win" || typeof m.wid !== "string") return;

@@ -261,3 +261,33 @@ fn every_command_and_window_call_of_a_native_window_is_granted_to_win_windows() 
         assert!(win.contains(p), "a native window calls {js} but no win-* capability grants {p}");
     }
 }
+
+// ---- WINDOW-MODEL-1: one window builder ----
+// A pop-out window showed another taskbar icon than the OS window: each window was built on its own, some without `.icon()`. Every
+// OS window is now built by `os_window::builder`, which sets a defined icon (the app's own, or the OS icon).
+
+#[test]
+fn every_os_window_is_built_by_the_one_builder() {
+    let dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+    let mut seen = 0;
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+            continue;
+        }
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let src = std::fs::read_to_string(&p).unwrap();
+        let n = src.matches("WebviewWindowBuilder::new(").count();
+        if name == "os_window.rs" {
+            assert_eq!(n, 1, "os_window.rs builds every window, once");
+            assert!(src.contains(".icon("), "the one builder sets the window icon");
+            seen += 1;
+        } else {
+            assert_eq!(n, 0, "src/{name} builds a window itself; use os_window::builder (it gives the window its icon)");
+        }
+    }
+    assert_eq!(seen, 1, "src/os_window.rs exists");
+    for f in ["src/main.rs", "src/host.rs", "src/commands.rs", "src/native_tauri.rs"] {
+        assert!(read(f).contains("os_window::builder("), "{f} builds its windows with os_window::builder");
+    }
+}

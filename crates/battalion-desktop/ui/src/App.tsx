@@ -16,7 +16,7 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, reduce, runInstall, runOp, showFirstRun, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, reduce, runInstall, runOp, showFirstRun, type Win } from "./store";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
@@ -61,6 +61,29 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const [osInfo, setOsInfo] = useState<OsUpdateInfo | null>(null);
   const [osPhase, setOsPhase] = useState<OsPhase>({ kind: "idle" });
 
+  // WINDOW-MODEL-1: on the desktop every app window, its main window included, is a row of the host's window manager: the views
+  // follow its main windows (store `projectViews`), and opening, minimizing and closing an app are window calls. A phone has no
+  // windows of its own and keeps its slot views.
+  const wmOn = !phone && platformKnown && !!os.shellWinMain && !!os.shellWin;
+  useEffect(() => dispatch({ type: "wm", on: wmOn }), [wmOn]);
+  const mRef = useRef(m);
+  mRef.current = m;
+  const winCall = useCallback((id: string, cmd: string, args: Record<string, unknown>) => (os.shellWin ? os.shellWin(id, cmd, args) : os.frameWin(id, cmd, args)), [os]);
+  const loadWins = useCallback((id: string) => {
+    if (phone) return; // no window calls on a phone yet (WM-2)
+    void winCall(id, "os_win_list", {}).then((r) => dispatch({ type: "wins-loaded", id, wins: Array.isArray(r) ? (r as Win[]) : [] }), () => {});
+  }, [winCall, phone]);
+  const openMain = useCallback((id: string) => os.shellWinMain!(id).then(() => loadWins(id)), [os, loadWins]);
+  /** The main window call `cmd` for app `id`; false when it has no main window (the plain view path then). */
+  const mainCall = useCallback((id: string, cmd: string): boolean => {
+    const w = mainOf(mRef.current, id);
+    if (!wmOn || !w) return false;
+    void winCall(id, cmd, { wid: w.wid }).then(() => {
+      if (cmd === "os_win_close") dispatch({ type: "win-closed", id, wid: w.wid });
+      loadWins(id);
+    }, (e) => setNotice(errText(e)));
+    return true;
+  }, [wmOn, winCall, loadWins]);
   const loadInstalled = useCallback(async () => {
     try {
       dispatch({ type: "installed-loaded", apps: await os.listApps() });
@@ -82,7 +105,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     void loadCatalog();
     const offChange = os.onChange(() => void loadInstalled());
     const offProgress = os.onProgress((p) => dispatch({ type: "progress", p }));
-    const offOpen = os.onOpen((id) => dispatch({ type: "view-open", id }));
+    const offOpen = os.onOpen((id) => showRef.current(id));
     // BOS-30: the OS's own update. A host without it (or a feed that is down) leaves the row hidden; nothing is shown as an error.
     void os.osUpdateState().then(setOsInfo, () => {});
     const offOs = os.onOsUpdate(setOsInfo);
@@ -113,7 +136,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       try {
         // The host checks the app and says `os://app-open`; the view shows "Starting…" while a stopped app starts.
         await os.openAppWindow(id);
-        dispatch({ type: "view-open", id });
+        await show(id);
         // The list this callback holds can be older than the app (the first open of a new window, a fresh install): read it again.
         const fresh = m.installed.some((a) => a.id === id) ? m : reduce(m, { type: "installed-loaded", apps: await os.listApps() });
         if (needsStart(fresh, id)) {
@@ -187,8 +210,19 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     },
     [os, loadPersonal, loadInstalled, loadCatalog],
   );
-  const minimize = useCallback((id: string) => dispatch({ type: "view-minimize", id }), []);
-  const closeView = useCallback((id: string) => dispatch({ type: "view-close", id }), []);
+  // Show app `id`: its main window opens or comes forward (the WM), or, on a phone, its slot view.
+  const show = useCallback(async (id: string) => {
+    if (!wmOn) return dispatch({ type: "view-open", id });
+    await openMain(id);
+  }, [wmOn, openMain]);
+  // The slot the float layer gives each windowed main window (AppFrames puts the app's frame there).
+  const [mainSlots, setMainSlots] = useState<Record<string, HTMLElement | null>>({});
+  const onMainSlot = useCallback((wid: string, el: HTMLElement | null) => setMainSlots((s) => (s[wid] === el ? s : { ...s, [wid]: el })), []);
+  const showNow = (id: string) => void show(id).catch((e) => setNotice(`Could not open ${id}: ${errText(e)}`));
+  const showRef = useRef(showNow);
+  showRef.current = showNow;
+  const minimize = useCallback((id: string) => { if (!mainCall(id, "os_win_minimize")) dispatch({ type: "view-minimize", id }); }, [mainCall]);
+  const closeView = useCallback((id: string) => { if (!mainCall(id, "os_win_close")) dispatch({ type: "view-close", id }); }, [mainCall]);
   const endedView = useCallback((id: string) => dispatch({ type: "view-ended", id }), []);
   // AND-6: phone Settings ("Apps open at once"); the host owns the value and reports it with the slots.
   const [settings, setSettings] = useState(false);
@@ -228,7 +262,12 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     [os, loadInstalled],
   );
   // A taskbar button: the view that is showing goes back to the desktop (it keeps its state); any other opens or shows.
-  const task = useCallback((id: string) => (m.active === id ? minimize(id) : void open(id)), [m.active, minimize, open]);
+  // WINDOW-MODEL-1: the app's button stands for its main window: showing (fill on top, or the top windowed one) minimizes it,
+  // anything else opens or restores it. Without a main window (a phone) the view toggles as before.
+  const task = useCallback((id: string) => {
+    const up = m.wm && mainOf(m, id) ? barItems(m).find((t) => t.key === id)?.active === true : m.active === id;
+    return up ? minimize(id) : void open(id);
+  }, [m, minimize, open]);
   const install = useCallback((id: string) => void runInstall(os, dispatch, id, errText), [os]);
   const op = useCallback(
     (id: string, kind: ArmoryOp) => {
@@ -283,10 +322,6 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const ready = m.loaded && platformKnown;
   // WM-3: the taskbar shows each app's windows (read from the WM); a click there restores, focuses or closes one through the WM.
   useEffect(() => void taskbarGroupWindows().then((on) => dispatch({ type: "group-windows", on })), []);
-  const loadWins = useCallback((id: string) => {
-    if (phone) return; // no window calls on a phone yet (WM-2)
-    void os.frameWin(id, "os_win_list", {}).then((r) => dispatch({ type: "wins-loaded", id, wins: Array.isArray(r) ? (r as Win[]) : [] }), () => {});
-  }, [os, phone]);
   useEffect(() => os.onWin((p) => {
     const e = p as { id?: unknown; wid?: unknown; change?: unknown };
     if (typeof e.id !== "string") return;
@@ -296,7 +331,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const viewIds = m.views.join(",");
   useEffect(() => { for (const id of m.views) loadWins(id); }, [viewIds, loadWins]); // eslint-disable-line react-hooks/exhaustive-deps
   const winOp = useCallback((id: string, wid: string, op: WinOp) => {
-    void os.frameWin(id, op === "focus" ? "os_win_focus" : op === "minimize" ? "os_win_minimize" : "os_win_close", { wid }).then(() => {
+    // WINDOW-MODEL-1: a click on the OS taskbar is the OS's call (no `window` permission of the app is asked).
+    void winCall(id, op === "focus" ? "os_win_focus" : op === "minimize" ? "os_win_minimize" : "os_win_close", { wid }).then(() => {
       if (op === "close") dispatch({ type: "win-closed", id, wid });
       loadWins(id);
     }, (e) => setNotice(errText(e)));
@@ -345,8 +381,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         <RefusalBanner tone={notice !== null && notice === okNotice ? "ok" : "danger"} text={notice ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
       <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={(id) => (id === ARMORY_ICON ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : null) : m.installed.find((a) => a.id === id)?.badge ?? null)} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
-        <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} />
-        {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} />}
+        <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
+        {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
         {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={() => setArmory(true)} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
         {armory && <Armory m={m} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog() } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }) }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}

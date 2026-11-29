@@ -6,7 +6,7 @@
 //! owning app's frames get (`{bos:1, event:"os_win", wid, change, ...}`; the host adds the envelope).
 //! There is no cap on the number of windows (`bos.windows.max` stays unset).
 
-use crate::windows::{Badge, Kind, OpenSpec, Patch, WinState, Window, Windows};
+use crate::windows::{Badge, Chrome, Kind, OpenSpec, Patch, Size, WinState, Window, Windows, MAIN_KEY, OS_KEY_PREFIX};
 use battalion_app_api::geometry::{snap_box, Rect, Snap, Surface};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -52,6 +52,14 @@ struct OpenArgs {
     route: Option<String>,
     bounds: Option<Rect>,
     state: Option<WinState>,
+    /// WINDOW-MODEL-1: title-bar controls, resize, minimum size, taskbar entry.
+    chrome: Option<Chrome>,
+    resizable: Option<bool>,
+    min_size: Option<Size>,
+    taskbar: Option<bool>,
+    /// The main window flag: honoured only on an OS-owned open (`call_os`), refused from an app.
+    #[serde(default)]
+    main: bool,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +115,57 @@ pub async fn call_on(wm: &Windows, app: &str, permissions: &[String], cmd: &str,
         return Err(format!("'{cmd}' is not a window call"));
     }
     crate::frame_calls::require(app, permissions, cmd)?;
+    call_inner(wm, app, cmd, args, surface, os_windows, false).await
+}
+
+/// WINDOW-MODEL-1: a window call the OS makes for app `app` (its main window: open, focus, minimize, close, pop out). Every app
+/// has a main window, so no `window` permission is asked; `bos:` keys and `main` are allowed here only.
+pub async fn call_os(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool) -> Result<Done, String> {
+    if !COMMANDS.contains(&cmd) {
+        return Err(format!("'{cmd}' is not a window call"));
+    }
+    call_inner(wm, app, cmd, args, surface, os_windows, true).await
+}
+
+/// The size of a windowed or external main window whose app names none (the `app-<id>` window's default).
+pub const MAIN_DEFAULT_W: u32 = 1100;
+pub const MAIN_DEFAULT_H: u32 = 720;
+pub const MAIN_DEFAULT_XY: i64 = 40;
+
+/// WINDOW-MODEL-1: the `os_win_open` arguments of app `app`'s main window from its `ui.window` (`name`: the app's name, the title).
+/// `fill` (default) | `windowed` (a float) | `external` (a native window). Saved geometry for `bos:main` still wins over the size
+/// here, as for every window.
+pub fn main_open_args(ui: &battalion_app_api::manifest::UiSpec, name: &str) -> Value {
+    use battalion_app_api::manifest::LaunchMode;
+    let w = ui.window.clone().unwrap_or_default();
+    let kind = match w.launch_mode() {
+        LaunchMode::Fill => Kind::Fill,
+        LaunchMode::Windowed => Kind::Float,
+        LaunchMode::External => Kind::Native,
+    };
+    let mut a = json!({"key": MAIN_KEY, "main": true, "kind": kind, "title": name, "route": format!("/{}", ui.entry.trim_start_matches('/'))});
+    // A native window with no position asked is placed on its monitor by the host (`native::default_bounds`).
+    let placed = kind == Kind::Float || w.x.is_some() || w.y.is_some();
+    if placed {
+        let (bw, bh) = (w.width.unwrap_or(MAIN_DEFAULT_W) as f64, w.height.unwrap_or(MAIN_DEFAULT_H) as f64);
+        a["bounds"] = json!({"x": w.x.unwrap_or(MAIN_DEFAULT_XY) as f64, "y": w.y.unwrap_or(MAIN_DEFAULT_XY) as f64, "w": bw, "h": bh});
+    }
+    if let Some(c) = w.chrome {
+        a["chrome"] = json!(c);
+    }
+    if let Some(r) = w.resizable {
+        a["resizable"] = json!(r);
+    }
+    if w.min_width.is_some() || w.min_height.is_some() {
+        a["minSize"] = json!({"w": w.min_width.unwrap_or(0) as f64, "h": w.min_height.unwrap_or(0) as f64});
+    }
+    if let Some(t) = w.taskbar {
+        a["taskbar"] = json!(t);
+    }
+    a
+}
+
+async fn call_inner(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool, os: bool) -> Result<Done, String> {
     let e = |e: crate::windows::WinError| e.to_string();
     let empty = json!({});
     let args = if args.is_null() { &empty } else { args };
@@ -116,8 +175,19 @@ pub async fn call_on(wm: &Windows, app: &str, permissions: &[String], cmd: &str,
             if a.key.trim().is_empty() {
                 return Err("os_win_open needs a key".into());
             }
+            if !os {
+                if a.key.starts_with(OS_KEY_PREFIX) {
+                    return Err(format!("os_win_open: keys starting '{OS_KEY_PREFIX}' are the OS's (the main window is opened by the OS)"));
+                }
+                if a.main {
+                    return Err("os_win_open: only the OS opens an app's main window".into());
+                }
+                if a.kind == Some(Kind::Fill) {
+                    return Err("os_win_open: 'fill' is the main window's kind; open a float with state 'maximized'".into());
+                }
+            }
             let route = a.route.as_deref().map(route).transpose()?;
-            let spec = OpenSpec { key: a.key, kind: kind_used(a.kind, os_windows), title: a.title, icon: a.icon, route, bounds: a.bounds, state: a.state, monitor: None };
+            let spec = OpenSpec { key: a.key, kind: kind_used(a.kind, os_windows), title: a.title, icon: a.icon, route, bounds: a.bounds, state: a.state, monitor: None, main: os && a.main, chrome: a.chrome, resizable: a.resizable, min_size: a.min_size, taskbar: a.taskbar };
             let (w, restored) = wm.open_restored(app, spec, surface).await.map_err(e)?;
             Ok(Done { result: json!({"wid": w.wid, "kind": w.kind, "state": w.state, "bounds": w.bounds, "restored": restored}), event: None })
         }
@@ -181,6 +251,14 @@ pub async fn shell_bounds(wm: &Windows, app: &str, wid: &str, bounds: Rect, surf
     if w.kind != Kind::Float {
         return Err(format!("window {wid} is not a float window (the OS moves only those here)"));
     }
+    if !w.resizable && (bounds.w != w.bounds.w || bounds.h != w.bounds.h) {
+        return Err(format!("window {wid} is not resizable"));
+    }
+    // WINDOW-MODEL-1: never under the window's own minimum size.
+    let bounds = match w.min_size {
+        Some(m) => Rect { w: bounds.w.max(m.w), h: bounds.h.max(m.h), ..bounds },
+        None => bounds,
+    };
     let b = battalion_app_api::geometry::clamp_box(bounds, surface);
     let w = wm.update(app, wid, Patch { state: Some(WinState::Normal), bounds: Some(b), ..Default::default() }).await.map_err(|e| e.to_string())?;
     Ok(Done { result: json!({"state": w.state, "bounds": w.bounds}), event: Some(state_event(&w)) })
@@ -188,11 +266,25 @@ pub async fn shell_bounds(wm: &Windows, app: &str, wid: &str, bounds: Rect, surf
 
 /// WM-8 (owner 11-28): "Pop out to its own window": the `os_win_open` arguments that turn float `w` into a native window with the
 /// same key, route, title and icon (the size it had is kept through the saved `(app, key)` geometry). Only a float pops out.
+/// WINDOW-MODEL-1: an app's main window (fill or windowed) pops out too, unless its chrome says no, and stays the main window.
 pub fn pop_out_args(w: &Window) -> Result<Value, String> {
-    if w.kind != Kind::Float {
+    if w.kind != Kind::Float && !(w.main && w.kind == Kind::Fill) {
         return Err(format!("window {} is not a float window", w.wid));
     }
-    Ok(json!({"key": w.key, "kind": "native", "title": w.title, "icon": w.icon, "route": w.route.clone().unwrap_or_else(|| "/".into())}))
+    if w.chrome.pop_out == Some(false) {
+        return Err(format!("window {} does not pop out (its chrome.popOut is off)", w.wid));
+    }
+    let mut a = json!({"key": w.key, "kind": "native", "title": w.title, "icon": w.icon, "route": w.route.clone().unwrap_or_else(|| "/".into())});
+    if w.main {
+        a["main"] = json!(true);
+        a["chrome"] = json!(w.chrome);
+        a["resizable"] = json!(w.resizable);
+        a["taskbar"] = json!(w.taskbar);
+        if let Some(m) = w.min_size {
+            a["minSize"] = json!(m);
+        }
+    }
+    Ok(a)
 }
 
 /// WM-8: close float `wid` of `app` and return what to open as its native window (see `pop_out_args`) and the `closed` event.
@@ -411,5 +503,82 @@ mod tests {
         let gone: Vec<String> = wm.app_stopped("aa").await.unwrap().into_iter().map(|w| w.wid).collect();
         assert_eq!(gone, vec![f]);
         assert_eq!(wm.list(None).await.unwrap().len(), 1);
+    }
+
+    // ---- WINDOW-MODEL-1: one window model ----
+
+    fn ui(window: Value) -> battalion_app_api::manifest::UiSpec {
+        serde_json::from_value(json!({"entry": "ui/index.html", "window": window})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_main_window_is_a_window_like_any_other() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        // Nothing set: fill, no chrome, a taskbar entry, opened by the OS without the `window` permission.
+        let r = call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!(null)), "Aa"), BIG, true).await.unwrap().result;
+        assert_eq!(r["kind"], "fill");
+        let w = wm.list(Some("aa")).await.unwrap().remove(0);
+        assert!(w.main && w.taskbar && w.key == MAIN_KEY && w.route.as_deref() == Some("/ui/index.html"));
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(false), Some(false), Some(false), Some(false)));
+        // Minimize and restore it through the same calls as any window.
+        let wid = json!({"wid": w.wid});
+        assert_eq!(call_os(&wm, "aa", MINIMIZE, &wid, BIG, true).await.unwrap().result["state"], "minimized");
+        assert_eq!(call_os(&wm, "aa", FOCUS, &wid, BIG, true).await.unwrap().result["state"], "normal");
+        // The app stopping keeps it (its view says the app stopped, with Retry), but closes a native child.
+        call(&wm, "aa", &win(), OPEN, &json!({"key": "n", "kind": "native", "route": "/s"}), BIG).await.unwrap();
+        let gone = wm.app_stopped("aa").await.unwrap();
+        assert_eq!(gone.iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["n"]);
+        assert_eq!(wm.list(Some("aa")).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn windowed_and_external_main_windows_take_the_manifest_options() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let a = main_open_args(&ui(json!({"mode": "windowed", "width": 900, "height": 600, "minWidth": 500, "minHeight": 400, "chrome": {"maximize": false}, "taskbar": false})), "Files");
+        let r = call_os(&wm, "aa", OPEN, &a, BIG, true).await.unwrap().result;
+        assert_eq!((r["kind"].as_str(), r["bounds"]["w"].as_f64(), r["bounds"]["x"].as_f64()), (Some("float"), Some(900.0), Some(40.0)));
+        let w = wm.list(Some("aa")).await.unwrap().remove(0);
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.taskbar), (Some(true), Some(false), Some(true), false));
+        // The OS keeps it at its minimum size when the person resizes it.
+        let b = shell_bounds(&wm, "aa", &w.wid, Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, BIG).await.unwrap().result;
+        assert_eq!((b["bounds"]["w"].as_f64(), b["bounds"]["h"].as_f64()), (Some(500.0), Some(400.0)));
+        let e = main_open_args(&ui(json!({"mode": "external"})), "X");
+        assert_eq!((e["kind"].as_str(), e.get("bounds")), (Some("native"), None), "a native main window is placed by the host");
+    }
+
+    #[tokio::test]
+    async fn an_app_never_opens_or_fakes_a_main_or_fill_window() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        for args in [json!({"key": "bos:main"}), json!({"key": "bos:x"}), json!({"key": "k", "main": true}), json!({"key": "k", "kind": "fill"})] {
+            assert!(call(&wm, "aa", &win(), OPEN, &args, BIG).await.is_err(), "{args}");
+        }
+        assert!(wm.list(Some("aa")).await.unwrap().is_empty());
+        // A child window takes chrome, resize and taskbar options too.
+        call(&wm, "aa", &win(), OPEN, &json!({"key": "k", "kind": "float", "chrome": {"close": false}, "resizable": false, "taskbar": false}), BIG).await.unwrap();
+        let w = wm.list(Some("aa")).await.unwrap().remove(0);
+        assert_eq!((w.main, w.chrome.close, w.chrome.minimize, w.resizable, w.taskbar), (false, Some(false), Some(true), false, false));
+        assert!(shell_bounds(&wm, "aa", &w.wid, Rect { x: 0.0, y: 0.0, w: 999.0, h: 999.0 }, BIG).await.unwrap_err().contains("not resizable"));
+    }
+
+    #[tokio::test]
+    async fn a_fill_main_window_pops_out_and_stays_the_main_window() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        // "Where the app allows it": a fill main window pops out when its app turns `chrome.popOut` on.
+        call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!({"chrome": {"popOut": true}})), "Aa"), BIG, true).await.unwrap();
+        let w = wm.list(Some("aa")).await.unwrap().remove(0);
+        let (args, _) = pop_out(&wm, "aa", &w.wid).await.unwrap();
+        assert_eq!((args["kind"].as_str(), args["key"].as_str(), args["main"].as_bool()), (Some("native"), Some(MAIN_KEY), Some(true)));
+        assert!(call(&wm, "aa", &win(), OPEN, &args, BIG).await.is_err(), "the app cannot reopen it as its own");
+        call_os(&wm, "aa", OPEN, &args, BIG, true).await.unwrap();
+        let w = wm.list(Some("aa")).await.unwrap().remove(0);
+        assert_eq!((w.kind, w.main), (Kind::Native, true));
+        // Nothing set (fill, no controls): it stays where it is.
+        call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!(null)), "Bb"), BIG, true).await.unwrap();
+        let b = wm.list(Some("bb")).await.unwrap().remove(0);
+        assert!(pop_out(&wm, "bb", &b.wid).await.is_err());
     }
 }

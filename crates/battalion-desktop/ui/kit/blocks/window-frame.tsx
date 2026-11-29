@@ -39,6 +39,10 @@ export interface WindowFrameProps {
   resizeOutset?: number;
   /** RESIZE-UX-1: outline the resize zones (a debug view of the grab areas). */
   debugZones?: boolean;
+  /** WINDOW-MODEL-1: which title-bar controls show (absent = shown). */
+  controls?: { minimize?: boolean; maximize?: boolean; close?: boolean };
+  /** WINDOW-MODEL-1: false = no resize strips and no maximize on a title double-click. */
+  resizable?: boolean;
 }
 
 /** `var(--bos-win-x, <dark default>)`: the token, or the OS default when no token is set. */
@@ -100,7 +104,7 @@ export function ChromeButton({ label, danger, onClick, children }: { label: stri
   );
 }
 
-export function WindowFrame({ title, icon, badge, children, active = true, maximized = false, snapPreview, actions, onMinimize, onMaximize, onClose, onFocus, onDragStart, onResizeStart, resizeOutset = 0, debugZones = false }: WindowFrameProps) {
+export function WindowFrame({ title, icon, badge, children, active = true, maximized = false, snapPreview, actions, onMinimize, onMaximize, onClose, onFocus, onDragStart, onResizeStart, controls, resizable = true, resizeOutset = 0, debugZones = false }: WindowFrameProps) {
   const start = (e: ReactMouseEvent) => {
     if (e.button === 0) onDragStart?.(e);
   };
@@ -133,7 +137,7 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
       <header
         data-win-part="title"
         onMouseDown={start}
-        onDoubleClick={() => onMaximize?.()}
+        onDoubleClick={() => controls?.maximize !== false && onMaximize?.()}
         style={{
           display: "flex",
           flexShrink: 0,
@@ -168,22 +172,28 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
               {actions}
             </div>
           )}
-          <ChromeButton label="Minimize" onClick={onMinimize}>
-            <Minus size={16} />
-          </ChromeButton>
-          <ChromeButton label={maximized ? "Restore" : "Maximize"} onClick={onMaximize}>
-            {maximized ? <Copy size={13} /> : <Square size={13} />}
-          </ChromeButton>
-          <ChromeButton label="Close" danger onClick={onClose}>
-            <X size={16} />
-          </ChromeButton>
+          {controls?.minimize !== false && (
+            <ChromeButton label="Minimize" onClick={onMinimize}>
+              <Minus size={16} />
+            </ChromeButton>
+          )}
+          {controls?.maximize !== false && (
+            <ChromeButton label={maximized ? "Restore" : "Maximize"} onClick={onMaximize}>
+              {maximized ? <Copy size={13} /> : <Square size={13} />}
+            </ChromeButton>
+          )}
+          {controls?.close !== false && (
+            <ChromeButton label="Close" danger onClick={onClose}>
+              <X size={16} />
+            </ChromeButton>
+          )}
         </div>
       </header>
       <div data-win-part="content" style={{ position: "relative", flex: 1, minHeight: 0, overflow: "auto" }}>
         {children}
       </div>
     </div>
-      {!maximized &&
+      {!maximized && resizable &&
         frameStrips(resizeOutset).map((s) => (
           <div
             key={s.edge}

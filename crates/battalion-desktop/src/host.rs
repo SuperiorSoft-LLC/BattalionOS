@@ -9,7 +9,7 @@ use battalion_host::supervisor::platform_key;
 use battalion_host::{Paths, Supervisor};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WindowEvent};
 
 pub struct Host {
     pub paths: Paths,
@@ -215,14 +215,16 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
     let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
 
+    // WINDOW-MODEL-1: the window's icon (os_window): the app's own, or the OS icon.
+    let app_icon = m.icon.as_ref().map(|i| vdir.join(i));
     let page_dir = std::path::Path::new(ui.entry.trim_start_matches('/')).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
     let srv = AppServer::start_with_page_dir(vdir, page_dir, ui.connect.clone()).map_err(|e| e.to_string())?;
     let url = format!("{}/{}", srv.origin(), ui.entry.trim_start_matches('/'));
     let data = host.paths.webview_dir(id).map_err(|e| e.0)?;
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let (w, h) = ui.window.as_ref().map(|w| (w.width as f64, w.height as f64)).unwrap_or((1100.0, 720.0));
+    let (w, h) = ui.window.as_ref().map(|w| (w.width.unwrap_or(1100) as f64, w.height.unwrap_or(720) as f64)).unwrap_or((1100.0, 720.0));
     let parsed = url.parse().map_err(|e| format!("{e}"))?;
-    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
+    let win = crate::os_window::builder(app, &label, WebviewUrl::External(parsed), app_icon.as_deref())?
         .title(id)
         .inner_size(w, h)
         .data_directory(data)
@@ -241,6 +243,15 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
         }
     });
     Ok(())
+}
+
+/// WINDOW-MODEL-1: app `id`'s own icon file (app.json `icon`, inside its installed version), or None (the app names none, or is
+/// not installed). Read at each window's opening, so an update's new icon is followed.
+pub fn app_icon_path(paths: &Paths, id: &str) -> Option<std::path::PathBuf> {
+    let cur = battalion_host::Current::load(&paths.current_json(id).ok()?).ok()??;
+    let vdir = paths.content_dir(id, &cur.version).ok()?;
+    let m = Manifest::parse(&std::fs::read_to_string(vdir.join("app.json")).ok()?, &platform_key(), CONTRACT).ok()?;
+    m.icon.map(|i| vdir.join(i))
 }
 
 pub fn app_id_of_label(label: &str) -> Option<&str> {

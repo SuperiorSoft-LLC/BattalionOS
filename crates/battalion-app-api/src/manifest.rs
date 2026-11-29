@@ -110,10 +110,101 @@ pub struct UiSpec {
     pub connect: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// `ui.window`: how the app's main window opens (WINDOW-MODEL-1). Every field is optional; an app that sets nothing opens `fill`
+/// with no chrome, as every app did before. `width`/`height` are the initial size (they were required; every old manifest still loads).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowSpec {
-    pub width: u32,
-    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// `fill` (default) | `windowed` | `external`. Kept as text so an unknown mode is refused by name (`BadWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Initial position in the desktop area (windowed) or on the monitor (external).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<u32>,
+    /// Which title-bar controls show. Absent: none for `fill`, all for `windowed` and `external`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<crate::windows::WindowChrome>,
+    /// The main window has a taskbar entry (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskbar: Option<bool>,
+}
+
+/// WINDOW-MODEL-1: how an app's main window launches (`ui.window.mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchMode {
+    /// Fills the desktop area above the taskbar (Infantry AI today).
+    #[default]
+    Fill,
+    /// A window inside the desktop (the Files app).
+    Windowed,
+    /// Its own OS window.
+    External,
+}
+
+impl LaunchMode {
+    pub fn parse(s: &str) -> Option<LaunchMode> {
+        match s {
+            "fill" => Some(LaunchMode::Fill),
+            "windowed" => Some(LaunchMode::Windowed),
+            "external" => Some(LaunchMode::External),
+            _ => None,
+        }
+    }
+}
+
+/// The largest width or height a manifest may ask for (px).
+pub const WINDOW_MAX_PX: u32 = 16384;
+
+impl WindowSpec {
+    /// The launch mode (an unknown one is refused at validation, so it never reaches here; `fill` then).
+    pub fn launch_mode(&self) -> LaunchMode {
+        self.mode.as_deref().and_then(LaunchMode::parse).unwrap_or_default()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if let Some(m) = &self.mode {
+            if LaunchMode::parse(m).is_none() {
+                return Err(format!("mode '{m}' is not fill, windowed or external"));
+            }
+        }
+        for (name, v) in [("width", self.width), ("height", self.height), ("minWidth", self.min_width), ("minHeight", self.min_height)] {
+            if let Some(v) = v {
+                if v == 0 || v > WINDOW_MAX_PX {
+                    return Err(format!("{name} {v} is not 1 to {WINDOW_MAX_PX}"));
+                }
+            }
+        }
+        if let (Some(min), Some(w)) = (self.min_width, self.width) {
+            if min > w {
+                return Err(format!("minWidth {min} is larger than width {w}"));
+            }
+        }
+        if let (Some(min), Some(h)) = (self.min_height, self.height) {
+            if min > h {
+                return Err(format!("minHeight {min} is larger than height {h}"));
+            }
+        }
+        for (name, v) in [("x", self.x), ("y", self.y)] {
+            if let Some(v) = v {
+                if !(0..=WINDOW_MAX_PX as i64).contains(&v) {
+                    return Err(format!("{name} {v} is not 0 to {WINDOW_MAX_PX}"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -164,6 +255,8 @@ pub enum ManifestError {
     UnknownPermission(String),
     /// OPEN-WITH-1: a `fileTypes` entry with no label, no extension and no MIME type, or a malformed one; the reason says which.
     BadFileType(String),
+    /// WINDOW-MODEL-1: `ui.window` asks for something the OS cannot do; the reason says which field.
+    BadWindow(String),
     /// No process part for this platform and no UI part either: nothing to run or show.
     NothingToRun,
 }
@@ -187,6 +280,7 @@ impl std::fmt::Display for ManifestError {
             BadCliName(n) => write!(f, "cli name '{n}' is not allowed"),
             UnknownPermission(p) => write!(f, "permission '{p}' is not known"),
             BadFileType(r) => write!(f, "fileTypes: {r}"),
+            BadWindow(r) => write!(f, "ui.window: {r}"),
             NothingToRun => write!(f, "app has neither a process part for this platform nor a UI part"),
         }
     }
@@ -287,6 +381,9 @@ impl Manifest {
         }
         if let Some(ui) = &self.ui {
             check("ui.entry", &ui.entry)?;
+            if let Some(w) = &ui.window {
+                w.check().map_err(BadWindow)?;
+            }
         }
         if let Some(init) = &self.init {
             if init.exec.trim().is_empty() {
