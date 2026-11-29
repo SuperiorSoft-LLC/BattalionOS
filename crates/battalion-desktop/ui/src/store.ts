@@ -98,7 +98,9 @@ export function reduce(m: Model, a: Action): Model {
       // An app that is gone (removed) has no view: its frame ends with it.
       const gone = (id: string) => !a.apps.some((x) => x.id === id && x.state !== "absent" && x.state !== "removing");
       const views = m.views.filter((id) => !gone(id));
-      return { ...m, loaded: true, installed: a.apps, listError: null, views, active: m.active && views.includes(m.active) ? m.active : null };
+      // BOS-ARMORY-APP-1: its windows end with it too (the Armory removing itself left an empty window frame on the desktop).
+      const wins = m.wins && Object.fromEntries(Object.entries(m.wins).filter(([id]) => !gone(id)));
+      return { ...m, loaded: true, installed: a.apps, listError: null, views, ...(wins ? { wins } : {}), active: m.active && views.includes(m.active) ? m.active : null };
     }
     case "installed-failed":
       return { ...m, loaded: true, listError: a.error };

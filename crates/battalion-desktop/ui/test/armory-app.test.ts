@@ -91,4 +91,13 @@ describe("Open Armory on the desktop", () => {
     expect(managerOf(reduce(initial, { type: "installed-loaded", apps: [app("files"), app("my-store", true)] }))).toBe("my-store");
     expect(managerOf(reduce(initial, { type: "installed-loaded", apps: [app("files"), app("armory")] }))).toBeNull();
   });
+  it("closes the Armory's window when it removes itself (no empty frame left on the desktop)", () => {
+    let m = reduce(initial, { type: "installed-loaded", apps: [app("armory", true), app("files")] });
+    const win = { wid: "w-armory-1", app: "armory", title: "Armory", state: "normal", z: 1, kind: "float", main: true } as never;
+    m = reduce(m, { type: "wins-loaded", id: "armory", wins: [win] });
+    m = reduce(m, { type: "wins-loaded", id: "files", wins: [{ ...(win as object), wid: "w-files-1", app: "files" } as never] });
+    m = reduce(m, { type: "installed-loaded", apps: [app("files")] });
+    expect(Object.keys(m.wins ?? {})).toEqual(["files"]);
+    expect(managerOf(m)).toBeNull();
+  });
 });
