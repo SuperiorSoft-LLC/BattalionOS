@@ -94,6 +94,21 @@ pub(super) struct Picked {
     pub(super) zipped: bool,
 }
 
+/// What a picked package's signature needs (REF-PICK-1). `Strict`: a signature with no key beside it is refused (a
+/// folder install). `Optional`: it is skipped (a personal app, which the OS signs again with its own key).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum KeyRule {
+    Strict,
+    Optional,
+}
+
+/// A picked package that passed [`Armory::check_picked`]: unpacked in `dir`, its manifest, and the key that verified it.
+pub(super) struct Checked {
+    pub(super) dir: PathBuf,
+    pub(super) manifest: Manifest,
+    pub(super) key: Option<String>,
+}
+
 impl Armory {
     /// The `local.json` of an installed app, when it came from a folder.
     pub fn local_install(&self, id: &str) -> Option<LocalInstall> {
@@ -205,46 +220,50 @@ impl Armory {
     }
 
     fn install_picked(&self, path: &Path, picked: &Picked, opts: &FolderOptions) -> Result<FolderInstalled> {
+        let dir = self.paths.staging().join(format!("local-{}.dir", std::process::id()));
+        let _ = remove_tree(&dir);
+        let checked = match self.check_picked(picked, KeyRule::Strict, &dir) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = remove_tree(&dir);
+                return Err(e);
+            }
+        };
+        let r = self.place_local(path, &checked.dir, &checked.manifest, checked.key, opts);
+        let _ = remove_tree(&dir);
+        r
+    }
+
+    /// The one check of a picked package (REF-PICK-1): size cap first, then the signature by `rule`, then the unpack into
+    /// `dir` and the manifest (id, contract, pages-only). The caller owns `dir` and removes it on an error.
+    pub(super) fn check_picked(&self, picked: &Picked, rule: KeyRule, dir: &Path) -> Result<Checked> {
         let size = std::fs::metadata(&picked.package)?.len();
         if size > self.settings.max_package_bytes {
             return Err(ArmoryError::TooLarge { what: "package", limit: self.settings.max_package_bytes });
         }
         // A signature that is there must hold, whatever the key.
-        let verified_key = match (&picked.signature, &picked.key) {
+        let key = match (&picked.signature, &picked.key) {
             (Some(sig), Some(key)) => {
                 self.verify_signature(&picked.package, sig, key)?;
                 // A whole .pub file holds a comment line; the key is its base64 line (what catalogs and pins carry).
                 let line = key.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("untrusted comment")).unwrap_or(key.trim());
                 Some(line.to_string())
             }
-            (Some(_), None) => return Err(ArmoryError::BadSignature("the package has a signature but no public.key or catalog-entry.json beside it".into())),
+            (Some(_), None) if rule == KeyRule::Strict => {
+                return Err(ArmoryError::BadSignature("the package has a signature but no public.key or catalog-entry.json beside it".into()))
+            }
             _ => None,
         };
-
-        let dir = self.paths.staging().join(format!("local-{}.dir", std::process::id()));
-        let _ = remove_tree(&dir);
-        let checked = (|| -> Result<Manifest> {
-            self.unpack(&picked.package, &dir)?;
-            let text = std::fs::read_to_string(dir.join("app.json")).map_err(|e| ArmoryError::Manifest(format!("app.json: {e}")))?;
-            let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
-            let (id, version) = (v.get("id").and_then(|x| x.as_str()).unwrap_or(""), v.get("version").and_then(|x| x.as_str()).unwrap_or(""));
-            self.paths.app_dir(id)?;
-            let m = self.check_manifest(&dir, id, version)?;
-            if self.settings.pages_only {
-                package::pages_only_check(&dir, &m)?;
-            }
-            Ok(m)
-        })();
-        let manifest = match checked {
-            Ok(m) => m,
-            Err(e) => {
-                let _ = remove_tree(&dir);
-                return Err(e);
-            }
-        };
-        let r = self.place_local(path, &dir, &manifest, verified_key, opts);
-        let _ = remove_tree(&dir);
-        r
+        self.unpack(&picked.package, dir)?;
+        let text = std::fs::read_to_string(dir.join("app.json")).map_err(|e| ArmoryError::Manifest(format!("app.json: {e}")))?;
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
+        let (id, version) = (v.get("id").and_then(|x| x.as_str()).unwrap_or(""), v.get("version").and_then(|x| x.as_str()).unwrap_or(""));
+        self.paths.app_dir(id)?;
+        let manifest = self.check_manifest(dir, id, version)?;
+        if self.settings.pages_only {
+            package::pages_only_check(dir, &manifest)?;
+        }
+        Ok(Checked { dir: dir.to_path_buf(), manifest, key })
     }
 
     fn place_local(&self, path: &Path, dir: &Path, m: &Manifest, key: Option<String>, opts: &FolderOptions) -> Result<FolderInstalled> {
