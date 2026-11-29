@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { areaOf, labelOf, mainOf, type Model } from "./store";
@@ -171,6 +171,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
             return pick ? os.openWithPick!(r.path, pick.appId, pick.always) : { opened: null, path: r.path };
           },
     openFileTake: os.frameOpenFileTake ? (id) => os.frameOpenFileTake!(id) : undefined,
+    // BOS-ARMORY-APP-1: the Armory app's calls (desktop; the phone keeps its Armory panel for now).
+    armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => os.frameArmory!(id, cmd, args),
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
     refusal: slots ? (id, cmd) => os.framePhoneCall(id, cmd).then(() => undefined) : undefined,
   };
@@ -311,6 +313,17 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = eventFor(frames, e.id, "os_notify_click", { tag: e.tag ?? null, route: e.route ?? null });
         if (r) (r.to as Window).postMessage(r.message, r.origin);
+      }),
+    [os],
+  );
+
+  // BOS-ARMORY-APP-1: Armory progress, an app's change and the OS update: told only to the frames of apps whose Armory call the
+  // host answered (they hold armory.manage).
+  useEffect(
+    () =>
+      os.onArmoryEvent?.((event, payload) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
+        for (const r of armoryEventsFor(frames, ARMORY_HOLDERS, event, payload)) (r.to as Window).postMessage(r.message, r.origin);
       }),
     [os],
   );

@@ -4,7 +4,7 @@
 // `main` (frames.ts `answer`), and the window calls go to the host as `os_win_*` from this window (the host names the app from the
 // label `win-<app>-<n>`, never from the message).
 
-import { eventFor, fsEventFor, openFileEventFor, WIN_COMMANDS, type FrameBackend, type FrameEntry, type WinCommand } from "./frames";
+import { armoryEventsFor, ARMORY_HOLDERS, eventFor, fsEventFor, openFileEventFor, WIN_COMMANDS, type FrameBackend, type FrameEntry, type WinCommand } from "./frames";
 import type { Os } from "./os";
 
 /** What the host put in the page (`native::host_script`). */
@@ -32,10 +32,10 @@ const notHere = (cmd: string) => () => Promise.reject(new Error(`'${cmd}' is not
 /** WINDOW-MODEL-2: the host's frame calls a native window's page reaches, the SAME ones the shell's frames reach (os.ts, the
  *  `os_frame_*` commands). The host checks that the window speaks for its own app (`access::authorize_frame`) and the app's
  *  manifest permission, exactly as for a frame in `main`. */
-export type NativeOs = Pick<Os, "framePickFolder" | "framePickFile" | "frameOpenExternal" | "frameLoginOpen" | "frameLoginClose" | "frameNotify" | "frameFs" | "frameStore" | "frameOpenWith" | "frameOpenFileTake">;
+export type NativeOs = Pick<Os, "framePickFolder" | "framePickFile" | "frameOpenExternal" | "frameLoginOpen" | "frameLoginClose" | "frameNotify" | "frameFs" | "frameStore" | "frameOpenWith" | "frameOpenFileTake" | "frameArmory">;
 
 /** The host commands behind [NativeOs], granted to `win-*` by capabilities/native.json (checked by tests/commands_frozen.rs). */
-export const NATIVE_FRAME_CALLS = ["os_frame_pick_folder", "os_frame_pick_file", "os_frame_open_external", "os_frame_login_open", "os_frame_login_close", "os_frame_notify", "os_frame_fs", "os_frame_store", "os_frame_open_with", "os_frame_open_file_take"] as const;
+export const NATIVE_FRAME_CALLS = ["os_frame_pick_folder", "os_frame_pick_file", "os_frame_open_external", "os_frame_login_open", "os_frame_login_close", "os_frame_notify", "os_frame_fs", "os_frame_store", "os_frame_open_with", "os_frame_open_file_take", "os_frame_armory"] as const;
 
 /** The bridge backend of the frame in native window `me`. Closing or minimizing the content acts on this window. The app calls go
  *  through `os`, the same host calls as the shell's frames (no second copy of the API). */
@@ -70,13 +70,15 @@ export function nativeBackend(me: NativeIdentity, invoke: Invoke, os: NativeOs):
         }
       : undefined,
     openFileTake: os.frameOpenFileTake ? () => os.frameOpenFileTake!(me.app) : undefined,
+    // BOS-ARMORY-APP-1: the Armory app popped out keeps its calls (the host checks armory.manage for this window's app).
+    armory: os.frameArmory ? (_id, cmd, args) => os.frameArmory!(me.app, cmd, args) : undefined,
   };
 }
 
 /** WINDOW-MODEL-2: the host events of the frame calls (`os_fs_changed`/`os_fs_progress`, `os_open_file`, `os_login_url`/
  *  `os_login_closed`, `os_notify_click`), told to this window's frame by the same routers as in `main` (frames.ts): only the frame
  *  of the event's app gets it, at its origin. Returns the unsubscribe. */
-export type NativeEventsOs = Pick<Os, "onFrameFsChanged" | "onOpenFile" | "onFrameLogin" | "onFrameNotifyClick">;
+export type NativeEventsOs = Pick<Os, "onFrameFsChanged" | "onOpenFile" | "onFrameLogin" | "onFrameNotifyClick" | "onArmoryEvent">;
 type Post = (m: { to: unknown; origin: string; message: unknown }) => void;
 export function forwardNativeEvents(os: NativeEventsOs, entries: () => FrameEntry[], post: Post): () => void {
   const send = (m: { to: unknown; origin: string; message: unknown } | null) => void (m && post(m));
@@ -85,6 +87,7 @@ export function forwardNativeEvents(os: NativeEventsOs, entries: () => FrameEntr
     os.onOpenFile?.((p) => send(openFileEventFor(entries(), p))) ?? (() => {}),
     os.onFrameLogin((e) => send(e.closed ? eventFor(entries(), e.id, "os_login_closed") : e.url ? eventFor(entries(), e.id, "os_login_url", { url: e.url }) : null)),
     os.onFrameNotifyClick((e) => send(eventFor(entries(), e.id, "os_notify_click", { tag: e.tag ?? null, route: e.route ?? null }))),
+    os.onArmoryEvent?.((ev, p) => armoryEventsFor(entries(), ARMORY_HOLDERS, ev, p).forEach(send)) ?? (() => {}),
   ];
   return () => offs.forEach((off) => off());
 }

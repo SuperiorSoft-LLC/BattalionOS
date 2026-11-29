@@ -19,7 +19,7 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, reduce, runAppOp, showFirstRun, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, type Win } from "./store";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
@@ -168,7 +168,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         await open(id);
       } else {
         setNotice(`${id} is not installed here. Install it from the Armory.`);
-        setArmory(true);
+        openArmoryRef.current();
       }
     } catch (e) {
       setNotice(`Could not open the requested app: ${errText(e)}`);
@@ -332,8 +332,33 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   });
 
   const ids = useMemo(() => desktopIds(m), [m]);
-  const icons = useMemo(() => iconIds(m), [m]);
-  const openArmory = useCallback(() => { setArmory(true); void loadCatalog(); void os.osUpdateCheck().then(setOsInfo, () => {}); }, [loadCatalog, os]);
+  // BOS-ARMORY-APP-1: on the desktop the Armory is an app (the one holding armory.manage): its icon is an app icon like any other,
+  // and "Open Armory" opens it in the standard app window. The phone keeps its built-in Armory panel for now.
+  const manager = managerOf(m);
+  const icons = useMemo(() => (phone ? iconIds(m) : desktopIds(m)), [m, phone]);
+  const [armoryMissing, setArmoryMissing] = useState(false);
+  const openArmory = useCallback(() => {
+    if (phone) {
+      setArmory(true);
+      void loadCatalog();
+      void os.osUpdateCheck().then(setOsInfo, () => {});
+    } else if (manager) {
+      setArmoryMissing(false);
+      void open(manager);
+    } else {
+      setArmoryMissing(true);
+    }
+  }, [phone, manager, open, loadCatalog, os]);
+  const openArmoryRef = useRef(openArmory);
+  openArmoryRef.current = openArmory;
+  // BOS-ARMORY-APP-1: "Repair Armory": the OS puts its own copy back (no Armory needed for this, nor for the OS update).
+  const repairArmory = useCallback(() => {
+    setArmoryMissing(false);
+    void os.armoryRepair?.().then(
+      () => { setNotice("The Armory was repaired.", "ok"); void loadInstalled(); },
+      (e) => setNotice(`Could not repair the Armory: ${errText(e)}`),
+    );
+  }, [os, loadInstalled, setNotice]);
   // AND-6 (f4f965ad): once the desktop is drawn, a tap made earlier (splash, blank page, loading state) opens the icon under it.
   const ready = m.loaded && platformKnown;
   // WM-3: the taskbar shows each app's windows (read from the WM); a click there restores, focuses or closes one through the WM.
@@ -364,6 +389,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const view = useCallback((id: string) => appView(m, id), [m]);
   const label = useCallback((id: string) => (id === ARMORY_ICON ? "Armory" : labelOf(m, id)), [m]);
+  // The update mark (an OS or app update) sits on the Armory's icon: the built-in one on a phone, the Armory app's on the desktop.
+  const badge = useCallback((id: string) => (id === ARMORY_ICON || id === manager ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : (m.installed.find((a) => a.id === id)?.badge ?? null)) : (m.installed.find((a) => a.id === id)?.badge ?? null)), [m, manager, osInfo]);
   const icon = useCallback((id: string) => iconOf(m, id), [m]);
 
   const osReady = osReadyText(osInfo, osPutOff);
@@ -384,23 +411,30 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
           <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setFirstRunIds([])}>OK</Button>
         </>} />
       )}
+      {armoryMissing && (
+        <NoticeCard role="alertdialog" label="The Armory is missing" text="The Armory is not installed or could not be loaded. Repair puts back the copy that came with BattalionOS (its settings stay)." actions={<>
+          {os.armoryRepair && <Button size="sm" onClick={repairArmory}>Repair Armory</Button>}
+          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setArmoryMissing(false)}>Close</Button>
+        </>} />
+      )}
       {osReady && !armory && (
         <NoticeCard data-os-ready text={osReady} actions={<>
-          <Button size="sm" onClick={openArmory}>Update</Button>
+          {/* BOS-ARMORY-APP-1: with no Armory app the OS update still runs, from here. */}
+          <Button size="sm" onClick={phone || manager ? openArmory : () => void runOsUpdate(os, setOsPhase, errText)}>Update</Button>
           <Button size="sm" variant="ghost" aria-label="Later" onClick={() => setOsPutOff(osInfo?.available?.version ?? null)}>Later</Button>
         </>} />
       )}
       <div className="px-3 pt-2 empty:hidden">
         <RefusalBanner tone={notice?.tone ?? "danger"} text={notice?.text ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
-      <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={(id) => (id === ARMORY_ICON ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : null) : m.installed.find((a) => a.id === id)?.badge ?? null)} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
+      <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={badge} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
         <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
         {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
-        {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={() => setArmory(true)} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
-        {armory && <Armory m={m} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
+        {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
+        {phone && armory && <Armory m={m} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
-      <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
+      <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
       {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}

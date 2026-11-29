@@ -2,7 +2,7 @@
 // The taskbar: Start on the left, one button per live app (running dot, badge when it failed). The Start menu lists the installed
 // apps, opens the Armory and exits BattalionOS. On a phone (AND-UI-1) the bar is the app switcher: it scrolls sideways, the buttons are
 // finger sized, and Start spans the screen's width.
-import { Boxes, LayoutGrid, Power, Settings, X } from "lucide-react";
+import { Boxes, LayoutGrid, Power, Settings, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Separator } from "../kit";
 import { AppIcon } from "./AppIcon";
@@ -54,7 +54,7 @@ export function AppMenu({ app, background, phone, onEnd }: { app: string; backgr
   );
 }
 
-export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onExit, start, onStart: setStart, phone = false, onSettings, onWin, onEnd }: { onEnd?: (id: string) => void; onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
+export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onRepair, onExit, start, onStart: setStart, phone = false, onSettings, onWin, onEnd }: { onEnd?: (id: string) => void; onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; /** BOS-ARMORY-APP-1: "Repair Armory" (the desktop). */ onRepair?: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
   const menu = useRef<HTMLDivElement>(null);
   // WM-3: the app whose window list is open (one at a time; Start closes it).
   const [list, setList] = useState<string | null>(null);
@@ -100,6 +100,11 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
           <Button variant="ghost" className="justify-start" role="menuitem" onClick={pick(onArmory)}>
             <Boxes /> Armory
           </Button>
+          {onRepair && (
+            <Button variant="ghost" className="justify-start text-muted-foreground" role="menuitem" onClick={pick(onRepair)}>
+              <Wrench /> Repair Armory
+            </Button>
+          )}
           <Separator />
           <div className="px-2 pt-1 text-[11px] uppercase tracking-wide text-muted-foreground">Apps</div>
           {installedIds.length === 0 && <div className="px-2 py-1 text-xs text-muted-foreground">Nothing installed yet.</div>}

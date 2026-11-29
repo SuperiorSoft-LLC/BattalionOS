@@ -26,6 +26,8 @@ export interface InstalledApp {
   local?: { path: string; signing: Signing } | null;
   /** PERSONAL-APPS-1: a personal app (an agent built it for this person; private, never published): who made it, the local repo. */
   personal?: { agent: string; repo: string } | null;
+  /** BOS-ARMORY-APP-1: the app holds `armory.manage` (the Armory, signed by the OS key): "Open Armory" opens it, its icon has the mark. */
+  manager?: boolean;
 }
 /** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
 export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
@@ -51,6 +53,7 @@ export interface AppPage { id: string; version: string; origin: string; url: str
 import type { FirstRunEvent } from "./firstRunNotice";
 import { androidInstall, updateChannel, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
+import type { ArmoryEvent } from "./frames";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
 export interface ArmoryProgress { id: string; op: ArmoryOp; stage: string; bytes?: number | null; total?: number | null; percent?: number | null; reason?: string | null; etaMs?: number | null }
@@ -190,6 +193,12 @@ export interface Os {
   takeFirstRunNotice(): Promise<string[]>;
   /** The first-run install of the default apps progressed (`os://first-run`); returns the unsubscribe. */
   onFirstRun(cb: (e: FirstRunEvent) => void): () => void;
+  /** BOS-ARMORY-APP-1: an Armory call of app `id`'s page (`os_frame_armory`); the host checks `armory.manage`. */
+  frameArmory?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** BOS-ARMORY-APP-1: the host events the Armory app hears (progress, an app changed, the OS update); returns the unsubscribe. */
+  onArmoryEvent?(cb: (event: ArmoryEvent, payload: unknown) => void): () => void;
+  /** BOS-ARMORY-APP-1: "Repair Armory": the apps the OS carries are put back from its own copy (`os_armory_repair`). */
+  armoryRepair?(): Promise<unknown>;
 }
 
 interface Tauri {
@@ -356,6 +365,13 @@ export const hostOs: Os = {
     return () => void sub.then((off) => off());
   },
   takeFirstRunNotice: () => call("os_take_first_run_notice"),
+  frameArmory: (id, cmd, args) => call("os_frame_armory", { id, cmd, args }),
+  onArmoryEvent(cb) {
+    const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
+    const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
+    return () => subs.forEach((s) => void s.then((off) => off()));
+  },
+  armoryRepair: () => call("os_armory_repair"),
   onFirstRun(cb) {
     const sub = tauri().event.listen("os://first-run", (e) => cb(e.payload as FirstRunEvent));
     return () => void sub.then((off) => off());

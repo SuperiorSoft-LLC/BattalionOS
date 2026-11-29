@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it } from "vitest";
-import { answer, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
+import { answer, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
 
 const winA = { name: "frame-a" };
 const winB = { name: "frame-b" };
@@ -77,7 +77,7 @@ describe("identity: the app is the frame that sent the message", () => {
 
 describe("only today's app commands", () => {
   it("lists exactly the six app commands", () => {
-    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_cancel", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info"]);
+    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_cancel", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info", ...ARMORY_COMMANDS].sort());
   });
   for (const cmd of ["os_frame_win_open", "os_win_exit", "os_list_apps", "os_start_app", "os_stop_app", "os_install_app", "os_remove_app", "os_update_app", "os_rollback_app", "os_open_app_window", "os_exit", "os_catalog", "os_open_login", "os_app_page", "os_frame_badge", "core:window:close", "__proto__", ""]) {
     it(`refuses ${JSON.stringify(cmd)}`, async () => {

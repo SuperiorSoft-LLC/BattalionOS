@@ -406,3 +406,5 @@ export const runOp = runAppOp;
 export const ARMORY_ICON = "os:armory";
 /** The desktop's icons: the Armory first, then one per installed app. It is always there (no app installed, offline) and is not in the installed list. */
 export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
+/** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
+export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;

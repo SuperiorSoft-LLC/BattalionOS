@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// The Armory window: Browse and Installed lists, an app page with Install, Update, Roll back and Remove (real progress, the error text
+// BOS-ARMORY-APP-1: the PHONE's built-in Armory panel (the desktop opens the Armory app instead; the phone moves to it later). The Armory window: Browse and Installed lists, an app page with Install, Update, Roll back and Remove (real progress, the error text
 // and Retry), and an offline notice. An install that succeeds puts the icon on the desktop by itself; the page then offers Open.
 import { ArrowLeft, Boxes, CloudOff, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
