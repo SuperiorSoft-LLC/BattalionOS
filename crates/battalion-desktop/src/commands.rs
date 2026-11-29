@@ -1072,21 +1072,39 @@ pub async fn os_rollback_app(window: WebviewWindow, app: AppHandle, host: State<
 #[tauri::command]
 pub async fn os_remove_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_remove_app").map_err(|e| e.to_string())?;
-    let label = crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    if let Some(w) = app.get_webview_window(&label) {
-        w.close().map_err(|e| e.to_string())?;
-    }
-    host.servers.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-    host.pages.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    close_app_surfaces(&app, &host, &id)?;
     let a = host.armory.clone();
     let id2 = id.clone();
     let r = blocking(move || a.remove(&id, &RemoveOptions::default())).await?.map_err(|e| e.to_string());
     if r.is_ok() {
-        let _ = host.windows.app_removed(&id2).await; // OS-WINDOW-1: removing the app deletes its window file (an update keeps it)
+        on_removed(&app, &host, &id2).await;
+    } else {
+        announce(&app, &host, &id2).await;
     }
-    announce(&app, &host, &id2).await;
     r?;
     Ok(json!({"ok": true}))
+}
+
+/// REF-RM-2: the app's window closes and its server and pages entries go (before its files are removed).
+fn close_app_surfaces(app: &AppHandle, host: &Host, id: &str) -> Result<(), String> {
+    let label = crate::access::app_label(id).map_err(|e| e.to_string())?;
+    if let Some(w) = app.get_webview_window(&label) {
+        w.close().map_err(|e| e.to_string())?;
+    }
+    host.servers.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    host.pages.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    Ok(())
+}
+
+/// REF-RM-2: the one shell cleanup after app `id` was removed, for the Armory's Remove and a dev uninstall alike: its window,
+/// server and pages entries go, its window file is deleted (OS-WINDOW-1: an update keeps it), and every window hears it.
+pub(crate) async fn on_removed(app: &AppHandle, host: &Host, id: &str) {
+    if let Err(e) = close_app_surfaces(app, host, id) {
+        eprintln!("close {id} after its removal: {e}");
+    }
+    let _ = host.windows.app_removed(id).await;
+    announce(app, host, id).await;
 }
 
 /// Exit: the exit handler in main.rs stops every running app cleanly, then the OS ends.
@@ -1809,8 +1827,15 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
             InboxEvent::Answered(r) => {
                 if let Some(id) = &r.id {
                     if r.state == "done" {
-                        // REF-AFTER-2: a dev-op update (or rollback) reopens the app's open window, as the Armory's does.
-                        after_change(app, host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
+                        let (a, want) = (host.armory.clone(), id.clone());
+                        let gone = r.version.is_none() && blocking(move || a.installed().is_ok_and(|l| !l.iter().any(|x| x.id == want))).await.unwrap_or(false);
+                        if gone {
+                            // REF-RM-2: a dev uninstall cleans up as the Armory's Remove does.
+                            on_removed(app, host, id).await;
+                        } else {
+                            // REF-AFTER-2: a dev-op update (or rollback) reopens the app's open window, as the Armory's does.
+                            after_change(app, host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
+                        }
                     }
                 }
             }
