@@ -158,9 +158,8 @@ pub fn spawn_worker(spec: &WorkerSpec) -> io::Result<Worker> {
 
 #[cfg(windows)]
 fn group(cmd: &mut Command) {
+    use crate::win32::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
     use std::os::windows::process::CommandExt;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
 }
 #[cfg(unix)]
@@ -169,15 +168,21 @@ fn group(cmd: &mut Command) {
     cmd.process_group(0); // its own group: the job
 }
 
-/// A helper command (taskkill, ps, kill) with no console window.
-fn quiet(program: &str) -> Command {
-    let mut c = Command::new(program);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+/// REF-WIN32-1: no console window for `cmd` on Windows (`CREATE_NO_WINDOW`); nothing elsewhere.
+pub fn quiet(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
+        cmd.creation_flags(crate::win32::CREATE_NO_WINDOW);
     }
+    cmd
+}
+
+/// A helper command (taskkill, ps, kill) with no console window and no stdio.
+fn helper(program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    quiet(&mut c);
     c
 }
 
@@ -192,11 +197,10 @@ mod sys {
     }
     #[link(name = "kernel32")]
     extern "system" {
-        pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        pub fn CloseHandle(h: *mut c_void) -> i32;
         pub fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
         pub fn GetProcessTimes(h: *mut c_void, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
     }
+    pub use crate::win32::{CloseHandle, OpenProcess};
     pub const QUERY_LIMITED: u32 = 0x1000;
     pub const STILL_ACTIVE: u32 = 259;
 }
@@ -257,13 +261,13 @@ pub fn kill_tree(id: &ProcId) {
     }
     #[cfg(windows)]
     {
-        let _ = quiet("taskkill").args(["/PID", &id.pid.to_string(), "/T", "/F"]).status();
+        let _ = helper("taskkill").args(["/PID", &id.pid.to_string(), "/T", "/F"]).status();
     }
     #[cfg(unix)]
     {
         // The process leads its own group (see `group`): signal the whole group.
-        let _ = quiet("kill").args(["-KILL", "--", &format!("-{}", id.pid)]).status();
-        let _ = quiet("kill").args(["-KILL", &id.pid.to_string()]).status();
+        let _ = helper("kill").args(["-KILL", "--", &format!("-{}", id.pid)]).status();
+        let _ = helper("kill").args(["-KILL", &id.pid.to_string()]).status();
     }
 }
 

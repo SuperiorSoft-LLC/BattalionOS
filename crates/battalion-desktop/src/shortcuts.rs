@@ -61,7 +61,6 @@ pub fn sync(paths: &Paths, armory: &Armory) -> Result<(), String> {
 
 #[cfg(windows)]
 fn apply(dir: &Path, exe: &Path, want: &[Want], write: &[(String, String)], del: &[String]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     for f in del {
         let _ = std::fs::remove_file(dir.join(f));
     }
@@ -83,10 +82,7 @@ fn apply(dir: &Path, exe: &Path, want: &[Want], write: &[(String, String)], del:
             q(&format!("{},0", icon.to_string_lossy())),
         ));
     }
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
+    let out = battalion_host::process::quiet(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps]))
         .output()
         .map_err(|e| e.to_string())?;
     if out.status.success() {

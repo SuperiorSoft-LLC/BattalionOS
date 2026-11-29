@@ -59,14 +59,12 @@ pub fn reg_value(output: &str, name: &str) -> Option<String> {
 
 #[cfg(windows)]
 fn registered() -> Option<(PathBuf, String)> {
-    use std::os::windows::process::CommandExt;
     const CLIENT: &str = r"EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     for root in [r"HKLM\SOFTWARE\WOW6432Node\Microsoft", r"HKLM\SOFTWARE\Microsoft", r"HKCU\SOFTWARE\Microsoft"] {
-        let out = std::process::Command::new("reg")
-            .args(["query", &format!(r"{root}\{CLIENT}")])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .output()
-            .ok()?;
+        // A `reg` that cannot start for one root does not end the search of the others.
+        let Ok(out) = battalion_host::process::quiet(std::process::Command::new("reg").args(["query", &format!(r"{root}\{CLIENT}")])).output() else {
+            continue;
+        };
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         if let (Some(pv), Some(loc)) = (reg_value(&text, "pv"), reg_value(&text, "location")) {
             return Some((PathBuf::from(loc), pv));

@@ -70,10 +70,7 @@ Start-Process -FilePath $exe";
 /// ends before it runs a line (0.1.0 to 0.2.x exited with no installer run). CREATE_NO_WINDOW gives it a hidden console;
 /// CREATE_NEW_PROCESS_GROUP keeps the OS's console signals off it; CREATE_BREAKAWAY_FROM_JOB lets it outlive the OS when the OS
 /// was started inside a kill-on-close job (tried first, then without it when the job does not allow breakaway).
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-pub const DETACHED_PROCESS: u32 = 0x0000_0008;
+pub use battalion_host::win32::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 pub fn helper_flags(breakaway: bool) -> u32 {
     CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | if breakaway { CREATE_BREAKAWAY_FROM_JOB } else { 0 }
 }
