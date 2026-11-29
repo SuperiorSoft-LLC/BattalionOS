@@ -4,16 +4,13 @@
 // (`window.bosSlots`, given only to the shell page). Pure parts here, so they are tested without a phone.
 
 import type { AppPage, PageFiles } from "./os";
+import { hostChannel, type HostChannel } from "./channel";
 
 /** The channel the Android host gives the shell page (absent everywhere else: the desktop keeps its frames). */
-export interface SlotChannel {
-  postMessage(message: string): void;
-  onmessage: ((e: { data: string }) => void) | null;
-}
+export type SlotChannel = HostChannel;
 
 export function slotChannel(w: unknown = typeof window === "undefined" ? undefined : window): SlotChannel | null {
-  const c = (w as { bosSlots?: SlotChannel } | undefined)?.bosSlots;
-  return c && typeof c.postMessage === "function" ? c : null;
+  return hostChannel("bosSlots", w);
 }
 
 /** What the host says. `id` is always the app of the slot (the host knows it from the slot it gave, never from a page). */

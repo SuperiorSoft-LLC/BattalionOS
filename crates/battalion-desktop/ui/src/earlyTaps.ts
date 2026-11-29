@@ -4,13 +4,12 @@
 // - on Android the host (MainActivity, channel `bosBoot`), which also sees taps on the native splash and the still blank WebView.
 // Once the desktop is drawn the shell takes the taps and opens the icon under the last one. Pure parts here, tested without a phone.
 
+import { hostChannel, request, type HostChannel } from "./channel";
+
 export interface EarlyTap { x: number; y: number; t: number }
 
 /** The boot channel the Android host gives the shell page (absent everywhere else). */
-export interface BootChannel {
-  postMessage(message: string): void;
-  onmessage: ((e: { data: string }) => void) | null;
-}
+export type BootChannel = HostChannel;
 
 type BootWindow = { __bosEarlyTaps?: unknown; __bosReady?: boolean; bosBoot?: BootChannel };
 
@@ -38,16 +37,13 @@ export function appAt(x: number, y: number, doc: Pick<Document, "elementFromPoin
 
 /** The host's taps (empty when there is no boot channel, or it does not answer in `waitMs`). Asking ends the host's recording. */
 export function hostTaps(w: BootWindow, waitMs = 1000): Promise<EarlyTap[]> {
-  const c = w.bosBoot;
-  if (!c || typeof c.postMessage !== "function") return Promise.resolve([]);
-  return new Promise((done) => {
-    const timer = setTimeout(() => done([]), waitMs);
-    c.onmessage = (e) => {
-      clearTimeout(timer);
-      c.onmessage = null;
-      try { done(parseTaps((JSON.parse(e.data) as { taps?: unknown }).taps)); } catch { done([]); }
-    };
-    c.postMessage(JSON.stringify({ op: "taps" }));
+  const c = hostChannel("bosBoot", w);
+  if (!c) return Promise.resolve([]);
+  return request<EarlyTap[]>(c, { op: "taps" }, {
+    timeoutMs: waitMs,
+    match: (m) => parseTaps((m as { taps?: unknown } | null)?.taps),
+    onTimeout: () => [],
+    onBadMessage: () => [],
   });
 }
 
