@@ -177,7 +177,7 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 |---|---|---|---|
 | `os_window_info` | | any | `{label, app, dev, platform, groupWindows}` (`app` is the id or null; `platform` is the host OS, e.g. `windows`, `android`: the shell's layout; `groupWindows` is `bos.taskbar.groupWindows`, os.json `{"taskbar": {"groupWindows": false}}`, default true: the taskbar groups an app's windows under its button) |
 | `os_main_inset` | | main | `{top, right, bottom, left}` (BOS-LAYOUT-1: logical px the maximized OS window's client area reaches past its monitor's work area; the shell pads itself by this so its taskbar stays on screen above the Windows taskbar; all 0 when not maximized. BOS-TASKBAR-GAP-1: measured on the client area, which tao already fits to the work area, so normally all 0; the outer rect's resize frame is not counted, it left a strip under the taskbar) |
-| `os_list_apps` | | main | `[{id, version, state, channel, name, icon, available, previous}]`: `name` from the installed manifest; `icon` its icon file as a `data:` URL (null when there is none, it is over 256 KiB or it is not a png, svg, jpg, webp, gif or ico); `available` the newer version the last feed read offered, or null (no network at this call); `previous` the version a rollback goes back to, or null |
+| `os_list_apps` | | main | `[{id, version, state, channel, name, icon, available, previous, manager}]` (`manager`, BOS-ARMORY-APP-1: the app holds `armory.manage`): `name` from the installed manifest; `icon` its icon file as a `data:` URL (null when there is none, it is over 256 KiB or it is not a png, svg, jpg, webp, gif or ico); `available` the newer version the last feed read offered, or null (no network at this call); `previous` the version a rollback goes back to, or null |
 | `os_app_status` | `id` | main, `app-<id>` | `{id, state, pid, url, paused, restarts, lastError}` |
 | `os_app_health` | `id` | main, `app-<id>` | health, as text |
 | `os_start_app` | `id` | main | status |
@@ -502,6 +502,57 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 | `os_open_with_pick` | `path`, `appId`, `always?` | main | `{opened, path}`: the person's choice in the chooser (the app must still cover the file); `always` remembers it |
 | `os_open_with_defaults` | `clear?` (an extension) | main | `{ext: appId}`, the remembered defaults, after forgetting `clear` |
 | `os_frame_open_file_take` | `id` | main, `win-<id>-<n>` | the paths handed to app `id` (`os_open_file_take`) |
+
+### The Armory app's calls (BOS-ARMORY-APP-1)
+
+The Armory is an app of its own (its repo: battalionos-armory), preinstalled with the OS. The OS keeps the engine (catalog,
+install, update, remove, the OS's own update, signatures, channels, local repos, personal-app approvals) and serves it to a
+page through these calls, behind the manifest permission **`armory.manage`**. That permission is privileged: only an app
+whose package verified against the **OS publisher key** (the key BattalionOS's own updates are signed with) may hold it. Any
+other app asking for it is refused at install on every path (catalog, folder, package file, personal app, bundled copy:
+`app '<id>' asks for the 'armory.manage' permission, which only an app signed by BattalionOS itself may have; refused`), and
+every call checks again that the installed manifest asks for it and that the pinned key is the OS key (a dev app pins none).
+Each call runs the body of the shell command of the same job, so the answers are the same as the shell commands'. The app a
+call acts on is `app` (never `id`: a frame message's `id` is the frame's own app). The page picks folders and files itself
+with `os_pick_folder` / `os_pick_file` (`files.user`), so the folder calls take a `path`. The personal-app approval prompt is
+not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_personal_answer`, main only).
+
+| Page message `cmd` | Args | Same as | Result |
+|---|---|---|---|
+| `os_armory_list` | | `os_list_apps` | the installed apps (each with `manager`: it holds `armory.manage`) |
+| `os_armory_catalog` | | `os_catalog` | the catalog |
+| `os_armory_install` | `app`, `channel?` | `os_install_app` | `{ok}` |
+| `os_armory_update` | `app`, `now?` | `os_update_app` | `{id, from, to}` or `{id, notReady, ...}` |
+| `os_armory_update_later` | `app` | `os_update_later` | `{id, pending}` |
+| `os_armory_rollback` | `app` | `os_rollback_app` | `{id, from, to}` |
+| `os_armory_remove` | `app` | `os_remove_app` | `{ok}` |
+| `os_armory_set_channel` | `app`, `channel` | `os_set_app_channel` | nothing |
+| `os_armory_install_from_folder` | `path`, `allowUnsigned?`, `replaceCatalog?` | `os_install_from_folder` | `{ok, ...}` or `{confirm, message, path}` |
+| `os_armory_local_repos` | | `os_local_repos` | `{repos, label}` |
+| `os_armory_local_repo_add` | `name` | `os_local_repo_add` | the repo |
+| `os_armory_local_repo_rename` | `name`, `newName` | `os_local_repo_rename` | the repo |
+| `os_armory_local_repo_remove` | `name` | `os_local_repo_remove` | `{ok}` |
+| `os_armory_local_repo_link` | `name`, `path` | `os_local_repo_link` | the repo |
+| `os_armory_os_state` | | `os_update_state` | the OS update state |
+| `os_armory_os_check` | | `os_update_check` | the OS update state after a read of its feed |
+| `os_armory_os_set_channel` | `channel` | `os_update_set_channel` | the OS update state |
+| `os_armory_os_install` | | `os_update_install` | `{ok}`; the OS stops its apps and hands over to the installer |
+| `os_armory_open` | `app` | (`--open`, BOS-19) | nothing; the shell opens app `app` as from its icon |
+
+Events to the page (only to the frame of an app whose `os_armory_*` call was answered): `{bos: 1, event: "os_armory_progress",
+...}` (the `os://armory-progress` payload), `{bos: 1, event: "os_armory_changed", id, state}` (`os://app-state`) and
+`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`).
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_frame_armory` | `id` (the calling frame's app), `cmd` (one of the `os_armory_*` above), `args?` | main, `win-<id>-<n>` | the call's result; refused unless app `id` holds `armory.manage` and is installed signed by the OS key |
+| `os_armory_repair` | | main | "Repair Armory" (Start menu): every app the OS carries in `bundled/` beside its executable is put back from that copy, whole or not; its data stays. `[{id, version, action, from}]` |
+
+**Bundled apps.** The MSI lays down `bundled/<id>-<version>-<platform>.bosapp` and its `.minisig` beside the executable, signed
+with the OS publisher key. At every start (first instance, before the first-run plan) the OS installs each one that is missing,
+broken (failed, its files gone or unreadable) or older than the bundled copy; a newer one (updated from the catalog) is kept.
+It is installed on the `stable` channel, so it updates from its own catalog entry like any app (that entry's `publicKey` must
+be the OS key: the key is pinned at the first install).
 
 ## Events (emitted to all windows)
 

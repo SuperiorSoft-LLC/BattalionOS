@@ -71,6 +71,8 @@ const COMMANDS: &[&str] = &[
     "os_shell_win_main",
     "os_shell_win",
     "os_local_repos",
+    "os_frame_armory",
+    "os_armory_repair",
     "os_local_repo_add",
     "os_local_repo_rename",
     "os_local_repo_remove",

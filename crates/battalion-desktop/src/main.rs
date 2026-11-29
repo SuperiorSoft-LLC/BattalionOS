@@ -130,7 +130,9 @@ fn main() {
             os_shell_win_bounds,
             os_shell_win_pop_out,
             os_shell_win_main,
-            os_shell_win
+            os_shell_win,
+            os_frame_armory,
+            os_armory_repair
         ])
         .setup(move |app| {
             #[cfg(feature = "dev")]
@@ -186,6 +188,8 @@ fn main() {
             let h2 = app.handle().clone();
             std::thread::spawn(move || {
                 let host = h2.state::<Host>();
+                // BOS-ARMORY-APP-1: the apps the OS carries (the Armory) first, so they are there before anything else runs.
+                tauri::async_runtime::block_on(battalion_desktop::commands::ensure_bundled(&h2, &host));
                 battalion_desktop::host::run_first_run(&h2, &host);
                 // Start menu: one shortcut per installed app (after first run, which may have installed some).
                 tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(&host));

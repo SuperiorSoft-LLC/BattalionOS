@@ -92,22 +92,28 @@ pub async fn os_window_info(window: WebviewWindow, host: State<'_, Host>) -> R<V
 #[tauri::command]
 pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_list_apps").map_err(|e| e.to_string())?;
+    list_apps(&app, &host).await
+}
+
+/// BOS-ARMORY-APP-1: the body of `os_list_apps`, shared with the Armory app's `os_armory_list`. `manager`: the app holds
+/// `armory.manage` (signed by the OS key): the shell's "Open Armory" opens it and its icon carries the update mark.
+pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
     let a = host.armory.clone();
-    let list = blocking(move || a.installed().map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); (x, p) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
+    let list = blocking(move || a.installed().map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); let m = a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_MANAGE); (x, p, m) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
     // A badge belongs to a running app: one whose app is no longer running is dropped here.
     let badge_of = |a: &battalion_host::armory::InstalledApp| {
         if a.state == "running" {
             host.badges.get(&a.id)
         } else {
             if host.badges.set(&a.id, None) {
-                paint_badge(&app, &a.id, None);
+                paint_badge(app, &a.id, None);
             }
             None
         }
     };
     Ok(json!(list
         .iter()
-        .map(|(a, p)| json!({"id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a)}))
+        .map(|(a, p, m)| json!({"manager": m, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a)}))
         .collect::<Vec<_>>()))
 }
 
@@ -880,6 +886,11 @@ pub async fn os_close_app_window(window: WebviewWindow, app: AppHandle, id: Stri
 #[tauri::command]
 pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_catalog").map_err(|e| e.to_string())?;
+    catalog(&host).await
+}
+
+/// The body of `os_catalog` (and `os_armory_catalog`).
+pub(crate) async fn catalog(host: &Host) -> R<Value> {
     let a = host.armory.clone();
     // The offered version needs each app's feed: read here, off the UI thread; a feed that cannot be read is just "no version".
     let (l, offered) = blocking(move || {
@@ -904,6 +915,11 @@ pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 #[tauri::command]
 pub async fn os_install_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, channel: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_install_app").map_err(|e| e.to_string())?;
+    install_app(&app, &host, id, channel).await
+}
+
+/// The body of `os_install_app` (and `os_armory_install`).
+pub(crate) async fn install_app(app: &AppHandle, host: &Host, id: String, channel: Option<String>) -> R<Value> {
     let a = host.armory.clone();
     let id2 = id.clone();
     let r = blocking(move || {
@@ -917,7 +933,7 @@ pub async fn os_install_app(window: WebviewWindow, app: AppHandle, host: State<'
     .await?
     .map_err(|e| e.to_string());
     // REF-AFTER-3: announced on failure too, so a half state shows in the lists.
-    after_change(&app, &host, if r.is_ok() { Change::Installed { id: id2 } } else { Change::Failed { id: id2 } }).await;
+    after_change(app, host, if r.is_ok() { Change::Installed { id: id2 } } else { Change::Failed { id: id2 } }).await;
     r?;
     Ok(json!({"ok": true}))
 }
@@ -988,6 +1004,11 @@ async fn announce(app: &AppHandle, host: &Host, id: &str) {
 #[tauri::command]
 pub async fn os_update_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, now: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_update_app").map_err(|e| e.to_string())?;
+    update_app(&app, &host, id, now).await
+}
+
+/// The body of `os_update_app` (and `os_armory_update`).
+pub(crate) async fn update_app(app: &AppHandle, host: &Host, id: String, now: Option<bool>) -> R<Value> {
     let a = host.armory.clone();
     let id2 = id.clone();
     let opts = UpdateOptions { now: now.unwrap_or(false), ..Default::default() };
@@ -995,11 +1016,11 @@ pub async fn os_update_app(window: WebviewWindow, app: AppHandle, host: State<'_
     match r {
         Ok(u) => {
             let out = json!({"id": u.id, "from": u.from, "to": u.to});
-            after_change(&app, &host, Change::Updated(u)).await;
+            after_change(app, host, Change::Updated(u)).await;
             Ok(out)
         }
         Err(e) => {
-            after_change(&app, &host, Change::Failed { id: id2.clone() }).await;
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
             update_err(id2, e)
         }
     }
@@ -1018,6 +1039,11 @@ fn update_err(id2: String, e: ArmoryError) -> R<Value> {
 #[tauri::command]
 pub async fn os_set_app_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, channel: String) -> R<()> {
     authorize_shell(window.label(), "os_set_app_channel").map_err(|e| e.to_string())?;
+    set_app_channel(&app, &host, id, channel).await
+}
+
+/// The body of `os_set_app_channel` (and `os_armory_set_channel`).
+pub(crate) async fn set_app_channel(app: &AppHandle, host: &Host, id: String, channel: String) -> R<()> {
     let a = host.armory.clone();
     let id2 = id.clone();
     blocking(move || -> battalion_host::armory::Result<()> {
@@ -1029,7 +1055,7 @@ pub async fn os_set_app_channel(window: WebviewWindow, app: AppHandle, host: Sta
     })
     .await?
     .map_err(|e| e.to_string())?;
-    announce(&app, &host, &id2).await;
+    announce(app, host, &id2).await;
     Ok(())
 }
 
@@ -1037,10 +1063,15 @@ pub async fn os_set_app_channel(window: WebviewWindow, app: AppHandle, host: Sta
 #[tauri::command]
 pub async fn os_update_later(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_update_later").map_err(|e| e.to_string())?;
+    update_later(&app, &host, id).await
+}
+
+/// The body of `os_update_later` (and `os_armory_update_later`).
+pub(crate) async fn update_later(app: &AppHandle, host: &Host, id: String) -> R<Value> {
     let a = host.armory.clone();
     let id2 = id.clone();
     let v = blocking(move || a.defer_update(&id)).await?.map_err(|e| e.to_string())?;
-    announce(&app, &host, &id2).await;
+    announce(app, host, &id2).await;
     Ok(json!({"id": id2, "pending": v}))
 }
 
@@ -1082,10 +1113,15 @@ pub async fn apply_pending_updates(app: &AppHandle, host: &Host) {
 #[tauri::command]
 pub async fn os_rollback_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_rollback_app").map_err(|e| e.to_string())?;
+    rollback_app(&app, &host, id).await
+}
+
+/// The body of `os_rollback_app` (and `os_armory_rollback`).
+pub(crate) async fn rollback_app(app: &AppHandle, host: &Host, id: String) -> R<Value> {
     let a = host.armory.clone();
     let id2 = id.clone();
     let r = blocking(move || a.rollback(&id)).await?.map_err(|e| e.to_string());
-    announce(&app, &host, &id2).await;
+    announce(app, host, &id2).await;
     let u = r?;
     Ok(json!({"id": u.id, "from": u.from, "to": u.to}))
 }
@@ -1094,15 +1130,20 @@ pub async fn os_rollback_app(window: WebviewWindow, app: AppHandle, host: State<
 #[tauri::command]
 pub async fn os_remove_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_remove_app").map_err(|e| e.to_string())?;
+    remove_app(&app, &host, id).await
+}
+
+/// The body of `os_remove_app` (and `os_armory_remove`).
+pub(crate) async fn remove_app(app: &AppHandle, host: &Host, id: String) -> R<Value> {
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    close_app_surfaces(&app, &host, &id)?;
+    close_app_surfaces(app, host, &id)?;
     let a = host.armory.clone();
     let id2 = id.clone();
     let r = blocking(move || a.remove(&id, &RemoveOptions::default())).await?.map_err(|e| e.to_string());
     if r.is_ok() {
-        on_removed(&app, &host, &id2).await;
+        on_removed(app, host, &id2).await;
     } else {
-        announce(&app, &host, &id2).await;
+        announce(app, host, &id2).await;
     }
     r?;
     Ok(json!({"ok": true}))
@@ -1187,7 +1228,7 @@ fn os_version(app: &AppHandle) -> String {
 
 /// What the Armory shows about the OS: the version, a newer one if the last check found it, and what the confirm needs to name
 /// (apps that report work in flight, apps that will be stopped). Never reads the network.
-async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
+pub(crate) async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
     let (available, installing) = {
         let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
         (s.available.clone(), s.installing)
@@ -1243,6 +1284,11 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
 #[tauri::command]
 pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, channel: String) -> R<Value> {
     authorize_shell(window.label(), "os_update_set_channel").map_err(|e| e.to_string())?;
+    set_os_channel(&app, &host, channel).await
+}
+
+/// The body of `os_update_set_channel` (and `os_armory_os_set_channel`).
+pub(crate) async fn set_os_channel(app: &AppHandle, host: &Host, channel: String) -> R<Value> {
     {
         let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
         if s.installing {
@@ -1252,8 +1298,8 @@ pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: 
     let a = host.armory.clone();
     blocking(move || a.set_os_channel(&channel)).await?.map_err(|e| e.to_string())?;
     host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = None;
-    check_os_update(&app, &host).await;
-    Ok(os_update_json(&app, &host).await)
+    check_os_update(app, host).await;
+    Ok(os_update_json(app, host).await)
 }
 
 /// Update BattalionOS: download and verify the signature BEFORE anything stops, then stop every app the normal way, hand over to the
@@ -1262,6 +1308,11 @@ pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: 
 #[tauri::command]
 pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_update_install").map_err(|e| e.to_string())?;
+    install_os_update(&app, &host).await
+}
+
+/// The body of `os_update_install` (and `os_armory_os_install`).
+pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
     let (upd, feed) = {
         let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
         if s.installing {
@@ -1294,7 +1345,7 @@ pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: Stat
     let (msi, stopped) = match r {
         Ok(x) => x,
         Err(e) => {
-            finish_err(&host);
+            finish_err(host);
             return Err(e.to_string());
         }
     };
@@ -1310,7 +1361,7 @@ pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: Stat
     if let Err(e) = started {
         let a = host.armory.clone();
         let _ = blocking(move || a.os_resume_apps()).await;
-        finish_err(&host);
+        finish_err(host);
         return Err(format!("could not start the installer: {e}"));
     }
     let _ = stopped;
@@ -1755,6 +1806,11 @@ fn repo_json(r: &battalion_host::armory::LocalRepo) -> Value {
 #[tauri::command]
 pub async fn os_local_repos(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_local_repos").map_err(|e| e.to_string())?;
+    local_repos(&host).await
+}
+
+/// The body of `os_local_repos` (and `os_armory_local_repos`).
+pub(crate) async fn local_repos(host: &Host) -> R<Value> {
     let a = host.armory.clone();
     let repos = blocking(move || a.local_repos()).await?;
     Ok(json!({"repos": repos.iter().map(repo_json).collect::<Vec<_>>(), "label": battalion_host::armory::LOCAL_LABEL}))
@@ -1763,6 +1819,11 @@ pub async fn os_local_repos(window: WebviewWindow, host: State<'_, Host>) -> R<V
 #[tauri::command]
 pub async fn os_local_repo_add(window: WebviewWindow, host: State<'_, Host>, name: String) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_add").map_err(|e| e.to_string())?;
+    local_repo_add(&host, name).await
+}
+
+/// The body of `os_local_repo_add` (and `os_armory_local_repo_add`).
+pub(crate) async fn local_repo_add(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.add_local_repo(&name)).await?.map_err(|e| e.to_string())?;
     Ok(repo_json(&r))
@@ -1771,6 +1832,11 @@ pub async fn os_local_repo_add(window: WebviewWindow, host: State<'_, Host>, nam
 #[tauri::command]
 pub async fn os_local_repo_rename(window: WebviewWindow, host: State<'_, Host>, name: String, new_name: String) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_rename").map_err(|e| e.to_string())?;
+    local_repo_rename(&host, name, new_name).await
+}
+
+/// The body of `os_local_repo_rename` (and `os_armory_local_repo_rename`).
+pub(crate) async fn local_repo_rename(host: &Host, name: String, new_name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.rename_local_repo(&name, &new_name)).await?.map_err(|e| e.to_string())?;
     Ok(repo_json(&r))
@@ -1779,6 +1845,11 @@ pub async fn os_local_repo_rename(window: WebviewWindow, host: State<'_, Host>, 
 #[tauri::command]
 pub async fn os_local_repo_remove(window: WebviewWindow, host: State<'_, Host>, name: String) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_remove").map_err(|e| e.to_string())?;
+    local_repo_remove(&host, name).await
+}
+
+/// The body of `os_local_repo_remove` (and `os_armory_local_repo_remove`).
+pub(crate) async fn local_repo_remove(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     blocking(move || a.remove_local_repo(&name)).await?.map_err(|e| e.to_string())?;
     Ok(json!({"ok": true}))
@@ -1825,6 +1896,12 @@ pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host:
             None => return Ok(json!({"cancelled": true})),
         },
     };
+    install_from_folder(&app, &host, path, allow_unsigned, replace_catalog).await
+}
+
+/// The body of `os_install_from_folder` once the path is known (and `os_armory_install_from_folder`, whose page picks the path
+/// itself with `os_pick_folder` / `os_pick_file`).
+pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     let a = host.armory.clone();
     let opts = battalion_host::armory::FolderOptions { allow_unsigned: allow_unsigned.unwrap_or(false), replace_catalog: replace_catalog.unwrap_or(false) };
     let p2 = path.clone();
@@ -1833,7 +1910,7 @@ pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host:
     match r {
         Ok(done) => {
             // REF-AFTER-2: picked again over an installed app (`from` set), its open window reopens on the new files.
-            after_change(&app, &host, change_of(&done.id, done.from.as_deref(), Some(&done.version))).await;
+            after_change(app, host, change_of(&done.id, done.from.as_deref(), Some(&done.version))).await;
             Ok(json!({"ok": true, "id": done.id, "version": done.version, "from": done.from, "signing": done.signing}))
         }
         Err(ArmoryError::NeedsConfirm(c)) => {
@@ -1858,9 +1935,109 @@ pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, na
             None => return Ok(json!({"cancelled": true})),
         },
     };
+    local_repo_link(&host, name, path).await
+}
+
+/// The body of `os_local_repo_link` once the path is known (and `os_armory_local_repo_link`).
+pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
     Ok(repo_json(&r))
+}
+
+// ---- BOS-ARMORY-APP-1: the Armory app's calls, and Repair ----------------------------------------------------------------
+
+/// An Armory page call (`os_armory_*`, `armory_calls.rs`) of app `id` (the app of the calling frame: the shell names it, a native
+/// window speaks for its own app only). The app must hold `armory.manage` and be installed signed by the OS key; then the body of
+/// the shell command of the same job runs. The page picks folders and files itself (`os_pick_folder` / `os_pick_file`), so
+/// `os_armory_install_from_folder` and `os_armory_local_repo_link` take a `path`.
+#[tauri::command]
+pub async fn os_frame_armory(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    crate::access::authorize_frame(window.label(), "os_frame_armory", &id).map_err(|e| e.to_string())?;
+    let (a, who) = (host.armory.clone(), id.clone());
+    let holds = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_ARMORY_MANAGE)).await?;
+    crate::armory_calls::require(&id, holds, &cmd)?;
+    armory_call(&app, &host, &cmd, &args.unwrap_or(Value::Null)).await
+}
+
+/// The dispatch of one checked Armory call to the shell command bodies.
+async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R<Value> {
+    use crate::armory_calls::{self as c, flag, need, text};
+    let target = || need(args, "app", cmd);
+    match cmd {
+        c::LIST => list_apps(app, host).await,
+        c::CATALOG => catalog(host).await,
+        c::INSTALL => install_app(app, host, target()?, text(args, "channel")).await,
+        c::UPDATE => update_app(app, host, target()?, flag(args, "now")).await,
+        c::UPDATE_LATER => update_later(app, host, target()?).await,
+        c::ROLLBACK => rollback_app(app, host, target()?).await,
+        c::REMOVE => remove_app(app, host, target()?).await,
+        c::SET_CHANNEL => set_app_channel(app, host, target()?, need(args, "channel", cmd)?).await.map(|()| Value::Null),
+        c::INSTALL_FROM_FOLDER => install_from_folder(app, host, need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")).await,
+        c::LOCAL_REPOS => local_repos(host).await,
+        c::LOCAL_REPO_ADD => local_repo_add(host, need(args, "name", cmd)?).await,
+        c::LOCAL_REPO_RENAME => local_repo_rename(host, need(args, "name", cmd)?, need(args, "newName", cmd)?).await,
+        c::LOCAL_REPO_REMOVE => local_repo_remove(host, need(args, "name", cmd)?).await,
+        c::LOCAL_REPO_LINK => local_repo_link(host, need(args, "name", cmd)?, need(args, "path", cmd)?).await,
+        c::OS_STATE => Ok(os_update_json(app, host).await),
+        c::OS_CHECK => {
+            check_os_update(app, host).await;
+            Ok(os_update_json(app, host).await)
+        }
+        c::OS_SET_CHANNEL => set_os_channel(app, host, need(args, "channel", cmd)?).await,
+        c::OS_INSTALL => install_os_update(app, host).await,
+        // "Open" on an app's page: the shell opens it as from its icon (the `--open` hand-off, BOS-19).
+        c::OPEN => {
+            let id = target()?;
+            crate::access::app_label(&id).map_err(|e| e.to_string())?;
+            *host.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
+            let _ = app.emit(crate::events::OPEN_REQUEST, ());
+            Ok(Value::Null)
+        }
+        _ => Err(format!("'{cmd}' is not an Armory call")),
+    }
+}
+
+/// "Repair Armory" (Start menu, and the shell's notice when no Armory is installed): every app BattalionOS carries in its
+/// install folder (`bundled/`) is put back from that copy, whole or not; its data stays. The OS update and this repair never
+/// need the Armory app, so a broken Armory cannot block either.
+#[tauri::command]
+pub async fn os_armory_repair(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_armory_repair").map_err(|e| e.to_string())?;
+    let dir = crate::host::bundled_dir().ok_or("BattalionOS cannot find its install folder")?;
+    let a = host.armory.clone();
+    let d2 = dir.clone();
+    let ids: Vec<String> = blocking(move || a.bundled_in(&d2).into_iter().map(|b| b.id).collect()).await?;
+    if ids.is_empty() {
+        return Err(format!("BattalionOS carries no app to repair from ({} is empty or missing); install BattalionOS again", dir.display()));
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        close_app_surfaces(&app, &host, &id)?;
+        let (a, d, i) = (host.armory.clone(), dir.clone(), id.clone());
+        let r = blocking(move || a.repair_bundled(&d, &i)).await?;
+        after_change(&app, &host, if r.is_ok() { Change::Installed { id: id.clone() } } else { Change::Failed { id: id.clone() } }).await;
+        out.push(r.map_err(|e| format!("{id}: {e}"))?);
+    }
+    Ok(json!(out))
+}
+
+/// At start (first instance): each bundled app that is missing, broken or older than its bundled copy is installed from it, so
+/// the Armory is on the desktop from the first moment. A failure is logged and shown by the shell's "Repair Armory".
+pub async fn ensure_bundled(app: &AppHandle, host: &Host) {
+    let Some(dir) = crate::host::bundled_dir() else { return };
+    let a = host.armory.clone();
+    let Ok(results) = blocking(move || a.ensure_bundled(&dir)).await else { return };
+    for (id, r) in results {
+        match r {
+            Ok(o) if o.action == "kept" => {}
+            Ok(o) => {
+                eprintln!("bundled {id}: {} {}", o.action, o.version);
+                after_change(app, host, Change::Installed { id }).await;
+            }
+            Err(e) => eprintln!("bundled {id}: {e}"),
+        }
+    }
 }
 
 // ---- PERSONAL-APPS-1: an agent's app waits for the person's Install / Decline; dev builds also run headless dev ops ----------

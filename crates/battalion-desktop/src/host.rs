@@ -39,6 +39,11 @@ impl Host {
     pub fn new(paths: Paths) -> Host {
         let sup = Supervisor::new(paths.clone());
         let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), env!("CARGO_PKG_VERSION")));
+        // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
+        // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
+        if let Some(f) = crate::osupdate::feed() {
+            armory.trust_os_key(&f.pubkey);
+        }
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
         Host { windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()) }
@@ -242,6 +247,11 @@ pub fn app_icon_path(paths: &Paths, id: &str) -> Option<std::path::PathBuf> {
     let vdir = paths.content_dir(id, &cur.version).ok()?;
     let m = Manifest::parse(&std::fs::read_to_string(vdir.join("app.json")).ok()?, &platform_key(), CONTRACT).ok()?;
     m.icon.map(|i| vdir.join(i))
+}
+
+/// BOS-ARMORY-APP-1: the folder beside the OS executable that holds the apps the OS carries (`bundled/`, laid down by the MSI).
+pub fn bundled_dir() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(battalion_host::armory::BUNDLED_DIR))
 }
 
 pub fn app_id_of_label(label: &str) -> Option<&str> {

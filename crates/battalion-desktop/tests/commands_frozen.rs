@@ -337,3 +337,24 @@ fn every_frame_call_of_a_native_window_is_a_shell_frame_call_and_granted_to_win_
         assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")), "{c} must accept a native window of its own app (access::authorize_frame)");
     }
 }
+
+#[test]
+fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
+    // BOS-ARMORY-APP-1: an app's page reaches the engine only through os_frame_armory, which checks the frame's app holds
+    // armory.manage (installed signed by the OS key) before anything runs; Repair is the shell's alone. Neither is granted to
+    // an app window, and only the native windows' host page (an app's pop-out) gets os_frame_armory beside main.
+    let src = read("src/commands.rs");
+    let body = src.split("pub async fn os_frame_armory(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    let gate = body.find("authorize_frame(").expect("checks the calling window");
+    let holds = body.find("holds_privileged(").expect("checks the permission and the key");
+    let run = body.find("armory_call(").expect("then runs the call");
+    assert!(gate < holds && holds < run && body.contains("armory_calls::require("), "window, then holder, then the call");
+    let repair = src.split("pub async fn os_armory_repair(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    assert!(repair.contains("authorize_shell("), "Repair is for the shell only");
+    let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
+    for c in ["os-frame-armory", "os-armory-repair"] {
+        assert!(main.contains(&format!("allow-{c}\"")), "main is granted {c}");
+        assert!(!app.contains(c), "{c} is not for app windows");
+    }
+    assert!(native.contains("allow-os-frame-armory\"") && !native.contains("os-armory-repair"));
+}
