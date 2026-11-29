@@ -524,7 +524,8 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 
 An app runs on its own worker, owned by the OS (see `docs/app-abi.md`). Closing the OS window only hides it:
 apps and agents keep working, and a new start of the OS shows the window again. An app's own window closing
-leaves the app running. `os_exit` (the shell's Exit) is the only way the OS ends: the exit handler calls
+leaves the app running; its taskbar button stays, labelled "background" (BOS-EXIT-TASKBAR-1), and End on that button's
+menu (right-click) ends that app alone through `os_stop_app`. `os_exit` (the shell's Exit) is the only way the OS ends: the exit handler calls
 `Armory::exit_os`, which stops every app cleanly (the app's `stop`, its `stopTimeoutMs`, then its job), and then
 the OS ends. If the OS ends any other way (it is killed), every worker's job and stdin close with it and the apps
 end too. Nothing is adopted at the next start; a leftover of an older run is stopped by its recorded pid and start

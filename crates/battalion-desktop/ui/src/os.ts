@@ -106,6 +106,9 @@ export interface Os {
   remove(id: string): Promise<void>;
   rollback(id: string): Promise<void>;
   startApp(id: string): Promise<void>;
+  /** BOS-EXIT-TASKBAR-1: end one app (`os_stop_app`): its process stops (its `stop`, the timeout, then its job) and the host drops
+   *  its windows. Closing an app's window never does this: an app with a process part keeps running for its background work. */
+  stopApp(id: string): Promise<void>;
   /** `os_open_app_window`: opens the app inside this window (the host checks it, then emits `os://app-open`, heard by `onOpen`). */
   openAppWindow(id: string): Promise<void>;
   /** The page of an app for its frame: the origin it has and its entry url (`os_app_page`). */
@@ -268,6 +271,7 @@ export const hostOs: Os = {
   remove: async (id) => void (await call("os_remove_app", { id })),
   rollback: async (id) => void (await call("os_rollback_app", { id })),
   startApp: async (id) => void (await call("os_start_app", { id })),
+  stopApp: async (id) => void (await call("os_stop_app", { id })),
   openAppWindow: (id) => call("os_open_app_window", { id }),
   appPage: (id) => call("os_app_page", { id }),
   appStatus: (id) => call("os_app_status", { id }),

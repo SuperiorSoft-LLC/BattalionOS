@@ -226,7 +226,9 @@ export const taskItems = (m: Model): TaskItem[] =>
 /** WM-3: `key` is unique per button; `windows` are the app's open windows (grouped), or the one window of an ungrouped button (`wid`).
  *  `mark` is the app badge (`os_badge`), or, when there is none, the sum of its windows' counts. `attention`: a window asks for it. */
 export interface BarWindow { wid: string; title: string; icon: string | null; mark: string | null; attention: boolean; minimized: boolean; memoryMb: number | null }
-export interface BarItem extends TaskItem { key: string; open: boolean; active: boolean; ended: boolean; windows: BarWindow[]; wid?: string; attention: boolean; /** MIN-FLOAT-1: the button of one float window (its own entry, never folded into its app's). */ float?: boolean;
+export interface BarItem extends TaskItem { key: string; open: boolean; active: boolean; ended: boolean; windows: BarWindow[]; wid?: string; attention: boolean;
+  /** BOS-EXIT-TASKBAR-1: the app runs with no view and no window left (its window was closed; its process goes on). The button says
+   *  so, and its menu ends the app (`os_stop_app`). */ background?: boolean; /** MIN-FLOAT-1: the button of one float window (its own entry, never folded into its app's). */ float?: boolean;
   /** WINDOW-MODEL-1: the app's main window this button stands for (its wid, minimized, its kind). */ main?: { wid: string; minimized: boolean; kind: string } }
 
 const winMark = (w: Win): string | null => (w.badge?.text ? w.badge.text : w.badge?.count ? String(w.badge.count) : null);
@@ -265,7 +267,8 @@ export const barItems = (m: Model): BarItem[] => {
     if (hiddenMain && wins.length === 0 && !live.some((x) => x.id === t.id)) return floats;
     const sum = winCountSum(wins);
     const mainUp = main !== undefined && main.state !== "minimized" && (main.kind === "fill" ? m.active === t.id : main.wid === topFloat || main.kind === "native");
-    const base = { ...t, running: ended ? false : t.running, open: m.views.includes(t.id) || main !== undefined, active: m.wm && main ? mainUp : m.active === t.id, ended, ...(main ? { main: { wid: main.wid, minimized: main.state === "minimized", kind: main.kind ?? "fill" } } : {}) };
+    const open = m.views.includes(t.id) || main !== undefined;
+    const base = { ...t, running: ended ? false : t.running, open, background: !ended && t.running && !open && all.length === 0, active: m.wm && main ? mainUp : m.active === t.id, ended, ...(main ? { main: { wid: main.wid, minimized: main.state === "minimized", kind: main.kind ?? "fill" } } : {}) };
     if (group || wins.length === 0) {
       return [{ ...base, key: t.id, mark: t.mark ?? (sum === null ? null : String(sum)), windows: wins.map(barWindow), attention: wins.some((w) => w.attention === true) }, ...floats];
     }
