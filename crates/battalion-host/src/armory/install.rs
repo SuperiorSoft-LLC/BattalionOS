@@ -16,6 +16,14 @@ use crate::supervisor::{platform_key, state_dir_of};
 use battalion_app_api::{env, Manifest, CONTRACT};
 use std::sync::Mutex;
 
+/// How `place_new` puts a checked package folder in place (REF-NEW-1).
+pub(crate) enum Place {
+    /// A staging folder of ours: renamed.
+    Move,
+    /// A person's folder: copied, the source left as it was.
+    Copy,
+}
+
 static JOURNAL_GATE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,14 +128,65 @@ impl Armory {
         let lock = self.lock_app(id)?;
         let r = self.install_locked(id, channel);
         drop(lock);
-        if r.is_err() && matches!(self.load_current(id), Ok(None)) {
-            // Nothing of the app is left: tidy the folder the lock created.
+        if r.is_err() {
+            self.tidy_empty_app_dir(id);
+        }
+        r
+    }
+
+    /// REF-NEW-1: after a failed new install with nothing of the app left (no `current.json`), remove the folder
+    /// the lock created. Call it with the app lock dropped.
+    pub(crate) fn tidy_empty_app_dir(&self, id: &str) {
+        if matches!(self.load_current(id), Ok(None)) {
             if let Ok(d) = self.paths.app_dir(id) {
                 let _ = std::fs::remove_file(d.join("armory.lock"));
                 let _ = std::fs::remove_dir(d);
             }
         }
-        r
+    }
+
+    /// REF-NEW-1: end a new install's transaction: commit (after the `commit` crash point) on success; on failure
+    /// put the app back to absent and abort the journal entry.
+    pub(crate) fn end_new<T>(&self, j: &Journal, tx: u64, id: &str, version: &str, r: Result<T>) -> Result<T> {
+        match r {
+            Ok(v) => {
+                self.point("commit");
+                j.commit(tx)?;
+                Ok(v)
+            }
+            Err(e) => {
+                self.undo_install(id, version);
+                let _ = j.abort(tx, &e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    /// REF-NEW-1: the steps of a new install after its package is downloaded and checked: place the files
+    /// (`src` moved or copied into the version folder), write `Meta`, `Installed`, run the init, `Stopped`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn place_new(&self, j: &Journal, tx: u64, cur: &mut Current, src: &Path, manifest: &Manifest, channel: &str, place: Place) -> Result<()> {
+        let id = manifest.id.as_str();
+        let cur_path = self.paths.current_json(id)?;
+        self.step(j, tx, "place")?;
+        let vdir = self.paths.version_dir(id, &cur.version)?;
+        remove_tree(&vdir)?;
+        match place {
+            Place::Move => std::fs::rename(src, &vdir)?,
+            Place::Copy => super::folder::copy_tree(src, &vdir)?,
+        }
+        let custom = manifest.state.as_ref().and_then(|s| s.dir.get(std::env::consts::OS)).is_some_and(|d| !d.is_empty());
+        let meta = Meta { channel: channel.into(), state_schema: schema_of(manifest), previous_state_schema: None, custom_state_dir: custom, pending_update: None };
+        store::write_json(&meta_path(&self.paths, id)?, &meta)?;
+        cur.transition(&cur_path, AppState::Installed)?;
+
+        if let Some(init) = &manifest.init {
+            self.step(j, tx, "init")?;
+            cur.transition(&cur_path, AppState::Initialising)?;
+            self.run_init(id, manifest, &vdir, &init.exec, &init.args)?;
+        }
+        cur.transition(&cur_path, AppState::Stopped)?;
+        Ok(())
     }
 
     fn install_locked(&self, id: &str, channel: &str) -> Result<Installed> {
@@ -138,18 +197,8 @@ impl Armory {
         let (feed, _stale) = self.feed(&entry.app, channel)?;
         let plat = self.plan(&entry.app, &feed)?;
         let (j, tx) = self.begin_tx(id, "install", &feed.version)?;
-        match self.install_steps(&j, tx, &entry.app, &feed, &plat, channel) {
-            Ok(v) => {
-                self.point("commit");
-                j.commit(tx)?;
-                Ok(v)
-            }
-            Err(e) => {
-                self.undo_install(id, &feed.version);
-                let _ = j.abort(tx, &e.to_string());
-                Err(e)
-            }
-        }
+        let r = self.install_steps(&j, tx, &entry.app, &feed, &plat, channel);
+        self.end_new(&j, tx, id, &feed.version, r)
     }
 
     fn install_steps(&self, j: &Journal, tx: u64, app: &battalion_app_api::CatalogApp, feed: &battalion_app_api::Feed, plat: &battalion_app_api::FeedPlatform, channel: &str) -> Result<Installed> {
@@ -166,22 +215,7 @@ impl Armory {
             }
             Ok(())
         })?;
-
-        self.step(j, tx, "place")?;
-        let vdir = self.paths.version_dir(id, &feed.version)?;
-        remove_tree(&vdir)?;
-        std::fs::rename(&dir, &vdir)?;
-        let custom = manifest.state.as_ref().and_then(|s| s.dir.get(std::env::consts::OS)).is_some_and(|d| !d.is_empty());
-        let meta = Meta { channel: channel.into(), state_schema: schema_of(&manifest), previous_state_schema: None, custom_state_dir: custom, pending_update: None };
-        store::write_json(&meta_path(&self.paths, id)?, &meta)?;
-        cur.transition(&cur_path, AppState::Installed)?;
-
-        if let Some(init) = &manifest.init {
-            self.step(j, tx, "init")?;
-            cur.transition(&cur_path, AppState::Initialising)?;
-            self.run_init(id, &manifest, &vdir, &init.exec, &init.args)?;
-        }
-        cur.transition(&cur_path, AppState::Stopped)?;
+        self.place_new(j, tx, &mut cur, &dir, &manifest, channel, Place::Move)?;
         Ok(Installed { id: id.into(), version: feed.version.clone() })
     }
 

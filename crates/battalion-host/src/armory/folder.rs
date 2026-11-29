@@ -458,7 +458,7 @@ pub(crate) fn settle_reinstall(paths: &Paths, id: &str, version: &str) -> Result
 /// replaces it by accident).
 pub const LOCAL_CHANNEL: &str = "local";
 
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
         let (p, t) = (e.path(), to.join(e.file_name()));
