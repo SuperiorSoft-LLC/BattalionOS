@@ -35,24 +35,36 @@ export interface WindowFrameProps {
   onFocus?: () => void;
   onDragStart?: (e: ReactMouseEvent) => void;
   onResizeStart?: (edge: WindowEdge, e: ReactMouseEvent) => void;
+  /** RESIZE-UX-1: px the resize strips reach outside the border (0: inside only). */
+  resizeOutset?: number;
+  /** RESIZE-UX-1: outline the resize zones (a debug view of the grab areas). */
+  debugZones?: boolean;
 }
 
 /** `var(--bos-win-x, <dark default>)`: the token, or the OS default when no token is set. */
 export const tok = (k: WinToken) => `var(${k}, ${WIN_TOKENS_DARK[k]})`;
 
-const EDGE = 4;
-const CORNER = 10;
-/** The eight resize strips of the frame and what each starts. */
-export const FRAME_STRIPS: { edge: WindowEdge; style: CSSProperties; cursor: string }[] = [
-  { edge: "North", style: { top: 0, left: CORNER, right: CORNER, height: EDGE }, cursor: "ns-resize" },
-  { edge: "South", style: { bottom: 0, left: CORNER, right: CORNER, height: EDGE }, cursor: "ns-resize" },
-  { edge: "West", style: { left: 0, top: CORNER, bottom: CORNER, width: EDGE }, cursor: "ew-resize" },
-  { edge: "East", style: { right: 0, top: CORNER, bottom: CORNER, width: EDGE }, cursor: "ew-resize" },
-  { edge: "NorthWest", style: { top: 0, left: 0, width: CORNER, height: CORNER }, cursor: "nwse-resize" },
-  { edge: "NorthEast", style: { top: 0, right: 0, width: CORNER, height: CORNER }, cursor: "nesw-resize" },
-  { edge: "SouthWest", style: { bottom: 0, left: 0, width: CORNER, height: CORNER }, cursor: "nesw-resize" },
-  { edge: "SouthEast", style: { bottom: 0, right: 0, width: CORNER, height: CORNER }, cursor: "nwse-resize" },
-];
+/** RESIZE-UX-1: the resize grab zones (px). Edges 8, corners 16 (Windows' sizing border is about 8). The 4px strips and 10px corners
+ *  before were too thin to hit. */
+export const EDGE_PX = 8;
+export const CORNER_PX = 16;
+/** The eight resize strips of a frame whose strips reach `outset` px outside its border, and what each starts. A float uses an outset
+ *  (half the zone outside the border, as on Windows); a native window's frame fills its window, so its strips stay inside (0). */
+export function frameStrips(outset = 0): { edge: WindowEdge; style: CSSProperties; cursor: string }[] {
+  const o = -outset, c = CORNER_PX - outset;
+  return [
+    { edge: "North", style: { top: o, left: c, right: c, height: EDGE_PX }, cursor: "ns-resize" },
+    { edge: "South", style: { bottom: o, left: c, right: c, height: EDGE_PX }, cursor: "ns-resize" },
+    { edge: "West", style: { left: o, top: c, bottom: c, width: EDGE_PX }, cursor: "ew-resize" },
+    { edge: "East", style: { right: o, top: c, bottom: c, width: EDGE_PX }, cursor: "ew-resize" },
+    { edge: "NorthWest", style: { top: o, left: o, width: CORNER_PX, height: CORNER_PX }, cursor: "nwse-resize" },
+    { edge: "NorthEast", style: { top: o, right: o, width: CORNER_PX, height: CORNER_PX }, cursor: "nesw-resize" },
+    { edge: "SouthWest", style: { bottom: o, left: o, width: CORNER_PX, height: CORNER_PX }, cursor: "nesw-resize" },
+    { edge: "SouthEast", style: { bottom: o, right: o, width: CORNER_PX, height: CORNER_PX }, cursor: "nwse-resize" },
+  ];
+}
+/** The eight resize strips of the frame (inside its border) and what each starts. */
+export const FRAME_STRIPS = frameStrips(0);
 
 export function ChromeButton({ label, danger, onClick, children }: { label: string; danger?: boolean; onClick?: () => void; children: ReactNode }) {
   const [hover, setHover] = useState(false);
@@ -88,7 +100,7 @@ export function ChromeButton({ label, danger, onClick, children }: { label: stri
   );
 }
 
-export function WindowFrame({ title, icon, badge, children, active = true, maximized = false, snapPreview, actions, onMinimize, onMaximize, onClose, onFocus, onDragStart, onResizeStart }: WindowFrameProps) {
+export function WindowFrame({ title, icon, badge, children, active = true, maximized = false, snapPreview, actions, onMinimize, onMaximize, onClose, onFocus, onDragStart, onResizeStart, resizeOutset = 0, debugZones = false }: WindowFrameProps) {
   const start = (e: ReactMouseEvent) => {
     if (e.button === 0) onDragStart?.(e);
   };
@@ -100,6 +112,10 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
       data-active={active ? "true" : "false"}
       data-maximized={maximized ? "true" : "false"}
       onMouseDownCapture={() => onFocus?.()}
+      style={{ position: "relative", width: "100%", height: "100%" }}
+    >
+    <div
+      data-win-part="chrome"
       style={{
         position: "relative",
         display: "flex",
@@ -166,13 +182,14 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
       <div data-win-part="content" style={{ position: "relative", flex: 1, minHeight: 0, overflow: "auto" }}>
         {children}
       </div>
+    </div>
       {!maximized &&
-        FRAME_STRIPS.map((s) => (
+        frameStrips(resizeOutset).map((s) => (
           <div
             key={s.edge}
             data-win-resize={s.edge}
             onMouseDown={(e) => e.button === 0 && onResizeStart?.(s.edge, e)}
-            style={{ position: "absolute", zIndex: 2, ...s.style, cursor: s.cursor }}
+            style={{ position: "absolute", zIndex: 2, ...s.style, cursor: s.cursor, ...(debugZones ? { outline: "1px solid rgba(255,64,64,0.9)", background: "rgba(255,64,64,0.25)" } : {}) }}
           />
         ))}
       {snapPreview && (
