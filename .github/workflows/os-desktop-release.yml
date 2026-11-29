@@ -29,6 +29,10 @@ on:
         description: 'release notes (latest.json notes)'
         required: false
         default: ''
+      prerelease:
+        description: 'test build: checkout tag bos-v<version>, publish as a prerelease, never Latest (releases/latest stays put)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -47,6 +51,7 @@ jobs:
       IN_NOTES: ${{ inputs.notes }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.prerelease && format('bos-v{0}', inputs.version) || github.ref }}" }
       - name: Version and notes from the tag or the inputs
         id: ver
         shell: pwsh
@@ -87,5 +92,9 @@ jobs:
           $v = '${{ steps.ver.outputs.version }}'
           $out = Join-Path $env:RUNNER_TEMP 'out'
           $files = @("$out\BattalionOS_${v}_x64_en-US.msi", "$out\BattalionOS_${v}_x64_en-US.msi.sig", "$out\latest.json")
-          gh release create "v$v" @files --target $env:GITHUB_SHA --title "BattalionOS $v" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.txt') --latest
+          if ('${{ inputs.prerelease }}' -eq 'true') {
+            gh release create "v$v" @files --target (git rev-parse HEAD) --title "BattalionOS $v (test build)" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.txt') --prerelease --latest=false
+          } else {
+            gh release create "v$v" @files --target $env:GITHUB_SHA --title "BattalionOS $v" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.txt') --latest
+          }
           if ($LASTEXITCODE) { throw 'gh release create failed' }
