@@ -144,7 +144,7 @@ pub struct WindowSpec {
 /// WINDOW-MODEL-1: how an app's main window launches (`ui.window.mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LaunchMode {
-    /// Fills the desktop area above the taskbar (Infantry AI today).
+    /// Fills the desktop area above the taskbar (a full-screen app).
     #[default]
     Fill,
     /// A window inside the desktop (the Files app).
