@@ -1,0 +1,150 @@
+{
+ "_comment": "REF-PATH-0 (docs/plans/REFACTOR-PLAN.md F1): one table of relative paths. 'os' is what battalion-fs check_rel answers today (ok or the refusal code), checked by crates/battalion-host/tests/fs.rs. 'dev' is what app-api's local backend (packages/app-api/src/local.ts segs) answers today, pinned by packages/app-api/test/pathcases.test.ts; 'ok' = not refused. Where the columns differ is the drift REF-PATH-2 removes.",
+ "cases": [
+  {
+   "path": "docs/ok.txt",
+   "os": "ok",
+   "dev": "ok"
+  },
+  {
+   "path": "docs/a b/ok.txt",
+   "os": "ok",
+   "dev": "ok"
+  },
+  {
+   "path": "..",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "../x",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "a/../b",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "a/..",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "./a",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a/./b",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a/.",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "...",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a//b",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a/",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a\\b",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "/etc/passwd",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "\\Windows",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "C:\\Windows",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "C:/Windows",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "c:x",
+   "os": "bad_path",
+   "dev": "leaves_root"
+  },
+  {
+   "path": "file.txt:stream",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "CON",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a/nul",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a/COM1.txt",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "trail.",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "trail ",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a*b",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a?b",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a|b",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "<a>",
+   "os": "bad_path",
+   "dev": "ok"
+  },
+  {
+   "path": "a\nb",
+   "os": "bad_path",
+   "dev": "ok"
+  }
+ ]
+}

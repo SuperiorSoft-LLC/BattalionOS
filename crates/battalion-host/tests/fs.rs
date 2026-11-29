@@ -237,3 +237,21 @@ fn page_call_args_are_checked() {
     assert!(matches!(fs.call("os_fs_write", &json!({"path": "a.txt"})), Err(FsError::BadArgs(_))));
     assert_eq!(fs.call("os_fs_stat", &json!({})).unwrap()["kind"], "dir");
 }
+
+/// REF-PATH-0: the shared path case table (fixtures/path-cases.json), the `os` column: what `check_rel` answers today.
+/// The same table pins app-api's local backend (`dev` column, packages/app-api/test/pathcases.test.ts).
+#[test]
+fn ref_path_0_the_shared_case_table_matches_check_rel() {
+    let text = include_str!("../../../fixtures/path-cases.json");
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+    assert!(cases.len() > 20);
+    for c in cases {
+        let p = c["path"].as_str().unwrap();
+        let got = match check_rel(p, 1024) {
+            Ok(_) => "ok".to_string(),
+            Err(e) => e.code().to_string(),
+        };
+        assert_eq!(got, c["os"].as_str().unwrap(), "{p:?}");
+    }
+}
