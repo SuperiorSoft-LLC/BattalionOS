@@ -339,15 +339,19 @@ impl Armory {
         let meta = Meta { channel: LOCAL_CHANNEL.into(), ..meta };
         if old == m.version {
             let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{}", m.version))?;
+            // REF-SAME-1: the live version folder is never written into. The new files go to `<v>.reinstall` first, then
+            // one rename swap replaces the live folder; recovery finishes or drops a swap a crash cut short.
+            let (staged, replaced) = reinstall_dirs(&self.paths, id, &old)?;
             let r = (|| -> Result<()> {
+                self.step(&j, tx, "place")?;
+                remove_tree(&staged)?;
+                copy_tree(dir, &staged)?;
                 self.step(&j, tx, "stop")?;
                 if was_running {
                     self.sup.stop(id).map_err(|e| ArmoryError::WrongState(format!("could not stop the app: {e}")))?;
                 }
                 self.step(&j, tx, "switch")?;
-                let vdir = self.paths.version_dir(id, &old)?;
-                remove_tree(&vdir)?;
-                copy_tree(dir, &vdir)?;
+                swap_in(&self.paths.version_dir(id, &old)?, &staged, &replaced, |n| self.point(n))?;
                 let c = self.load_current(id)?.unwrap_or(cur.clone());
                 store::write_json(&cur_path, &Current { public_key: key.clone(), state: AppState::Stopped, ..c })?;
                 store::write_json(&meta_path(&self.paths, id)?, &Meta { state_schema: install::schema_of(m), ..meta.clone() })?;
@@ -357,6 +361,7 @@ impl Armory {
                 }
                 Ok(())
             })();
+            let _ = remove_tree(&staged);
             return match r {
                 Ok(()) => {
                     j.commit(tx)?;
@@ -383,6 +388,51 @@ impl Armory {
         })?;
         Ok(Some(u.from))
     }
+}
+
+/// REF-SAME-1: a same-version reinstall's folders next to the live `<v>`: the new files (`<v>.reinstall`) and the old ones
+/// during the swap (`<v>.replaced`). Neither name parses as a version, so pruning and the version list skip them.
+pub(crate) fn reinstall_dirs(paths: &Paths, id: &str, version: &str) -> Result<(PathBuf, PathBuf)> {
+    let app = paths.app_dir(id)?;
+    Ok((app.join(format!("{version}.reinstall")), app.join(format!("{version}.replaced"))))
+}
+
+/// REF-SAME-1: the swap: live -> `replaced`, `staged` -> live, `replaced` deleted. Each step is one rename, so a crash leaves
+/// either the old live folder, or no live folder with a whole `staged` (recovery moves it in), or the new live folder.
+pub(crate) fn swap_in(live: &Path, staged: &Path, replaced: &Path, point: impl Fn(&str)) -> Result<()> {
+    remove_tree(replaced)?;
+    if live.exists() {
+        std::fs::rename(live, replaced)?;
+    }
+    point("swap");
+    std::fs::rename(staged, live)?;
+    let _ = remove_tree(replaced);
+    Ok(())
+}
+
+/// REF-SAME-1, recovery: settles a same-version reinstall a crash cut short. A live folder without `app.json` is replaced
+/// by a whole `<v>.reinstall` (the swap is finished: "committed") or a whole `<v>.replaced` (put back: "undone"); the
+/// spare folders go. Answers `None` when there was nothing to finish (the live folder is whole).
+pub(crate) fn settle_reinstall(paths: &Paths, id: &str, version: &str) -> Result<Option<&'static str>> {
+    let live = paths.version_dir(id, version)?;
+    let (staged, replaced) = reinstall_dirs(paths, id, version)?;
+    let whole = |d: &Path| d.join("app.json").is_file();
+    let out = if whole(&live) {
+        None
+    } else if whole(&staged) {
+        remove_tree(&live)?;
+        std::fs::rename(&staged, &live)?;
+        Some("committed")
+    } else if whole(&replaced) {
+        remove_tree(&live)?;
+        std::fs::rename(&replaced, &live)?;
+        Some("undone")
+    } else {
+        None
+    };
+    let _ = remove_tree(&staged);
+    let _ = remove_tree(&replaced);
+    Ok(out)
 }
 
 /// The channel name an app installed from a folder carries (no catalog feed has it, so a catalog update never

@@ -349,7 +349,6 @@ fn same_crash_child() {
 /// Recovery must not report that as clean. Fails today: `recover_update` sees `cur.version == old` and answers "undone"
 /// with the live folder broken. Fix: REF-SAME-1.
 #[test]
-#[ignore = "REF-SAME-1: recovery reports a half-copied same-version reinstall as undone (repro of REF-SAME-0)"]
 fn ref_same_0_a_crash_mid_same_version_reinstall_is_not_reported_clean() {
     let w = World::new("same0");
     let dir = unpacked(&w, "hello", "1.0.0", "v1");
@@ -427,4 +426,32 @@ fn ref_proc_0_the_os_own_environment_does_not_reach_init() {
     let seen = std::fs::read_to_string(w.paths.data_dir("env-me").unwrap().join("init-env.txt")).unwrap();
     assert!(seen.contains("BATTALION_APP_ID=env-me"), "contract values are set: {seen}");
     assert!(!seen.contains("BATTALION_REF_PROC_LEAK"), "the OS's own variable reached init: {seen}");
+}
+
+/// REF-SAME-1: killed inside the swap (the live folder renamed away, the new one not yet in): recovery finishes the swap,
+/// so the live folder is whole and holds the new files, and no spare folder is left.
+#[test]
+fn ref_same_1_a_crash_inside_the_swap_is_finished_by_recovery() {
+    let w = World::new("same1");
+    let dir = unpacked(&w, "hello", "1.0.0", "v1");
+    w.armory(vec![]).install_from_path(&dir, &yes()).unwrap();
+    std::fs::write(dir.join("ui/index.html"), "v1b").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["same_crash_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env("BOS_SAME_ROOT", &w.root)
+        .env("BOS_SAME_DIR", &dir)
+        .env("BATTALION_KILL_AT", "swap")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(99), "the child was not killed at 'swap'");
+    let vdir = w.paths.version_dir("hello", "1.0.0").unwrap();
+    assert!(!vdir.exists(), "killed mid swap: the live folder is renamed away");
+    let rec = w.armory(vec![]).recover().unwrap();
+    assert_eq!(rec[0].outcome, "committed");
+    assert_eq!(std::fs::read_to_string(vdir.join("ui/index.html")).unwrap(), "v1b");
+    let app = w.paths.app_dir("hello").unwrap();
+    assert!(!app.join("1.0.0.reinstall").exists() && !app.join("1.0.0.replaced").exists());
 }
