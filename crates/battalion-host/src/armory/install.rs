@@ -201,37 +201,41 @@ impl Armory {
     }
 
     /// Run the manifest's init part to its end, in the app's state folder. A failing or hanging
-    /// init fails the install.
+    /// init fails the install. REF-PROC-2: spawned like the worker (`process::spawn`): its own job, so a
+    /// timeout ends everything it started; the OS's own `BATTALION_*` (and the manifest's `envScrub`)
+    /// removed; its log rotated first.
     pub(crate) fn run_init(&self, id: &str, m: &Manifest, vdir: &Path, exec: &str, args: &[String]) -> Result<()> {
         let state_dir = state_dir_of(m, &self.paths, id).map_err(|e| ArmoryError::Init(e.to_string()))?;
         std::fs::create_dir_all(&state_dir)?;
         let log_path = self.paths.logs().join(format!("{id}-init.log"));
-        std::fs::create_dir_all(self.paths.logs())?;
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
-        let mut cmd = std::process::Command::new(vdir.join(exec));
-        cmd.args(args)
-            .current_dir(vdir)
-            .stdin(std::process::Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .env(env::CONTRACT, CONTRACT.to_string())
-            .env(env::APP_ID, id)
-            .env(env::APP_VERSION, &m.version)
-            .env(env::APP_DIR, vdir)
-            .env(env::STATE_DIR, &state_dir);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let _ = platform_key();
-        let mut child = cmd.spawn().map_err(|e| ArmoryError::Init(format!("could not run {exec}: {e}")))?;
+        let scrub = m.process_for(&platform_key()).map(|p| p.env_scrub.clone()).unwrap_or_default();
+        let env_remove = crate::process::os_env_remove(&scrub);
+        let env: Vec<(String, String)> = vec![
+            (env::CONTRACT.into(), CONTRACT.to_string()),
+            (env::APP_ID.into(), id.into()),
+            (env::APP_VERSION.into(), m.version.clone()),
+            (env::APP_DIR.into(), vdir.display().to_string()),
+            (env::STATE_DIR.into(), state_dir.display().to_string()),
+        ];
+        let rotate = crate::applog::Settings::load(&self.paths);
+        let crate::process::Spawned { mut child, job } = crate::process::spawn(&crate::process::Spec {
+            exe: &vdir.join(exec),
+            args: args.iter().map(Into::into).collect(),
+            cwd: vdir,
+            env: &env,
+            env_remove: &env_remove,
+            log: &log_path,
+            rotate: Some(&rotate),
+            stdin_piped: false,
+        })
+        .map_err(|e| ArmoryError::Init(format!("could not run {exec}: {e}")))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(self.settings.init_timeout_ms);
         loop {
             match child.try_wait()? {
                 Some(s) if s.success() => return Ok(()),
                 Some(s) => return Err(ArmoryError::Init(format!("{exec} exited with {s}; see {}", log_path.display()))),
                 None if std::time::Instant::now() >= deadline => {
+                    job.kill(); // the whole group, not only the direct child
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(ArmoryError::Init(format!("{exec} did not end within {} ms", self.settings.init_timeout_ms)));

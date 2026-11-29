@@ -397,10 +397,9 @@ fn armory_init_timeout(w: &World, ms: u64) -> Armory {
 }
 
 /// REF-PROC-0 (repro): an `init` that starts a helper and hangs. After the install times out, the helper (the init's
-/// child, the install's grandchild) must be gone, as a worker's grandchild ends with its job. Fails today: `run_init`
-/// has no job/group and `child.kill()` ends the direct child only. Fix: REF-PROC-2.
+/// child, the install's grandchild) must be gone, as a worker's grandchild ends with its job. Failed before REF-PROC-2: `run_init`
+/// had no job/group and `child.kill()` ended the direct child only.
 #[test]
-#[ignore = "REF-PROC-2: run_init's timeout kill leaves the init's child running (repro of REF-PROC-0)"]
 fn ref_proc_0_a_hanging_init_leaves_no_helper_behind() {
     let w = World::new("proc0-hang");
     let e = armory_init_timeout(&w, 3000).install_from_path(&init_app(&w, "hang-me", "--init-spawn-hang"), &yes()).unwrap_err();
@@ -418,10 +417,9 @@ fn ref_proc_0_a_hanging_init_leaves_no_helper_behind() {
 
 /// REF-PROC-0 (repro): the OS's own `BATTALION_*` variables must not reach an app's `init`, as they do not reach its
 /// worker (`supervisor.rs` scrubs them). Planted as in tests/supervisor.rs
-/// `the_os_own_environment_is_not_the_apps_but_the_users_tools_are`. Fails today: `run_init` scrubs nothing.
-/// Fix: REF-PROC-2.
+/// `the_os_own_environment_is_not_the_apps_but_the_users_tools_are`. Failed before REF-PROC-2: `run_init`
+/// scrubbed nothing.
 #[test]
-#[ignore = "REF-PROC-2: run_init passes the OS's BATTALION_* variables to an app's init (repro of REF-PROC-0)"]
 fn ref_proc_0_the_os_own_environment_does_not_reach_init() {
     let w = World::new("proc0-env");
     std::env::set_var("BATTALION_REF_PROC_LEAK", "1");
