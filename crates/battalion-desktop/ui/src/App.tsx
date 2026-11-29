@@ -2,7 +2,7 @@
 // The shell: reads the installed list from the host, owns the model, wires the views. An app opens inside this window (os_open_app_window
 // -> os://app-open): its page fills the app area above the taskbar, in a frame that is hidden, never reloaded, on minimize.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { Button, RefusalBanner, type BannerTone } from "../kit";
+import { Button, NoticeCard, RefusalBanner, type BannerTone } from "../kit";
 
 /** REF-UI-1: the shell notice: its text and the tone it is drawn in. */
 type Notice = { text: string; tone: BannerTone };
@@ -352,32 +352,29 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const label = useCallback((id: string) => (id === ARMORY_ICON ? "Armory" : labelOf(m, id)), [m]);
   const icon = useCallback((id: string) => iconOf(m, id), [m]);
 
+  const osReady = osReadyText(osInfo, osPutOff);
+
   return (
     <div className={SHELL_CLASS} data-layout={layout} data-shell style={shellStyle(phone, inset, PHONE_INSETS)}>
       {!phone && <ResizeEdges win={os.window} />}
       <TitleBar win={os.window} appName={m.active ? labelOf(m, m.active) : null} onClose={closeWindow} phone={phone} />
       {closeNotice && (
-        <div role="alertdialog" aria-label="BattalionOS keeps running" className="mx-3 mt-2 flex flex-col gap-2 rounded-lg border bg-card p-3">
-          <p className="text-sm">{CLOSE_NOTICE_TEXT}</p>
-          <div className="flex gap-2">
-            <Button size="sm" onClick={hideWindow}>Hide the window</Button>
-            <Button size="sm" variant="ghost" onClick={() => { setCloseNotice(false); exit(); }}>Exit BattalionOS</Button>
-          </div>
-        </div>
+        <NoticeCard role="alertdialog" label="BattalionOS keeps running" stacked text={CLOSE_NOTICE_TEXT} actions={<>
+          <Button size="sm" onClick={hideWindow}>Hide the window</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setCloseNotice(false); exit(); }}>Exit BattalionOS</Button>
+        </>} />
       )}
       {firstRunIds.length > 0 && (
-        <div role="status" className="mx-3 mt-2 flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-          <p className="flex-1 text-sm">{firstRunNoticeText(firstRunIds.map(label))}</p>
+        <NoticeCard text={firstRunNoticeText(firstRunIds.map(label))} actions={<>
           <Button size="sm" variant="ghost" onClick={openArmory}>Open Armory</Button>
           <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setFirstRunIds([])}>OK</Button>
-        </div>
+        </>} />
       )}
-      {osReadyText(osInfo, osPutOff) && !armory && (
-        <div role="status" data-os-ready className="mx-3 mt-2 flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-          <p className="flex-1 text-sm">{osReadyText(osInfo, osPutOff)}</p>
+      {osReady && !armory && (
+        <NoticeCard data-os-ready text={osReady} actions={<>
           <Button size="sm" onClick={openArmory}>Update</Button>
           <Button size="sm" variant="ghost" aria-label="Later" onClick={() => setOsPutOff(osInfo?.available?.version ?? null)}>Later</Button>
-        </div>
+        </>} />
       )}
       <div className="px-3 pt-2 empty:hidden">
         <RefusalBanner tone={notice?.tone ?? "danger"} text={notice?.text ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
