@@ -41,7 +41,7 @@ impl World {
         dir
     }
     fn request(&self, rid: &str, body: serde_json::Value) {
-        let inbox = self.paths.root().join("inbox");
+        let inbox = battalion_host::armory::personal::inbox_dir(&self.paths);
         std::fs::create_dir_all(&inbox).unwrap();
         std::fs::write(inbox.join(format!("{rid}.json")), body.to_string()).unwrap();
     }
@@ -160,7 +160,7 @@ fn a_request_alone_never_installs() {
     }
     assert_eq!(w.version("sneaky-me"), None);
     // A result the agent writes itself does not count either: approving needs a staged offer still waiting.
-    std::fs::write(w.paths.root().join("inbox/r1.result.json"), r#"{"schema":1,"rid":"r1","state":"approved","message":"x"}"#).unwrap();
+    std::fs::write(battalion_host::armory::personal::result_path(&w.paths, "r1"), r#"{"schema":1,"rid":"r1","state":"approved","message":"x"}"#).unwrap();
     assert!(a.personal_answer("r1", true).is_err());
     assert_eq!(w.version("sneaky-me"), None);
     // The dev ops are refused by a build without the `dev` feature (this test build).

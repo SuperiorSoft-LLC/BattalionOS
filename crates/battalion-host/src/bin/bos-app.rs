@@ -43,7 +43,7 @@ fn main() {
             std::process::exit(64)
         }),
     };
-    let inbox = paths.root().join("inbox");
+    let inbox = battalion_host::armory::personal::inbox_dir(&paths);
     let (op, arg) = match (pos.first(), pos.get(1)) {
         (Some(o), Some(a)) => (o.clone(), a.clone()),
         _ => usage(),
@@ -90,7 +90,7 @@ fn main() {
     let return_at_prompt = op == "personal" && wait.is_none();
     let wait = Duration::from_secs_f64(wait.unwrap_or(if op == "personal" || op == "status" { 10.0 } else { 120.0 }));
     let started = Instant::now();
-    let result_path = inbox.join(format!("{rid}.result.json"));
+    let result_path = battalion_host::armory::personal::result_path(&paths, &rid);
     loop {
         let r: Option<serde_json::Value> = std::fs::read_to_string(&result_path).ok().and_then(|t| serde_json::from_str(&t).ok());
         let state = r.as_ref().and_then(|v| v.get("state")).and_then(|s| s.as_str()).unwrap_or("").to_string();

@@ -145,15 +145,25 @@ fn file_url(p: &Path) -> String {
     if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
+/// REF-WR-2: the app-request inbox under the OS root (shared with `bos-app`, which writes into it).
+pub fn inbox_dir(paths: &Paths) -> PathBuf {
+    paths.root().join("inbox")
+}
+
+/// REF-WR-2: where the answer to request `rid` is written.
+pub fn result_path(paths: &Paths, rid: &str) -> PathBuf {
+    inbox_dir(paths).join(format!("{rid}.result.json"))
+}
+
 impl Armory {
     pub fn inbox_dir(&self) -> PathBuf {
-        self.paths.root().join("inbox")
+        inbox_dir(&self.paths)
     }
     fn staged_dir(&self, rid: &str) -> PathBuf {
         self.inbox_dir().join("staged").join(rid)
     }
     fn result_path(&self, rid: &str) -> PathBuf {
-        self.inbox_dir().join(format!("{rid}.result.json"))
+        result_path(&self.paths, rid)
     }
 
     /// The answer to request `rid`, when there is one.
