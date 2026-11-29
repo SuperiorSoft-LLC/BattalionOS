@@ -32,6 +32,11 @@ export const REMOTE_ROOT_ID = "remote";
 
 const NOT_IN_OS = "is not available: the page is not in the OS (remote file service backend)";
 
+/** REF-RC-1: the code of a non-2xx answer that carries no `... [code]` text, one table for calls and watches. */
+export function codeOfStatus(status: number): string {
+  return status === 401 ? "unauthorized" : status === 403 ? "origin" : "io";
+}
+
 /** The service url without a trailing slash; only http(s). */
 export function normalizeServiceUrl(url: string): string {
   const u = url.trim().replace(/\/+$/, "");
@@ -83,7 +88,7 @@ export function remoteTransport(opts: RemoteOptions): Transport {
     } catch {
       /* not JSON */
     }
-    return new Refusal(`the file service answered ${r.status}`, r.status === 401 ? "unauthorized" : r.status === 403 ? "origin" : "io");
+    return new Refusal(`the file service answered ${r.status}`, codeOfStatus(r.status));
   };
 
   const startWatch = async (path: unknown): Promise<{ watch: string }> => {
@@ -156,11 +161,11 @@ export function remoteTransport(opts: RemoteOptions): Transport {
     try {
       j = (await r.json()) as typeof j;
     } catch {
-      throw new Refusal(`the file service answered ${r.status} without JSON`, r.status === 401 ? "unauthorized" : "io");
+      throw new Refusal(`the file service answered ${r.status} without JSON`, codeOfStatus(r.status));
     }
     if (r.ok && j.ok === true) return j.result ?? null;
     if (typeof j.error === "string") throw new Error(j.error);
-    throw new Refusal(`the file service answered ${r.status}`, r.status === 401 ? "unauthorized" : "io");
+    throw new Refusal(`the file service answered ${r.status}`, codeOfStatus(r.status));
   };
 
   return {

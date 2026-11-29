@@ -60,6 +60,12 @@ describe("remote backend without a service", () => {
     const bos = createBos(remoteTransport({ url: "http://127.0.0.1:1", token: TOKEN, fetch }), "remote");
     await expect(bos.fs.list()).rejects.toBeInstanceOf(UnreachableError);
   });
+  it("REF-RC-1: a non-JSON 403 is origin on a call and on a watch alike", async () => {
+    const fake = (async () => new Response("forbidden", { status: 403 })) as typeof fetch;
+    const t = remoteTransport({ url: "http://127.0.0.1:1", token: TOKEN, fetch: fake });
+    await expect(t.send("os_fs_list", {})).rejects.toThrow(/\[origin\]$/);
+    await expect(t.send("os_fs_watch", {})).rejects.toThrow(/\[origin\]$/);
+  });
   it("a bad url is refused", () => {
     expect(() => remoteTransport({ url: "file:///x", token: TOKEN })).toThrow(/bad_args/);
   });
