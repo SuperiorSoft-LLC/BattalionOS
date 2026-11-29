@@ -79,11 +79,8 @@ fn main() {
             }
             _ => usage(),
         }
-        if let Err(e) = std::fs::create_dir_all(&inbox).and_then(|_| {
-            let tmp = inbox.join(format!("{rid}.tmp"));
-            std::fs::write(&tmp, req.to_string())?;
-            std::fs::rename(&tmp, inbox.join(format!("{rid}.json")))
-        }) {
+        // REF-WR-1: the shared atomic write (temp sibling, fsync, rename); the OS never reads half a request.
+        if let Err(e) = battalion_host::store::write_atomic(&inbox.join(format!("{rid}.json")), req.to_string().as_bytes()) {
             eprintln!("bos-app: cannot write the request into {}: {e}", inbox.display());
             std::process::exit(1)
         }

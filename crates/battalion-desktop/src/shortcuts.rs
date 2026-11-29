@@ -51,7 +51,8 @@ pub fn sync(paths: &Paths, armory: &Armory) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     apply(&dir, &exe, &want, &write, &del)?;
     let new: BTreeMap<String, String> = write.into_iter().collect();
-    std::fs::write(&map_path, serde_json::to_string_pretty(&new).unwrap_or_default()).map_err(|e| e.to_string())?;
+    // REF-WR-1: atomic, so a crash mid-write never leaves a broken map (read back as empty, re-creating every shortcut).
+    battalion_host::store::write_atomic(&map_path, serde_json::to_string_pretty(&new).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     if new.is_empty() {
         let _ = std::fs::remove_dir(&dir); // only when empty
     }
