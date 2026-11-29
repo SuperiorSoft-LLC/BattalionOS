@@ -84,18 +84,27 @@ const BY_CODE: Record<string, new (m: string, call: string) => BosError> = {
   unreachable: UnreachableError,
 };
 
-/** The OS's refusal text for `call` as a typed error. */
+/** The OS's refusal text for `call` as a typed error. REF-ERR-5: the stable `... [code]` suffix decides first; the English
+ * text is only read for an older OS build whose refusal carries no code. */
 export function toError(call: string, raw: unknown): BosError {
   if (raw instanceof BosError) return raw;
   const text = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "the OS refused the call";
-  const perm = /has no '([^']+)' permission/.exec(text);
+  const m = /\s*\[([a-z_]+)\]\s*$/.exec(text);
+  if (m) {
+    const code = m[1]!;
+    const message = text.slice(0, m.index);
+    if (code === "permission") return new PermissionError(message, call, PERMISSION_NAME.exec(message)?.[1] ?? null);
+    if (code === "not_available") return new NotAvailableError(message, call);
+    if (code === "timeout") return new TimeoutError(message, call);
+    const Cls = BY_CODE[code];
+    return Cls ? new Cls(message, call) : new BosError(message, code, call);
+  }
+  // The fallback for refusals without a code.
+  const perm = PERMISSION_NAME.exec(text);
   if (perm) return new PermissionError(text, call, perm[1] ?? null);
   if (/not available|is not available to an app's page|not on a phone yet/.test(text)) return new NotAvailableError(text, call);
   if (/no answer from the OS/.test(text)) return new TimeoutError(text, call);
-  const m = /\s*\[([a-z_]+)\]\s*$/.exec(text);
-  if (!m) return new BosError(text, "unknown", call);
-  const code = m[1]!;
-  const message = text.slice(0, m.index);
-  const Cls = BY_CODE[code];
-  return Cls ? new Cls(message, call) : new BosError(message, code, call);
+  return new BosError(text, "unknown", call);
 }
+
+const PERMISSION_NAME = /has no '([^']+)' permission/;

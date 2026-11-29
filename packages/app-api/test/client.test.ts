@@ -92,6 +92,18 @@ describe("the frame bridge", () => {
     expect(e.call).toBe("os_fs_list");
     expect(toError("c", "plain").code).toBe("unknown");
   });
+  it("REF-ERR-5: toError prefers the code over the English text", () => {
+    const p = toError("os_fs_stat", "app 'x' has no 'files.read' permission in its manifest, so 'os_fs_stat' is refused [permission]");
+    expect(p).toBeInstanceOf(PermissionError);
+    expect((p as PermissionError).permission).toBe("files.read");
+    expect(p.message).toBe("app 'x' has no 'files.read' permission in its manifest, so 'os_fs_stat' is refused");
+    // A reworded text keeps its type through the code.
+    expect(toError("c", "this call is refused [permission]")).toBeInstanceOf(PermissionError);
+    expect(toError("c", "cannot do that here [not_available]")).toBeInstanceOf(NotAvailableError);
+    expect(toError("c", "took too long [timeout]")).toBeInstanceOf(TimeoutError);
+    // The code wins over a text that reads like another class.
+    expect(toError("c", "the root is not available: x [no_root]").code).toBe("no_root");
+  });
   it("readText follows the chunks to eof; listAll follows the cursor", async () => {
     const text = "héllo wörld";
     const s = fakeShell((cmd, a) => {
