@@ -264,10 +264,6 @@ pub async fn os_frame_open_external(window: WebviewWindow, host: State<'_, Host>
     blocking(move || open::that_detached(url).map_err(|e| e.to_string())).await?
 }
 
-/// BOS-NOTIFY-1: the per-app rate of desktop notices.
-#[cfg(not(target_os = "android"))]
-static NOTICE_RATE: std::sync::Mutex<Option<crate::frame_calls::NoticeRate>> = std::sync::Mutex::new(None);
-
 /// Show a desktop notice for the app of the frame (`os_notify` on the desktop): a Windows toast naming the app, shown without
 /// taking the focus. `args` is the page's (`title`, `text?`, `tag?`, `route?`; a repeat with the same tag replaces the shown one).
 /// A click restores BattalionOS, opens the app (`os://app-open`) and emits `os://frame-notify-click` `{id, tag, route}`. Needs
@@ -287,7 +283,7 @@ pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<
     }
     #[cfg(not(target_os = "android"))]
     {
-        NOTICE_RATE.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).take(&id, std::time::Instant::now())?;
+        crate::frame_calls::take_notice(&id)?;
         let app_id = if tauri::is_dev() { crate::toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
         let (handle, click) = (app.clone(), json!({"id": id, "tag": n.tag, "route": n.route}));
         let group = format!("app-{id}");
@@ -709,7 +705,12 @@ pub async fn os_frame_phone_call(window: WebviewWindow, host: State<'_, Host>, i
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let (paths, id2) = (host.paths.clone(), id.clone());
     let perms = blocking(move || crate::host::permissions_of(&paths, &id2)).await??;
-    crate::frame_calls::phone_call(&id, &perms, &cmd, &args.unwrap_or(Value::Null))
+    let out = crate::frame_calls::phone_call(&id, &perms, &cmd, &args.unwrap_or(Value::Null))?;
+    // REF-NOTE-2: a phone notice counts against the same per-app rate as a desktop one.
+    if cmd == crate::frame_calls::NOTIFY {
+        crate::frame_calls::take_notice(&id)?;
+    }
+    Ok(out)
 }
 
 /// Open the sign-in window of the app of the frame (`os_login_window_open`): a window of the OS with no capability and its own

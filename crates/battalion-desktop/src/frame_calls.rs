@@ -191,6 +191,15 @@ impl NoticeRate {
     }
 }
 
+/// BOS-NOTIFY-1 / REF-NOTE-2: the one per-app rate of notices, shared by the desktop (`os_frame_notify`) and the phone
+/// (`os_frame_phone_call` with `os_notify`).
+static NOTICE_RATE: std::sync::Mutex<Option<NoticeRate>> = std::sync::Mutex::new(None);
+
+/// REF-NOTE-2: counts one notice of app `id` now against [`NOTICE_RATE`], or refuses it (both hosts call this).
+pub fn take_notice(id: &str) -> Result<(), String> {
+    NOTICE_RATE.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).take(id, std::time::Instant::now())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +244,15 @@ B", "body": "x".repeat(900), "tag": "ticket:7", "route": "board"})).unwrap();
         assert!(r.take("aa", t0).unwrap_err().contains("last minute"));
         assert!(r.take("bb", t0).is_ok(), "another app has its own share");
         assert!(r.take("aa", t0 + std::time::Duration::from_secs(60)).is_ok());
+    }
+    #[test]
+    fn ref_note_2_one_shared_notice_rate() {
+        // The helper both hosts call: the app's minute share, then a refusal; another app has its own.
+        for _ in 0..NOTIFY_PER_MINUTE {
+            take_notice("ref-note-2-a").unwrap();
+        }
+        assert!(take_notice("ref-note-2-a").unwrap_err().contains("last minute"));
+        assert!(take_notice("ref-note-2-b").is_ok());
     }
     #[test]
     fn links_open_only_as_web_or_mail() {
