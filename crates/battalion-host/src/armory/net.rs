@@ -82,3 +82,25 @@ pub(crate) fn os_newer(latest: &str, current: &str) -> Result<bool> {
 pub(crate) fn safe_name(version: &str) -> String {
     version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::os_newer;
+
+    /// BOS-UPDATE-GATE-1: X.Y.Z against X.Y.Z-NNNNN, both ways, and numeric pre-release tags of different lengths.
+    #[test]
+    fn os_newer_orders_release_and_numbered_prerelease() {
+        assert!(os_newer("0.2.5", "0.2.4").unwrap());
+        assert!(!os_newer("0.2.4", "0.2.5").unwrap());
+        assert!(!os_newer("0.2.5", "0.2.5").unwrap());
+        assert!(os_newer("0.2.5", "0.2.5-12345").unwrap(), "the release is newer than its pre-release");
+        assert!(!os_newer("0.2.5-12345", "0.2.5").unwrap(), "a pre-release is older than its release");
+        assert!(os_newer("0.2.5-12345", "0.2.4").unwrap());
+        assert!(os_newer("0.2.5-12346", "0.2.5-12345").unwrap());
+        assert!(os_newer("0.2.5-10", "0.2.5-9").unwrap(), "numeric tags compare as numbers");
+        assert!(!os_newer("0.2.5-9", "0.2.5-10").unwrap(), "numeric tags compare as numbers");
+        assert!(os_newer("0.2.5-rc.2", "0.2.5-rc.1").unwrap());
+        assert!(os_newer("0.2.5-rc.10", "0.2.5-rc.9").unwrap(), "numeric dot parts compare as numbers");
+        assert!(os_newer("0.2.5", "0.2.x").is_err());
+    }
+}
