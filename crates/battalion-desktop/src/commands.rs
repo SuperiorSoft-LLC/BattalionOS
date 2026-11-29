@@ -203,8 +203,8 @@ pub async fn os_frame_badge(window: WebviewWindow, app: AppHandle, host: State<'
     Ok(())
 }
 
-/// BOS-25: the native calls of an app's page in a frame. All are main only (the shell asks for the app of the frame that sent the
-/// message, never from the message), and each checks the one manifest permission of its kind in the app's installed manifest.
+/// BOS-25: the native calls of an app's page in a frame. The shell asks for the app of the frame that sent the message (never from
+/// the message); WINDOW-MODEL-2: a native window `win-<app>-<n>` asks for its own app only (`access::authorize_frame`), and each checks the one manifest permission of its kind in the app's installed manifest.
 /// Labels of sign-in windows that a second `os_frame_login_open` is replacing: their end is not reported as a close.
 static REPLACING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -218,7 +218,7 @@ async fn allowed(host: &State<'_, Host>, id: &str, cmd: &'static str) -> R<()> {
 /// Choose a folder for the app of the frame (`os_pick_folder`): the path, or null when cancelled. Needs `files.user`.
 #[tauri::command]
 pub async fn os_frame_pick_folder(window: WebviewWindow, host: State<'_, Host>, id: String, title: Option<String>) -> R<Option<String>> {
-    authorize_shell(window.label(), "os_frame_pick_folder").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_pick_folder", &id).map_err(|e| e.to_string())?;
     allowed(&host, &id, crate::frame_calls::PICK_FOLDER).await?;
     let title = crate::frame_calls::dialog_title(title.as_deref(), "Choose a folder");
     let w = window.clone();
@@ -238,7 +238,7 @@ pub async fn os_frame_pick_folder(window: WebviewWindow, host: State<'_, Host>, 
 /// Choose one file for the app of the frame (`os_pick_file`): the path, or null when cancelled. Needs `files.user`.
 #[tauri::command]
 pub async fn os_frame_pick_file(window: WebviewWindow, host: State<'_, Host>, id: String, title: Option<String>) -> R<Option<String>> {
-    authorize_shell(window.label(), "os_frame_pick_file").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_pick_file", &id).map_err(|e| e.to_string())?;
     allowed(&host, &id, crate::frame_calls::PICK_FILE).await?;
     let title = crate::frame_calls::dialog_title(title.as_deref(), "Choose a file");
     let w = window.clone();
@@ -258,7 +258,7 @@ pub async fn os_frame_pick_file(window: WebviewWindow, host: State<'_, Host>, id
 /// Open a link in the system browser for the app of the frame (`os_open_external`). http, https and mailto only. Needs `network`.
 #[tauri::command]
 pub async fn os_frame_open_external(window: WebviewWindow, host: State<'_, Host>, id: String, url: String) -> R<()> {
-    authorize_shell(window.label(), "os_frame_open_external").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_open_external", &id).map_err(|e| e.to_string())?;
     allowed(&host, &id, crate::frame_calls::OPEN_EXTERNAL).await?;
     let url = crate::frame_calls::external_link(&url)?;
     blocking(move || open::that_detached(url).map_err(|e| e.to_string())).await?
@@ -274,7 +274,7 @@ static NOTICE_RATE: std::sync::Mutex<Option<crate::frame_calls::NoticeRate>> = s
 /// `notifications`; at most `NOTIFY_PER_MINUTE` a minute per app.
 #[tauri::command]
 pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<()> {
-    authorize_shell(window.label(), "os_frame_notify").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_notify", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let (paths, id2) = (host.paths.clone(), id.clone());
     let (perms, name) = blocking(move || crate::host::permissions_and_name(&paths, &id2)).await??;
@@ -325,10 +325,10 @@ fn fs_poller(app: AppHandle, paths: battalion_host::Paths) {
 /// FS-API-1: a file call of an app's page in a frame (`os_fs_list`, `os_fs_stat`, `os_fs_read`, `os_fs_watch`, `os_fs_unwatch`;
 /// FS-API-2 adds `os_fs_write`, `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete`, needing `files.write`),
 /// under the OS root only (`battalion-host::fs` resolves and checks every path). Needs `files.read` in the installed manifest. A
-/// watch's changes go to the shell as `os://frame-fs-changed` `{id, watch, path, change}`, for that app's frame only. Main only.
+/// watch's changes go to the shell as `os://frame-fs-changed` `{id, watch, path, change}`, for that app's frame only. Main, or a native window of app `id`.
 #[tauri::command]
 pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    authorize_shell(window.label(), "os_frame_fs").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_fs", &id).map_err(|e| e.to_string())?;
     let cmd = battalion_host::fs::COMMANDS.iter().chain(battalion_host::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call"))?;
     let args = args.unwrap_or(Value::Null);
     // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
@@ -592,10 +592,10 @@ fn deliver_open(app: &AppHandle, host: &Host, target: &str, rel: &str) -> R<Valu
 /// OPEN-WITH-1: app `id`'s page asks the OS to open a file under the OS root (`os_open_with {path, appId?}`). No permission
 /// beyond the path, which must resolve to a file under the root (`battalion-host::fs`). With `appId` that app (it must declare
 /// the type) opens it; else the remembered default for the type; else `{choose: [{id, name, label}], path, ext}` and the shell
-/// asks the person, then calls `os_open_with_pick`. Main only.
+/// asks the person, then calls `os_open_with_pick` (main; a native window has no chooser). Main, or a native window of app `id`.
 #[tauri::command]
 pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
-    authorize_shell(window.label(), "os_frame_open_with").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_open_with", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let args = args.unwrap_or(Value::Null);
     let app_id = match args.get("appId") {
@@ -661,10 +661,10 @@ pub async fn os_open_with_defaults(window: WebviewWindow, host: State<'_, Host>,
 }
 
 /// OPEN-WITH-1: the files handed to app `id` by "open with" since it last asked (`os_open_file_take`): paths under the OS root,
-/// oldest first, each given once. Main only.
+/// oldest first, each given once. Main, or a native window of app `id`.
 #[tauri::command]
 pub async fn os_frame_open_file_take(window: WebviewWindow, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_frame_open_file_take").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_open_file_take", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     Ok(json!(OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).take(&id)))
 }
@@ -683,10 +683,10 @@ pub async fn os_fs_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 
 /// APP-API-1: a store call of an app's page in a frame (`os_store_get`, `os_store_set`, `os_store_delete`, `os_store_list`). The store
 /// is app `id`'s own (`<home>/data/<id>/store.json`, `battalion-host::appstore`); `id` is the frame's app, so a page never names
-/// another app's store. No manifest permission; the app must be installed. Works on a phone too (it is a file in the OS home). Main only.
+/// another app's store. No manifest permission; the app must be installed. Works on a phone too (it is a file in the OS home). Main, or a native window of app `id`.
 #[tauri::command]
 pub async fn os_frame_store(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    authorize_shell(window.label(), "os_frame_store").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_store", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let cmd = battalion_host::appstore::COMMANDS.iter().find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a store call"))?;
     let paths = host.paths.clone();
@@ -717,7 +717,7 @@ pub async fn os_frame_phone_call(window: WebviewWindow, host: State<'_, Host>, i
 /// (`os://frame-login-closed`). One per app: a second call replaces the first. Needs `login.window`.
 #[tauri::command]
 pub async fn os_frame_login_open(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, url: String) -> R<()> {
-    authorize_shell(window.label(), "os_frame_login_open").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_login_open", &id).map_err(|e| e.to_string())?;
     allowed(&host, &id, crate::frame_calls::LOGIN_WINDOW_OPEN).await?;
     let target: tauri::Url = crate::frame_calls::login_url(&url)?.parse().map_err(|e| format!("not a web address: {e}"))?;
     let label = crate::frame_calls::login_label(&id);
@@ -772,7 +772,7 @@ pub async fn os_frame_login_open(window: WebviewWindow, app: AppHandle, host: St
 /// Close the sign-in window of the app of the frame (`os_login_window_close`). Needs `login.window`; nothing open is not an error.
 #[tauri::command]
 pub async fn os_frame_login_close(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<()> {
-    authorize_shell(window.label(), "os_frame_login_close").map_err(|e| e.to_string())?;
+    crate::access::authorize_frame(window.label(), "os_frame_login_close", &id).map_err(|e| e.to_string())?;
     allowed(&host, &id, crate::frame_calls::LOGIN_WINDOW_CLOSE).await?;
     if let Some(w) = app.get_webview_window(&crate::frame_calls::login_label(&id)) {
         w.close().map_err(|e| e.to_string())?;

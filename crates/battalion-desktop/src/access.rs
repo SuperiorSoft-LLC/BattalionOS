@@ -101,10 +101,30 @@ pub fn authorize_win_caller(label: &str, command: &str) -> Result<String, Denied
 /// finds its daemon (the page needs the address, like the frames in `main`). Every other label: [authorize_app].
 pub fn authorize_app_read(label: &str, target: &str) -> Result<(), Denied> {
     if label.starts_with(WIN_PREFIX) {
-        let own = authorize_win_caller(label, "os_app_status")?;
-        return if valid_id(target) && target != crate::osupdate::OS_ROW && own == target { Ok(()) } else { Err(Denied::NotYours { caller: label.to_string(), target: target.to_string() }) };
+        return authorize_native_own(label, "os_app_status", target);
     }
     authorize_app(label, target)
+}
+
+/// A native window (`win-<app>-<n>`) acts for its own app only (never the OS row, never another app).
+fn authorize_native_own(label: &str, command: &str, target: &str) -> Result<(), Denied> {
+    let own = authorize_win_caller(label, command)?;
+    if valid_id(target) && target != crate::osupdate::OS_ROW && own == target {
+        Ok(())
+    } else {
+        Err(Denied::NotYours { caller: label.to_string(), target: target.to_string() })
+    }
+}
+
+/// WINDOW-MODEL-2: the frame calls of an app's page (`os_frame_*`: files, store, pickers, links, notices, sign-in, open with).
+/// The shell (`main`) asks for the app of any of its frames; a native window (`win-<app>-<n>`, a pop-out or an app opened in its
+/// own window) asks for its own app only, so the page gets the same API, with the same manifest checks, in every window kind.
+/// Every other label is refused as before.
+pub fn authorize_frame(label: &str, command: &str, target: &str) -> Result<(), Denied> {
+    if label.starts_with(WIN_PREFIX) {
+        return authorize_native_own(label, command, target);
+    }
+    authorize_shell(label, command)
 }
 
 /// WM-2: an app may only name its own wids (`w-<app>-<n>`). A wid of another app, or not a wid at all, is refused.
@@ -197,6 +217,17 @@ mod tests {
         assert!(authorize_app_read("main", "battalionos").is_err());
         assert!(authorize_app_read("win-battalionos-1", "battalionos").is_err());
         assert_eq!(authorize_app_read("main", "aa"), Ok(()));
+    }
+    #[test]
+    fn a_frame_call_comes_from_the_shell_or_from_a_native_window_of_that_app() {
+        // WINDOW-MODEL-2: the same os_frame_* API in every window kind; a native window speaks for its own app only.
+        assert_eq!(authorize_frame("main", "os_frame_fs", "aa"), Ok(()));
+        assert_eq!(authorize_frame("win-my-app-3", "os_frame_fs", "my-app"), Ok(()));
+        assert!(matches!(authorize_frame("win-my-app-3", "os_frame_fs", "other"), Err(Denied::NotYours { .. })));
+        assert!(authorize_frame("win-battalionos-1", "os_frame_fs", "battalionos").is_err());
+        for bad in ["win-my-app", "win-my-app-x", "app-my-app", "login", "frame-login-my-app", "evil"] {
+            assert!(authorize_frame(bad, "os_frame_fs", "my-app").is_err(), "{bad}");
+        }
     }
     #[test]
     fn labels_must_be_well_formed() {

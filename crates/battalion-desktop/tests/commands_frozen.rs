@@ -54,7 +54,7 @@ fn every_command_checks_the_calling_window() {
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
         assert!(chunk.contains("window: WebviewWindow"), "{name} takes no calling window");
-        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("crate::access::LOGIN");
+        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN");
         assert!(body_checked, "{name} does not check who is calling");
     }
 }
@@ -289,5 +289,49 @@ fn every_os_window_is_built_by_the_one_builder() {
     assert_eq!(seen, 1, "src/os_window.rs exists");
     for f in ["src/main.rs", "src/host.rs", "src/commands.rs", "src/native_tauri.rs"] {
         assert!(read(f).contains("os_window::builder("), "{f} builds its windows with os_window::builder");
+    }
+}
+
+#[test]
+fn the_android_shell_window_is_built_by_the_one_builder_too() {
+    // WINDOW-MODEL-2: the phone's one window (`main`) used to call WebviewWindowBuilder::new itself, outside the guard above.
+    let dir = format!("{}/../battalion-android/src", env!("CARGO_MANIFEST_DIR"));
+    let mut files = 0;
+    let mut builder_calls = 0;
+    for e in std::fs::read_dir(&dir).expect("crates/battalion-android/src") {
+        let p = e.unwrap().path();
+        if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+            continue;
+        }
+        files += 1;
+        let src = std::fs::read_to_string(&p).unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(src.matches("WebviewWindowBuilder::new(").count(), 0, "battalion-android/src/{name} builds a window itself; use battalion_desktop::os_window::builder");
+        assert!(!src.contains("WebviewWindowBuilder"), "battalion-android/src/{name} names WebviewWindowBuilder; windows come from os_window::builder");
+        builder_calls += src.matches("os_window::builder(").count();
+    }
+    assert!(files > 0, "the scan finds the android sources");
+    assert_eq!(builder_calls, 1, "the phone builds its one window (main) with os_window::builder");
+    // Phone behaviour unchanged: the builder sets the icon only on the desktop.
+    let b = read("src/os_window.rs");
+    let at = b.find("let b = match icon(").expect("the builder sets the icon");
+    assert!(b[..at].trim_end().ends_with("#[cfg(desktop)]") && b.contains("#[cfg(not(desktop))]"), "the icon stays a desktop-only call");
+}
+
+#[test]
+fn every_frame_call_of_a_native_window_is_a_shell_frame_call_and_granted_to_win_windows() {
+    // WINDOW-MODEL-2: a native window's frame reaches the same os_frame_* commands as the shell's frames (os.ts), and the host lets
+    // a win-* label make them for its own app only (access::authorize_frame).
+    let native = granted("capabilities/native.json");
+    let shell = invoked(&read("ui/src/os.ts"));
+    let page = read("ui/src/nativeWindow.ts");
+    let list = page.split("NATIVE_FRAME_CALLS = [").nth(1).and_then(|r| r.split(']').next()).expect("nativeWindow.ts lists NATIVE_FRAME_CALLS");
+    let calls: Vec<&str> = list.split('"').filter(|s| s.starts_with("os_frame_")).collect();
+    assert!(calls.contains(&"os_frame_fs") && calls.contains(&"os_frame_store"), "the list names the file and store calls");
+    let cmds = read("src/commands.rs");
+    for c in &calls {
+        assert!(shell.contains(*c), "{c} is not a call the shell makes in os.ts (a native window must reuse the same API)");
+        assert!(native.contains(&perm(c)), "a native window calls {c} but capabilities/native.json does not grant {}", perm(c));
+        assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")), "{c} must accept a native window of its own app (access::authorize_frame)");
     }
 }

@@ -272,16 +272,20 @@ the permission's name. Nothing else is added: files and the clipboard are the fr
 | `os_notify` | `title`, `text?` (or `body?`), `tag?`, `route?` | `notifications` | nothing; a notice for the app. Phone: on the app's own channel (AND-4). Desktop (BOS-NOTIFY-1): a Windows toast naming the app, shown without taking the focus; a repeat with the same `tag` replaces the shown one; at most 10 a minute per app. A click restores BattalionOS, brings the app forward and sends its frame `{bos: 1, event: "os_notify_click", tag, route}`. `title` up to 80 characters, `text` up to 400, `tag` up to 64 of `A-Za-z0-9_.:-`, `route` up to 512 |
 | `os_scan_code` | | `scan.code` | the text of the QR code the OS scanned, or null when cancelled (AND-4, phone only); the page never gets the camera |
 
-The shell serves them with these main-only commands (the app id is the frame's):
+The shell serves them with these commands (the app id is the frame's). WINDOW-MODEL-2: a native window `win-<id>-<n>` (a pop-out,
+or an app opened in its own window) serves its frame with the same commands for its own app `id` only (`access::authorize_frame`),
+with the same manifest checks, so a page has the same API in every window kind; its host page also passes the events below to
+its frame. `os_frame_phone_call` and `os_frame_badge` stay main only (a native window sets its badge with `os_win_set`). In a
+native window an `os_open_with` that needs the person's choice opens nothing (`{opened: null, path}`): the chooser is the shell's.
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_frame_pick_folder` | `id`, `title?` | main | path or null |
-| `os_frame_pick_file` | `id`, `title?` | main | path or null |
-| `os_frame_open_external` | `id`, `url` | main | nothing |
-| `os_frame_login_open` | `id`, `url` | main | nothing |
-| `os_frame_login_close` | `id` | main | nothing |
-| `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main | nothing; the desktop toast (BOS-NOTIFY-1). A click emits `os://app-open` and `os://frame-notify-click` |
+| `os_frame_pick_folder` | `id`, `title?` | main, `win-<id>-<n>` | path or null |
+| `os_frame_pick_file` | `id`, `title?` | main, `win-<id>-<n>` | path or null |
+| `os_frame_open_external` | `id`, `url` | main, `win-<id>-<n>` | nothing |
+| `os_frame_login_open` | `id`, `url` | main, `win-<id>-<n>` | nothing |
+| `os_frame_login_close` | `id` | main, `win-<id>-<n>` | nothing |
+| `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main, `win-<id>-<n>` | nothing; the desktop toast (BOS-NOTIFY-1). A click emits `os://app-open` and `os://frame-notify-click` |
 | `os_frame_phone_call` | `id`, `cmd`, `args?` | main | `{call, args}` checked for the app's slot (AND-4) |
 
 Events to the shell: `os://frame-login-url` `{id, url}` (the sign-in window reached a web address) and `os://frame-login-closed` `{id}`.
@@ -338,7 +342,7 @@ The shell serves them with these main-only commands:
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_frame_fs` | `id`, `cmd` (one of the `os_fs_*` above), `args?` | main | the call's result; the host checks `files.read` in the installed manifest of app `id`. Desktop and Android (FS-API-AND-1) |
+| `os_frame_fs` | `id`, `cmd` (one of the `os_fs_*` above), `args?` | main, `win-<id>-<n>` | the call's result; the host checks `files.read` in the installed manifest of app `id`. Desktop and Android (FS-API-AND-1) |
 | `os_fs_info` | | main | `{root}`: the OS root folder's real path (created when missing), for Settings |
 
 Event to the shell: `os://frame-fs-changed` `{id, watch, path, change}`; the shell sends it on to that app's frame only (above).
@@ -459,7 +463,7 @@ message): `bad_args`, `too_large`, `bad_app`, `io`. Settings (`store` in `os.jso
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_frame_store` | `id`, `cmd` (one of the `os_store_*` above), `args?` | main | the call's result, on app `id`'s own store; `id` must be an installed app |
+| `os_frame_store` | `id`, `cmd` (one of the `os_store_*` above), `args?` | main, `win-<id>-<n>` | the call's result, on app `id`'s own store; `id` must be an installed app |
 
 ### Open with (OPEN-WITH-1)
 
@@ -494,10 +498,10 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_frame_open_with` | `id` (the calling frame's app), `args: {path, appId?}` | main | `{opened, path}`, or `{choose: [{id, name, label}], path, ext}` when the person must choose |
+| `os_frame_open_with` | `id` (the calling frame's app), `args: {path, appId?}` | main, `win-<id>-<n>` | `{opened, path}`, or `{choose: [{id, name, label}], path, ext}` when the person must choose |
 | `os_open_with_pick` | `path`, `appId`, `always?` | main | `{opened, path}`: the person's choice in the chooser (the app must still cover the file); `always` remembers it |
 | `os_open_with_defaults` | `clear?` (an extension) | main | `{ext: appId}`, the remembered defaults, after forgetting `clear` |
-| `os_frame_open_file_take` | `id` | main | the paths handed to app `id` (`os_open_file_take`) |
+| `os_frame_open_file_take` | `id` | main, `win-<id>-<n>` | the paths handed to app `id` (`os_open_file_take`) |
 
 ## Events (emitted to all windows)
 

@@ -4,7 +4,8 @@
 // `main` (frames.ts `answer`), and the window calls go to the host as `os_win_*` from this window (the host names the app from the
 // label `win-<app>-<n>`, never from the message).
 
-import { WIN_COMMANDS, type FrameBackend, type WinCommand } from "./frames";
+import { eventFor, fsEventFor, openFileEventFor, WIN_COMMANDS, type FrameBackend, type FrameEntry, type WinCommand } from "./frames";
+import type { Os } from "./os";
 
 /** What the host put in the page (`native::host_script`). */
 export interface NativeIdentity { app: string; wid: string; title: string; origin: string; src: string }
@@ -28,8 +29,17 @@ type Invoke =(cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 const notHere = (cmd: string) => () => Promise.reject(new Error(`'${cmd}' is not available in a native window`));
 
-/** The bridge backend of the frame in native window `me`. Closing or minimizing the content acts on this window. */
-export function nativeBackend(me: NativeIdentity, invoke: Invoke): FrameBackend {
+/** WINDOW-MODEL-2: the host's frame calls a native window's page reaches, the SAME ones the shell's frames reach (os.ts, the
+ *  `os_frame_*` commands). The host checks that the window speaks for its own app (`access::authorize_frame`) and the app's
+ *  manifest permission, exactly as for a frame in `main`. */
+export type NativeOs = Pick<Os, "framePickFolder" | "framePickFile" | "frameOpenExternal" | "frameLoginOpen" | "frameLoginClose" | "frameNotify" | "frameFs" | "frameStore" | "frameOpenWith" | "frameOpenFileTake">;
+
+/** The host commands behind [NativeOs], granted to `win-*` by capabilities/native.json (checked by tests/commands_frozen.rs). */
+export const NATIVE_FRAME_CALLS = ["os_frame_pick_folder", "os_frame_pick_file", "os_frame_open_external", "os_frame_login_open", "os_frame_login_close", "os_frame_notify", "os_frame_fs", "os_frame_store", "os_frame_open_with", "os_frame_open_file_take"] as const;
+
+/** The bridge backend of the frame in native window `me`. Closing or minimizing the content acts on this window. The app calls go
+ *  through `os`, the same host calls as the shell's frames (no second copy of the API). */
+export function nativeBackend(me: NativeIdentity, invoke: Invoke, os: NativeOs): FrameBackend {
   return {
     // POPOUT-1: the frame finds its daemon like a frame in `main` (its own app only; the host checks the label).
     appStatus: () => invoke("os_app_status", { id: me.app }),
@@ -39,13 +49,42 @@ export function nativeBackend(me: NativeIdentity, invoke: Invoke): FrameBackend 
     },
     close: () => void invoke("os_win_close", { wid: me.wid }),
     minimize: () => void invoke("os_win_minimize", { wid: me.wid }),
-    pickFolder: notHere("os_pick_folder"),
-    pickFile: notHere("os_pick_file"),
-    openExternal: notHere("os_open_external"),
-    loginOpen: notHere("os_login_window_open"),
-    loginClose: notHere("os_login_window_close"),
-    notify: notHere("os_notify"),
+    // WINDOW-MODEL-2: the app id is always this window's app (`answer` already refused a message naming another one).
+    pickFolder: (_id, title) => os.framePickFolder(me.app, title),
+    pickFile: (_id, title) => os.framePickFile(me.app, title),
+    openExternal: (_id, url) => os.frameOpenExternal(me.app, url),
+    loginOpen: (_id, url) => os.frameLoginOpen(me.app, url),
+    loginClose: () => os.frameLoginClose(me.app),
+    notify: (_id, title, text, extra) => os.frameNotify(me.app, { title, ...(text !== undefined ? { text } : {}), ...extra }),
+    // A code scanner is a phone's; native windows are the desktop's (as in `main` on the desktop).
     scanCode: notHere("os_scan_code"),
     win: (_id, cmd: WinCommand, args) => ((WIN_COMMANDS as readonly string[]).includes(cmd) ? invoke(cmd, args) : Promise.reject(new Error(`'${cmd}' is not a window call`))),
+    fs: (_id, cmd, args) => os.frameFs(me.app, cmd, args),
+    store: os.frameStore ? (_id, cmd, args) => os.frameStore!(me.app, cmd, args) : undefined,
+    // OPEN-WITH-1: the host opens the named app or the remembered default; the chooser is the shell's, so a choice left to the
+    // person opens nothing here (the page is told `{opened: null}`, as when the person cancels the chooser).
+    openWith: os.frameOpenWith
+      ? async (_id, args) => {
+          const r = await os.frameOpenWith!(me.app, args);
+          return "choose" in r ? { opened: null, path: r.path } : r;
+        }
+      : undefined,
+    openFileTake: os.frameOpenFileTake ? () => os.frameOpenFileTake!(me.app) : undefined,
   };
+}
+
+/** WINDOW-MODEL-2: the host events of the frame calls (`os_fs_changed`/`os_fs_progress`, `os_open_file`, `os_login_url`/
+ *  `os_login_closed`, `os_notify_click`), told to this window's frame by the same routers as in `main` (frames.ts): only the frame
+ *  of the event's app gets it, at its origin. Returns the unsubscribe. */
+export type NativeEventsOs = Pick<Os, "onFrameFsChanged" | "onOpenFile" | "onFrameLogin" | "onFrameNotifyClick">;
+type Post = (m: { to: unknown; origin: string; message: unknown }) => void;
+export function forwardNativeEvents(os: NativeEventsOs, entries: () => FrameEntry[], post: Post): () => void {
+  const send = (m: { to: unknown; origin: string; message: unknown } | null) => void (m && post(m));
+  const offs = [
+    os.onFrameFsChanged((p) => send(fsEventFor(entries(), p))),
+    os.onOpenFile?.((p) => send(openFileEventFor(entries(), p))) ?? (() => {}),
+    os.onFrameLogin((e) => send(e.closed ? eventFor(entries(), e.id, "os_login_closed") : e.url ? eventFor(entries(), e.id, "os_login_url", { url: e.url }) : null)),
+    os.onFrameNotifyClick((e) => send(eventFor(entries(), e.id, "os_notify_click", { tag: e.tag ?? null, route: e.route ?? null }))),
+  ];
+  return () => offs.forEach((off) => off());
 }

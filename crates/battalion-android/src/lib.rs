@@ -10,7 +10,7 @@ pub mod selfupdate;
 
 use battalion_desktop::{commands::*, host::Host};
 use battalion_host::Paths;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -102,7 +102,9 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(every));
                 }
             });
-            WebviewWindowBuilder::new(app, battalion_desktop::access::MAIN, WebviewUrl::App("index.html".into())).build()?;
+            // WINDOW-MODEL-2: the shell window is built by the one OS window builder (os_window.rs), like every desktop window.
+            // On a phone the builder sets no icon (a desktop-only call), so the window is the same as before.
+            battalion_desktop::os_window::builder(app, battalion_desktop::access::MAIN, WebviewUrl::App("index.html".into()), None)?.build()?;
             Ok(())
         })
         .run(tauri::generate_context!())

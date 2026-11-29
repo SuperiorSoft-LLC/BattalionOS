@@ -7,7 +7,8 @@ import "../kit/styles.css";
 import { WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
 import { winTokens } from "../kit/lib/win-tokens";
 import { answer, themeEvents, winEventFor, type FrameEntry } from "./frames";
-import { identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
+import { forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
+import { hostOs } from "./os";
 
 interface Tauri {
   core: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
@@ -26,7 +27,8 @@ function NativeWindow() {
   useEffect(() => {
     if (!me) return;
     document.title = me.title || me.app;
-    const be = nativeBackend(me, (cmd, args) => tauri().core.invoke(cmd, args));
+    // WINDOW-MODEL-2: the frame's app calls are the shell's own (hostOs, the os_frame_* commands); the host checks the label.
+    const be = nativeBackend(me, (cmd, args) => tauri().core.invoke(cmd, args), hostOs);
     const onMessage = async (ev: MessageEvent) => {
       const r = await answer(entries(), { source: ev.source, origin: ev.origin, data: ev.data }, be);
       if (r) post(r);
@@ -38,9 +40,11 @@ function NativeWindow() {
       const out = winEventFor(entries(), e.payload);
       if (out) post(out);
     });
+    const offEvents = forwardNativeEvents(hostOs, entries, post);
     return () => {
       window.removeEventListener("message", onMessage);
       void sub.then((un) => un());
+      offEvents();
     };
   }, []);
 
