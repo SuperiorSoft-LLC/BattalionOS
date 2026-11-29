@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PERSONAL-APPS-1: `bos-app`, the agent's way to hand a running BattalionOS an app. It only WRITES a request into the
+//! OS's inbox (`<home>/inbox/<rid>.json`) and waits for the OS's answer; it never installs anything itself.
+//!
+//! ```text
+//! bos-app [--home <dir>] personal <folder> --agent <name> [--wait <s>]   a personal app: the OS asks the user (Install / Decline)
+//! bos-app [--home <dir>] install|update <folder> [--wait <s>]            developer build of the OS only (scripts/bos-dev.ps1)
+//! bos-app [--home <dir>] rollback|uninstall|open <id> [--wait <s>]       developer build of the OS only
+//! bos-app [--home <dir>] status <rid> [--wait <s>]                       the answer to an earlier request
+//! ```
+//! `--home`: the OS data folder (default: BATTALION_HOME, else the installed OS's). One JSON line is printed: the
+//! answer, or `{"state":"waiting",...}`. Exit 0 = approved / done, 2 = still waiting (or no OS read it yet), 1 = declined,
+//! refused or failed, 64 = bad use.
+
+use battalion_host::armory::personal::valid_rid;
+use battalion_host::Paths;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+fn usage() -> ! {
+    eprintln!("usage: bos-app [--home <dir>] personal <folder> --agent <name> [--wait <s>]\n       bos-app [--home <dir>] install|update <folder> | rollback|uninstall|open <id> | status <rid> [--wait <s>]");
+    std::process::exit(64)
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let (mut home, mut agent, mut wait, mut purge) = (None::<String>, None::<String>, None::<f64>, false);
+    let mut pos = Vec::new();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--home" => home = args.next(),
+            "--agent" => agent = args.next(),
+            "--wait" => wait = args.next().and_then(|w| w.parse().ok()),
+            "--purge-state" => purge = true,
+            "-h" | "--help" => usage(),
+            _ => pos.push(a),
+        }
+    }
+    let paths = match home {
+        Some(h) => Paths::new(h),
+        None => Paths::from_env().unwrap_or_else(|| {
+            eprintln!("bos-app: no OS data folder (set BATTALION_HOME or pass --home)");
+            std::process::exit(64)
+        }),
+    };
+    let inbox = paths.root().join("inbox");
+    let (op, arg) = match (pos.first(), pos.get(1)) {
+        (Some(o), Some(a)) => (o.clone(), a.clone()),
+        _ => usage(),
+    };
+    let rid = if op == "status" {
+        if !valid_rid(&arg) {
+            usage()
+        }
+        arg.clone()
+    } else {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let rid = format!("r{}-{}", t.as_millis(), std::process::id());
+        let mut req = serde_json::json!({"schema": 1, "op": op});
+        match op.as_str() {
+            "personal" | "install" | "update" => {
+                let f = std::path::absolute(PathBuf::from(&arg)).unwrap_or_else(|_| PathBuf::from(&arg));
+                req["folder"] = f.display().to_string().into();
+                if op == "personal" {
+                    match &agent {
+                        Some(a) => req["agent"] = a.clone().into(),
+                        None => {
+                            eprintln!("bos-app: personal needs --agent <name> (shown to the user in the prompt)");
+                            std::process::exit(64)
+                        }
+                    }
+                }
+            }
+            "rollback" | "uninstall" | "open" => {
+                req["id"] = arg.clone().into();
+                if purge {
+                    req["purgeState"] = true.into();
+                }
+            }
+            _ => usage(),
+        }
+        if let Err(e) = std::fs::create_dir_all(&inbox).and_then(|_| {
+            let tmp = inbox.join(format!("{rid}.tmp"));
+            std::fs::write(&tmp, req.to_string())?;
+            std::fs::rename(&tmp, inbox.join(format!("{rid}.json")))
+        }) {
+            eprintln!("bos-app: cannot write the request into {}: {e}", inbox.display());
+            std::process::exit(1)
+        }
+        rid
+    };
+    // A personal app waits for a person: without --wait, return as soon as the OS shows the prompt.
+    let return_at_prompt = op == "personal" && wait.is_none();
+    let wait = Duration::from_secs_f64(wait.unwrap_or(if op == "personal" || op == "status" { 10.0 } else { 120.0 }));
+    let started = Instant::now();
+    let result_path = inbox.join(format!("{rid}.result.json"));
+    loop {
+        let r: Option<serde_json::Value> = std::fs::read_to_string(&result_path).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let state = r.as_ref().and_then(|v| v.get("state")).and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let final_ = !state.is_empty() && state != "waiting";
+        let shown = state == "waiting" && return_at_prompt;
+        if final_ || shown || started.elapsed() >= wait {
+            let out = r.unwrap_or_else(|| serde_json::json!({"schema": 1, "rid": rid, "state": "waiting", "message": "no BattalionOS has read the request yet (is it running?); ask again with: bos-app status <rid>"}));
+            println!("{out}");
+            std::process::exit(match state.as_str() {
+                "approved" | "done" => 0,
+                "" | "waiting" => 2,
+                _ => 1,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}

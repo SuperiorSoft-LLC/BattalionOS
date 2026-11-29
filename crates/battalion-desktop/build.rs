@@ -73,6 +73,8 @@ const COMMANDS: &[&str] = &[
     "os_local_repo_remove",
     "os_install_from_folder",
     "os_local_repo_link",
+    "os_personal_requests",
+    "os_personal_answer",
 ];
 
 fn main() {

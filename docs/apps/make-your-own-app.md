@@ -169,6 +169,29 @@ To try the catalog path itself (list, install, update, roll back), use a local r
   the public catalog already lists stays the public one. Removing the repo removes only the Armory's link; your folder
   and its files stay.
 
+## 7. For agents: install headless, and give the person their app
+
+An agent building an app for a person uses two paths ([personal-apps.md](personal-apps.md)):
+
+- **Test in your own dev copy, no clicks.** Start a dev OS with its own data folder, then install, update, roll back,
+  open and remove the app headless; the dev OS does the work:
+
+  ```
+  scripts/bos-dev.ps1 -DevRoot <your temp dir>                     # once: your own dev OS window
+  scripts/bos-dev.ps1 -DevRoot <same> -Install <app>\dist-app      # or -Update <folder>, -Rollback <id>, -Uninstall <id>
+  scripts/bos-dev.ps1 -DevRoot <same> -Run <id>                     # the dev window opens it
+  scripts/bos-dev.ps1 -DevRoot <same> -Stop
+  ```
+
+  Each prints the OS's answer as one JSON line (`"state":"done"`). Underneath it is
+  `bos-app --home <DevRoot>\os install <folder>`. Only a developer build runs these; the person's OS refuses them.
+  Never point `-DevRoot` or `--home` at the person's installed BattalionOS.
+- **Give the person the app.** When it works, ask their real OS: `bos-app personal <app>\dist-app --agent "<your name>"`
+  (or the Infantry MCP tool `infantry_app_install_personal`). Their OS shows the app's name, your name and the
+  permissions it asks for, with Install / Decline. Nothing installs until they click Install; you never sign it (the OS
+  does, with its own device key). Tell the person to look at their BattalionOS window, then read the answer with
+  `bos-app status <rid> --wait 300`. A next build sent the same way is offered as an update.
+
 ## What is checked here
 
 - `packages/app-api`: `pnpm test` (client over a fake bridge, typed errors, chunked reads, the local backend, types fresh
@@ -180,3 +203,4 @@ To try the catalog path itself (list, install, update, roll back), use a local r
   bad-manifest refused, reinstall, rollback, a catalog app not replaced without asking) and a linked local repo
   (relative paths; list, install, update, rollback).
 - `crates/battalion-host/tests/appstore.rs`: two apps never see each other's store.
+- `crates/battalion-host/tests/personal_apps.rs`: personal apps and the headless dev ops ([personal-apps.md](personal-apps.md#what-is-checked-here)).

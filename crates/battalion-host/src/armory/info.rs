@@ -43,6 +43,22 @@ pub fn catalog_icon(icon: Option<&str>) -> Option<String> {
     (i.starts_with("data:image/") || i.starts_with("https://")).then(|| i.to_string())
 }
 
+/// The icon file `rel` of an app folder `dir` as a `data:` url; `None` when it is not a safe relative path inside `dir`,
+/// not an image, or too large.
+pub(crate) fn icon_data_url(dir: &Path, rel: &str) -> Option<String> {
+    if !safe_rel_path(rel) {
+        return None;
+    }
+    let mime = mime_of(rel)?;
+    let file = dir.join(rel);
+    // The file must really live under the folder (no link out of it).
+    let real = file.canonicalize().ok()?;
+    if !real.starts_with(dir.canonicalize().ok()?) || std::fs::metadata(&real).ok()?.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", base64(&std::fs::read(real).ok()?)))
+}
+
 impl Armory {
     /// (name, icon data url) of the installed version, from its `app.json`.
     pub(crate) fn card_of(&self, id: &str, version: &str) -> (Option<String>, Option<String>) {
@@ -53,16 +69,7 @@ impl Armory {
         }
         let Ok(vdir) = self.paths.content_dir(id, version) else { return (None, None) };
         let Some(card) = std::fs::read_to_string(vdir.join("app.json")).ok().and_then(|t| serde_json::from_str::<Card>(&t).ok()) else { return (None, None) };
-        let icon = card.icon.as_deref().filter(|p| safe_rel_path(p)).and_then(|rel| {
-            let mime = mime_of(rel)?;
-            let file = vdir.join(rel);
-            // The file must really live under the version folder (no link out of it).
-            let real = file.canonicalize().ok()?;
-            if !real.starts_with(vdir.canonicalize().ok()?) || std::fs::metadata(&real).ok()?.len() > MAX_ICON_BYTES {
-                return None;
-            }
-            Some(format!("data:{mime};base64,{}", base64(&std::fs::read(real).ok()?)))
-        });
+        let icon = card.icon.as_deref().and_then(|rel| icon_data_url(&vdir, rel));
         (card.name.filter(|n| !n.trim().is_empty()), icon)
     }
 

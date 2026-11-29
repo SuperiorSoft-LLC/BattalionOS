@@ -16,6 +16,10 @@ sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ureq = "2"
 libloading = "0.7"
+# PERSONAL-APPS-1: the OS signs a personal app with this device's local key (minisign format, prehashed ED).
+ed25519-dalek = "2"
+blake2 = "0.10"
+getrandom = "0.2"
 
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.

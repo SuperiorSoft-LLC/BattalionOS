@@ -3,6 +3,9 @@
 #
 #   scripts/bos-dev.ps1 -App <folder> [-AppUrl <loopback url>] [-OsWatch]     start (a second start while one runs says so)
 #   scripts/bos-dev.ps1 -Stop                                                 stop everything this script started, by pid
+#   PERSONAL-APPS-1, headless, against the RUNNING dev OS of -DevRoot (no clicks; the OS does the work, bos-app only asks):
+#   scripts/bos-dev.ps1 -Install <folder|.bosapp> | -Update <folder|.bosapp> | -Rollback <id> | -Uninstall <id> | -Run <id>
+#   scripts/bos-dev.ps1 -Personal <folder> [-Agent <name>]                    the personal-app flow: the dev window shows the approval prompt
 #
 # - Builds the OS with the `dev` feature (never a release build) into its OWN target folder (default %LOCALAPPDATA%\bos-dev-target\os, stated
 #   at the end; a second start reuses it), never the checkout's normal target. Own identity (single-instance id org.battalionos.desktop.dev),
@@ -22,7 +25,15 @@ param(
   [int]$MinFreeGb = 8,         # a debug OS build needs room: below this the start stops with one line
   [switch]$OsWatch,
   [switch]$Stop,
-  [switch]$Quiet               # a caller (an app's dev script) prints the summary itself
+  [switch]$Quiet,              # a caller (an app's dev script) prints the summary itself
+  [string]$Install = '',       # PERSONAL-APPS-1: install an app folder / .bosapp into the running dev OS (no prompt: a dev copy)
+  [string]$Update = '',        # the same, for a newer version (rollback keeps working)
+  [string]$Rollback = '',      # an app id: back to its previous version
+  [string]$Uninstall = '',     # an app id
+  [string]$Run = '',           # an app id: the dev OS window opens it
+  [string]$Personal = '',      # an app folder: asked as a personal app (the dev window shows the approval prompt)
+  [string]$Agent = 'an agent', # the name the personal-app prompt shows
+  [int]$WaitSec = 120          # how long a headless op waits for the dev OS's answer
 )
 $ErrorActionPreference = 'Stop'
 # Everything started below inherits this: no installed-app, daemon or OS variable reaches cargo, pnpm, vite, the OS or the app.
@@ -53,6 +64,26 @@ if ($Stop) {
   Remove-Item $pidFile
   Write-Host ("bos-dev: stopped " + $(if ($done) { ($done -join ', ') } else { 'nothing (it had already ended)' }) + '. Its data stays in ' + $DevRoot + ' until you delete it.')
   return
+}
+# PERSONAL-APPS-1: a headless op on the RUNNING dev OS. bos-app writes the request into <DevRoot>\os\inbox; the dev OS runs it.
+$ops = @(@{ op = 'install'; v = $Install }, @{ op = 'update'; v = $Update }, @{ op = 'rollback'; v = $Rollback }, @{ op = 'uninstall'; v = $Uninstall }, @{ op = 'open'; v = $Run }, @{ op = 'personal'; v = $Personal } | Where-Object { $_.v })
+if ($ops.Count) {
+  if ($ops.Count -gt 1) { Fail 'one of -Install, -Update, -Rollback, -Uninstall, -Run or -Personal at a time.' }
+  $j = if (Test-Path $pidFile) { Get-Content $pidFile -Raw | ConvertFrom-Json } else { $null }
+  if (-not ($j -and (Test-Ours $j.os))) { Fail "no dev BattalionOS runs from $DevRoot. Start one first: scripts/bos-dev.ps1 -DevRoot `"$DevRoot`"" }
+  $tool = Join-Path $OsTargetDir 'debug\bos-app.exe'
+  if (-not (Test-Path $tool)) {
+    $env:CARGO_TARGET_DIR = $OsTargetDir
+    Push-Location $repo
+    try { if ((Invoke-Logged (Join-Path $logs 'bos-app-build.log') cargo build -p battalion-host --bin bos-app) -ne 0) { Fail "bos-app did not build; see $(Join-Path $logs 'bos-app-build.log')" } } finally { Pop-Location }
+  }
+  $op = $ops[0]
+  $target = if ($op.op -in 'install', 'update', 'personal') { (Resolve-Path $op.v).Path } else { $op.v }
+  $a = @('--home', (Join-Path $DevRoot 'os'), $op.op, $target)
+  if ($op.op -eq 'personal') { $a += @('--agent', $Agent) } else { $a += @('--wait', "$WaitSec") }
+  $ErrorActionPreference = 'Continue'
+  & $tool @a
+  exit $LASTEXITCODE
 }
 if (Test-Path $pidFile) {
   $j = Get-Content $pidFile -Raw | ConvertFrom-Json

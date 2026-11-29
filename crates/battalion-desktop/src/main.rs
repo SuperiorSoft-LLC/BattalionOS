@@ -72,6 +72,8 @@ fn main() {
             os_local_repo_remove,
             os_install_from_folder,
             os_local_repo_link,
+            os_personal_requests,
+            os_personal_answer,
             os_install_app,
             os_open_login,
             os_login_done,
@@ -163,6 +165,16 @@ fn main() {
                 loop {
                     std::thread::sleep(every);
                     tauri::async_runtime::block_on(battalion_desktop::commands::apply_pending_updates(&h4, &host));
+                }
+            });
+            // PERSONAL-APPS-1: the inbox an agent writes requests into (a personal app waits for the person's click).
+            let h5 = app.handle().clone();
+            std::thread::spawn(move || {
+                let host = h5.state::<Host>();
+                let every = std::time::Duration::from_millis(host.armory.settings().inbox_poll_ms.max(200));
+                loop {
+                    tauri::async_runtime::block_on(battalion_desktop::commands::process_inbox(&h5, &host));
+                    std::thread::sleep(every);
                 }
             });
             // First open: install what the installer asked for (its checkbox), in the background, with progress events.

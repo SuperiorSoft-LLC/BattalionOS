@@ -22,6 +22,7 @@
 //! setting in `os.json` under `"armory"` ([`Settings`]) with a default.
 
 pub mod catalog;
+pub mod devicekey;
 pub mod exit;
 pub mod folder;
 pub mod info;
@@ -29,6 +30,7 @@ pub mod install;
 pub mod localrepo;
 pub mod osupdate;
 pub mod package;
+pub mod personal;
 pub mod progress;
 pub mod recover;
 pub mod remove;
@@ -37,7 +39,8 @@ pub mod update;
 pub use catalog::{CatalogEntry, Listing};
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
-pub use localrepo::{LocalRepo, LocalRepoSetting, LOCAL_LABEL};
+pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
+pub use personal::{InboxEvent, InboxRequest, InboxResult, PersonalApp, PersonalOffer};
 pub use install::{Installed, InstalledApp};
 pub use progress::{Progress, ProgressSink};
 pub use recover::Recovered;
@@ -88,6 +91,10 @@ pub struct Settings {
     pub dev_allow_loopback_http: bool,
     /// LOCAL-REPO-1: extra local repos kept outside `<home>/local-repos/` (`[{"name","path"}]`). Read only.
     pub local_repos: Vec<LocalRepoSetting>,
+    /// PERSONAL-APPS-1: how often the OS reads its inbox (`<home>/inbox/`) for an agent's request.
+    pub inbox_poll_ms: u64,
+    /// A request file larger than this is refused unread.
+    pub max_request_bytes: u64,
 }
 
 impl Default for Settings {
@@ -110,6 +117,8 @@ impl Default for Settings {
             pages_only: cfg!(target_os = "android"),
             dev_allow_loopback_http: false,
             local_repos: Vec::new(),
+            inbox_poll_ms: 1_000,
+            max_request_bytes: 64 << 10,
         }
     }
 }

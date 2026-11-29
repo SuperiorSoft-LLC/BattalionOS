@@ -86,11 +86,11 @@ fn local_path(paths: &Paths, id: &str) -> Result<PathBuf> {
 }
 
 /// The package a picked path names, and what signs it. `zipped` = made from an unpacked folder (a staging file).
-struct Picked {
-    package: PathBuf,
-    signature: Option<String>,
-    key: Option<String>,
-    zipped: bool,
+pub(super) struct Picked {
+    pub(super) package: PathBuf,
+    pub(super) signature: Option<String>,
+    pub(super) key: Option<String>,
+    pub(super) zipped: bool,
 }
 
 impl Armory {
@@ -111,6 +111,11 @@ impl Armory {
     }
 
     fn pick(&self, path: &Path) -> Result<Picked> {
+        self.pick_to(path, &self.paths.staging().join(format!("local-{}.zip", std::process::id())))
+    }
+
+    /// [`Self::pick`], zipping an unpacked folder into `zip` (PERSONAL-APPS-1 keeps its own staging file).
+    pub(super) fn pick_to(&self, path: &Path, zip: &Path) -> Result<Picked> {
         let bad = |m: String| ArmoryError::Io(m);
         if path.is_file() {
             return Ok(self.picked_file(path, path.parent().unwrap_or(path)));
@@ -119,9 +124,8 @@ impl Armory {
             return Err(bad(format!("{} is not a folder or a package file", path.display())));
         }
         let unpacked = |dir: &Path| -> Result<Picked> {
-            let zip = self.paths.staging().join(format!("local-{}.zip", std::process::id()));
-            self.zip_folder(dir, &zip)?;
-            Ok(Picked { package: zip, signature: None, key: None, zipped: true })
+            self.zip_folder(dir, zip)?;
+            Ok(Picked { package: zip.to_path_buf(), signature: None, key: None, zipped: true })
         };
         if path.join("app.json").is_file() {
             return unpacked(path);
@@ -164,8 +168,11 @@ impl Armory {
     }
 
     /// Zip an unpacked app folder (no links, the entry and size limits apply).
-    fn zip_folder(&self, dir: &Path, dest: &Path) -> Result<()> {
+    pub(super) fn zip_folder(&self, dir: &Path, dest: &Path) -> Result<()> {
         std::fs::create_dir_all(self.paths.staging())?;
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
         let out = std::fs::File::create(dest)?;
         let mut w = zip::ZipWriter::new(out);
         let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

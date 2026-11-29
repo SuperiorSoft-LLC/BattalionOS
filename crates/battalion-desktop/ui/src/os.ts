@@ -24,7 +24,13 @@ export interface InstalledApp {
   channelVersion?: string | null;
   /** ARMORY-LOCAL-2: installed from a folder on this machine (marked "Local"; "Reinstall from folder" picks `path` again). */
   local?: { path: string; signing: Signing } | null;
+  /** PERSONAL-APPS-1: a personal app (an agent built it for this person; private, never published): who made it, the local repo. */
+  personal?: { agent: string; repo: string } | null;
 }
+/** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
+export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
+/** PERSONAL-APPS-1: the answer to a prompt (`os_personal_answer`). */
+export interface PersonalAnswer { rid: string; state: "approved" | "declined" | "failed"; id?: string | null; version?: string | null; from?: string | null; message: string }
 /** ARMORY-LOCAL-2: how a folder package was signed. */
 export type Signing = "trusted" | "ownKey" | "unsigned";
 /** ARMORY-LOCAL-2: what `os_install_from_folder` answers. A `confirm` waits for the person; call again with `path` and the flag. */
@@ -81,6 +87,12 @@ export interface Os {
   linkLocalRepo?(name: string, path?: string): Promise<void>;
   /** ARMORY-LOCAL-2 "Install from folder…". */
   installFromFolder?(req: FolderRequest): Promise<FolderResult>;
+  /** PERSONAL-APPS-1: the personal apps waiting for the person's Install / Decline. Optional: a host without them shows no prompt. */
+  personalRequests?(): Promise<PersonalOffer[]>;
+  /** PERSONAL-APPS-1: the person's click. Only this installs a personal app. */
+  personalAnswer?(rid: string, approve: boolean): Promise<PersonalAnswer>;
+  /** PERSONAL-APPS-1: an agent asked (`os://personal-request`); returns the unsubscribe. */
+  onPersonalRequest?(cb: () => void): () => void;
   install(id: string, channel?: string): Promise<void>;
   /** Resolves with [NotReady] when the app did not get ready in time; `now` = "Update now". */
   update(id: string, now?: boolean): Promise<NotReady | void>;
@@ -226,6 +238,12 @@ export const hostOs: Os = {
   removeLocalRepo: async (name) => void (await call("os_local_repo_remove", { name })),
   linkLocalRepo: async (name, path) => void (await call("os_local_repo_link", { name, path })),
   installFromFolder: (req) => call<FolderResult>("os_install_from_folder", { ...req }),
+  personalRequests: () => call<PersonalOffer[]>("os_personal_requests"),
+  personalAnswer: (rid, approve) => call<PersonalAnswer>("os_personal_answer", { rid, approve }),
+  onPersonalRequest(cb) {
+    const sub = tauri().event.listen("os://personal-request", () => cb());
+    return () => void sub.then((off) => off());
+  },
   install: async (id, channel) => void (await call("os_install_app", { id, channel })),
   update: async (id, now) => {
     const r = await call<Record<string, unknown>>("os_update_app", { id, now: now ?? false });

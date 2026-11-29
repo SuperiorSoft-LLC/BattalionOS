@@ -22,6 +22,9 @@ import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
 import { ResizeEdges, TitleBar } from "./TitleBar";
 import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
+import { PersonalPrompt } from "./PersonalPrompt";
+import type { PersonalOffer } from "./os";
+import { PERSONAL_RECHECK_MS } from "./personal";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
   const [m, dispatch] = useReducer(reduce, initial);
@@ -145,6 +148,41 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     // Once per window start and per request; `open` changes with the model and must not re-run a request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [os]);
+  // PERSONAL-APPS-1: an agent's app waits for this person's Install / Decline; the first waiting one is shown.
+  const [personal, setPersonal] = useState<PersonalOffer[]>([]);
+  const loadPersonal = useCallback(async () => {
+    if (!os.personalRequests) return;
+    try {
+      setPersonal(await os.personalRequests());
+    } catch {
+      setPersonal([]);
+    }
+  }, [os]);
+  useEffect(() => {
+    void loadPersonal();
+    return os.onPersonalRequest?.(() => void loadPersonal());
+  }, [os, loadPersonal]);
+  // While a prompt shows, the list is read again now and then: a request answered or withdrawn elsewhere goes away.
+  useEffect(() => {
+    if (personal.length === 0) return;
+    const t = setInterval(() => void loadPersonal(), PERSONAL_RECHECK_MS);
+    return () => clearInterval(t);
+  }, [personal.length, loadPersonal]);
+  // Closing a prompt (its X) is not an answer: it is hidden until the next request; the agent keeps waiting.
+  const [hidden, setHidden] = useState<string[]>([]);
+  const shown = personal.filter((o) => !hidden.includes(o.rid));
+  const answerPersonal = useCallback(
+    async (rid: string, approve: boolean) => {
+      const r = await os.personalAnswer!(rid, approve);
+      setNotice(r.message);
+      await loadPersonal();
+      if (r.state === "approved") {
+        await loadInstalled();
+        void loadCatalog();
+      }
+    },
+    [os, loadPersonal, loadInstalled, loadCatalog],
+  );
   const minimize = useCallback((id: string) => dispatch({ type: "view-minimize", id }), []);
   const closeView = useCallback((id: string) => dispatch({ type: "view-close", id }), []);
   const endedView = useCallback((id: string) => dispatch({ type: "view-ended", id }), []);
@@ -312,6 +350,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onExit={exit} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
+      {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>
   );
 }

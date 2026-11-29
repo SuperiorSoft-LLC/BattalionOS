@@ -11,6 +11,7 @@ The app pages:
 | [create.md](create.md) | `app.json`, every field; developing with live reload |
 | [package-and-sign.md](package-and-sign.md) | The `.bosapp` package, the author key, the signature, the feed |
 | [armory.md](armory.md) | The Armory: catalogs, feeds, install, update, rollback, remove |
+| [personal-apps.md](personal-apps.md) | Personal apps: an agent builds an app for a person; the OS installs it after their Install click. Headless dev installs for agents |
 | [android.md](android.md) | BattalionOS on Android: page-only apps and what it refuses |
 | [../app-abi.md](../app-abi.md) | The C ABI between the OS's worker and an app's library |
 | [../commands.md](../commands.md) | The OS window's commands and events, the frame an app page runs in |

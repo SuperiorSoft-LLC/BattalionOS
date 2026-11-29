@@ -26,6 +26,8 @@ pub const FRAME_FS_CHANGED: &str = "os://frame-fs-changed";
 pub const OPEN_FILE: &str = "os://open-file";
 /// (BOS-19) A start from outside asked for app `id` (`--open <id>`): the shell asks `os_take_open_request` and opens it.
 pub const OPEN_REQUEST: &str = "os://open-request";
+/// (PERSONAL-APPS-1) `{rid, id}`: an agent asked to install a personal app; the shell reads `os_personal_requests` and shows the prompt.
+pub const PERSONAL_REQUEST: &str = "os://personal-request";
 /// (BOS-30) `{current, available: {version, notes} | null}`: a check of the OS's own feed finished (the Armory shows it).
 pub const OS_UPDATE: &str = "os://os-update";
 

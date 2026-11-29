@@ -93,7 +93,7 @@ pub async fn os_window_info(window: WebviewWindow, host: State<'_, Host>) -> R<V
 pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_list_apps").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
-    let list = blocking(move || a.installed()).await?.map_err(|e| e.to_string())?;
+    let list = blocking(move || a.installed().map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); (x, p) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
     // A badge belongs to a running app: one whose app is no longer running is dropped here.
     let badge_of = |a: &battalion_host::armory::InstalledApp| {
         if a.state == "running" {
@@ -107,7 +107,7 @@ pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_,
     };
     Ok(json!(list
         .iter()
-        .map(|a| json!({"id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "badge": badge_of(a)}))
+        .map(|(a, p)| json!({"id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a)}))
         .collect::<Vec<_>>()))
 }
 
@@ -1695,4 +1695,58 @@ pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, na
     let a = host.armory.clone();
     let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
     Ok(repo_json(&r))
+}
+
+// ---- PERSONAL-APPS-1: an agent's app waits for the person's Install / Decline; dev builds also run headless dev ops ----------
+
+/// One read of the inbox (`<home>/inbox/`): a personal app brings the OS window forward and shows its prompt (`os://personal-request`);
+/// a dev op that finished refreshes the lists; `open` (dev builds) opens the app like `--open`. Run on a timer from setup.
+pub async fn process_inbox(app: &AppHandle, host: &Host) {
+    use battalion_host::armory::InboxEvent;
+    let a = host.armory.clone();
+    let Ok(events) = blocking(move || a.process_inbox()).await else { return };
+    for ev in events {
+        match ev {
+            InboxEvent::Offer(o) => {
+                #[cfg(not(target_os = "android"))]
+                crate::front::bring_main_to_front(app);
+                let _ = app.emit(crate::events::PERSONAL_REQUEST, json!({"rid": o.rid, "id": o.id}));
+            }
+            InboxEvent::Answered(r) => {
+                if let Some(id) = &r.id {
+                    if r.state == "done" {
+                        announce(app, host, id).await;
+                    }
+                }
+            }
+            InboxEvent::Open { rid, id } => {
+                *host.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id.clone());
+                let _ = app.emit(crate::events::OPEN_REQUEST, ());
+                let r = battalion_host::armory::InboxResult { schema: 1, rid, state: "done".into(), id: Some(id.clone()), version: None, from: None, message: format!("asked the OS window to open {id}") };
+                let _ = host.armory.inbox_finish(&r);
+            }
+        }
+    }
+}
+
+/// The personal apps waiting for the person: what each prompt shows (name, version, the agent, the permissions, new or update).
+#[tauri::command]
+pub async fn os_personal_requests(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_personal_requests").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let list = blocking(move || a.personal_pending()).await?;
+    Ok(json!(list))
+}
+
+/// The person's click on a personal app prompt: `approve` installs (or updates) it, else nothing is installed. Only the shell window
+/// may call this; no request, agent or app can.
+#[tauri::command]
+pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_personal_answer").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let r = blocking(move || a.personal_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
+    if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
+        announce(&app, &host, id).await;
+    }
+    Ok(json!(r))
 }

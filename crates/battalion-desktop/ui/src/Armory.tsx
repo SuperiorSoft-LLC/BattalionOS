@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Button, Chip, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
+import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, waitText, type Model } from "./store";
 
@@ -379,6 +380,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
           icon={icon(id)}
           trailing={
             <span className="flex items-center gap-1">
+              {m.installed.find((x) => x.id === id)?.personal && <Chip tone="neutral">Personal</Chip>}
               {m.installed.find((x) => x.id === id)?.local && <Chip tone="neutral">Local</Chip>}
               <StateChip m={m} id={id} />
               {!busy && newer && (
@@ -431,6 +433,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
             <TabsList>
               <TabsTrigger value="browse">Browse</TabsTrigger>
               <TabsTrigger value="installed">Installed ({installedCount})</TabsTrigger>
+              <TabsTrigger value="mine">My apps ({personalIds(m.installed).length})</TabsTrigger>
               {repos && <TabsTrigger value="local">Local repos</TabsTrigger>}
             </TabsList>
             <TabsContent value="browse" className="mt-3 flex flex-col gap-2">
@@ -446,6 +449,9 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
               {osRow && <OsRow m={m} os={osRow} />}
               {installedCount === 0 && <EmptyState icon={<Boxes />} title="Nothing installed yet" hint="Install an app from Browse and it appears on the desktop." />}
               {installed.map(installedRow)}
+            </TabsContent>
+            <TabsContent value="mine" className="mt-3 flex flex-col gap-2">
+              <MyApps m={m} a={a} details={setPage} />
             </TabsContent>
             {repos && (
               <TabsContent value="local" className="mt-3 flex flex-col gap-2">
@@ -574,6 +580,50 @@ export function LocalRepos({ r }: { r: LocalRepoActions }) {
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** PERSONAL-APPS-1: the apps an agent made for this person, installed after the person approved. Private to this device; "Share to
+ *  Armory…" only says how sharing works (nothing is published from here). */
+export function MyApps({ m, a, details }: { m: Model; a: ArmoryActions; details: (id: string) => void }) {
+  const [share, setShare] = useState<string | null>(null);
+  const ids = personalIds(m.installed);
+  return (
+    <div className="flex flex-col gap-2" data-my-apps>
+      <p className="text-xs text-muted-foreground">Apps an agent made for you, installed after you said yes. They stay on this device and are never published.</p>
+      {ids.length === 0 && <EmptyState icon={<Boxes />} title="No personal apps yet" hint="Ask an agent to make you an app: it shows here once you approve it." />}
+      {ids.map((id) => {
+        const inst = m.installed.find((x) => x.id === id)!;
+        return (
+          <div key={id} className="flex flex-col gap-1" data-my-app={id}>
+            <ListRow
+              row={{ id, title: labelOf(m, id), subtitle: `made by ${inst.personal?.agent ?? "an agent"} · ${inst.version}` }}
+              icon={<AppIcon icon={iconOf(m, id)} className="size-5" />}
+              trailing={
+                <span className="flex items-center gap-1">
+                  <StateChip m={m} id={id} />
+                  <Button size="xs" onClick={() => a.open(id)} aria-label={`Open ${labelOf(m, id)}`}>
+                    Open
+                  </Button>
+                  <Button size="xs" variant="outline" onClick={() => details(id)} aria-label={`Open ${labelOf(m, id)} page`}>
+                    Details
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => setShare(share === id ? null : id)} aria-label={`Share ${labelOf(m, id)} to the Armory`}>
+                    Share to Armory…
+                  </Button>
+                </span>
+              }
+            />
+            {share === id && (
+              <div role="status" className="flex flex-col gap-1 rounded-lg border bg-card p-3 text-xs">
+                <span>{SHARE_TEXT}</span>
+                <span className="select-all break-all font-mono">{SHARE_URL}</span>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

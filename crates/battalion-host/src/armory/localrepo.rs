@@ -50,9 +50,12 @@ fn repos_root(paths: &Paths) -> PathBuf {
 
 /// This device's local public key (the base64 line), if one was made.
 pub fn device_key(paths: &Paths) -> Option<String> {
-    let k = std::fs::read_to_string(paths.root().join("keys").join("local-repo.pub")).ok()?;
-    let k = k.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("untrusted comment"))?.to_string();
-    Some(k)
+    device_key_line(&std::fs::read_to_string(paths.root().join("keys").join("local-repo.pub")).ok()?)
+}
+
+/// The base64 key line of a `.pub` file's text.
+pub(crate) fn device_key_line(text: &str) -> Option<String> {
+    Some(text.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("untrusted comment"))?.to_string())
 }
 
 /// The name and, for a linked repo, the folder it names.
