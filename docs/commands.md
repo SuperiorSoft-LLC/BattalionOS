@@ -42,7 +42,7 @@ keeps it. On restore the bounds are clamped to the current surface or monitor, s
 
 `os_win_open {kind: "native", route}` makes an OS window labelled `win-<app>-<n>` (the `<n>` of its wid `w-<app>-<n>`). It loads
 the OS host page `window.html`: the `WindowFrame` bar (decorations off; the bar drags the window, so Windows snap works) and ONE
-frame of the app at `route`, on the app's own origin, in the app's own webview data directory (the one its `app-<id>` window uses,
+frame of the app at `route` (with `bos-app=<app>` added to its query, as every OS frame gets, unless the route names it already), on the app's own origin, in the app's own webview data directory (the one its `app-<id>` window uses,
 so it is not a second sign-in). The frame's bridge is the one of the frames in `main`; `os_window_info` there answers
 `{label: "win-<app>-<n>", app, wid}`, and `os_app_status`/`os_app_health` answer for the window's own app (POPOUT-1: the page finds its daemon); the other native calls are refused there. `os_win_minimize`/`maximize`/`restore`/`focus`/`snap`/`close` act on the OS window;
 `os_win_set {badge}` paints the overlay badge on its own taskbar button. The same key focuses the open window.
@@ -126,7 +126,7 @@ opens or brings forward its main window. How it opens comes from the installed `
 | `taskbar` | A taskbar entry | true |
 
 A manifest asking for something else is refused (`ui.window: <reason>`). An app that sets nothing opens `fill` with no chrome, as
-before. Saved geometry for `bos:main` wins over the size, as for any window. The app's own calls reach its main window like any of
+before. Saved geometry for `bos:main` wins over the size, as for any window, except a `fill` row's box: a popped-out fill main window opens at the native default. The app's own calls reach its main window like any of
 its windows (`os_win_minimize` with its wid needs the `window` permission as always; `os_show_desktop` and `os_close_app_window`
 from its page minimize and close it without one). An app stopping keeps a `fill` or `windowed` main window (it says the app stopped,
 with Retry); an `external` one closes, like every native window. A phone has no windows of its own: there the main window stays the

@@ -573,9 +573,14 @@ mod tests {
         let (args, _) = pop_out(&wm, "aa", &w.wid).await.unwrap();
         assert_eq!((args["kind"].as_str(), args["key"].as_str(), args["main"].as_bool()), (Some("native"), Some(MAIN_KEY), Some(true)));
         assert!(call(&wm, "aa", &win(), OPEN, &args, BIG).await.is_err(), "the app cannot reopen it as its own");
+        // INF-WINDOW-CHROME-1: the host offers the native default box (`native::default_bounds`); the fill row's remembered placeholder
+        // box (480x360 at 40,40) must not win over it.
+        let mut args = args;
+        args["bounds"] = json!({"x": 510.0, "y": 170.0, "w": 900.0, "h": 700.0});
         call_os(&wm, "aa", OPEN, &args, BIG, true).await.unwrap();
         let w = wm.list(Some("aa")).await.unwrap().remove(0);
         assert_eq!((w.kind, w.main), (Kind::Native, true));
+        assert_eq!((w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h), (510.0, 170.0, 900.0, 700.0), "not the fill row's placeholder box");
         // Nothing set (fill, no controls): it stays where it is.
         call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!(null)), "Bb"), BIG, true).await.unwrap();
         let b = wm.list(Some("bb")).await.unwrap().remove(0);

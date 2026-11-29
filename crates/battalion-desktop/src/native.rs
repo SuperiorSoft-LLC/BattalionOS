@@ -137,10 +137,30 @@ pub const SKIP_TASKBAR: bool = false;
 
 /// The script the host page finds before it runs (`window.__BOS_WIN`): the app, the wid and the frame it shows. `src` is the app's
 /// origin joined with the window's route (a path on that origin, checked by `win_calls::route`). Run in the top frame only.
+/// INF-WINDOW-CHROME-1: the frame's url carries `bos-app=<app>` like every other frame of the OS (the main frame, a float), so the
+/// page knows it is in the OS; a route that already has it (a page that opened its window from its own url) keeps its own.
 pub fn host_script(app: &str, wid: &str, title: &str, origin: &str, route: &str) -> String {
-    let src = format!("{}{route}", origin.trim_end_matches('/'));
+    let src = format!("{}{}", origin.trim_end_matches('/'), with_frame_flag(route, app));
     let origin = origin.trim_end_matches('/');
     format!("window.__BOS_WIN={};", serde_json::json!({"app": app, "wid": wid, "title": title, "origin": origin, "src": src}))
+}
+
+/// The query flag every OS frame's url carries (ui `AppFrames.tsx` FRAME_FLAG, `floats.ts` floatUrl).
+pub const FRAME_FLAG: &str = "bos-app";
+
+/// `route` with `bos-app=<app>` in its query (before any `#`), unless it already names the flag. App ids need no escaping.
+fn with_frame_flag(route: &str, app: &str) -> String {
+    let (path, frag) = match route.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (route, None),
+    };
+    let has = path.split_once('?').is_some_and(|(_, q)| q.split('&').any(|kv| kv.split('=').next() == Some(FRAME_FLAG)));
+    let mut out = if has { path.to_string() } else { format!("{path}{}{FRAME_FLAG}={app}", if path.contains('?') { '&' } else { '?' }) };
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -209,7 +229,19 @@ mod tests {
     fn the_host_page_carries_the_frame_identity() {
         let p = host_script("demo-app", "w-demo-app-1", "Chat \"</script>", "http://127.0.0.1:4100/", "/session/e7?x=2");
         let v: serde_json::Value = serde_json::from_str(p.strip_prefix("window.__BOS_WIN=").unwrap().trim_end_matches(';')).unwrap();
-        assert_eq!(v, json!({"app": "demo-app", "wid": "w-demo-app-1", "title": "Chat \"</script>", "origin": "http://127.0.0.1:4100", "src": "http://127.0.0.1:4100/session/e7?x=2"}));
+        assert_eq!(v, json!({"app": "demo-app", "wid": "w-demo-app-1", "title": "Chat \"</script>", "origin": "http://127.0.0.1:4100", "src": "http://127.0.0.1:4100/session/e7?x=2&bos-app=demo-app"}));
+    }
+
+    // INF-WINDOW-CHROME-1: a popped-out main window (route "/" or its entry) is told it is in the OS like any other frame; a route
+    // that already carries the flag (a chat window opened from the page's own url) is left as it is.
+    #[test]
+    fn the_native_frame_url_carries_the_os_frame_flag_once() {
+        assert_eq!(with_frame_flag("/", "aa"), "/?bos-app=aa");
+        assert_eq!(with_frame_flag("/shell/dist/index.html", "infantry-ai"), "/shell/dist/index.html?bos-app=infantry-ai");
+        assert_eq!(with_frame_flag("/?bos-app=aa&popout=session:1", "aa"), "/?bos-app=aa&popout=session:1");
+        assert_eq!(with_frame_flag("/x?popout=1&bos-app=aa#top", "aa"), "/x?popout=1&bos-app=aa#top");
+        assert_eq!(with_frame_flag("/x#a?b", "aa"), "/x?bos-app=aa#a?b");
+        assert_eq!(with_frame_flag("/x?bos-apps=1", "aa"), "/x?bos-apps=1&bos-app=aa");
     }
 
     /// A fake engine: records what the OS asked of it.

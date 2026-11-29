@@ -441,7 +441,9 @@ impl WindowManager {
             return Ok((w.clone(), false));
         }
         let key = spec.key.clone();
-        let saved = self.saved_for(&app).await?.get(&key).cloned();
+        // INF-WINDOW-CHROME-1: a fill window's box is the placeholder below, never a size the person chose, so it is not restored
+        // when the same key opens as another kind (a fill main window popped out opens at the native default, not 480x360).
+        let saved = self.saved_for(&app).await?.get(&key).cloned().filter(|s| s.kind != Kind::Fill || spec.kind.is_none_or(|k| k == Kind::Fill));
         let default = Rect { x: 40.0, y: 40.0, w: 480.0, h: 360.0 };
         let restored = saved.is_some();
         let (kind, bounds, state) = match saved {
