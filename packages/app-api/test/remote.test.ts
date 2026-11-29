@@ -2,7 +2,7 @@
 // FS-REMOTE-4: the remote backend. Against the real bos-fs-service (tools/fs-service, run by cargo on 127.0.0.1:0 with a
 // temp root): list/read/write/watch, typed errors, a bad token, CORS. Plus the parts that need no service.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,6 +70,18 @@ describe("remote backend without a service", () => {
   it("REF-RC-2: os_fs_cancel with no job is bad_args, as under the OS", async () => {
     const bos = createBos(remoteTransport({ url: "http://127.0.0.1:1", token: TOKEN }));
     await expect(bos.call("os_fs_cancel", { job: "j1" })).rejects.toBeInstanceOf(BadArgsError);
+  });
+  it("REF-RC-3: the shared answers give the browser codes (fixtures/fs-remote-answers.json)", async () => {
+    const table = JSON.parse(readFileSync(new URL("../../../fixtures/fs-remote-answers.json", import.meta.url), "utf8")) as {
+      cases: { status: number; body: string; host: string; browser: string }[];
+    };
+    expect(table.cases.length).toBeGreaterThanOrEqual(5);
+    for (const c of table.cases) {
+      const fake = (async () => new Response(c.body, { status: c.status })) as typeof fetch;
+      const bos = createBos(remoteTransport({ url: "http://127.0.0.1:1", token: TOKEN, fetch: fake }));
+      const e = await bos.call("os_fs_read", { path: "a.txt" }).then(() => null, (x: unknown) => x as { code: string });
+      expect(e?.code, `${c.status} ${c.body}`).toBe(c.browser);
+    }
   });
   it("a bad url is refused", () => {
     expect(() => remoteTransport({ url: "file:///x", token: TOKEN })).toThrow(/bad_args/);

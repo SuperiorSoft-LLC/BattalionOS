@@ -1,0 +1,14 @@
+{
+ "_comment": "REF-RC-3 (docs/plans/REFACTOR-PLAN.md F2): the contract of the two file-service clients. Each case is one answer of a bos-fs-service to POST /v1/call. 'host' is the code the OS's client gives (crates/battalion-host/src/roots.rs Remote, checked by crates/battalion-host/tests/fs_roots.rs); 'browser' is the code app-api's remote backend gives (packages/app-api/src/remote.ts, checked by packages/app-api/test/remote.test.ts). They differ on purpose only where noted: the host keeps a code only when it is in KNOWN_CODES, and the browser reads a bare 403 as a CORS refusal. Change both clients together.",
+ "cases": [
+  { "status": 404, "body": "{\"ok\":false,\"error\":\"no such file or folder [not_found]\",\"code\":\"not_found\"}", "host": "not_found", "browser": "not_found" },
+  { "status": 400, "body": "{\"ok\":false,\"error\":\"path refused: '..' [bad_path]\",\"code\":\"bad_path\"}", "host": "bad_path", "browser": "bad_path" },
+  { "status": 409, "body": "{\"ok\":false,\"error\":\"that name is taken [exists]\",\"code\":\"exists\"}", "host": "exists", "browser": "exists" },
+  { "status": 400, "body": "{\"ok\":false,\"error\":\"no such job [bad_args]\",\"code\":\"bad_args\"}", "host": "bad_args", "browser": "bad_args" },
+  { "status": 401, "body": "{\"ok\":false,\"error\":\"a missing or wrong token [unauthorized]\",\"code\":\"unauthorized\"}", "host": "unauthorized", "browser": "unauthorized" },
+  { "status": 403, "body": "{\"ok\":false,\"error\":\"this origin is not allowed [origin]\",\"code\":\"origin\"}", "host": "origin", "browser": "origin" },
+  { "status": 502, "body": "bad gateway", "host": "io", "browser": "io" },
+  { "status": 500, "body": "{\"ok\":false,\"error\":\"it broke [frobbed]\",\"code\":\"frobbed\"}", "host": "io", "browser": "frobbed", "_note": "a code outside FsErrorCode: the host answers io, the browser passes it through" },
+  { "status": 403, "body": "forbidden", "host": "io", "browser": "origin", "_note": "a bare 403: in a browser it is a CORS refusal (REF-RC-1)" }
+ ]
+}

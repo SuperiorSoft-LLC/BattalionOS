@@ -255,3 +255,30 @@ fn ref_err_2_fs_error_codes_are_one_list() {
         assert!(schema.contains(e.code()), "FsError::code '{}' is not in FsErrorCode", e.code());
     }
 }
+
+/// REF-RC-3: the shared contract of the two file-service clients (fixtures/fs-remote-answers.json), the `host` column. A
+/// stand-in service on 127.0.0.1:0 gives each fixture answer in turn; the OS's client must give the case's code. The
+/// `browser` column is checked against the same answers by packages/app-api/test/remote.test.ts.
+#[test]
+fn ref_rc_3_the_shared_answers_give_the_host_codes() {
+    let table: Value = serde_json::from_str(include_str!("../../../fixtures/fs-remote-answers.json")).unwrap();
+    let cases = table["cases"].as_array().unwrap().clone();
+    assert!(cases.len() >= 5);
+    let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let srv = server.clone();
+    let answers = cases.clone();
+    std::thread::spawn(move || {
+        for c in answers {
+            let Ok(req) = srv.recv() else { return };
+            let body = c["body"].as_str().unwrap().to_string();
+            let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(c["status"].as_u64().unwrap() as u16));
+        }
+    });
+    let (_h, roots) = remote_roots(&url, TOKEN);
+    let nas = on(&roots, "nas");
+    for c in &cases {
+        let e = nas.call("os_fs_read", &json!({"path": "a.txt"})).unwrap_err();
+        assert_eq!(e.code, c["host"].as_str().unwrap(), "{c}: {e}");
+    }
+}
