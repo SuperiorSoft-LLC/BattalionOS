@@ -73,6 +73,28 @@ Without `files.read` your app can still read and stat each file it is handed (a 
 `files.read` only if the app browses the root itself, and `files.write` to save. The template declares text files, opens one
 it is handed, and has an "Open with…" button. Details: [commands.md](../commands.md#open-with-open-with-1).
 
+### How your app's window opens
+
+Your app opens in a window like any other: its main window is listed, minimized and restored by the OS the same way as the windows
+it opens itself. `app.json` `ui.window` says how it opens; set nothing and it fills the desktop area with no title bar (as Infantry AI
+does):
+
+```json
+"ui": { "entry": "ui/index.html",
+        "window": { "mode": "windowed", "width": 1000, "height": 680, "minWidth": 480, "minHeight": 320,
+                    "chrome": { "maximize": true, "popOut": true }, "taskbar": true } }
+```
+
+- `mode`: `fill` (default), `windowed` (a window inside the desktop, as the Files app), `external` (its own OS window).
+- `chrome`: the title-bar controls (`minimize`, `maximize`, `close`, `popOut`); none by default for `fill`, all for the others.
+  `popOut` lets the person move the window into its own OS window.
+- `resizable`, `minWidth`/`minHeight`, `x`/`y`, `taskbar` (default true).
+- Its taskbar and title icon is your `icon` (png or ico), else the OS icon; every window of your app uses it.
+
+Windows your page opens take the same options: `bos.windows.open({ key, kind: "float", chrome: { close: false }, resizable: false,
+minSize: { w: 400, h: 300 }, taskbar: true })`. `bos.windows.main()` gives your main window (its `wid`, to minimize or restore it).
+Details: [commands.md](../commands.md#the-main-window-window-model-1).
+
 ## 3. Run it while you work
 
 - **In a plain browser, no OS:** `pnpm dev` and open http://127.0.0.1:5173. `connect()` sees no OS and uses the local

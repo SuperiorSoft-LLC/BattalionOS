@@ -116,3 +116,11 @@ Cheap to reverse: the shell projection, `WindowBox` extraction, taskbar rule.
   a main window and of a float through the WM; fill vs windowed launch draws; chrome hidden when `chrome` says so.
 - Visual (Try / bos-dev): fill app with its entry; windowed Files with its entry; a float with its own entry; minimize + restore of
   each; pop-out. Screenshots in `%TEMP%\window-model-1\`.
+
+## 8. Window icons (owner report, added during Phase 2)
+
+A popped-out window showed another taskbar/title icon than the BattalionOS window: each OS window was built on its own
+(`main.rs`, `host.rs` `open_app_window`, `commands.rs` sign-in windows, `native_tauri.rs` native windows), some without `.icon()`,
+while the tray used `default_window_icon()`. Decision: one builder, `src/os_window.rs`, builds every OS window and sets a defined
+icon: the app's own `icon` (png/ico) for an app's window, else the OS icon. Option rejected: adding `.icon()` at each site (it drifts
+again with the next window). Guard: `every_os_window_is_built_by_the_one_builder` (tests/commands_frozen.rs).

@@ -365,7 +365,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
         const chromeOn = main?.kind === "fill" && (main.chrome?.minimize || main.chrome?.close || main.chrome?.popOut);
         const view = (
           <div key={id} className={`absolute inset-0 bg-background ${active || windowed ? "" : "hidden"}`} data-view={id} data-kind={main?.kind}>
-            {page && !slots && <Frame id={id} page={page} reload={reloads[id] ?? 0} active={active} onWindow={onWindow} />}
+            {page && !slots && <Frame id={id} page={page} reload={reloads[id] ?? 0} active={active || windowed} onWindow={onWindow} />}
             {page && slots && area.kind !== "status" && !errors[id] && (
               <div className="absolute inset-0 grid place-items-center text-sm text-muted-foreground" data-slot-view={id}>
                 <Button size="sm" onClick={() => { shownSlot.current = null; send(slots, openOp(id, page, labelOf(m, id), FRAME_FLAG)); shownSlot.current = id; }}>Show {labelOf(m, id)}</Button>
