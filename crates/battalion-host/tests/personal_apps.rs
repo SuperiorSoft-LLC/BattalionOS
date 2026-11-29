@@ -274,3 +274,21 @@ fn approving_an_update_of_a_running_personal_app_finishes() {
     assert_eq!(w.version("float-me").as_deref(), Some("1.0.7"));
     let _ = a.supervisor().stop("float-me");
 }
+
+/// REF-RM-0 (repro): a personal app removed with `Armory::remove` (the Armory's Remove button) is gone: `apps/<id>` is
+/// deleted and `personal_app(id)` answers `None`. Fails today: `delete_app_files` leaves `personal.json`, so the folder
+/// stays and the marker still answers. Fix: REF-RM-1 (`APP_MARKERS`).
+#[test]
+#[ignore = "REF-RM-1: Armory::remove leaves apps/<id>/personal.json (repro of REF-RM-0)"]
+fn ref_rm_0_removing_a_personal_app_leaves_no_marker() {
+    let w = World::new("rm0");
+    let a = w.armory();
+    w.personal("r1", &w.app("gone-me", "1.0.0", &[]), "agent A");
+    offer_of(a.process_inbox());
+    a.personal_answer("r1", true).unwrap();
+    assert!(a.personal_app("gone-me").is_some());
+    a.remove("gone-me", &battalion_host::armory::RemoveOptions::default()).unwrap();
+    assert_eq!(w.version("gone-me"), None);
+    assert!(a.personal_app("gone-me").is_none(), "personal.json survived the remove");
+    assert!(!w.paths.app_dir("gone-me").unwrap().exists(), "apps/gone-me survived the remove");
+}
