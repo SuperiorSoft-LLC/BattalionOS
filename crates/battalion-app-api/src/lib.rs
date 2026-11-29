@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod manifest;
 pub mod runtime;
 pub mod schemas;
+pub mod settings;
 pub mod version;
 pub mod windows;
 
