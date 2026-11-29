@@ -35,6 +35,7 @@ pub mod personal;
 pub mod progress;
 pub mod recover;
 pub mod remove;
+pub(crate) mod sig;
 pub mod update;
 
 pub use catalog::{CatalogEntry, Listing};

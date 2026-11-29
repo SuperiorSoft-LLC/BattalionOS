@@ -9,7 +9,6 @@ use super::*;
 use crate::supervisor::platform_key;
 use battalion_app_api::manifest::safe_rel_path;
 use battalion_app_api::{CatalogApp, Feed, FeedPlatform, Manifest, ManifestError, CONTRACT};
-use minisign_verify::{PublicKey, Signature};
 use progress::Progress;
 use std::io::Read;
 
@@ -53,21 +52,7 @@ impl Armory {
 
     /// Minisign over the package bytes, streamed. `key` is the pinned key.
     pub(crate) fn verify_signature(&self, file: &Path, signature: &str, key: &str) -> Result<()> {
-        let bad = |e: minisign_verify::Error| ArmoryError::BadSignature(e.to_string());
-        let key = key.trim();
-        let pk = if key.contains('\n') { PublicKey::decode(key) } else { PublicKey::from_base64(key) }.map_err(bad)?;
-        let sig = Signature::decode(signature.trim()).map_err(bad)?;
-        let mut v = pk.verify_stream(&sig).map_err(bad)?;
-        let mut f = std::fs::File::open(file)?;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            v.update(&buf[..n]);
-        }
-        v.finalize().map_err(bad)
+        sig::verify_stream(file, signature, key)
     }
 
     /// Unzip `zip_path` into the empty-or-new folder `dest`. Refuses a path that leaves the

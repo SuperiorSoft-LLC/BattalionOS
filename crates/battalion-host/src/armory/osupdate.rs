@@ -7,7 +7,6 @@
 //! the next start (the new version, or the old one when the installer was cancelled) and the apps that ran are started again.
 
 use super::*;
-use minisign_verify::{PublicKey, Signature};
 
 /// Where the OS looks for itself. Data, read from the OS's config; the key is the one in `tauri.conf.json`
 /// (`plugins.updater.pubkey`: base64 of a minisign `.pub` file).
@@ -123,22 +122,9 @@ impl Armory {
 
     fn os_download(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
         self.os_fetch_to(&*self.fetcher, &upd.url, dest, "installer", on_bytes)?;
-        let mut buf = vec![0u8; 64 * 1024];
         let pk_text = decode_text(&feed.pubkey, "the OS key")?;
         let sig_text = decode_text(&upd.signature, "the installer signature")?;
-        let bad = |e: minisign_verify::Error| ArmoryError::BadSignature(e.to_string());
-        let pk = PublicKey::decode(&pk_text).map_err(bad)?;
-        let sig = Signature::decode(&sig_text).map_err(bad)?;
-        let mut v = pk.verify_stream(&sig).map_err(bad)?;
-        let mut f = std::fs::File::open(dest)?;
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            v.update(&buf[..n]);
-        }
-        v.finalize().map_err(bad)
+        sig::verify_stream(dest, &sig_text, &pk_text)
     }
 
     fn apk_fetcher(&self, feed: &ApkFeed) -> Arc<dyn Fetcher> {
