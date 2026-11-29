@@ -2,7 +2,10 @@
 // The shell: reads the installed list from the host, owns the model, wires the views. An app opens inside this window (os_open_app_window
 // -> os://app-open): its page fills the app area above the taskbar, in a frame that is hidden, never reloaded, on minimize.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { Button, RefusalBanner } from "../kit";
+import { Button, RefusalBanner, type BannerTone } from "../kit";
+
+/** REF-UI-1: the shell notice: its text and the tone it is drawn in. */
+type Notice = { text: string; tone: BannerTone };
 import { closeAsks, closeNoticeSeen, CLOSE_NOTICE_TEXT } from "./closeNotice";
 import { firstRunInstalled, firstRunNoticeText } from "./firstRunNotice";
 import { Armory } from "./Armory";
@@ -51,10 +54,10 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       off();
     };
   }, [os, phone]);
-  const [notice, setNotice] = useState<string | null>(null);
-  // PERSONAL-UPDATE-HANG-1: a success notice is drawn green; every other notice stays the red refusal.
-  // The text of the last success notice: any other notice set later (an error) differs and stays red.
-  const [okNotice, setOkNotice] = useState<string | null>(null);
+  // REF-UI-1: a notice is {text, tone}; the tone is set with the notice, never guessed by comparing texts
+  // (PERSONAL-UPDATE-HANG-1's success notice is drawn green, every other notice stays the red refusal).
+  const [notice, setNote] = useState<Notice | null>(null);
+  const setNotice = useCallback((text: string | null, tone: BannerTone = "danger") => setNote(text === null ? null : { text, tone }), []);
   const [firstRunIds, setFirstRunIds] = useState<string[]>([]);
   // BOS-AND-SELFUPDATE-1: the version whose "ready" notice was put off (it comes back for a newer one).
   const [osPutOff, setOsPutOff] = useState<string | null>(null);
@@ -200,8 +203,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const answerPersonal = useCallback(
     async (rid: string, approve: boolean) => {
       const r = await os.personalAnswer!(rid, approve);
-      setNotice(r.message);
-      setOkNotice(answerTone(r.state) === "ok" ? r.message : null);
+      setNotice(r.message, answerTone(r.state) === "ok" ? "ok" : "danger");
       await loadPersonal();
       if (r.state === "approved") {
         await loadInstalled();
@@ -378,7 +380,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         </div>
       )}
       <div className="px-3 pt-2 empty:hidden">
-        <RefusalBanner tone={notice !== null && notice === okNotice ? "ok" : "danger"} text={notice ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
+        <RefusalBanner tone={notice?.tone ?? "danger"} text={notice?.text ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
       <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={(id) => (id === ARMORY_ICON ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : null) : m.installed.find((a) => a.id === id)?.badge ?? null)} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
         <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
