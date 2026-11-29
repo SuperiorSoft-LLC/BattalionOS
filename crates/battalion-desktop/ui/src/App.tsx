@@ -24,7 +24,7 @@ import { ResizeEdges, TitleBar } from "./TitleBar";
 import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
 import { PersonalPrompt } from "./PersonalPrompt";
 import type { PersonalOffer } from "./os";
-import { PERSONAL_RECHECK_MS } from "./personal";
+import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
   const [m, dispatch] = useReducer(reduce, initial);
@@ -52,6 +52,9 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     };
   }, [os, phone]);
   const [notice, setNotice] = useState<string | null>(null);
+  // PERSONAL-UPDATE-HANG-1: a success notice is drawn green; every other notice stays the red refusal.
+  // The text of the last success notice: any other notice set later (an error) differs and stays red.
+  const [okNotice, setOkNotice] = useState<string | null>(null);
   const [firstRunIds, setFirstRunIds] = useState<string[]>([]);
   // BOS-AND-SELFUPDATE-1: the version whose "ready" notice was put off (it comes back for a newer one).
   const [osPutOff, setOsPutOff] = useState<string | null>(null);
@@ -175,6 +178,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     async (rid: string, approve: boolean) => {
       const r = await os.personalAnswer!(rid, approve);
       setNotice(r.message);
+      setOkNotice(answerTone(r.state) === "ok" ? r.message : null);
       await loadPersonal();
       if (r.state === "approved") {
         await loadInstalled();
@@ -338,7 +342,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         </div>
       )}
       <div className="px-3 pt-2 empty:hidden">
-        <RefusalBanner text={notice ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
+        <RefusalBanner tone={notice !== null && notice === okNotice ? "ok" : "danger"} text={notice ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
       <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={(id) => (id === ARMORY_ICON ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : null) : m.installed.find((a) => a.id === id)?.badge ?? null)} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
         <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} />

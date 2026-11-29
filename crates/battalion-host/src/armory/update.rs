@@ -240,6 +240,10 @@ impl Armory {
                     Ok(0) | Err(_) => return Ok(()),
                     Ok(n) => (format!("its {n} running {} finish", if n == 1 { "task" } else { "tasks" }), None),
                 },
+                // PERSONAL-UPDATE-HANG-1: nothing live to ask (a pages-only app has no process; a process that already ended
+                // has nothing left to checkpoint). Asking again cannot change that, so it is ready now; waiting here held the
+                // update (and the person's Install click) for the whole prepare wait.
+                Err(crate::supervisor::SupError::WrongState(_)) => return Ok(()),
                 // It names `prepare` and gives no valid answer: still running, so it is asked again.
                 Err(e) => {
                     asked = true;

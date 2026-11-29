@@ -251,3 +251,26 @@ fn dev_ops_install_update_rollback_uninstall_headless() {
     done(&a);
     assert_eq!(w.version("dev-me"), None);
 }
+
+/// PERSONAL-UPDATE-HANG-1: approving an update of a personal app that is RUNNING finishes (stop, switch, start again) and
+/// never hangs; the app runs the new version afterwards.
+#[test]
+fn approving_an_update_of_a_running_personal_app_finishes() {
+    let w = World::new("running-update");
+    let a = Arc::new(w.armory());
+    w.personal("r1", &w.app("float-me", "1.0.6", &[]), "agent A");
+    offer_of(a.process_inbox());
+    a.personal_answer("r1", true).unwrap();
+    a.supervisor().start("float-me").unwrap();
+    w.personal("r2", &w.app("float-me", "1.0.6", &[]), "agent A");
+    offer_of(a.process_inbox());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a2 = a.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(a2.personal_answer("r2", true).map_err(|e| e.to_string()));
+    });
+    let r = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("approving the update of a running app hung").unwrap();
+    assert_eq!((r.state.as_str(), r.from.as_deref(), r.version.as_deref()), ("approved", Some("1.0.6"), Some("1.0.7")));
+    assert_eq!(w.version("float-me").as_deref(), Some("1.0.7"));
+    let _ = a.supervisor().stop("float-me");
+}

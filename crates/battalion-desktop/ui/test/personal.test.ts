@@ -2,7 +2,7 @@
 // PERSONAL-APPS-1: the approval prompt names the app, the agent and every manifest permission; My apps lists personal apps only.
 import { describe, expect, it } from "vitest";
 import type { InstalledApp, PersonalOffer } from "../src/os";
-import { installLabel, otherAgentNote, permissionLines, personalIds, promptLine, promptTitle, SHARE_URL } from "../src/personal";
+import { answerTone, installLabel, otherAgentNote, permissionLines, personalIds, promptLine, promptTitle, SHARE_URL } from "../src/personal";
 
 const offer = (o: Partial<PersonalOffer> = {}): PersonalOffer => ({ rid: "r1", id: "todo-me", name: "My Todo", version: "1.0.0", builtVersion: "1.0.0", agent: "fullstack agent", permissions: [], kind: "new", sha256: "x", ...o });
 
@@ -34,5 +34,14 @@ describe("My apps", () => {
   });
   it("share is a pointer to CONTRIBUTING, not a publish", () => {
     expect(SHARE_URL).toMatch(/CONTRIBUTING\.md$/);
+  });
+});
+
+// PERSONAL-UPDATE-HANG-1: "the user approved; 'Float Test' updated 1.0.6 -> 1.0.7" is news, not an error.
+describe("the answer notice", () => {
+  it("is green for approved and declined, red only for a failed install", () => {
+    expect(answerTone("approved")).toBe("ok");
+    expect(answerTone("declined")).toBe("ok");
+    expect(answerTone("failed")).toBe("danger");
   });
 });

@@ -49,3 +49,8 @@ export function personalIds(installed: InstalledApp[]): string[] {
 /** "Share to Armory…" is not built yet: the way to share is the catalog's CONTRIBUTING. Nothing is published from here. */
 export const SHARE_URL = "https://github.com/SuperiorSoft-LLC/battalionOS-apps/blob/main/CONTRIBUTING.md";
 export const SHARE_TEXT = "Sharing a personal app in the Armory catalog is not built into BattalionOS yet, and nothing is published from here. To offer it to others, follow CONTRIBUTING.md of the BattalionOS apps catalog:";
+
+/** PERSONAL-UPDATE-HANG-1: the notice tone of an answer: only a failed install is an error; approved and declined are plain news. */
+export function answerTone(state: string): "danger" | "ok" {
+  return state === "failed" ? "danger" : "ok";
+}

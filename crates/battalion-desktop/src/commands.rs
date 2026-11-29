@@ -1747,6 +1747,10 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
     let r = blocking(move || a.personal_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
     if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
         announce(&app, &host, id).await;
+        // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
+        if let (Some(from), Some(to)) = (&r.from, &r.version) {
+            updated(&app, &host, &battalion_host::armory::Updated { id: id.clone(), from: from.clone(), to: to.clone() }).await;
+        }
     }
     Ok(json!(r))
 }
