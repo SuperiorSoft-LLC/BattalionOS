@@ -327,3 +327,52 @@ fn ref_upd_0_a_folder_update_after_failed_is_refused_today() {
     assert_eq!(cur.version, "1.0.0");
     assert!(matches!(cur.state, battalion_host::state::AppState::Failed(_)), "{:?}", cur.state);
 }
+
+// ---- REF-SAME-0: a crash inside the same-version reinstall (docs/plans/REFACTOR-PLAN.md D3) --------------------
+
+/// The child half: installs the folder in BOS_CHILD_DIR and is killed by `BATTALION_KILL_AT` (crash-points feature,
+/// as in tests/armory.rs). A no-op in a normal run.
+#[test]
+fn same_crash_child() {
+    let (Ok(root), Ok(dir)) = (std::env::var("BOS_SAME_ROOT"), std::env::var("BOS_SAME_DIR")) else { return };
+    let paths = Paths::new(PathBuf::from(&root).join("home"));
+    let sup = common::sup(paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
+    let a = Armory::with_parts(paths, sup, "1.0.0", Settings::default(), Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }));
+    let r = a.install_from_path(Path::new(&dir), &yes());
+    println!("child finished without being killed: {r:?}");
+    std::process::exit(0);
+}
+
+/// REF-SAME-0 (repro): a same-version reinstall killed while it rewrites the LIVE version folder. The only kill point in
+/// that branch before the copy is `switch` (just before `remove_tree(vdir)`); the state "killed between remove_tree and
+/// the end of copy_tree" is made by killing at `switch` and then emptying the live folder, as the half-done copy would.
+/// Recovery must not report that as clean. Fails today: `recover_update` sees `cur.version == old` and answers "undone"
+/// with the live folder broken. Fix: REF-SAME-1.
+#[test]
+#[ignore = "REF-SAME-1: recovery reports a half-copied same-version reinstall as undone (repro of REF-SAME-0)"]
+fn ref_same_0_a_crash_mid_same_version_reinstall_is_not_reported_clean() {
+    let w = World::new("same0");
+    let dir = unpacked(&w, "hello", "1.0.0", "v1");
+    w.armory(vec![]).install_from_path(&dir, &yes()).unwrap();
+    std::fs::write(dir.join("ui/index.html"), "v1b").unwrap();
+    let log = std::fs::File::create(w.root.join("same-child.log")).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["same_crash_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env("BOS_SAME_ROOT", &w.root)
+        .env("BOS_SAME_DIR", &dir)
+        .env("BATTALION_KILL_AT", "switch")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(99), "the child was not killed at 'switch'");
+    // The half-done copy: the live folder lost its files.
+    let vdir = w.paths.version_dir("hello", "1.0.0").unwrap();
+    std::fs::remove_file(vdir.join("ui/index.html")).unwrap();
+    std::fs::remove_file(vdir.join("app.json")).unwrap();
+    let rec = w.armory(vec![]).recover().unwrap();
+    assert_eq!(rec.len(), 1);
+    let whole = vdir.join("app.json").is_file() && vdir.join("ui/index.html").is_file();
+    assert!(whole || rec[0].outcome != "undone", "recovery said '{}' but the live folder {vdir:?} is broken", rec[0].outcome);
+}
