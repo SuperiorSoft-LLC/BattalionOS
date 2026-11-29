@@ -82,7 +82,7 @@ pub struct FolderInstalled {
 }
 
 fn local_path(paths: &Paths, id: &str) -> Result<PathBuf> {
-    Ok(paths.app_dir(id)?.join("local.json"))
+    Ok(paths.app_dir(id)?.join(super::remove::LOCAL_MARKER))
 }
 
 /// The package a picked path names, and what signs it. `zipped` = made from an unpacked folder (a staging file).

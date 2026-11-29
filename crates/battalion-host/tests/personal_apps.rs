@@ -279,7 +279,6 @@ fn approving_an_update_of_a_running_personal_app_finishes() {
 /// deleted and `personal_app(id)` answers `None`. Fails today: `delete_app_files` leaves `personal.json`, so the folder
 /// stays and the marker still answers. Fix: REF-RM-1 (`APP_MARKERS`).
 #[test]
-#[ignore = "REF-RM-1: Armory::remove leaves apps/<id>/personal.json (repro of REF-RM-0)"]
 fn ref_rm_0_removing_a_personal_app_leaves_no_marker() {
     let w = World::new("rm0");
     let a = w.armory();

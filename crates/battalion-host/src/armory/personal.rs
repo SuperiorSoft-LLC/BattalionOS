@@ -280,7 +280,6 @@ impl Armory {
             "uninstall" => {
                 let id = need_id()?;
                 self.remove(&id, &RemoveOptions { purge_state: req.purge_state })?;
-                let _ = std::fs::remove_file(self.paths.app_dir(&id)?.join("personal.json"));
                 Ok(done(&id, None, None, format!("removed {id}")))
             }
             "open" => {
@@ -296,7 +295,7 @@ impl Armory {
 
     /// The personal app marker of an installed app.
     pub fn personal_app(&self, id: &str) -> Option<PersonalApp> {
-        store::read_json(&self.paths.app_dir(id).ok()?.join("personal.json")).ok().flatten()
+        store::read_json(&self.paths.app_dir(id).ok()?.join(super::remove::PERSONAL_MARKER)).ok().flatten()
     }
 
     /// The prompts waiting for the person (the snapshots staged and not answered).
@@ -501,7 +500,7 @@ impl Armory {
             Some(_) => self.update(id, &UpdateOptions { channel: Some("stable".into()), now: true, ..UpdateOptions::default() }).map(|u| (u.to, Some(u.from))),
         };
         if r.is_ok() || self.load_current(id).ok().flatten().is_some() {
-            store::write_json(&self.paths.app_dir(id)?.join("personal.json"), &marker)?;
+            store::write_json(&self.paths.app_dir(id)?.join(super::remove::PERSONAL_MARKER), &marker)?;
         }
         r
     }
