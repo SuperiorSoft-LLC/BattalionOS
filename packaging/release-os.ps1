@@ -18,6 +18,11 @@
 # BATTALION_OS_UPDATE_FEED / BATTALION_OS_UPDATE_PUBKEY, and -BaseUrl names where the MSI will be served (a file: url for a local
 # feed). Use the THROWAWAY key with it. -FirstRun swaps packaging/first-run.json for the length of the build only (restored in a
 # finally block), so the installed OS installs the apps from a local catalog.
+#
+# BOS-ARMORY-APP-1: -Bundled <folder> names the apps the OS carries (the Armory): each <id>-<version>-windows-x86_64.bosapp with
+# its .minisig, signed with the SAME key as the OS (the updater key; the OS refuses an armory.manage app signed with any
+# other). They are laid down as bundled\ beside the executable (Tauri bundle resources); the OS installs each one at its
+# first start, puts it back when missing or broken, and offers Start > Repair Armory from it.
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][string]$OutDir,
@@ -26,6 +31,7 @@ param(
     [string]$BaseUrl,
     [switch]$TestBuild,
     [string]$FirstRun,
+    [string]$Bundled,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -57,6 +63,21 @@ try {
         $msiConf | Add-Member -NotePropertyName version -NotePropertyValue $Version -Force
         $msiConf.bundle | Add-Member -NotePropertyName createUpdaterArtifacts -NotePropertyValue $false -Force
         $conf = Join-Path $OutDir 'build-config.json'
+        # BOS-ARMORY-APP-1: the bundled apps go beside the executable as bundled\ (a staging copy, removed after the build).
+        $stage = Join-Path $repo 'packaging\.bundled'
+        Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+        if ($Bundled) {
+            $pkgs = @(Get-ChildItem -LiteralPath $Bundled -Filter '*-windows-x86_64.bosapp' -File)
+            if (-not $pkgs) { throw "-Bundled: no *-windows-x86_64.bosapp in $Bundled" }
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            foreach ($p in $pkgs) {
+                if (-not (Test-Path -LiteralPath "$($p.FullName).minisig")) { throw "-Bundled: $($p.Name) has no .minisig beside it" }
+                Copy-Item -LiteralPath $p.FullName, "$($p.FullName).minisig" $stage
+            }
+            $msiConf.bundle | Add-Member -NotePropertyName resources -NotePropertyValue ([ordered]@{ '../../packaging/.bundled/' = 'bundled/' }) -Force
+        } else {
+            Write-Warning 'no -Bundled: this MSI carries no Armory (the OS opens with no app store; Repair Armory has nothing to repair from)'
+        }
         # Relative paths in the committed config are relative to crates\battalion-desktop; keep them so by writing it into packaging\.
         $conf = Join-Path $repo "packaging\.build-config-$Version.json"
         $msiConf | ConvertTo-Json -Depth 10 | Set-Content $conf -Encoding utf8
@@ -69,7 +90,7 @@ try {
             if ($TestBuild) { $tauriArgs += @('--features', 'test-update') }
             pnpm @tauriArgs
             if ($LASTEXITCODE) { throw 'MSI build failed' }
-        } finally { Pop-Location; Remove-Item $conf -ErrorAction SilentlyContinue }
+        } finally { Pop-Location; Remove-Item $conf -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
     }
     $meta = cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $repo 'Cargo.toml') | ConvertFrom-Json
     $built = Join-Path $meta.target_directory "release\bundle\msi\$msiName"

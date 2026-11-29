@@ -11,3 +11,4 @@ node_modules/
 Thumbs.db
 crates/battalion-desktop/gen/
 crates/battalion-desktop/permissions/
+packaging/.bundled/

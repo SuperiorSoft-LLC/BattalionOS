@@ -38,6 +38,14 @@ pwsh packaging/test-msi.ps1          # installs it silently both ways and checks
 The template is `windows/main.wxs` (from the Infantry AI per-user template, cut down, plus the page); the plan
 component is `windows/first-run.wxs`.
 
+## The bundled Armory (BOS-ARMORY-APP-1)
+
+The Armory is an app of its own (repo battalionos-armory), preinstalled with the OS. `release-os.ps1 -Bundled <folder>`
+lays its package (`armory-<v>-windows-x86_64.bosapp` + `.minisig`, signed with the OS updater key) beside the executable
+as `bundled\`. At every start the OS installs it when it is missing, broken or older than that copy (a newer one, updated
+from the catalog, is kept); Start > Repair Armory puts it back from the same copy. Without `-Bundled` the script warns:
+that MSI carries no Armory.
+
 ## First-install kit for Windows Sandbox
 
 `packaging/make-sandbox-kit.ps1` builds a folder (outside the repos) with a real app package, a local catalog and feed

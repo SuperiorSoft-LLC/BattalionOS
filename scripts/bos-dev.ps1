@@ -37,7 +37,11 @@ param(
   [int]$WaitSec = 120,         # how long a headless op waits for the dev OS's answer
   # BOS-NIGHTLY-CHANNEL-1: KEY=VALUE for the OS itself, to try its own update against a LOCAL feed. Builds with the `test-update`
   # feature too. Only BATTALION_OS_UPDATE_* and WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS (a loopback CDP port) are accepted.
-  [string[]]$TestUpdateEnv = @()
+  [string[]]$TestUpdateEnv = @(),
+  # BOS-ARMORY-APP-1: a folder of bundled app packages (<id>-<v>-windows-x86_64.bosapp + .minisig), laid beside the dev OS's exe as
+  # bundled\ (what the MSI lays down). Sign them with a throwaway key and pass its .pub, base64, as
+  # -TestUpdateEnv BATTALION_OS_UPDATE_PUBKEY=<...> so this test build trusts it as the OS key.
+  [string]$Bundled = ''
 )
 $ErrorActionPreference = 'Stop'
 # Everything started below inherits this: no installed-app, daemon or OS variable reaches cargo, pnpm, vite, the OS or the app.
@@ -138,6 +142,11 @@ function Start-Os {
   # A leftover copy still running (its launcher already gone) would lock the file: end it, by pid, by its own path under <DevRoot>.
   Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $exe } | ForEach-Object { Stop-Tree $_.ProcessId }
   Copy-Item (Join-Path $OsTargetDir 'debug\battalion-desktop.exe') $exe -Force
+  if ($Bundled) {
+    $bd = Join-Path (Split-Path $exe) 'bundled'
+    New-Item -ItemType Directory -Force $bd | Out-Null
+    Get-ChildItem -LiteralPath $Bundled -File | Where-Object { $_.Name -match '\.bosapp(\.minisig)?$' } | Copy-Item -Destination $bd -Force
+  }
   $q = { param($s) '"' + $s + '"' }
   $argLine = ''
   for ($i = 0; $i -lt $App.Count; $i++) {
