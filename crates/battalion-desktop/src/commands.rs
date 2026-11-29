@@ -329,7 +329,7 @@ fn fs_poller(app: AppHandle, paths: battalion_host::Paths) {
 #[tauri::command]
 pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
     crate::access::authorize_frame(window.label(), "os_frame_fs", &id).map_err(|e| e.to_string())?;
-    let cmd = battalion_host::fs::COMMANDS.iter().chain(battalion_host::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call"))?;
+    let cmd = battalion_host::fs::COMMANDS.iter().chain(battalion_host::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call [bad_args]"))?;
     let args = args.unwrap_or(Value::Null);
     // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
     if let Err(e) = allowed(&host, &id, cmd).await {
@@ -393,7 +393,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
                     Ok(json!({"watch": w}))
                 }
                 UNWATCH => {
-                    let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch")?;
+                    let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch [bad_args]")?;
                     ws.remove(&id, w).map_err(err)?;
                     Ok(Value::Null)
                 }
@@ -449,7 +449,7 @@ async fn remote_fs(app: AppHandle, paths: battalion_host::Paths, roots: battalio
                 Ok(json!({"watch": wid}))
             }
             UNWATCH => {
-                let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch")?;
+                let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch [bad_args]")?;
                 if remote_unwatch(&id, w) {
                     Ok(Value::Null)
                 } else {
@@ -675,7 +675,7 @@ pub async fn os_fs_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value
     authorize_shell(window.label(), "os_fs_info").map_err(|e| e.to_string())?;
     let paths = host.paths.clone();
     blocking(move || {
-        let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| e.to_string())?;
+        let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
         Ok(json!({"root": battalion_host::fs::display(fs.root())}))
     })
     .await?
