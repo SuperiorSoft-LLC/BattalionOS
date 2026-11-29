@@ -269,3 +269,61 @@ fn a_catalog_app_is_not_replaced_from_a_folder_without_asking() {
     w.armory(vec![src]).install_from_path(&local, &FolderOptions { replace_catalog: true, ..Default::default() }).unwrap();
     assert_eq!(w.version("hello").as_deref(), Some("2.0.0"));
 }
+
+// ---- REF-UPD-0: pin today's folder-update behaviour (docs/plans/REFACTOR-PLAN.md D2) ---------------------------
+// These record what happens NOW, so REF-UPD-1/2 cannot change it by accident. REF-UPD-3 (DECIDE) would flip the first two.
+
+fn unpacked(w: &World, id: &str, version: &str, page: &str) -> PathBuf {
+    let dir = w.root.join(format!("unpacked-{id}"));
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::write(dir.join("ui/index.html"), page).unwrap();
+    std::fs::write(dir.join("app.json"), World::manifest(id, version).to_string()).unwrap();
+    dir
+}
+
+/// REF-UPD-0 (pin): a folder update of a RUNNING app applies at once (no "get ready" wait, no "Update now"/"Later"):
+/// the app is stopped, switched and started on the new version in the same call.
+#[test]
+fn ref_upd_0_a_folder_update_of_a_running_app_applies_at_once() {
+    let w = World::new("upd0-running");
+    let a = w.armory(vec![]);
+    a.install_from_path(&unpacked(&w, "hello", "1.0.0", "v1"), &yes()).unwrap();
+    a.supervisor().start("hello").unwrap();
+    assert_eq!(Current::load(&w.paths.current_json("hello").unwrap()).unwrap().unwrap().state, battalion_host::state::AppState::Running);
+    let r = a.install_from_path(&unpacked(&w, "hello", "1.1.0", "v2"), &yes()).unwrap();
+    assert_eq!((r.from.as_deref(), r.version.as_str()), (Some("1.0.0"), "1.1.0"));
+    let cur = Current::load(&w.paths.current_json("hello").unwrap()).unwrap().unwrap();
+    assert_eq!((cur.version.as_str(), &cur.state), ("1.1.0", &battalion_host::state::AppState::Running), "started again on the new version");
+    let _ = a.supervisor().stop("hello");
+}
+
+/// REF-UPD-0 (pin): a folder version OLDER than the installed one installs without a word (no confirm, no refusal).
+#[test]
+fn ref_upd_0_a_folder_downgrade_installs_without_a_confirm() {
+    let w = World::new("upd0-down");
+    let a = w.armory(vec![]);
+    a.install_from_path(&unpacked(&w, "hello", "1.1.0", "new"), &yes()).unwrap();
+    let r = a.install_from_path(&unpacked(&w, "hello", "1.0.0", "old"), &yes()).unwrap();
+    assert_eq!((r.from.as_deref(), r.version.as_str()), (Some("1.1.0"), "1.0.0"));
+    assert_eq!(w.version("hello").as_deref(), Some("1.0.0"));
+    assert_eq!(std::fs::read_to_string(w.paths.version_dir("hello", "1.0.0").unwrap().join("ui/index.html")).unwrap(), "old");
+}
+
+/// REF-UPD-0 (pin): a folder update (a different version) of an app in `Failed` is REFUSED today. `local_replace`
+/// accepts `Failed` at its gate, but `switch_and_start` then tries `Failed -> Updating`, which the state machine does not
+/// allow, and the error comes back as an `Io` ("an app cannot go from failed to updating"). The app stays on the old
+/// version, still failed. Recorded as it is; whether a failed app should take a folder update is for REF-UPD-2/3.
+#[test]
+fn ref_upd_0_a_folder_update_after_failed_is_refused_today() {
+    let w = World::new("upd0-failed");
+    let a = w.armory(vec![]);
+    a.install_from_path(&unpacked(&w, "hello", "1.0.0", "v1"), &yes()).unwrap();
+    let p = w.paths.current_json("hello").unwrap();
+    let mut cur = Current::load(&p).unwrap().unwrap();
+    cur.transition(&p, battalion_host::state::AppState::Failed("test: it broke".into())).unwrap();
+    let e = a.install_from_path(&unpacked(&w, "hello", "1.1.0", "v2"), &yes()).unwrap_err();
+    assert!(matches!(&e, ArmoryError::Io(m) if m.contains("cannot go from failed to updating")), "{e:?}");
+    let cur = Current::load(&p).unwrap().unwrap();
+    assert_eq!(cur.version, "1.0.0");
+    assert!(matches!(cur.state, battalion_host::state::AppState::Failed(_)), "{:?}", cur.state);
+}
