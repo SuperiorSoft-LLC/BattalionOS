@@ -376,3 +376,57 @@ fn ref_same_0_a_crash_mid_same_version_reinstall_is_not_reported_clean() {
     let whole = vdir.join("app.json").is_file() && vdir.join("ui/index.html").is_file();
     assert!(whole || rec[0].outcome != "undone", "recovery said '{}' but the live folder {vdir:?} is broken", rec[0].outcome);
 }
+
+// ---- REF-PROC-0: an app's `init` is not spawned like its worker (docs/plans/REFACTOR-PLAN.md P1) ----------------
+
+/// An unpacked folder with the demo library and helper, whose `init` runs the helper with `init_arg`.
+fn init_app(w: &World, id: &str, init_arg: &str) -> PathBuf {
+    let dir = w.root.join(format!("init-{id}"));
+    common::lay_demo(&dir);
+    let m = serde_json::json!({"manifest":1,"id":id,"name":"Init","version":"1.0.0","contract":{"min":1,"max":1},
+        "process":{ platform_key(): {"library": common::LIB_IN_PACKAGE} },
+        "init":{"exec": common::HELPER_IN_PACKAGE, "args":[init_arg]},"state":{"schema":1}});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    dir
+}
+
+fn armory_init_timeout(w: &World, ms: u64) -> Armory {
+    let sup = common::sup(w.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
+    let st = Settings { init_timeout_ms: ms, ..Settings::default() };
+    Armory::with_parts(w.paths.clone(), sup, "1.0.0", st, Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }))
+}
+
+/// REF-PROC-0 (repro): an `init` that starts a helper and hangs. After the install times out, the helper (the init's
+/// child, the install's grandchild) must be gone, as a worker's grandchild ends with its job. Fails today: `run_init`
+/// has no job/group and `child.kill()` ends the direct child only. Fix: REF-PROC-2.
+#[test]
+#[ignore = "REF-PROC-2: run_init's timeout kill leaves the init's child running (repro of REF-PROC-0)"]
+fn ref_proc_0_a_hanging_init_leaves_no_helper_behind() {
+    let w = World::new("proc0-hang");
+    let e = armory_init_timeout(&w, 3000).install_from_path(&init_app(&w, "hang-me", "--init-spawn-hang"), &yes()).unwrap_err();
+    assert!(e.to_string().contains("did not end"), "{e}");
+    // The state folder stays (the person's); the helper wrote its pid there.
+    let pid: u32 = std::fs::read_to_string(w.paths.data_dir("hang-me").unwrap().join("grandchild.pid")).expect("the init started its helper").trim().parse().unwrap();
+    let t = std::time::Instant::now();
+    while common::pid_alive(pid) && t.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let alive = common::pid_alive(pid);
+    common::kill_pid_tree(pid); // cleanup either way (by pid, never by name)
+    assert!(!alive, "the init's helper (pid {pid}) outlived the failed install");
+}
+
+/// REF-PROC-0 (repro): the OS's own `BATTALION_*` variables must not reach an app's `init`, as they do not reach its
+/// worker (`supervisor.rs` scrubs them). Planted as in tests/supervisor.rs
+/// `the_os_own_environment_is_not_the_apps_but_the_users_tools_are`. Fails today: `run_init` scrubs nothing.
+/// Fix: REF-PROC-2.
+#[test]
+#[ignore = "REF-PROC-2: run_init passes the OS's BATTALION_* variables to an app's init (repro of REF-PROC-0)"]
+fn ref_proc_0_the_os_own_environment_does_not_reach_init() {
+    let w = World::new("proc0-env");
+    std::env::set_var("BATTALION_REF_PROC_LEAK", "1");
+    armory_init_timeout(&w, 30_000).install_from_path(&init_app(&w, "env-me", "--init-env"), &yes()).unwrap();
+    let seen = std::fs::read_to_string(w.paths.data_dir("env-me").unwrap().join("init-env.txt")).unwrap();
+    assert!(seen.contains("BATTALION_APP_ID=env-me"), "contract values are set: {seen}");
+    assert!(!seen.contains("BATTALION_REF_PROC_LEAK"), "the OS's own variable reached init: {seen}");
+}
