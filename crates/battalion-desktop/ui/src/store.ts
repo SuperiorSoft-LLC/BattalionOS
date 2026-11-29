@@ -183,6 +183,12 @@ export function progressOf(m: Model, id: string): { text: string; percent: numbe
   const known = p.percent != null;
   return { text: known && p.total ? `${text}: ${mb(p.bytes ?? 0)} of ${mb(p.total)} MB (${p.percent}%)` : text, percent: known ? p.percent! : null };
 }
+/** REF-UI-5: the app id of a folder install's live progress. The folder's app id is known only once the host answers, so while it
+ *  runs its reports are the ones (install or update) that no catalog install, op of this session or the OS row (`skip`) owns. */
+export function folderProgressId(m: Model, skip: string[] = []): string | null {
+  const ids = Object.keys(m.progress).filter((id) => !skip.includes(id) && !m.installs[id] && !m.ops[id] && (m.progress[id]!.op === "install" || m.progress[id]!.op === "update"));
+  return ids[ids.length - 1] ?? null;
+}
 const RUNNING: AppStateName[] = ["running", "starting", "stopping"];
 
 export function appView(m: Model, id: string): AppView {

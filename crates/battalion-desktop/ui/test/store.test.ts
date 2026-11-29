@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeCatalog, type AppStateName, type Catalog, type InstalledApp } from "../src/os";
 import { place } from "../src/grid";
-import { appLabel, runAppOp, appView, availableOf, browseIds, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, type Model, offline, previousOf, progressOf, reduce, runInstall, runOp, showFirstRun, taskItems, needsStart, waitText, aboutText, pendingOf } from "../src/store";
+import { appLabel, runAppOp, folderProgressId, appView, availableOf, browseIds, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, type Model, offline, previousOf, progressOf, reduce, runInstall, runOp, showFirstRun, taskItems, needsStart, waitText, aboutText, pendingOf } from "../src/store";
 
 const app = (id: string, state: AppStateName): InstalledApp => ({ id, version: "1.0.0", state, channel: "stable" });
 const cat = (over: Partial<Catalog> = {}): Catalog => ({ apps: [{ id: "notes", source: "s", compatible: true }, { id: "old-one", source: "s", compatible: false }], rejected: [], sourceErrors: [], fromCache: false, ...over });
@@ -239,5 +239,22 @@ describe("REF-UI-3 runAppOp", () => {
     expect(ok).toBe(false);
     expect(reloads).toBe(1);
     expect(appView(m, "notes")).toEqual({ kind: "failed", error: "network down" });
+  });
+});
+
+describe("REF-UI-5 folderProgressId", () => {
+  const p = (id: string, op: "install" | "update" | "remove", stage = "place") => ({ type: "progress" as const, p: { id, op, stage } });
+  it("finds the report no install or op of this session owns, and skips the given ids", () => {
+    let m = reduce(initial, { type: "install-started", id: "cat" });
+    m = reduce(m, p("cat", "install"));
+    m = reduce(m, p("battalionos", "update"));
+    expect(folderProgressId(m, ["battalionos"])).toBe(null);
+    m = reduce(m, p("mine", "install", "init"));
+    expect(folderProgressId(m, ["battalionos"])).toBe("mine");
+    expect(progressOf(m, "mine")?.text).toBe("Setting up");
+  });
+  it("op-done (the host answered) clears it", () => {
+    const m = reduce(reduce(initial, p("mine", "install")), { type: "op-done", id: "mine" });
+    expect(folderProgressId(m)).toBe(null);
   });
 });

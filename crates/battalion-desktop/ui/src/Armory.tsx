@@ -2,13 +2,13 @@
 // The Armory window: Browse and Installed lists, an app page with Install, Update, Roll back and Remove (real progress, the error text
 // and Retry), and an offline notice. An install that succeeds puts the icon on the desktop by itself; the page then offers Open.
 import { ArrowLeft, Boxes, CloudOff, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, waitText, type Model } from "./store";
+import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
 
 export interface ArmoryActions {
   install(id: string): void;
@@ -90,16 +90,21 @@ export interface FolderActions {
   install(req: FolderRequest): Promise<FolderResult>;
   /** An app was installed or replaced: the lists are read again. */
   changed(): void;
+  /** REF-UI-5: the host answered for this app: its op state (and the progress it reported) ends, like any app op. */
+  settled?(id: string): void;
 }
 
 /** ARMORY-LOCAL-2: run one folder install, asking for each confirm the host needs, then report. */
-function useFolderInstall(f: FolderActions | undefined) {
+function useFolderInstall(f: FolderActions | undefined, m: Model) {
   const [ask, setAsk] = useState<{ req: FolderRequest; message: string; kind: "unsigned" | "replacesCatalog" } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // REF-UI-5: reports already in the model when this run started (a failed earlier run's) are not this run's.
+  const before = useRef<string[]>([]);
   const run = (req: FolderRequest) => {
     if (!f) return;
+    before.current = Object.keys(m.progress);
     setBusy(true);
     setError(null);
     setDone(null);
@@ -109,6 +114,7 @@ function useFolderInstall(f: FolderActions | undefined) {
         if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm });
         else if ("ok" in r) {
           setAsk(null);
+          f.settled?.(r.id);
           setDone(r.from ? `${r.id} ${r.version} installed from the folder (was ${r.from}).` : `${r.id} ${r.version} installed from the folder.`);
           f.changed();
         }
@@ -122,7 +128,7 @@ function useFolderInstall(f: FolderActions | undefined) {
   const agree = () => ask && run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : { ...ask.req, replaceCatalog: true });
   const view = (
     <>
-      {busy && <ProgressLine value={null} />}
+      {busy && <Progress m={m} id={folderProgressId(m, [OS_ROW, ...before.current]) ?? ""} fallback="Installing" />}
       {error && <RefusalBanner text={`Not installed: ${error}`} onDismiss={() => setError(null)} />}
       {done && (
         <div role="status" className="rounded-lg border bg-card p-2 text-xs text-muted-foreground">
@@ -150,8 +156,8 @@ function useFolderInstall(f: FolderActions | undefined) {
 }
 
 /** ARMORY-LOCAL-2: the "Install from folder…" bar (a folder, or a .bosapp package file). */
-function InstallFromFolder({ f }: { f: FolderActions }) {
-  const { run, view, busy } = useFolderInstall(f);
+function InstallFromFolder({ f, m }: { f: FolderActions; m: Model }) {
+  const { run, view, busy } = useFolderInstall(f, m);
   return (
     <div className="flex flex-col gap-2" data-install-from-folder>
       <div className="flex flex-wrap items-center gap-2">
@@ -170,7 +176,7 @@ function InstallFromFolder({ f }: { f: FolderActions }) {
 
 function AppPage({ m, id, a, back, folder }: { m: Model; id: string; a: ArmoryActions; back: () => void; folder?: FolderActions }) {
   const local = m.installed.find((x) => x.id === id)?.local;
-  const reinstall = useFolderInstall(folder);
+  const reinstall = useFolderInstall(folder, m);
   const v = appView(m, id);
   const op = m.ops[id];
   const entry = m.catalog?.apps.find((c) => c.id === id);
@@ -438,7 +444,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
               {browse.map(browseRow)}
             </TabsContent>
             <TabsContent value="installed" className="mt-3 flex flex-col gap-2">
-              {folder && <InstallFromFolder f={folder} />}
+              {folder && <InstallFromFolder m={m} f={folder} />}
               {osRow && <OsRow m={m} os={osRow} />}
               {installedCount === 0 && <EmptyState icon={<Boxes />} title="Nothing installed yet" hint="Install an app from Browse and it appears on the desktop." />}
               {installed.map(installedRow)}
