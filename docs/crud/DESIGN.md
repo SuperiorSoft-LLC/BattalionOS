@@ -166,7 +166,27 @@ anything built on `useCollection()` at once (Workbench's "at a glance" card).
 | Create | `CreateView`, `store.create` | |
 | Edit | | `EditView` (the same form with `initial`), `store.update(id, values, {expectUpdatedAt})`: refused with `conflict` when the file changed since it was read (optimistic concurrency) |
 | Delete | | `DeleteAction` with the shared confirm pattern, `store.remove(id)` (`os_fs_trash` where there is a trash, otherwise `os_fs_delete`) |
-| Live | Reload button | `fsStore` watch (`os_fs_watch`): another app's write shows without Reload |
+| Live | Reload button | Built (CRUD-4): `store.watch` (`fsStore` with `onEvent`: `os_fs_watch` on the records folder), else polling; see "The list view" |
+
+## 6a. The list view (CRUD-4)
+
+Headless first, each part usable alone (`src/list.tsx`):
+
+| Part | What it is |
+|---|---|
+| `queryRecords(c, records, {sort, dir, filter, filterFields, page, pageSize})` | Pure: filter (case-insensitive text in any field), sort by any field or meta key (numeric-aware, missing values last both ways, ties in id order), page (clamped). No React. |
+| `useLiveRecords(store, reload, {live, pollMs, debounceMs})` | Keeps a list fresh: `store.watch` when the store has it (a burst of changes reloads once), else polls every `pollMs` (default 10000, 0 = never). A watch the OS refuses falls back to polling. |
+| `useRecordList(opts)` | The state of one list over the provider's records: `rows`, `matched`, `total`, `page`, `pages`, `sortBy`, `setFilter`, `setPage`, `setPageSize`, `live`. `records` lists your own subset. |
+| `<TableView>` (alias `<ListView>`) | The thin default skin: columns from the schema (`columnsOf(c)`: title field first, then the others, then Created), sortable headers, a filter box, a pager, empty and no-match states. |
+| `<Pager list>` | Previous / page n of m / next, for any `RecordList`. |
+
+Store: `RecordStore.watch?(onChange)` is optional (additive). `fsStore(os, c, {onEvent})` has it when given the page's
+OS events (`bos.onEvent`, or `listen` of `bos-frame.js`); `memoryStore` has it; `appStore` has none, so lists poll it.
+
+Overrides, lightest first: `--bcrud-*` / `.bcrud-table*` classes; props (`pageSize`, `initialSort`, `initialDir`,
+`filterFields`, `heading`, `empty`, `onSelect`); one cell (`cells={{title: r => ...}}`); the columns (`columns={[...columnsOf(c), extra]}`);
+the field display (`displays` / `kinds` on the provider, which the table uses too); your own skin on `useRecordList()`;
+or only `queryRecords`. `ReadView` is unchanged.
 
 ## 7. Field components
 

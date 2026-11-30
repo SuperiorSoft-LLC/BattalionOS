@@ -49,3 +49,15 @@
 .bcrud-text-multi { white-space: pre-wrap; }
 .bcrud-empty { color: var(--bcrud-muted); }
 .bcrud-invalid { font-size: 12px; color: var(--bcrud-muted); }
+
+/* The list / table skin (list.tsx). */
+.bcrud-table-tools { display: flex; gap: 8px; align-items: center; }
+.bcrud-filter { width: 180px; padding: 4px 8px; }
+.bcrud-table-wrap { overflow: auto; border: 1px solid var(--bcrud-border); border-radius: var(--bcrud-radius); }
+.bcrud-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.bcrud-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--bcrud-muted); padding: 6px 10px; border-bottom: 1px solid var(--bcrud-border); white-space: nowrap; }
+.bcrud-table td { padding: 6px 10px; border-bottom: 1px solid var(--bcrud-border); vertical-align: top; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcrud-table tbody tr:last-child td { border-bottom: 0; }
+.bcrud-tr[tabindex] { cursor: pointer; }
+.bcrud-th-sort { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.bcrud-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }

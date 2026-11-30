@@ -54,7 +54,13 @@ export interface RecordStore {
   /** Checks `values` (`checkValues`), then writes one new record. A refusal of the check is a `StoreError` with
    *  code `invalid` and `fields`. */
   create(values: Values): Promise<CrudRecord>;
+  /** Optional: call `onChange` when the records may have changed (another app, script or agent wrote). Resolves with
+   *  the stop function. A store without it is polled by the list views instead (`useLiveRecords`, DESIGN.md "Live"). */
+  watch?(onChange: () => void): Promise<() => void>;
 }
+
+/** Every OS event of the page (`bos.onEvent` of app-api, or `listen` of `bos-frame.js`). Returns the unsubscribe. */
+export type OsEvents = (fn: (event: Record<string, unknown>) => void) => () => void;
 
 export interface StoreOptions {
   /** The checks of the field types (default: the built-in ones). */
@@ -82,6 +88,8 @@ export interface FsStoreOptions extends StoreOptions {
   readConcurrency?: number;
   /** A file root other than the OS's own (FS-REMOTE-2 `root` id). */
   fsRoot?: string;
+  /** The page's OS events. With it, the store has `watch` (`os_fs_watch` on the records folder); without, lists poll. */
+  onEvent?: OsEvents;
 }
 
 /** The folder of a collection: `<root>/<slug>`. */
@@ -205,6 +213,35 @@ export function fsStore(os: OsCall, c: Collection, opts: FsStoreOptions = {}): R
         }
       }
     },
+    ...(opts.onEvent ? { watch: (onChange: () => void) => fsWatch(os, opts.onEvent!, dir, rootArg, onChange) } : {}),
+  };
+}
+
+/** Watch the records folder (made first, so a new collection can be watched). Any change of the folder calls `onChange`. */
+async function fsWatch(os: OsCall, onEvent: OsEvents, dir: string, rootArg: Record<string, unknown>, onChange: () => void): Promise<() => void> {
+  try {
+    await mkdirs(os, dir, rootArg);
+  } catch (e) {
+    throw asStoreError(e, `cannot make ${dir}`);
+  }
+  let watch: string | undefined;
+  const early: Record<string, unknown>[] = [];
+  // Listen before the watch exists, so no change between the two is lost.
+  const off = onEvent((e) => {
+    if (e.event !== "os_fs_changed") return;
+    if (watch === undefined) early.push(e);
+    else if (e.watch === watch) onChange();
+  });
+  try {
+    ({ watch } = (await os("os_fs_watch", { ...rootArg, path: dir })) as { watch: string });
+  } catch (e) {
+    off();
+    throw asStoreError(e, `cannot watch ${dir}`);
+  }
+  if (early.some((e) => e.watch === watch)) onChange();
+  return () => {
+    off();
+    os("os_fs_unwatch", { ...rootArg, watch }).catch(() => {}); // the page may be closing; a lost unwatch ends with it
   };
 }
 
@@ -284,6 +321,7 @@ export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): Re
 /** Records in the page's memory only: a plain browser without the OS, and tests. */
 export function memoryStore(c: Collection, opts: StoreOptions & { records?: CrudRecord[] } = {}): RecordStore {
   const map = new Map<string, CrudRecord>((opts.records ?? []).map((r) => [r.id, r]));
+  const listeners = new Set<() => void>();
   return {
     where: "memory (not saved)",
     async list() {
@@ -295,7 +333,12 @@ export function memoryStore(c: Collection, opts: StoreOptions & { records?: Crud
     async create(values) {
       const rec = stamp(c, values, opts);
       map.set(rec.id, rec);
+      for (const l of [...listeners]) l();
       return rec;
+    },
+    async watch(onChange) {
+      listeners.add(onChange);
+      return () => void listeners.delete(onChange);
     },
   };
 }

@@ -6,4 +6,5 @@ export * from "./records";
 export * from "./stores";
 export * from "./fields";
 export * from "./views";
+export * from "./list";
 export { mount, type MountOptions, type Mounted } from "./mount";
