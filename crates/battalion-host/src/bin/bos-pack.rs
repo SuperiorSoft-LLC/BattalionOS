@@ -5,10 +5,11 @@
 //! ```text
 //! bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <https://.../>] [--platforms a,b] [--channel <name>]
 //! bos-pack --new-key <file>        make an unprotected minisign key (<file>, and its public half <file>.pub)
-//! bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force]
+//! bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]
 //! ```
 //! CRUD-6 `bake`: a plain no-build app that mounts the core CRUD views (packages/crud) for one collection definition,
 //! checked with packages/crud/collection.schema.json. A re-bake keeps a file the user edited unless `--force`.
+//! CRUD-7: the baked page loads the crud library the OS serves (`/_bos/sdk/crud/1/`); `--embed` copies it into `lib/` instead.
 //! `<app-folder>` holds `app.json` at its root (an unpacked app). `--out` (default `out`) is left out of the package when
 //! it is inside the app folder. `--key`: a minisign secret key file without a password (`minisign -G -W`, or `--new-key`);
 //! without it a THROWAWAY key signs (fine for a local test, never for a release). The key is read from the path given
@@ -23,7 +24,7 @@ mod bake;
 
 fn usage() -> ! {
     eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64] [--channel stable]\n       bos-pack --new-key <file>
-       bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force]");
+       bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]");
     std::process::exit(64)
 }
 
@@ -52,12 +53,13 @@ fn new_key(path: PathBuf) {
 }
 
 fn bake_cmd(mut args: impl Iterator<Item = String>) {
-    let (mut pos, mut o) = (Vec::new(), bake::BakeOptions { views: vec![], id: None, force: false });
+    let (mut pos, mut o) = (Vec::new(), bake::BakeOptions { views: vec![], id: None, force: false, embed: false });
     while let Some(a) = args.next() {
         match a.as_str() {
             "--views" => o.views = args.next().unwrap_or_else(|| usage()).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             "--id" => o.id = Some(args.next().unwrap_or_else(|| usage())),
             "--force" => o.force = true,
+            "--embed" => o.embed = true,
             s if s.starts_with("--") => usage(),
             _ => pos.push(a),
         }
