@@ -35,7 +35,18 @@ export interface TextField extends FieldBase {
   minLength?: number;
   maxLength?: number;
   placeholder?: string;
+  /** A regular expression (JS, `u` flag) the whole value must match. */
+  pattern?: string;
+  /** What a value that does not match is told. Default: "<label> is not in the right form". */
+  patternMessage?: string;
+  /** A named pattern: `email` (a pattern given beside it is checked too). */
+  format?: "email";
 }
+
+/** The patterns the `format` shorthand of a text field names. */
+export const TEXT_FORMATS: Readonly<Record<string, { pattern: RegExp; message: string }>> = {
+  email: { pattern: /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/u, message: "must be an email address" },
+};
 
 export type FieldDef = TextField | FieldBase;
 
@@ -155,6 +166,17 @@ export function parseCollection(
         if (f.multiline !== undefined && typeof f.multiline !== "boolean")
           problems.push({ path: `${p}.multiline`, message: "multiline must be true or false" });
         optString(f, "placeholder", p, problems);
+        const pat = optString(f, "pattern", p, problems);
+        if (pat !== undefined) {
+          try {
+            new RegExp(pat, "u");
+          } catch {
+            problems.push({ path: `${p}.pattern`, message: "pattern must be a regular expression" });
+          }
+        }
+        optString(f, "patternMessage", p, problems);
+        if (f.format !== undefined && (typeof f.format !== "string" || !(f.format in TEXT_FORMATS)))
+          problems.push({ path: `${p}.format`, message: `format must be one of: ${Object.keys(TEXT_FORMATS).join(", ")}` });
       } else if (typeof f.type === "string" && knownTypes.includes(f.type)) optionRules[f.type]?.(f, p, problems);
       if (problems.length === before) fields.push({ ...f } as FieldDef);
     });

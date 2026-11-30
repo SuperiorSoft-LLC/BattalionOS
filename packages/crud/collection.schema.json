@@ -116,6 +116,19 @@
       },
       "placeholder": {
         "$ref": "#/$defs/nonEmpty"
+      },
+      "pattern": {
+        "$ref": "#/$defs/nonEmpty",
+        "x-regex": true
+      },
+      "patternMessage": {
+        "$ref": "#/$defs/nonEmpty"
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "email"
+        ]
       }
     },
     "number": {
@@ -183,6 +196,7 @@
     "number step > 0",
     "date min/max are real calendar days, min <= max",
     "select options values unique",
-    "multiline rows >= 1"
+    "multiline rows >= 1",
+    "text pattern is a regular expression both JS (u flag) and Rust regex accept"
   ]
 }

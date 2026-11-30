@@ -37,5 +37,12 @@
   {"name": "relation ok", "ok": true, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "relation", "collection": "users"}]}},
   {"name": "relation no collection", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "relation"}]}},
   {"name": "relation bad slug", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "relation", "collection": "Users"}]}},
-  {"name": "not object", "ok": false, "doc": [1]}
+  {"name": "not object", "ok": false, "doc": [1]},
+  {"name": "text pattern", "ok": true, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": "^[A-Z]{3}$", "patternMessage": "three capitals"}]}},
+  {"name": "text format email", "ok": true, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "format": "email"}]}},
+  {"name": "text format unknown", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "format": "phone"}]}},
+  {"name": "text pattern not string", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": 5}]}},
+  {"name": "text pattern blank", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": " "}]}},
+  {"name": "text pattern bad regex", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": "(["}]}},
+  {"name": "text patternMessage blank", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "patternMessage": ""}]}}
 ]
