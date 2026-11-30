@@ -240,10 +240,9 @@ pub fn files(def: &Value, o: &BakeOptions) -> Result<Vec<(String, Vec<u8>)>, Str
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{t}</title>
     <link rel="stylesheet" href="lib/battalion-crud.css" />
-    <style>body {{ margin: 0; padding: 16px 20px; }} h1 {{ font: 600 20px system-ui, sans-serif; margin: 0 0 12px; }}</style>
+    <style>body {{ margin: 0; padding: 16px 20px; }}</style>
   </head>
   <body>
-    <h1>{t}</h1>
     <div id="app"><p class="bcrud-muted">Loading…</p></div>
     <script type="module" src="app.js"></script>
   </body>
