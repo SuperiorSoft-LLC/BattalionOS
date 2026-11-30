@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn the_native_frame_url_carries_the_os_frame_flag_once() {
         assert_eq!(with_frame_flag("/", "aa"), "/?bos-app=aa");
-        assert_eq!(with_frame_flag("/shell/dist/index.html", "infantry-ai"), "/shell/dist/index.html?bos-app=infantry-ai");
+        assert_eq!(with_frame_flag("/shell/dist/index.html", "sample-app"), "/shell/dist/index.html?bos-app=sample-app");
         assert_eq!(with_frame_flag("/?bos-app=aa&popout=session:1", "aa"), "/?bos-app=aa&popout=session:1");
         assert_eq!(with_frame_flag("/x?popout=1&bos-app=aa#top", "aa"), "/x?popout=1&bos-app=aa#top");
         assert_eq!(with_frame_flag("/x#a?b", "aa"), "/x?bos-app=aa#a?b");
