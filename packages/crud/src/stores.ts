@@ -65,6 +65,39 @@ export interface RecordStore {
   watch?(onChange: () => void): Promise<() => void>;
 }
 
+/**
+ * One `watch` of `store` shared by every caller (ref-counted): the first subscriber starts the store's watch, the last
+ * one's stop ends it. Two lists over one collection then cost one OS watch. `undefined` for a store without `watch`.
+ * A watch that fails to start rejects for every subscriber waiting on it, and the next subscriber tries again.
+ */
+export function sharedWatch(store: RecordStore): ((onChange: () => void) => Promise<() => void>) | undefined {
+  if (!store.watch) return undefined;
+  return (onChange) => {
+    let e = shared.get(store);
+    if (!e) {
+      const listeners = new Set<() => void>();
+      const entry: SharedEntry = { listeners, start: store.watch!(() => [...listeners].forEach((l) => l())) };
+      entry.start.catch(() => shared.get(store) === entry && shared.delete(store));
+      shared.set(store, (e = entry));
+    }
+    const entry = e;
+    entry.listeners.add(onChange);
+    return entry.start.then(
+      () => () => {
+        if (!entry.listeners.delete(onChange) || entry.listeners.size) return;
+        if (shared.get(store) === entry) shared.delete(store);
+        void entry.start.then((stop) => stop());
+      },
+      (err) => {
+        entry.listeners.delete(onChange);
+        throw err;
+      },
+    );
+  };
+}
+interface SharedEntry { listeners: Set<() => void>; start: Promise<() => void> }
+const shared = new WeakMap<RecordStore, SharedEntry>();
+
 export interface UpdateOptions {
   /** The `updatedAt` the caller read: a record changed since then is refused with `conflict` (optimistic concurrency). */
   expectUpdatedAt?: string;
@@ -324,7 +357,9 @@ export async function writeDefinitionIfMissing(os: OsCall, c: Collection, opts: 
 
 // ---- the app's own store ----
 
-/** Records in the app's own store, key `crud/<slug>/<id>`. Private to the app; small collections only (`store.maxBytes`). */
+/** Records in the app's own store, key `crud/<slug>/<id>`. Private to the app; small collections only (`store.maxBytes`).
+ *  No `watch`: the OS store (`battalion-host` appstore.rs) sends no change event, so lists over it poll. Its writers
+ *  are the app's own pages, and writes through one <CollectionProvider> show at once anyway (DESIGN.md "Live"). */
 export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): RecordStore {
   const prefix = `crud/${c.slug}/`;
   const checks = opts.checks ?? BUILTIN_CHECKS;

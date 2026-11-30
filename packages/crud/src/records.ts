@@ -2,7 +2,7 @@
 // Records: what a collection holds, and the check every write goes through. A value comes from a form, an agent or a
 // file on disk; none of them is trusted. `checkValues` keeps only the collection's own fields, runs each field type's
 // check, and says per field what is wrong. No framework here: the views, a script and a test all use the same check.
-import { fieldLabel, type Collection, type FieldDef, type TextField } from "./schema";
+import { fieldLabel, TEXT_FORMATS, type Collection, type FieldDef, type TextField } from "./schema";
 import { KIND_CHECKS } from "./kinds";
 
 export interface RecordMeta {
@@ -36,9 +36,21 @@ export const textCheck: FieldCheck = {
     if (v === "") return {};
     if (f.minLength !== undefined && v.length < f.minLength) return { error: `${fieldLabel(f)} needs at least ${f.minLength} characters` };
     if (f.maxLength !== undefined && v.length > f.maxLength) return { error: `${fieldLabel(f)} takes at most ${f.maxLength} characters` };
+    const fmt = f.format !== undefined ? TEXT_FORMATS[f.format] : undefined;
+    if (fmt && !fmt.pattern.test(v)) return { error: f.patternMessage ?? `${fieldLabel(f)} ${fmt.message}` };
+    if (f.pattern !== undefined && !wholeMatch(f.pattern, v)) return { error: f.patternMessage ?? `${fieldLabel(f)} is not in the right form` };
     return { value: v };
   },
 };
+
+/** The whole value matches `pattern` (anchored here, so `[0-9]+` does not pass "a1"). A pattern that does not compile refuses. */
+function wholeMatch(pattern: string, v: string): boolean {
+  try {
+    return new RegExp(`^(?:${pattern})$`, "u").test(v);
+  } catch {
+    return false;
+  }
+}
 
 /** The checks of the built-in field types. An app adds its own beside these (`{...BUILTIN_CHECKS, rating: myCheck}`). */
 export const BUILTIN_CHECKS: Readonly<Record<string, FieldCheck>> = { text: textCheck, ...KIND_CHECKS };

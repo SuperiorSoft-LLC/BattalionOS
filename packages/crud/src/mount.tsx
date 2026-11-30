@@ -100,7 +100,7 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       ))}
     </>
   );
-  const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks }) : undefined);
+  const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks, onEvent: opts.onEvent }) : undefined);
   const root = createRoot(el);
   root.render(
     <StrictMode>
