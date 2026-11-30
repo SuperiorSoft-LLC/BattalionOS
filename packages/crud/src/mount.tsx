@@ -13,6 +13,11 @@ import { ManageView } from "./edit";
 import { TableView } from "./list";
 import { followOsTheme } from "./theme";
 
+// CRUD-INT-4: listen for the OS theme as soon as the library loads. The OS sends `os_theme` on the frame's load event; a page
+// that awaits anything before mount() (a baked app fetches collection.json) would miss it and fall back to
+// prefers-color-scheme. followOsTheme is a no-op outside a frame and runs once per window; mount() still calls it.
+followOsTheme();
+
 export interface MountOptions {
   /** The collection definition (an object or its JSON text). It is checked; a bad one is shown, not mounted. */
   collection: unknown;
