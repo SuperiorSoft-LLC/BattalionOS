@@ -154,7 +154,7 @@ the `[code]` that ends the OS's text. Messages are one line and never carry a st
 
 const { collection, records, invalid, status, error, reload, create, inputOf, displayOf } = useCollection();
 
-await mount(element, { collection, os, storage: "files" | "app" | "memory", view: "page" | "create" | "read" });
+await mount(element, { collection, os, storage: "files" | "app" | "memory", view: "page" | "create" | "read" | "manage" | "table", onEvent });
 ```
 
 All the views under one provider share one record list. A record made by `<CreateView>` shows in `<ReadView>` and in
@@ -208,6 +208,14 @@ read-only or create-only store stays valid; the hooks refuse with code `unsuppor
 of a record that is already gone counts as done. After a save or delete the hooks call the provider's `reload()`, so
 every view under the provider follows without any change to `CollectionProvider`.
 
+### Together (CRUD-INT-1)
+
+The three slices meet only through the provider: `TableView` cells and `EditView` inputs both go through
+`displayOf` / `inputOf`, so every kind (number, boolean, date, select, multiline, relation, and any an app adds) draws the
+same in Create, Read, Edit and the table. `memoryStore` update and remove notify its watchers like create does.
+`mount` gained `view: "table"` and `onEvent` (passed to `fsStore`, so a mounted files collection is live). In a table
+cell a multiline value is one line with an ellipsis, like every other cell.
+
 ## 7. Field components
 
 A **field kind** is the whole of one type:
@@ -218,9 +226,30 @@ interface FieldKind { check: FieldCheck; Input: ComponentType<FieldInputProps>; 
 
 `check` is framework-free (`records.ts`), so a script, a store and a test all use the same rule. `text` is built in:
 it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`. A
-required field with no value is refused. Keys that are not fields are dropped. The next kinds are number, boolean,
-select, date, relation (a record id of another collection), and rich text. Each adds one `FieldKind` and its options to
-the definition check.
+required field with no value is refused. Keys that are not fields are dropped. 
+
+**The registry (CRUD-5).** `BUILTIN_KINDS` is the registry: type -> `{check, Input, Display, options?}`. `options` is the
+rule for the kind's own keys in a definition; `rulesOf(kinds)` hands them to `parseCollection(doc, types, rules)`, so a
+registered kind checks its own options (`mount()` does this). `text` is the first entry and is unchanged. Native
+controls only, no date or picker library.
+
+| Type | Options | Value kept | Check refuses |
+|---|---|---|---|
+| `number` | `min`, `max`, `integer`, `step`, `placeholder` | a JSON number (a numeric string from the form is converted) | not a number, not whole, out of range |
+| `boolean` | | `true` / `false` (`false` is a value; `required` only refuses a missing one) | not a boolean |
+| `date` | `min`, `max` (`YYYY-MM-DD`) | `YYYY-MM-DD`, a calendar day shown in UTC | not a real day, out of range |
+| `select` | `options`: strings or `{value, label}` (required, unique) | the value | not one of the options |
+| `multiline` | `minLength`, `maxLength`, `rows`, `placeholder` | text with its line breaks (as `text` + `multiline: true`) | lengths |
+| `relation` | `collection`: the other collection's slug (required) | a record id | not an id |
+
+A relation's picker reads the other collection through a `RelationSource` (`slug -> [{id, title}]`), given with
+`<RelationSourceProvider>`; `mount()` gives `filesRelationSource` (the other collection's kept definition and records,
+cached per slug, `refresh()`), and `storesRelationSource` / `memoryRelationSource` cover stores the app already holds.
+Without a source the input is an id box. A missing record shows its id (`(not found)` in the picker), never an error:
+the check does not look across collections. Rich text is still to come.
+
+Override levels are those of section 9: per field (`inputs` / `displays`), per kind (`kinds={{date: myDate}}`), or a new
+kind (`kinds={{rating}}` with its own `options` rule).
 
 ## 8. Standalone and embedded
 

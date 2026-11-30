@@ -4,6 +4,8 @@
 // "Override or replace"). The markup mirrors the kit's Field block (label, control, one hint line).
 import type { ComponentType, ReactNode } from "react";
 import { textCheck, type FieldCheck } from "./records";
+import { KIND_FIELDS } from "./kind-fields";
+import type { OptionRule } from "./kinds";
 import { fieldLabel, type FieldDef, type TextField } from "./schema";
 
 export interface FieldInputProps {
@@ -25,6 +27,8 @@ export interface FieldKind {
   check: FieldCheck;
   Input: ComponentType<FieldInputProps>;
   Display: ComponentType<FieldDisplayProps>;
+  /** The rule for the kind's own options in a definition (`rulesOf(kinds)` hands these to `parseCollection`). */
+  options?: OptionRule;
 }
 
 export function TextInput({ def, id, value, onChange, error, disabled }: FieldInputProps) {
@@ -56,7 +60,7 @@ export function TextDisplay({ def, value }: FieldDisplayProps) {
 export const textKind: FieldKind = { check: textCheck, Input: TextInput, Display: TextDisplay };
 
 /** The kinds this package ships. */
-export const BUILTIN_KINDS: Readonly<Record<string, FieldKind>> = { text: textKind };
+export const BUILTIN_KINDS: Readonly<Record<string, FieldKind>> = { text: textKind, ...KIND_FIELDS };
 
 /** One labelled field: label, the kind's input, then the error or the hint. */
 export function FieldRow({ def, id, children, error }: { def: FieldDef; id: string; children: ReactNode; error?: string }) {

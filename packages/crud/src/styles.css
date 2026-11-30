@@ -67,3 +67,8 @@
 .bcrud-tr[tabindex] { cursor: pointer; }
 .bcrud-th-sort { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 .bcrud-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.bcrud-check { width: 16px; height: 16px; margin: 2px 0; accent-color: var(--bcrud-accent); align-self: flex-start; }
+.bcrud-check[aria-invalid="true"] { outline: 1px solid var(--bcrud-danger); }
+.bcrud-id { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+/* Field kinds in a table cell: one line, like every other cell. */
+.bcrud-table td .bcrud-text-multi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

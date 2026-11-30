@@ -5,9 +5,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BUILTIN_KINDS, type FieldKind } from "./fields";
 import { parseCollection, type Collection } from "./schema";
-import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type RecordStore } from "./stores";
+import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type OsEvents, type RecordStore } from "./stores";
+import { RelationSourceProvider, rulesOf, type RelationSource } from "./kind-fields";
+import { filesRelationSource } from "./relations";
 import { checksOf, CollectionProvider, CollectionView, CreateView, ReadView } from "./views";
 import { ManageView } from "./edit";
+import { TableView } from "./list";
 
 export interface MountOptions {
   /** The collection definition (an object or its JSON text). It is checked; a bad one is shown, not mounted. */
@@ -22,9 +25,13 @@ export interface MountOptions {
   useKeptDefinition?: boolean;
   /** `files`: write `collection` beside the records when none is kept there yet (default true). */
   keepDefinition?: boolean;
-  /** Which view: the whole page (default), the create form, the read list, or the page with Edit and Delete. */
-  view?: "page" | "create" | "read" | "manage";
+  /** Which view: the whole page (default), the create form, the read list, the page with Edit and Delete, or the table. */
+  view?: "page" | "create" | "read" | "manage" | "table";
   kinds?: Readonly<Record<string, FieldKind>>;
+  /** Where relation fields find the other collection's records. Default with `files`: those collections' kept files. */
+  relations?: RelationSource;
+  /** `files`: the page's OS events (`bos.onEvent`), so the store can watch its folder and lists follow other apps' writes. */
+  onEvent?: OsEvents;
 }
 
 export interface Mounted {
@@ -45,8 +52,9 @@ function showProblem(el: Element, text: string): void {
 export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
   const kinds = { ...BUILTIN_KINDS, ...opts.kinds };
   const types = Object.keys(kinds);
+  const rules = rulesOf(kinds);
   const storage = opts.storage ?? (opts.os ? "files" : "memory");
-  let parsed = parseCollection(opts.collection, types);
+  let parsed = parseCollection(opts.collection, types, rules);
   if (!parsed.ok) {
     const text = "Bad collection definition: " + parsed.problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message)).join("; ");
     showProblem(el, text);
@@ -58,7 +66,7 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       if (opts.useKeptDefinition !== false) {
         const kept = await readDefinition(opts.os, parsed.value.slug, at);
         if (kept !== undefined) {
-          const k = parseCollection(kept, types);
+          const k = parseCollection(kept, types, rules);
           if (k.ok) parsed = k;
           else console.warn("battalion-crud: the kept definition is bad, using the app's own", k.problems);
         }
@@ -73,16 +81,23 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
   const checks = checksOf(kinds);
   const store =
     storage === "files" && opts.os
-      ? fsStore(opts.os, collection, { root: opts.root, checks })
+      ? fsStore(opts.os, collection, { root: opts.root, checks, onEvent: opts.onEvent })
       : storage === "app" && opts.os
         ? appStore(opts.os, collection, { checks })
         : memoryStore(collection, { checks });
-  const View = opts.view === "manage" ? ManageView : opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
+  const View = opts.view === "table" ? TableView : opts.view === "manage" ? ManageView : opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
+  const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks }) : undefined);
   const root = createRoot(el);
   root.render(
     <StrictMode>
       <CollectionProvider collection={collection} store={store} kinds={opts.kinds}>
-        <View />
+        {relations ? (
+          <RelationSourceProvider source={relations}>
+            <View />
+          </RelationSourceProvider>
+        ) : (
+          <View />
+        )}
       </CollectionProvider>
     </StrictMode>,
   );
