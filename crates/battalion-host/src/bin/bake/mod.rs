@@ -14,8 +14,8 @@ use std::path::Path;
 /// The rule set, shared with packages/crud (test/collection-schema.test.ts keeps it equal to parseCollection).
 pub const SCHEMA: &str = include_str!("../../../../../packages/crud/collection.schema.json");
 const FRAME_JS: &str = include_str!("../../../../../templates/plain-app/bos-frame.js");
-const CRUD_JS: &[u8] = include_bytes!("../../../../../packages/crud/dist/battalion-crud.js");
-const CRUD_CSS: &[u8] = include_bytes!("../../../../../packages/crud/dist/battalion-crud.css");
+/// CRUD-7: the crud library major a baked app loads (the OS serves it at `/_bos/sdk/crud/<major>/`; `--embed` copies it).
+pub const CRUD_MAJOR: &str = "1";
 const LOCK: &str = "bake.lock.json";
 /// The views `mount()` of packages/crud draws on this branch. Both together are its whole page.
 pub const VIEWS: &[&str] = &["create", "read"];
@@ -184,6 +184,8 @@ pub struct BakeOptions {
     pub id: Option<String>,
     /// Replace files the user changed since the last bake.
     pub force: bool,
+    /// CRUD-7: copy the crud library into the app (`lib/`) instead of loading the one the OS serves (the default).
+    pub embed: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -217,7 +219,15 @@ pub fn files(def: &Value, o: &BakeOptions) -> Result<Vec<(String, Vec<u8>)>, Str
     let slug = def["slug"].as_str().unwrap_or_default();
     let label = def.get("label").and_then(Value::as_str).unwrap_or(slug);
     let id = o.id.clone().unwrap_or_else(|| format!("crud-{slug}"));
-    let app = json!({
+    // CRUD-7: by default the page loads the library the OS serves in every app origin; `--embed` ships a copy in `lib/`.
+    let lib = |name: &str| battalion_host::sdk::file("crud", CRUD_MAJOR, name).expect("the OS table carries the crud bundle");
+    let (js_lib, css_lib) = (lib("battalion-crud.js"), lib("battalion-crud.css"));
+    let (js_url, css_url) = if o.embed {
+        ("./lib/battalion-crud.js".to_string(), "lib/battalion-crud.css".to_string())
+    } else {
+        (js_lib.path(), css_lib.path())
+    };
+    let mut app = json!({
         "manifest": 1,
         "id": id,
         "name": label,
@@ -230,6 +240,7 @@ pub fn files(def: &Value, o: &BakeOptions) -> Result<Vec<(String, Vec<u8>)>, Str
         "state": { "schema": 1 },
         "permissions": ["files.read", "files.write"]
     });
+    app["sdk"] = json!({ "crud": if o.embed { battalion_host::sdk::OWN } else { CRUD_MAJOR } });
     let html = format!(
         r#"<!doctype html>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -239,7 +250,7 @@ pub fn files(def: &Value, o: &BakeOptions) -> Result<Vec<(String, Vec<u8>)>, Str
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{t}</title>
-    <link rel="stylesheet" href="lib/battalion-crud.css" />
+    <link rel="stylesheet" href="{css}" />
     <style>body {{ margin: 0; padding: 16px 20px; }}</style>
   </head>
   <body>
@@ -248,14 +259,15 @@ pub fn files(def: &Value, o: &BakeOptions) -> Result<Vec<(String, Vec<u8>)>, Str
   </body>
 </html>
 "#,
-        t = esc_html(label)
+        t = esc_html(label),
+        css = esc_html(&css_url)
     );
     let js = format!(
         r#"// SPDX-License-Identifier: Apache-2.0
 // Baked by bos-pack bake: the core CRUD views of packages/crud over collection.json (the source of truth), no build.
 // Under the OS the records are JSON files in Collections/<slug>; in a plain browser they stay in memory.
 import {{ frameTransport }} from "./bos-frame.js";
-import {{ mount }} from "./lib/battalion-crud.js";
+import {{ mount }} from {lib};
 
 const el = document.getElementById("app");
 const os = window.parent !== window ? frameTransport(window.parent, window, {{ timeoutMs: 10000 }}) : undefined;
@@ -266,18 +278,22 @@ try {{
   if (!el.querySelector(".bcrud-banner")) el.textContent = "Could not start: " + (e instanceof Error ? e.message : String(e));
 }}
 "#,
-        view = Value::from(view)
+        view = Value::from(view),
+        lib = Value::from(js_url)
     );
     let pretty = |v: &Value| format!("{}\n", serde_json::to_string_pretty(v).expect("json")).into_bytes();
-    Ok(vec![
+    let mut out = vec![
         ("app.json".into(), pretty(&app)),
         ("collection.json".into(), pretty(def)),
         ("index.html".into(), html.into_bytes()),
         ("app.js".into(), js.into_bytes()),
         ("bos-frame.js".into(), FRAME_JS.as_bytes().to_vec()),
-        ("lib/battalion-crud.js".into(), CRUD_JS.to_vec()),
-        ("lib/battalion-crud.css".into(), CRUD_CSS.to_vec()),
-    ])
+    ];
+    if o.embed {
+        out.push(("lib/battalion-crud.js".into(), js_lib.bytes.to_vec()));
+        out.push(("lib/battalion-crud.css".into(), css_lib.bytes.to_vec()));
+    }
+    Ok(out)
 }
 
 /// Write the baked app into `out`. Returns what happened to each file.
@@ -324,7 +340,7 @@ mod tests {
 
     const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/crud");
     fn opts() -> BakeOptions {
-        BakeOptions { views: vec![], id: None, force: false }
+        BakeOptions { views: vec![], id: None, force: false, embed: false }
     }
     fn starter(n: &str) -> Value {
         check(&std::fs::read_to_string(format!("{ROOT}/starters/{n}.json")).unwrap()).unwrap()
@@ -392,14 +408,34 @@ mod tests {
 
     #[test]
     fn baked_app_passes_bos_pack() {
-        for n in ["notes", "products", "users"] {
-            let t = tempfile::tempdir().unwrap();
-            let app = t.path().join("app");
-            bake(&starter(n), &app, &opts()).unwrap();
-            let o = PackOptions::new(&app, t.path().join("out"));
-            let p = pack(&o, &DeviceKey::generate().unwrap()).unwrap_or_else(|e| panic!("{n}: {e}"));
-            assert_eq!(p.manifest.id, format!("crud-{n}"));
+        for embed in [false, true] {
+            for n in ["notes", "products", "users"] {
+                let t = tempfile::tempdir().unwrap();
+                let app = t.path().join("app");
+                bake(&starter(n), &app, &BakeOptions { embed, ..opts() }).unwrap();
+                let o = PackOptions::new(&app, t.path().join("out"));
+                let p = pack(&o, &DeviceKey::generate().unwrap()).unwrap_or_else(|e| panic!("{n}: {e}"));
+                assert_eq!(p.manifest.id, format!("crud-{n}"));
+                assert_eq!(p.manifest.sdk.get("crud").map(String::as_str), Some(if embed { "own" } else { "1" }));
+            }
         }
+    }
+
+    /// CRUD-7: the default bake loads the library the OS serves and ships no copy; `--embed` ships the copy and loads it.
+    #[test]
+    fn default_references_the_os_copy_and_embed_ships_its_own() {
+        let d = starter("notes");
+        let get = |f: &[(String, Vec<u8>)], n: &str| f.iter().find(|(x, _)| x == n).map(|(_, b)| String::from_utf8_lossy(b).to_string());
+        let r = files(&d, &opts()).unwrap();
+        assert!(get(&r, "lib/battalion-crud.js").is_none() && get(&r, "lib/battalion-crud.css").is_none(), "no copy");
+        assert!(get(&r, "app.js").unwrap().contains(r#"import { mount } from "/_bos/sdk/crud/1/battalion-crud.js";"#));
+        assert!(get(&r, "index.html").unwrap().contains(r#"href="/_bos/sdk/crud/1/battalion-crud.css""#));
+        assert!(battalion_host::sdk::lookup("/_bos/sdk/crud/1/battalion-crud.js").is_some(), "the url bake writes is one the OS serves");
+        let e = files(&d, &BakeOptions { embed: true, ..opts() }).unwrap();
+        assert!(get(&e, "app.js").unwrap().contains(r#"import { mount } from "./lib/battalion-crud.js";"#));
+        assert!(get(&e, "index.html").unwrap().contains(r#"href="lib/battalion-crud.css""#));
+        let os = battalion_host::sdk::file("crud", CRUD_MAJOR, "battalion-crud.js").unwrap();
+        assert_eq!(e.iter().find(|(x, _)| x == "lib/battalion-crud.js").unwrap().1, os.bytes, "the same bytes the OS serves");
     }
 
     impl Action {

@@ -311,3 +311,86 @@ app's own JSON.
   `notes-0-open.png`, `notes-1-created.png` (a note created and read back; the file on disk held the same values),
   `workbench-0-open.png` (the embed reads the note made in Notes), `workbench-1-created.png` (a note added from the
   embed; the headless card follows), `notes-2-reads-workbench-note.png`.
+
+## 12. The OS serves the library (CRUD-7)
+
+Before CRUD-7, every plain app copied `dist/battalion-crud.(js|css)` into its own `lib/` (and `bos-pack bake` wrote the
+copy too): about 235 KB per app, and an app never got a library fix. Now the OS carries the bundle and every app page
+can load it from its own origin. A copy in the app still works, and it wins.
+
+### Options weighed
+
+| Option | For | Against | Chosen |
+|---|---|---|---|
+| A. Same origin path, `/_bos/sdk/<lib>/<major>/<file>`, answered by the page server of each app | No CSP change (`script-src 'self'` already covers it), no new permission, works for module `import` and `<link>` alike, one line per file to add a library | The path inside every app origin is reserved (an app may still put its own file there, and then its own file is served) | **Yes** |
+| B. One OS origin (a separate loopback port or `bos://sdk/`) that every app may load from | One cache for every app | Every page CSP gains a host; a second server to run and keep alive; on Android another scheme to intercept | No |
+| C. Inject the library into each page (the shell adds a `<script>`) | Nothing for the app to write | Changes how existing apps load; the app can no longer choose a version or leave the library out | No |
+| D. Keep copying, and let Armory refresh copies | No OS change | Still 235 KB per app; it rewrites signed packages, so it cannot work | No |
+
+### The contract
+
+- **Url:** `/_bos/sdk/<lib>/<major>/<file>`, today `/_bos/sdk/crud/1/battalion-crud.js` and `/_bos/sdk/crud/1/battalion-crud.css`.
+  The major is the library's API major (what apps import: `mount`, the exports), not its package version (`0.1.0`). A
+  compatible fix ships under the same major and reaches every app at the next OS update. A breaking change ships under
+  `2` beside `1`, so an app keeps the one it was written for. Dropping a major is a decision for an OS major.
+- **Who answers:** the page server of each app (`crates/battalion-desktop/src/serve.rs`). It looks in the app's files
+  first (the root, then the folder of the entry page, as before), and only a request that is still missing is matched
+  against `battalion_host::sdk::FILES`. Only an exact path matches: no listing, no decoding, no `..` (a `..` is refused
+  before the table is asked). The reply has the same CSP, `nosniff` and `no-store` as the app's own files.
+- **The table:** `crates/battalion-host/src/sdk.rs`. The bundle is built into the OS binary with `include_bytes!`
+  from the committed `packages/crud/dist`, so the MSI, the dev OS and the tests carry exactly the same bytes, and no
+  file has to be found at run time. Adding a library or a second major is one entry. The module names libraries,
+  never apps.
+- **app.json `sdk`** (optional): `{"crud": "1"}` says which major the page loads; `{"crud": "own"}` says the app ships
+  its own copy. The page's url is what loads the file; the declaration is the readable record of it. At page start the OS
+  logs any declared `lib@major` it does not serve, and still opens the page (its own copy may cover it). Older OS builds
+  ignore the field (unknown fields are ignored by `Manifest`).
+
+### Override
+
+1. **Ship your own copy and import it** (`./lib/battalion-crud.js`). The page never asks the OS. This is what every
+   app did before CRUD-7, so existing apps load exactly as before.
+2. **Replace the OS copy in place:** put a file at `_bos/sdk/crud/1/battalion-crud.js` inside the app. The app's file is
+   served instead of the OS one, for that app only.
+3. **Your own library entirely:** import anything else; the OS copy costs nothing when it is not asked for.
+
+### bake
+
+`bos-pack bake` now writes a page that loads the OS copy (`import { mount } from "/_bos/sdk/crud/1/battalion-crud.js"`
+and the matching `<link>`), with no `lib/` and `"sdk": {"crud": "1"}`. `--embed` keeps the old output: the copy in
+`lib/` (the same bytes the OS serves), a relative import, and `"sdk": {"crud": "own"}`. A re-bake into a folder baked
+with the copy switches `app.js` and `index.html` if you did not edit them, and leaves `lib/` in place (unused).
+Use `--embed` for a page you also open outside the OS (a plain browser or a plain file server has no `/_bos/`).
+
+### Expensive to reverse
+
+- **The path `/_bos/sdk/` inside every app origin.** Once apps import it, it is a public contract: moving it breaks
+  every app that references it. It is namespaced (`_bos`) to make a clash with an app's own folder unlikely, and an
+  app's own file still wins.
+- **A major, once shipped.** Apps pin it in their code, so an OS has to keep serving it.
+
+The table and the server code are cheap to change.
+
+### Phone (Android): not built
+
+On Android the page is not served by a loopback server; the host intercepts the page's requests
+(`PAGES_BY_INTERCEPTION`, `PageFiles` in `crates/battalion-android/gen/android/.../PageFiles.kt`), reading files under
+the app's version folder. The same thing there needs:
+1. the bundle laid down with the Android OS (an asset in the APK, or written by the Rust side into the OS data folder at
+   first start from the same `include_bytes!` table);
+2. `PageFiles` asked for a missing `/_bos/sdk/...` path to answer from that copy, with the same CSP header;
+3. a test that a page with no copy loads it.
+The url and the override rules stay as they are, so an app needs no change. Until then a phone app ships its copy
+(`bake --embed`).
+
+### What was checked
+
+- `battalion-host` `sdk`: the bundle is in the table at its path; nothing else matches (another major, a folder, `..`,
+  an encoded name, a longer path); a declared major the OS lacks is named, `own` is not.
+- `battalion-desktop` `serve`: a page with no copy gets the exact OS bytes with the JS and CSS types and the unchanged
+  CSP (`default-src 'self'; script-src 'self'; ...`); an unknown major is 404; `..` is 403; an app with its own file
+  at the path gets its own file.
+- `bos-pack bake`: the default writes no `lib/`, references the OS url (one the table serves) and declares `crud: 1`;
+  `--embed` writes the same bytes the OS serves and declares `own`; both modes pass `bos-pack` for the three starters.
+- A dev BattalionOS: see the ticket report for the screenshots of a baked app with no copy, and of an app that ships
+  its own (marked) copy.

@@ -39,6 +39,10 @@ pub struct Manifest {
     /// OPEN-WITH-1: the file types the app opens (`os_open_with` offers it for them). Empty = it opens none.
     #[serde(default, rename = "fileTypes")]
     pub file_types: Vec<FileType>,
+    /// CRUD-7: the OS libraries the app's page loads and the API major it wants (`{"crud": "1"}`, served at
+    /// `/_bos/sdk/crud/1/...`), or `"own"` when the app ships its own copy. Empty = none declared (a page may still load one).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sdk: BTreeMap<String, String>,
 }
 
 /// OPEN-WITH-1: one kind of file an app opens: extensions (`"md"`, no dot) and/or MIME types (`"text/markdown"`, `"text/*"`),

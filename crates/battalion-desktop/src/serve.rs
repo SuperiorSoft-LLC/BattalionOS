@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One loopback file server per app window (the origin fallback, see docs/commands.md "Origin").
 //! Each app gets its own port, so its web origin (`http://127.0.0.1:<port>`) is its own; the window's
-//! data_directory separates the rest. It serves only files under the app's version folder, GET/HEAD only.
+//! data_directory separates the rest. It serves only files under the app's version folder, GET/HEAD only, and the OS libraries
+//! (`battalion_host::sdk`, CRUD-7) at `/_bos/sdk/...` when the app ships nothing at that path.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -231,13 +232,19 @@ fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp
             Err(Refused::Missing) => page_dir.map(|d| resolve(&root.join(d), target)).unwrap_or(Err(Refused::Missing)),
             other => other,
         };
-        match found {
-            Ok(p) => match std::fs::read(&p) {
+        // CRUD-7: an OS library (`/_bos/sdk/<lib>/<major>/<file>`) when the app ships nothing at that path: the app always wins.
+        let sdk = match &found {
+            Err(Refused::Missing) => battalion_host::sdk::lookup(target),
+            _ => None,
+        };
+        match (found, sdk) {
+            (_, Some(f)) => reply(&mut s, 200, "OK", mime(Path::new(f.name)), csp, f.bytes, head),
+            (Ok(p), None) => match std::fs::read(&p) {
                 Ok(b) => reply(&mut s, 200, "OK", mime(&p), csp, &b, head),
                 Err(_) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
             },
-            Err(Refused::Missing) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
-            Err(_) => reply(&mut s, 403, "Forbidden", "text/plain", csp, b"refused", head),
+            (Err(Refused::Missing), None) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
+            (Err(_), None) => reply(&mut s, 403, "Forbidden", "text/plain", csp, b"refused", head),
         }
     };
     let _ = s.shutdown(Shutdown::Both);
@@ -350,6 +357,43 @@ mod tests {
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.1 200"));
+    }
+
+    /// CRUD-7: an app with no copy of its own gets the OS library at its versioned path, under the same policy as its own files
+    /// (`'self'`: no new permission); an app that ships a file at that path gets its own; traversal is still refused.
+    #[test]
+    fn os_libraries_are_served_in_the_app_origin_and_the_app_overrides_them() {
+        let get = |srv: &AppServer, path: &str| {
+            let mut c = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+            write!(c, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", srv.port()).unwrap();
+            let mut out = Vec::new();
+            c.read_to_end(&mut out).unwrap();
+            out
+        };
+        let split = |r: &[u8]| {
+            let at = r.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            (String::from_utf8_lossy(&r[..at]).to_string(), r[at + 4..].to_vec())
+        };
+        let os = battalion_host::sdk::lookup("/_bos/sdk/crud/1/battalion-crud.js").unwrap();
+
+        let plain = tree();
+        let srv = AppServer::start_on(plain.path().join("app"), Some(PathBuf::from("ui")), vec![], 0, None).unwrap();
+        let (h, body) = split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.js"));
+        assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+        assert!(h.contains("Content-Type: text/javascript"), "{h}");
+        assert!(h.contains("Content-Security-Policy: default-src 'self'; script-src 'self';"), "the same policy as the app's own files: {h}");
+        assert_eq!(body, os.bytes);
+        let (h, _) = split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.css"));
+        assert!(h.contains("Content-Type: text/css"), "{h}");
+        assert!(split(&get(&srv, "/_bos/sdk/crud/9/battalion-crud.js")).0.starts_with("HTTP/1.1 404"), "an unknown major is not served");
+        assert!(split(&get(&srv, "/_bos/sdk/crud/1/../../../secret.txt")).0.starts_with("HTTP/1.1 403"));
+
+        let own = tree();
+        std::fs::create_dir_all(own.path().join("app/_bos/sdk/crud/1")).unwrap();
+        std::fs::write(own.path().join("app/_bos/sdk/crud/1/battalion-crud.js"), "export const mine = 1;").unwrap();
+        let srv = AppServer::start(own.path().join("app"), vec![]).unwrap();
+        assert_eq!(split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.js")).1, b"export const mine = 1;", "the app's own copy wins");
+        assert_eq!(split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.css")).1, battalion_host::sdk::lookup("/_bos/sdk/crud/1/battalion-crud.css").unwrap().bytes);
     }
 
     #[test]
