@@ -3,7 +3,7 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { FRAME_STRIPS, WindowFrame, type WindowFrameProps } from "../kit/blocks/window-frame";
+import { CONTROLS_Z, CORNER_PX, FRAME_STRIPS, frameStrips, STRIP_Z, WindowFrame, type WindowFrameProps } from "../kit/blocks/window-frame";
 import { applyWinTokens, osThemeEvent, parseOsTheme, WIN_TOKENS, WIN_TOKENS_DARK, WIN_TOKENS_LIGHT, winTokens } from "../kit/lib/win-tokens";
 import { themeEvents } from "../src/frames";
 
@@ -32,6 +32,18 @@ describe("WindowFrame renders", () => {
     for (const l of ["Minimize", "Maximize", "Close"]) expect(h).toContain(`aria-label="${l}"`);
     expect(h.match(/data-win-resize=/g)).toHaveLength(8);
     expect(FRAME_STRIPS.map((s) => s.edge).sort()).toEqual(["East", "North", "NorthEast", "NorthWest", "South", "SouthEast", "SouthWest", "West"]);
+  });
+  it("WIN-MERGE-1: the title-bar buttons sit above the resize strips, so a float's NE corner never covers Close", () => {
+    const els = tree({ resizeOutset: 4 });
+    const controls = part(els, "controls") as unknown as { style: { position: string; zIndex: number } };
+    const ne = els.find((e) => (e.props as Record<string, unknown>)["data-win-resize"] === "NorthEast")!.props as { style: { zIndex: number } };
+    expect(controls.style.position).toBe("relative");
+    expect(controls.style.zIndex).toBe(CONTROLS_Z);
+    expect(ne.style.zIndex).toBe(STRIP_Z);
+    expect(CONTROLS_Z).toBeGreaterThan(STRIP_Z);
+    // The corner still reaches outside the border (4px), where it resizes; inside, Close is on top.
+    expect(frameStrips(4).find((s) => s.edge === "NorthEast")!.style).toMatchObject({ top: -4, right: -4, width: CORNER_PX, height: CORNER_PX });
+    expect(html({ resizeOutset: 4 })).toContain('data-win-part="controls"');
   });
   it("maximized: Restore, no strips; the snap preview only when given", () => {
     const h = html({ maximized: true });

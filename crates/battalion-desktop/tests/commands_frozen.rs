@@ -111,7 +111,9 @@ fn a_frame_gets_no_command_rights_of_the_window_that_holds_it() {
 #[test]
 fn the_window_has_no_windows_title_bar_and_only_main_may_drive_it() {
     // BOS-27: decorations off on `main`; the shell draws the bar, so main (and only main) may minimize, maximize, drag and resize it.
-    assert!(read("src/main.rs").contains(".decorations(false)"));
+    // BOS-BG-1: main is built (at start and again after "Run OS in background") by front::build_main, the one builder of it.
+    assert!(read("src/front.rs").contains(".decorations(false)"));
+    assert!(read("src/main.rs").contains("front::build_main("));
     let main = read("capabilities/main.json");
     let app = read("capabilities/app.json");
     for c in ["minimize", "toggle-maximize", "start-dragging", "start-resize-dragging", "close"] {
@@ -289,7 +291,7 @@ fn every_os_window_is_built_by_the_one_builder() {
         }
     }
     assert_eq!(seen, 1, "src/os_window.rs exists");
-    for f in ["src/main.rs", "src/host.rs", "src/commands.rs", "src/native_tauri.rs"] {
+    for f in ["src/front.rs", "src/host.rs", "src/commands.rs", "src/native_tauri.rs"] {
         assert!(read(f).contains("os_window::builder("), "{f} builds its windows with os_window::builder");
     }
 }

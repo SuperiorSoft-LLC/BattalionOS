@@ -52,6 +52,11 @@ export const tok = (k: WinToken) => `var(${k}, ${WIN_TOKENS_DARK[k]})`;
  *  before were too thin to hit. */
 export const EDGE_PX = 8;
 export const CORNER_PX = 16;
+/** WIN-MERGE-1: the resize strips' z-order, and the title-bar buttons' above it. Inside the border the buttons win (as on Windows,
+ *  where the caption buttons beat the sizing border), so a corner zone never covers part of Close; the part of a zone outside the
+ *  border (a float's outset) still resizes. */
+export const STRIP_Z = 2;
+export const CONTROLS_Z = 3;
 /** The eight resize strips of a frame whose strips reach `outset` px outside its border, and what each starts. A float uses an outset
  *  (half the zone outside the border, as on Windows); a native window's frame fills its window, so its strips stay inside (0). */
 export function frameStrips(outset = 0): { edge: WindowEdge; style: CSSProperties; cursor: string }[] {
@@ -166,7 +171,7 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
           </span>
         )}
         <div data-win-part="drag" style={{ flex: 1, minWidth: 16, height: "100%" }} />
-        <div style={{ display: "flex", height: "100%", alignItems: "stretch" }}>
+        <div data-win-part="controls" style={{ position: "relative", zIndex: CONTROLS_Z, display: "flex", height: "100%", alignItems: "stretch" }}>
           {actions != null && (
             <div data-win-part="actions" onMouseDown={(e) => e.stopPropagation()} style={{ display: "flex", alignItems: "stretch" }}>
               {actions}
@@ -199,7 +204,7 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
             key={s.edge}
             data-win-resize={s.edge}
             onMouseDown={(e) => e.button === 0 && onResizeStart?.(s.edge, e)}
-            style={{ position: "absolute", zIndex: 2, ...s.style, cursor: s.cursor, ...(debugZones ? { outline: "1px solid rgba(255,64,64,0.9)", background: "rgba(255,64,64,0.25)" } : {}) }}
+            style={{ position: "absolute", zIndex: STRIP_Z, ...s.style, cursor: s.cursor, ...(debugZones ? { outline: "1px solid rgba(255,64,64,0.9)", background: "rgba(255,64,64,0.25)" } : {}) }}
           />
         ))}
       {snapPreview && (
