@@ -20,6 +20,8 @@ libloading = "0.7"
 ed25519-dalek = "2"
 blake2 = "0.10"
 getrandom = "0.2"
+# CRUD-6: bos-pack bake reads the patterns of packages/crud/collection.schema.json.
+regex = "1"
 
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.

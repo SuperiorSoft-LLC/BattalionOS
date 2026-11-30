@@ -1,0 +1,20 @@
+[
+  { "name": "minimal", "ok": true, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "format 2", "ok": false, "doc": { "format": 2, "slug": "a", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "no format", "ok": false, "doc": { "slug": "a", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "bad slug", "ok": false, "doc": { "format": 1, "slug": "A", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "slug 65", "ok": false, "doc": { "format": 1, "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "blank label", "ok": false, "doc": { "format": 1, "slug": "a", "label": "  ", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "no fields", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [] } },
+  { "name": "meta name", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "id", "type": "text" }] } },
+  { "name": "dup name", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text" }, { "name": "t", "type": "text" }] } },
+  { "name": "unknown type", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "number" }] } },
+  { "name": "required not bool", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text", "required": "yes" }] } },
+  { "name": "min over max", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text", "minLength": 5, "maxLength": 2 }] } },
+  { "name": "negative max", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text", "maxLength": -1 }] } },
+  { "name": "fraction max", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text", "maxLength": 1.5 }] } },
+  { "name": "multiline not bool", "ok": false, "doc": { "format": 1, "slug": "a", "fields": [{ "name": "t", "type": "text", "multiline": 1 }] } },
+  { "name": "titleField missing", "ok": false, "doc": { "format": 1, "slug": "a", "titleField": "x", "fields": [{ "name": "t", "type": "text" }] } },
+  { "name": "titleField ok", "ok": true, "doc": { "format": 1, "slug": "a", "titleField": "u", "fields": [{ "name": "t", "type": "text" }, { "name": "u", "type": "text" }] } },
+  { "name": "not object", "ok": false, "doc": [1] }
+]
