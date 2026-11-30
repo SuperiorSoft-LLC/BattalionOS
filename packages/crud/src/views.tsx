@@ -7,6 +7,7 @@ import { BUILTIN_KINDS, FieldRow, type FieldDisplayProps, type FieldInputProps, 
 import { recordTitle, type CrudRecord, type FieldCheck, type Values } from "./records";
 import type { Collection, FieldDef } from "./schema";
 import { StoreError, type ListResult, type RecordStore } from "./stores";
+import { allowAll, guardStore, type Can } from "./access";
 
 export type Status = "loading" | "ready" | "error";
 
@@ -25,6 +26,8 @@ export interface CollectionState {
   /** The input / display of a field, with any per-field override applied. */
   inputOf(def: FieldDef): ComponentType<FieldInputProps>;
   displayOf(def: FieldDef): ComponentType<FieldDisplayProps>;
+  /** BLOG-1: what the person may do (the provider's `can`, else everything). The default views hide the rest. */
+  can: Can;
 }
 
 const Ctx = createContext<CollectionState | null>(null);
@@ -55,10 +58,16 @@ export interface CollectionProviderProps {
   inputs?: Readonly<Record<string, ComponentType<FieldInputProps>>>;
   /** Per field name: another display for that one field. */
   displays?: Readonly<Record<string, ComponentType<FieldDisplayProps>>>;
+  /** BLOG-1: access control (access.ts). The store is wrapped with `guardStore(store, can)` (reads filtered, refused
+   *  writes are `forbidden`) and the views hide what is not allowed. Keep it stable (`useMemo`/`useCallback`): a new
+   *  function re-reads the records. Left out: everything is allowed, as before. */
+  can?: Can;
   children: ReactNode;
 }
 
-export function CollectionProvider({ collection, store, kinds, inputs, displays, children }: CollectionProviderProps) {
+export function CollectionProvider({ collection, store: given, kinds, inputs, displays, can, children }: CollectionProviderProps) {
+  const store = useMemo(() => (can ? guardStore(given, can) : given), [given, can]);
+  const allows = can ?? allowAll;
   const allKinds = useMemo(() => ({ ...BUILTIN_KINDS, ...kinds }), [kinds]);
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string>();
@@ -92,11 +101,12 @@ export function CollectionProvider({ collection, store, kinds, inputs, displays,
   const create = useCallback(
     async (values: Values) => {
       const rec = await store.create(values);
+      if (!allows("read", rec)) return rec; // made, but not for this person to see
       made.current.push(rec);
       setList((l) => ({ ...l, records: [...l.records.filter((r) => r.id !== rec.id), rec].sort(byId) }));
       return rec;
     },
-    [store],
+    [store, allows],
   );
 
   const value = useMemo<CollectionState>(
@@ -112,8 +122,9 @@ export function CollectionProvider({ collection, store, kinds, inputs, displays,
       create,
       inputOf: (def) => inputs?.[def.name] ?? allKinds[def.type]?.Input ?? Missing,
       displayOf: (def) => displays?.[def.name] ?? allKinds[def.type]?.Display ?? MissingDisplay,
+      can: allows,
     }),
-    [collection, store, allKinds, status, error, list, reload, create, inputs, displays],
+    [collection, store, allKinds, status, error, list, reload, create, inputs, displays, allows],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -141,12 +152,13 @@ export interface CreateViewProps {
 }
 
 export function CreateView({ onCreated, submitLabel, initial, heading = true }: CreateViewProps) {
-  const { collection, create, inputOf } = useCollection();
+  const { collection, create, inputOf, can } = useCollection();
   const base = useId();
   const [values, setValues] = useState<Values>(initial ?? {});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
+  if (!can("create")) return null; // BLOG-1: the person may not create here
 
   async function submit(e: FormEvent) {
     e.preventDefault();

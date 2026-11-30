@@ -48,7 +48,7 @@ export function TextInput({ def, id, value, onChange, error, disabled }: FieldIn
   return f.multiline ? (
     <textarea {...common} rows={5} onChange={(e) => onChange(e.target.value)} />
   ) : (
-    <input {...common} type={f.format === "email" ? "email" : "text"} onChange={(e) => onChange(e.target.value)} />
+    <input {...common} type={f.format === "email" ? "email" : f.format === "url" ? "url" : "text"} onChange={(e) => onChange(e.target.value)} />
   );
 }
 

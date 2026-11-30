@@ -429,3 +429,17 @@ The url and the override rules stay as they are, so an app needs no change. Unti
   `--embed` writes the same bytes the OS serves and declares `own`; both modes pass `bos-pack` for the three starters.
 - A dev BattalionOS: see the ticket report for the screenshots of a baked app with no copy, and of an app that ships
   its own (marked) copy.
+
+## 13. Access, unique, slugs, Markdown, tags, `where`, `beforeWrite` (BLOG-1)
+
+A blog built on the package found the gaps listed in [GAPS.md](GAPS.md); each was filled additively (nothing changes
+until an app sets the new option):
+
+- **Access** (`access.ts`): `Can = (action, record?, values?) => boolean`; `guardStore(store, can)` filters reads and
+  refuses writes with `forbidden`; `<CollectionProvider can>` / `mount({can})` applies it and the default views hide what
+  is not allowed (`useCollection().can`). The package knows no users or roles.
+- **Field options:** `unique` (any type; every store refuses a repeat with `invalid` on the field), text `slugFrom`
+  (an empty value is `slugify(<other field>)`), text `format: "url"`.
+- **Opt-in kinds** `EXTRA_KINDS`: `markdown` (safe subset renderer, `markdown.ts`) and `tags` (a JSON array of labels).
+- **Lists:** `where` (field equality) on `queryRecords`, `useRecordList`, `TableView`.
+- **Stores:** `beforeWrite(values, current)` changes values before the check (set a date on publish, default a field).

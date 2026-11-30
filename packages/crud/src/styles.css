@@ -101,3 +101,13 @@
 .bcrud-id { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 /* Field kinds in a table cell: one line, like every other cell. */
 .bcrud-table td .bcrud-text-multi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* BLOG-1: the tags and markdown kinds */
+.bcrud-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.bcrud-tag { border: 1px solid var(--bcrud-border); border-radius: 999px; padding: 0 8px; font-size: 0.85em; }
+.bcrud-markdown { line-height: 1.55; overflow-wrap: anywhere; }
+.bcrud-markdown > :first-child { margin-top: 0; }
+.bcrud-markdown img { max-width: 100%; height: auto; }
+.bcrud-markdown pre { overflow-x: auto; padding: 8px; border: 1px solid var(--bcrud-border); border-radius: var(--bcrud-radius); }
+.bcrud-markdown blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--bcrud-border); color: var(--bcrud-muted); }
+.bcrud-table td .bcrud-markdown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 1.6em; }

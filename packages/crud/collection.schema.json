@@ -128,8 +128,15 @@
       "format": {
         "type": "string",
         "enum": [
-          "email"
+          "email",
+          "url"
         ]
+      },
+      "slugFrom": {
+        "$ref": "#/$defs/nonEmpty"
+      },
+      "unique": {
+        "type": "boolean"
       }
     },
     "number": {
@@ -147,15 +154,25 @@
       },
       "placeholder": {
         "$ref": "#/$defs/nonEmpty"
+      },
+      "unique": {
+        "type": "boolean"
       }
     },
-    "boolean": {},
+    "boolean": {
+      "unique": {
+        "type": "boolean"
+      }
+    },
     "date": {
       "min": {
         "$ref": "#/$defs/day"
       },
       "max": {
         "$ref": "#/$defs/day"
+      },
+      "unique": {
+        "type": "boolean"
       }
     },
     "select": {
@@ -166,6 +183,9 @@
           "$ref": "#/$defs/choice"
         },
         "x-required": true
+      },
+      "unique": {
+        "type": "boolean"
       }
     },
     "multiline": {
@@ -180,12 +200,18 @@
       },
       "placeholder": {
         "$ref": "#/$defs/nonEmpty"
+      },
+      "unique": {
+        "type": "boolean"
       }
     },
     "relation": {
       "collection": {
         "$ref": "#/$defs/slug",
         "x-required": true
+      },
+      "unique": {
+        "type": "boolean"
       }
     }
   },
@@ -198,6 +224,7 @@
     "date min/max are real calendar days, min <= max",
     "select options values unique",
     "multiline rows >= 1",
-    "text pattern is a regular expression both JS (u flag) and Rust regex accept"
+    "text pattern is a regular expression both JS (u flag) and Rust regex accept",
+    "text slugFrom names another field (parseCollection; bos-pack bake checks it is a non-empty string only)"
   ]
 }
