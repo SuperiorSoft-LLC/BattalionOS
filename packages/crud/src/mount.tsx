@@ -7,6 +7,7 @@ import { BUILTIN_KINDS, type FieldKind } from "./fields";
 import { parseCollection, type Collection } from "./schema";
 import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type RecordStore } from "./stores";
 import { checksOf, CollectionProvider, CollectionView, CreateView, ReadView } from "./views";
+import { ManageView } from "./edit";
 
 export interface MountOptions {
   /** The collection definition (an object or its JSON text). It is checked; a bad one is shown, not mounted. */
@@ -21,8 +22,8 @@ export interface MountOptions {
   useKeptDefinition?: boolean;
   /** `files`: write `collection` beside the records when none is kept there yet (default true). */
   keepDefinition?: boolean;
-  /** Which view: the whole page (default), the create form or the read list. */
-  view?: "page" | "create" | "read";
+  /** Which view: the whole page (default), the create form, the read list, or the page with Edit and Delete. */
+  view?: "page" | "create" | "read" | "manage";
   kinds?: Readonly<Record<string, FieldKind>>;
 }
 
@@ -76,7 +77,7 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       : storage === "app" && opts.os
         ? appStore(opts.os, collection, { checks })
         : memoryStore(collection, { checks });
-  const View = opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
+  const View = opts.view === "manage" ? ManageView : opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
   const root = createRoot(el);
   root.render(
     <StrictMode>

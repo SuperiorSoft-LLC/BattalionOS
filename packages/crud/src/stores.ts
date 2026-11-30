@@ -45,7 +45,8 @@ export interface ListResult {
   invalid: { key: string; reason: string }[];
 }
 
-/** The calls every view uses. Update and delete come with the next slice (docs/crud/DESIGN.md, "The view API"). */
+/** The calls every view uses (docs/crud/DESIGN.md, "The view API"). `update` and `remove` are optional so a read-only or
+ *  create-only store stays valid; the Edit and Delete views refuse with code `unsupported` when they are missing. */
 export interface RecordStore {
   /** Where the records are, for a person ("files: Collections/notes"). */
   readonly where: string;
@@ -54,6 +55,16 @@ export interface RecordStore {
   /** Checks `values` (`checkValues`), then writes one new record. A refusal of the check is a `StoreError` with
    *  code `invalid` and `fields`. */
   create(values: Values): Promise<CrudRecord>;
+  /** Checks `values`, then replaces the field values of record `id` (id and createdAt are kept, updatedAt is set).
+   *  `not_found` when there is no such record; `conflict` when `expectUpdatedAt` is given and the record changed since. */
+  update?(id: string, values: Values, opts?: UpdateOptions): Promise<CrudRecord>;
+  /** Removes record `id` (to the trash where the OS has one). `not_found` when there is no such record. */
+  remove?(id: string): Promise<void>;
+}
+
+export interface UpdateOptions {
+  /** The `updatedAt` the caller read: a record changed since then is refused with `conflict` (optimistic concurrency). */
+  expectUpdatedAt?: string;
 }
 
 export interface StoreOptions {
@@ -69,6 +80,16 @@ function stamp(c: Collection, values: Values, opts: StoreOptions): CrudRecord {
   if (!r.ok) throw new StoreError("the record was not saved: " + Object.values(r.errors).join("; "), "invalid", r.errors);
   const at = (opts.now?.() ?? new Date()).toISOString();
   return { id: (opts.makeId ?? newId)(), createdAt: at, updatedAt: at, ...r.values };
+}
+
+/** The changed record, or a refusal: the shared rule of every store's `update`. */
+function restamp(c: Collection, cur: CrudRecord | undefined, id: string, values: Values, o: UpdateOptions | undefined, opts: StoreOptions): CrudRecord {
+  if (!cur) throw new StoreError(`no record "${id}"`, "not_found");
+  if (o?.expectUpdatedAt !== undefined && o.expectUpdatedAt !== cur.updatedAt)
+    throw new StoreError("the record was changed elsewhere since it was opened; reload it and try again", "conflict");
+  const r = checkValues(c, values, opts.checks ?? BUILTIN_CHECKS);
+  if (!r.ok) throw new StoreError("the record was not saved: " + Object.values(r.errors).join("; "), "invalid", r.errors);
+  return { id: cur.id, createdAt: cur.createdAt, updatedAt: (opts.now?.() ?? new Date()).toISOString(), ...r.values };
 }
 
 const byId = (a: CrudRecord, b: CrudRecord) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -205,6 +226,35 @@ export function fsStore(os: OsCall, c: Collection, opts: FsStoreOptions = {}): R
         }
       }
     },
+    async update(id, values, o) {
+      const rec = restamp(c, await this.get(id), id, values, o, opts);
+      try {
+        // One atomic write over the old file: a reader sees the old record or the new one, never half of it.
+        await os("os_fs_write", { ...rootArg, path: fileOf(id), data: JSON.stringify(rec, null, 2) + "\n", overwrite: true });
+        return rec;
+      } catch (e) {
+        throw asStoreError(e, "the record was not saved");
+      }
+    },
+    async remove(id) {
+      if (!ID.test(id)) throw new StoreError(`no record "${id}"`, "not_found");
+      try {
+        await os("os_fs_trash", { ...rootArg, path: fileOf(id) });
+        return;
+      } catch (e) {
+        const code = refusalCode(e);
+        if (code === "not_found") throw new StoreError(`no record "${id}"`, "not_found");
+        // A root with no trash (a remote root: `unsupported`; a phone: the OS says "use os_fs_delete"): delete for good.
+        const noTrash = code === "unsupported" || /use os_fs_delete/.test(e instanceof Error ? e.message : String(e));
+        if (!noTrash) throw asStoreError(e, "the record was not deleted");
+      }
+      try {
+        await os("os_fs_delete", { ...rootArg, path: fileOf(id) });
+      } catch (e) {
+        if (refusalCode(e) === "not_found") throw new StoreError(`no record "${id}"`, "not_found");
+        throw asStoreError(e, "the record was not deleted");
+      }
+    },
   };
 }
 
@@ -276,6 +326,25 @@ export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): Re
         throw asStoreError(e, "the record was not saved");
       }
     },
+    async update(id, values, o) {
+      const rec = restamp(c, await this.get(id), id, values, o, opts);
+      try {
+        await os("os_store_set", { key: prefix + id, value: rec });
+        return rec;
+      } catch (e) {
+        throw asStoreError(e, "the record was not saved");
+      }
+    },
+    async remove(id) {
+      if (!ID.test(id)) throw new StoreError(`no record "${id}"`, "not_found");
+      let had: unknown;
+      try {
+        had = await os("os_store_delete", { key: prefix + id });
+      } catch (e) {
+        throw asStoreError(e, "the record was not deleted");
+      }
+      if (had === false) throw new StoreError(`no record "${id}"`, "not_found");
+    },
   };
 }
 
@@ -296,6 +365,14 @@ export function memoryStore(c: Collection, opts: StoreOptions & { records?: Crud
       const rec = stamp(c, values, opts);
       map.set(rec.id, rec);
       return rec;
+    },
+    async update(id, values, o) {
+      const rec = restamp(c, map.get(id), id, values, o, opts);
+      map.set(id, rec);
+      return rec;
+    },
+    async remove(id) {
+      if (!map.delete(id)) throw new StoreError(`no record "${id}"`, "not_found");
     },
   };
 }

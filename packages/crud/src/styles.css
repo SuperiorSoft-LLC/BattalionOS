@@ -49,3 +49,9 @@
 .bcrud-text-multi { white-space: pre-wrap; }
 .bcrud-empty { color: var(--bcrud-muted); }
 .bcrud-invalid { font-size: 12px; color: var(--bcrud-muted); }
+/* Edit and Delete (edit.tsx) */
+.bcrud-danger { background: var(--bcrud-danger); color: var(--bcrud-card); border-color: var(--bcrud-danger); }
+.bcrud-danger-outline { color: var(--bcrud-danger); border-color: var(--bcrud-danger); }
+.bcrud-delete { border-color: var(--bcrud-danger); margin-top: var(--bcrud-gap); }
+.bcrud-detail > .bcrud-actions { margin-top: var(--bcrud-gap); }
+.bcrud-inline { padding: 1px 8px; font-size: 12px; }

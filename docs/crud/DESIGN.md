@@ -164,9 +164,29 @@ anything built on `useCollection()` at once (Workbench's "at a glance" card).
 |---|---|---|
 | List / Read | `ReadView`, `RecordDetail`, `store.list/get` | Paging for large collections (`limit`/`cursor` on `list`), search |
 | Create | `CreateView`, `store.create` | |
-| Edit | | `EditView` (the same form with `initial`), `store.update(id, values, {expectUpdatedAt})`: refused with `conflict` when the file changed since it was read (optimistic concurrency) |
-| Delete | | `DeleteAction` with the shared confirm pattern, `store.remove(id)` (`os_fs_trash` where there is a trash, otherwise `os_fs_delete`) |
+| Edit | CRUD-3: `useEditRecord`, `EditView`, `store.update(id, values, {expectUpdatedAt})`: refused with `conflict` when the record changed since it was read (optimistic concurrency) | |
+| Delete | CRUD-3: `useDeleteRecord`, `DeleteView` (the confirm step), `store.remove(id)` (`os_fs_trash`; `os_fs_delete` on a root with no trash) | |
 | Live | Reload button | `fsStore` watch (`os_fs_watch`): another app's write shows without Reload |
+
+### Edit and Delete (CRUD-3, `src/edit.tsx`)
+
+Two layers per operation, each usable alone under a provider:
+
+```tsx
+const e = useEditRecord(recordOrId);   // {record, values, setValue, errors, failure, failureCode, busy, dirty, validate, save, reset}
+const d = useDeleteRecord(recordOrId); // {record, busy, failure, failureCode, remove}
+<EditView record onSaved onCancel submitLabel heading />
+<DeleteView record onDeleted onCancel confirmLabel renderMessage />
+<ManageView edit={MyEdit} remove={MyDelete} create />   {/* Create + Read, Edit/Delete on the selected record */}
+mount(el, { ..., view: "manage" })
+```
+
+The store interface gained two **optional** methods, `update?` and `remove?` (no existing signature changed), so a
+read-only or create-only store stays valid; the hooks refuse with code `unsupported` when one is missing, and
+`ManageView` hides the button. All three stores implement both. Refusals keep their store code (`invalid` with
+`fields`, `conflict`, `not_found`, `permission`, ...): a form keeps the typed values; a conflict offers Reload; a delete
+of a record that is already gone counts as done. After a save or delete the hooks call the provider's `reload()`, so
+every view under the provider follows without any change to `CollectionProvider`.
 
 ## 7. Field components
 
@@ -205,7 +225,8 @@ under MPL-2.0 (section 3).
 4. **One type, everywhere:** `kinds={{text: myText}}`, or add a type (`kinds={{rating: ratingKind}}`, then pass
    `checksOf(kinds)` to the store and the type to `parseCollection`).
 5. **One view:** use your own component instead of `<ReadView>`, built on `useCollection()`.
-6. **The store:** any object with `where`, `list`, `get` and `create` (`RecordStore`), for example a remote API later.
+6. **The store:** any object with `where`, `list`, `get` and `create` (`RecordStore`), plus `update` / `remove` for
+   Edit and Delete, for example a remote API later. Per view: `<ManageView edit={...} remove={...}>`, or the hooks.
 7. **Everything:** use only `parseCollection`, `checkValues` and a store, with your own UI.
 
 ## 10. The no-Node path
