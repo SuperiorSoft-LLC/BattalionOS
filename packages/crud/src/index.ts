@@ -5,5 +5,8 @@ export * from "./schema";
 export * from "./records";
 export * from "./stores";
 export * from "./fields";
+export * from "./kinds";
+export * from "./kind-fields";
+export * from "./relations";
 export * from "./views";
 export { mount, type MountOptions, type Mounted } from "./mount";

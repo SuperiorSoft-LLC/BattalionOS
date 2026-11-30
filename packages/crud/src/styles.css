@@ -49,3 +49,6 @@
 .bcrud-text-multi { white-space: pre-wrap; }
 .bcrud-empty { color: var(--bcrud-muted); }
 .bcrud-invalid { font-size: 12px; color: var(--bcrud-muted); }
+.bcrud-check { width: 16px; height: 16px; margin: 2px 0; accent-color: var(--bcrud-accent); align-self: flex-start; }
+.bcrud-check[aria-invalid="true"] { outline: 1px solid var(--bcrud-danger); }
+.bcrud-id { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }

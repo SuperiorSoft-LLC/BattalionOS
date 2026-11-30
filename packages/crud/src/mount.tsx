@@ -6,6 +6,8 @@ import { createRoot } from "react-dom/client";
 import { BUILTIN_KINDS, type FieldKind } from "./fields";
 import { parseCollection, type Collection } from "./schema";
 import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type RecordStore } from "./stores";
+import { RelationSourceProvider, rulesOf, type RelationSource } from "./kind-fields";
+import { filesRelationSource } from "./relations";
 import { checksOf, CollectionProvider, CollectionView, CreateView, ReadView } from "./views";
 
 export interface MountOptions {
@@ -24,6 +26,8 @@ export interface MountOptions {
   /** Which view: the whole page (default), the create form or the read list. */
   view?: "page" | "create" | "read";
   kinds?: Readonly<Record<string, FieldKind>>;
+  /** Where relation fields find the other collection's records. Default with `files`: those collections' kept files. */
+  relations?: RelationSource;
 }
 
 export interface Mounted {
@@ -44,8 +48,9 @@ function showProblem(el: Element, text: string): void {
 export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
   const kinds = { ...BUILTIN_KINDS, ...opts.kinds };
   const types = Object.keys(kinds);
+  const rules = rulesOf(kinds);
   const storage = opts.storage ?? (opts.os ? "files" : "memory");
-  let parsed = parseCollection(opts.collection, types);
+  let parsed = parseCollection(opts.collection, types, rules);
   if (!parsed.ok) {
     const text = "Bad collection definition: " + parsed.problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message)).join("; ");
     showProblem(el, text);
@@ -57,7 +62,7 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       if (opts.useKeptDefinition !== false) {
         const kept = await readDefinition(opts.os, parsed.value.slug, at);
         if (kept !== undefined) {
-          const k = parseCollection(kept, types);
+          const k = parseCollection(kept, types, rules);
           if (k.ok) parsed = k;
           else console.warn("battalion-crud: the kept definition is bad, using the app's own", k.problems);
         }
@@ -76,12 +81,19 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       : storage === "app" && opts.os
         ? appStore(opts.os, collection, { checks })
         : memoryStore(collection, { checks });
+  const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks }) : undefined);
   const View = opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
   const root = createRoot(el);
   root.render(
     <StrictMode>
       <CollectionProvider collection={collection} store={store} kinds={opts.kinds}>
-        <View />
+        {relations ? (
+          <RelationSourceProvider source={relations}>
+            <View />
+          </RelationSourceProvider>
+        ) : (
+          <View />
+        )}
       </CollectionProvider>
     </StrictMode>,
   );

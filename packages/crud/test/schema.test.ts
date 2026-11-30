@@ -33,7 +33,7 @@ describe("parseCollection", () => {
       "slug: slug must be 1 to 64 lowercase letters, digits or '-', starting with a letter",
       'fields[0].name: "id" is kept for the record itself (id, createdAt, updatedAt)',
       'fields[2].name: "a" is used by an earlier field',
-      'fields[3].type: type "rating" has no field component (known: text)',
+      'fields[3].type: type "rating" has no field component (known: text, number, boolean, date, select, multiline, relation)',
       "fields[4].minLength: minLength is more than maxLength",
       "fields[5]: a field must be an object",
       'titleField: titleField "nope" is not one of the fields',

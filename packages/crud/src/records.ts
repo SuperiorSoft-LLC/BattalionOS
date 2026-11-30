@@ -3,6 +3,7 @@
 // file on disk; none of them is trusted. `checkValues` keeps only the collection's own fields, runs each field type's
 // check, and says per field what is wrong. No framework here: the views, a script and a test all use the same check.
 import { fieldLabel, type Collection, type FieldDef, type TextField } from "./schema";
+import { KIND_CHECKS } from "./kinds";
 
 export interface RecordMeta {
   /** Unique in its collection. Sortable by creation time (see `newId`). */
@@ -40,7 +41,7 @@ export const textCheck: FieldCheck = {
 };
 
 /** The checks of the built-in field types. An app adds its own beside these (`{...BUILTIN_CHECKS, rating: myCheck}`). */
-export const BUILTIN_CHECKS: Readonly<Record<string, FieldCheck>> = { text: textCheck };
+export const BUILTIN_CHECKS: Readonly<Record<string, FieldCheck>> = { text: textCheck, ...KIND_CHECKS };
 
 export type Checked = { ok: true; values: Values } | { ok: false; errors: Record<string, string> };
 

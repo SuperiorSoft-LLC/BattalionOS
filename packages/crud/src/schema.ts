@@ -2,6 +2,7 @@
 // The collection definition: a JSON document that names a collection and its fields (docs/crud/DESIGN.md, "The collection
 // schema"). `parseCollection` checks one and never throws: a bad definition comes back as a list of problems, each with
 // the JSON path it is about, so an agent that wrote the file can fix it from the message alone.
+import { KIND_OPTION_RULES, type OptionRule } from "./kinds";
 
 /** The version of the collection format this package reads. A newer `format` is refused, never guessed at. */
 export const COLLECTION_FORMAT = 1;
@@ -10,7 +11,7 @@ export const COLLECTION_FORMAT = 1;
 export const META_KEYS = ["id", "createdAt", "updatedAt"] as const;
 
 /** The field types this package ships. An app adds its own by giving a field component for the type (fields.tsx). */
-export const BUILTIN_FIELD_TYPES = ["text"] as const;
+export const BUILTIN_FIELD_TYPES = ["text", "number", "boolean", "date", "select", "multiline", "relation"] as const;
 
 export interface FieldBase {
   /** The key of the value in a record: letters, digits and `_`, starting with a letter. */
@@ -91,7 +92,12 @@ function optCount(o: Record<string, unknown>, key: string, path: string, problem
  * `knownTypes` are the field types the caller can show: the built-in ones plus any it registers. A field of another type
  * is a problem, so a definition never loads into a view that cannot draw it.
  */
-export function parseCollection(input: unknown, knownTypes: readonly string[] = BUILTIN_FIELD_TYPES): Parsed<Collection> {
+export function parseCollection(
+  input: unknown,
+  knownTypes: readonly string[] = BUILTIN_FIELD_TYPES,
+  /** The option rules per type (a kind's `options`, `rulesOf(kinds)`). Default: the built-in kinds' rules. */
+  optionRules: Readonly<Record<string, OptionRule>> = KIND_OPTION_RULES,
+): Parsed<Collection> {
   let doc = input;
   if (typeof input === "string") {
     try {
@@ -149,7 +155,7 @@ export function parseCollection(input: unknown, knownTypes: readonly string[] = 
         if (f.multiline !== undefined && typeof f.multiline !== "boolean")
           problems.push({ path: `${p}.multiline`, message: "multiline must be true or false" });
         optString(f, "placeholder", p, problems);
-      }
+      } else if (typeof f.type === "string" && knownTypes.includes(f.type)) optionRules[f.type]?.(f, p, problems);
       if (problems.length === before) fields.push({ ...f } as FieldDef);
     });
   }
@@ -170,8 +176,8 @@ export function parseCollection(input: unknown, knownTypes: readonly string[] = 
 }
 
 /** `parseCollection`, throwing one error that lists every problem. For code that ships its own, known-good definition. */
-export function loadCollection(input: unknown, knownTypes?: readonly string[]): Collection {
-  const r = parseCollection(input, knownTypes);
+export function loadCollection(input: unknown, knownTypes?: readonly string[], optionRules?: Readonly<Record<string, OptionRule>>): Collection {
+  const r = parseCollection(input, knownTypes, optionRules);
   if (r.ok) return r.value;
   throw new Error("bad collection: " + r.problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message)).join("; "));
 }
