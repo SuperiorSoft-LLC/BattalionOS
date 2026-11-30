@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CRUD-6: `bos-pack bake <definition.json> <out-dir> [--views create,read] [--id <app-id>] [--force]`.
+//! CRUD-6: `bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force]`.
 //!
 //! A thin generator on top of a collection definition (docs/crud/DESIGN.md, "bake is a thin generator"): it checks the
 //! definition with the rule set of `packages/crud/collection.schema.json` (the same file the TS side is tested against,
@@ -17,8 +17,10 @@ const FRAME_JS: &str = include_str!("../../../../../templates/plain-app/bos-fram
 const CRUD_JS: &[u8] = include_bytes!("../../../../../packages/crud/dist/battalion-crud.js");
 const CRUD_CSS: &[u8] = include_bytes!("../../../../../packages/crud/dist/battalion-crud.css");
 const LOCK: &str = "bake.lock.json";
-/// The views `mount()` of packages/crud draws on this branch. Both together are its whole page.
-pub const VIEWS: &[&str] = &["create", "read"];
+/// The views `mount()` of packages/crud draws. More than one are drawn one after another over the same records.
+pub const VIEWS: &[&str] = &["page", "create", "read", "manage", "table"];
+/// What a bake without `--views` mounts: the page with Edit and Delete, then the table.
+pub const DEFAULT_VIEWS: &[&str] = &["manage", "table"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Problem {
@@ -59,6 +61,7 @@ impl Rules {
             Some("string") => v.is_string(),
             Some("boolean") => v.is_boolean(),
             Some("integer") => v.as_f64().is_some_and(|n| n.fract() == 0.0),
+            Some("number") => v.is_number(),
             Some("object") => v.is_object(),
             Some("array") => v.is_array(),
             _ => true,
@@ -76,6 +79,14 @@ impl Rules {
                 return false;
             }
         }
+        if let (Some(m), Some(a)) = (node.get("minItems").and_then(Value::as_u64), v.as_array()) {
+            if (a.len() as u64) < m {
+                return false;
+            }
+        }
+        if node.get("x-day").is_some() && !v.as_str().is_some_and(is_day) {
+            return false;
+        }
         if let Some(Value::Array(e)) = node.get("enum") {
             if !e.contains(v) {
                 return false;
@@ -85,6 +96,44 @@ impl Rules {
     }
     fn strs(&self, ptr: &str) -> Vec<String> {
         self.at(ptr).as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+}
+
+/// `YYYY-MM-DD` that is a real calendar day (packages/crud kinds.ts `isDay`).
+fn is_day(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !s.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+        return false;
+    }
+    let (y, m, d): (u32, u32, u32) = (s[0..4].parse().unwrap(), s[5..7].parse().unwrap(), s[8..10].parse().unwrap());
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+/// The choices of a select field: each a non-empty string or `{value, label?}`, values unique (kinds.ts `select`).
+fn check_choices(opts: &[Value], base: &str, probs: &mut Vec<Problem>) {
+    let mut seen = std::collections::HashSet::new();
+    for (i, x) in opts.iter().enumerate() {
+        let at = format!("{base}.options[{i}]");
+        let v = x.as_str().or_else(|| x.get("value").and_then(Value::as_str));
+        match v {
+            Some(v) if !v.is_empty() => {
+                if !seen.insert(v.to_string()) {
+                    probs.push(Problem { path: at.clone(), message: format!("\"{v}\" is an earlier choice") });
+                }
+            }
+            _ => probs.push(Problem { path: at.clone(), message: "a choice is a non-empty string or {value, label}".into() }),
+        }
+        if x.get("label").is_some_and(|l| !l.is_string()) {
+            probs.push(Problem { path: format!("{at}.label"), message: "label must be a string".into() });
+        }
     }
 }
 
@@ -149,17 +198,40 @@ pub fn check(text: &str) -> Result<Value, Vec<Problem>> {
                 opt(f, "hint", &non_empty, &base, "must be a non-empty string", &mut probs);
                 opt(f, "required", r.at("/$defs/field/properties/required"), &base, "must be true or false", &mut probs);
                 if let Some(Value::Object(topts)) = ty.and_then(|t| r.root.get("x-typeOptions")?.get(t)) {
+                    let before = probs.len();
                     for (key, node) in topts {
-                        let msg = match r.resolve(node).get("type").and_then(Value::as_str) {
-                            Some("boolean") => "must be true or false",
-                            Some("integer") => "must be a whole number of 0 or more",
+                        let n = r.resolve(node);
+                        let msg = match (key.as_str(), n.get("type").and_then(Value::as_str)) {
+                            ("options", _) => "must be a list of at least one choice",
+                            ("collection", _) => "must be the slug of another collection",
+                            (_, _) if n.get("x-day").is_some() => "must be a date (YYYY-MM-DD)",
+                            (_, Some("boolean")) => "must be true or false",
+                            (_, Some("integer")) => "must be a whole number of 0 or more",
+                            (_, Some("number")) => "must be a number",
                             _ => "must be a non-empty string",
                         };
-                        opt(f, key, node, &base, msg, &mut probs);
+                        if node.get("x-required").is_some() && !f.contains_key(key) {
+                            probs.push(p(&format!("{base}.{key}"), format!("{key} {msg}")));
+                        }
+                        opt(f, key, n, &base, msg, &mut probs);
                     }
-                    if let (Some(min), Some(max)) = (f.get("minLength").and_then(Value::as_f64), f.get("maxLength").and_then(Value::as_f64)) {
-                        if min > max {
-                            probs.push(p(&format!("{base}.minLength"), "minLength is more than maxLength".into()));
+                    let num = |k: &str| f.get(k).and_then(Value::as_f64);
+                    let order = |lo: &str, hi: &str, what: &str, probs: &mut Vec<Problem>| match (f.get(lo), f.get(hi)) {
+                        (Some(Value::Number(a)), Some(Value::Number(b))) if a.as_f64() > b.as_f64() => probs.push(p(&format!("{base}.{lo}"), format!("{lo} is {what} {hi}"))),
+                        (Some(Value::String(a)), Some(Value::String(b))) if is_day(a) && is_day(b) && a > b => probs.push(p(&format!("{base}.{lo}"), format!("{lo} is after {hi}"))),
+                        _ => {}
+                    };
+                    order("minLength", "maxLength", "more than", &mut probs);
+                    order("min", "max", "more than", &mut probs);
+                    if probs.len() == before {
+                        if num("step").is_some_and(|s| s <= 0.0) {
+                            probs.push(p(&format!("{base}.step"), "step must be more than 0".into()));
+                        }
+                        if ty == Some("multiline") && num("rows") == Some(0.0) {
+                            probs.push(p(&format!("{base}.rows"), "rows must be 1 or more".into()));
+                        }
+                        if let (Some("select"), Some(Value::Array(o))) = (ty, f.get("options")) {
+                            check_choices(o, &base, &mut probs);
                         }
                     }
                 }
@@ -178,7 +250,7 @@ pub fn check(text: &str) -> Result<Value, Vec<Problem>> {
 }
 
 pub struct BakeOptions {
-    /// Which of [`VIEWS`]; empty = all (the whole page).
+    /// Which of [`VIEWS`]; empty = [`DEFAULT_VIEWS`].
     pub views: Vec<String>,
     /// The app id; default `crud-<slug>`.
     pub id: Option<String>,
@@ -211,8 +283,9 @@ pub fn files(def: &Value, o: &BakeOptions) -> Result<Vec<(String, Vec<u8>)>, Str
         }
     }
     let view = match o.views.as_slice() {
-        [one] => one.as_str(),
-        _ => "page",
+        [] => Value::from(DEFAULT_VIEWS.to_vec()),
+        [one] => Value::from(one.as_str()),
+        many => Value::from(many.to_vec()),
     };
     let slug = def["slug"].as_str().unwrap_or_default();
     let label = def.get("label").and_then(Value::as_str).unwrap_or(slug);
@@ -266,7 +339,7 @@ try {{
   if (!el.querySelector(".bcrud-banner")) el.textContent = "Could not start: " + (e instanceof Error ? e.message : String(e));
 }}
 "#,
-        view = Value::from(view)
+        view = serde_json::to_string(&view).expect("json")
     );
     let pretty = |v: &Value| format!("{}\n", serde_json::to_string_pretty(v).expect("json")).into_bytes();
     Ok(vec![
@@ -341,10 +414,10 @@ mod tests {
 
     #[test]
     fn problems_carry_paths() {
-        let e = check(r#"{"format":1,"slug":"a","fields":[{"name":"t","type":"text"},{"name":"t","type":"number"}]}"#).unwrap_err();
+        let e = check(r#"{"format":1,"slug":"a","fields":[{"name":"t","type":"text"},{"name":"t","type":"money"}]}"#).unwrap_err();
         let s: Vec<String> = e.iter().map(ToString::to_string).collect();
         assert!(s.contains(&"fields[1].name: \"t\" is used by an earlier field".to_string()), "{s:?}");
-        assert!(s.iter().any(|x| x.starts_with("fields[1].type: type \"number\"")), "{s:?}");
+        assert!(s.iter().any(|x| x.starts_with("fields[1].type: type \"money\"")), "{s:?}");
         assert_eq!(check("nope").unwrap_err()[0].path, "");
     }
 
@@ -362,9 +435,10 @@ mod tests {
             let f = files(&d, &BakeOptions { views: v.iter().map(|s| s.to_string()).collect(), ..opts() }).unwrap();
             String::from_utf8(f.iter().find(|(n, _)| n == "app.js").unwrap().1.clone()).unwrap()
         };
-        assert!(js(&[]).contains(r#"view: "page""#));
-        assert!(js(&["create", "read"]).contains(r#"view: "page""#));
+        assert!(js(&[]).contains(r#"view: ["manage","table"]"#));
+        assert!(js(&["create", "read"]).contains(r#"view: ["create","read"]"#));
         assert!(js(&["read"]).contains(r#"view: "read""#));
+        assert!(js(&["table"]).contains(r#"view: "table""#));
         assert!(files(&d, &BakeOptions { views: vec!["edit".into()], ..opts() }).unwrap_err().contains("unknown view"));
     }
 

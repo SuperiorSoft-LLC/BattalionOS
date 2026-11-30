@@ -3,15 +3,15 @@
 Collection definitions (format 1, checked by `../collection.schema.json`) ready to bake into a plain no-build app:
 
 ```
-bos-pack bake packages/crud/starters/products.json ../my-products [--views create,read] [--id my-products] [--force]
+bos-pack bake packages/crud/starters/products.json ../my-products [--views manage,table] [--id my-products] [--force]
 bos-pack ../my-products
 ```
 
 | Starter | Fields |
 |---|---|
-| `notes.json` | title, body |
-| `products.json` | name, price, sku, description, inStock |
-| `users.json` | name, email, role |
+| `notes.json` | title (text), body (multiline) |
+| `products.json` | name, price (number, min 0), sku, category (select), description (multiline), inStock (boolean) |
+| `users.json` | name, email (text), role (select: admin, editor, member) |
 
-Only the `text` kind exists on this branch. Fields that want `number`, `boolean` or `select` carry a `TODO(CRUD-5)` hint
-and switch type when CRUD-5's field kinds land. A shop or a blog is a set of these files.
+Without `--views` the baked app mounts `manage` (create, read, edit, delete) then `table`. The `text` kind has no
+pattern option yet, so `email` is plain text with a length cap. A shop or a blog is a set of these files.

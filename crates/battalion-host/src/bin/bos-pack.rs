@@ -5,7 +5,7 @@
 //! ```text
 //! bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <https://.../>] [--platforms a,b] [--channel <name>]
 //! bos-pack --new-key <file>        make an unprotected minisign key (<file>, and its public half <file>.pub)
-//! bos-pack bake <definition.json> <out-dir> [--views create,read] [--id <app-id>] [--force]
+//! bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force]
 //! ```
 //! CRUD-6 `bake`: a plain no-build app that mounts the core CRUD views (packages/crud) for one collection definition,
 //! checked with packages/crud/collection.schema.json. A re-bake keeps a file the user edited unless `--force`.
@@ -23,7 +23,7 @@ mod bake;
 
 fn usage() -> ! {
     eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64] [--channel stable]\n       bos-pack --new-key <file>
-       bos-pack bake <definition.json> <out-dir> [--views create,read] [--id <app-id>] [--force]");
+       bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force]");
     std::process::exit(64)
 }
 

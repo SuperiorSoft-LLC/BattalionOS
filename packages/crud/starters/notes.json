@@ -6,6 +6,6 @@
   "titleField": "title",
   "fields": [
     { "name": "title", "type": "text", "label": "Title", "required": true, "maxLength": 120 },
-    { "name": "body", "type": "text", "label": "Body", "multiline": true, "hint": "Plain text." }
+    { "name": "body", "type": "multiline", "label": "Body", "hint": "Plain text." }
   ]
 }

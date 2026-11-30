@@ -124,4 +124,13 @@ describe("mount views", () => {
     act(() => m!.unmount());
     el2.remove();
   });
+  it("a list of views draws each over the same records", async () => {
+    let m: Awaited<ReturnType<typeof mount>> | undefined;
+    await act(async () => {
+      m = await mount(el, { collection: def, storage: "memory", view: ["manage", "table"] });
+    });
+    expect(el.querySelector(".bcrud-page")).not.toBeNull();
+    expect(el.querySelector(".bcrud-table-view")).not.toBeNull();
+    act(() => m!.unmount());
+  });
 });

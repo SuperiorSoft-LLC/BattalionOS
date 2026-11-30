@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // The no-Node way in: `mount(element, {...})` draws a view into a plain page. The prebuilt `dist/battalion-crud.js`
 // (React inside) exports it, so an app of plain files (templates/plain-app of BattalionOS) uses the views with no build.
-import { StrictMode } from "react";
+import { StrictMode, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { BUILTIN_KINDS, type FieldKind } from "./fields";
 import { parseCollection, type Collection } from "./schema";
@@ -25,14 +25,20 @@ export interface MountOptions {
   useKeptDefinition?: boolean;
   /** `files`: write `collection` beside the records when none is kept there yet (default true). */
   keepDefinition?: boolean;
-  /** Which view: the whole page (default), the create form, the read list, the page with Edit and Delete, or the table. */
-  view?: "page" | "create" | "read" | "manage" | "table";
+  /**
+   * Which view: the whole page (default), the create form, the read list, the page with Edit and Delete, or the table.
+   * A list draws those views one after another over the same records (`["manage", "table"]`).
+   */
+  view?: MountView | readonly MountView[];
   kinds?: Readonly<Record<string, FieldKind>>;
   /** Where relation fields find the other collection's records. Default with `files`: those collections' kept files. */
   relations?: RelationSource;
   /** `files`: the page's OS events (`bos.onEvent`), so the store can watch its folder and lists follow other apps' writes. */
   onEvent?: OsEvents;
 }
+
+export type MountView = "page" | "create" | "read" | "manage" | "table";
+const VIEWS: Record<MountView, ComponentType> = { page: CollectionView, create: CreateView, read: ReadView, manage: ManageView, table: TableView };
 
 export interface Mounted {
   collection: Collection;
@@ -85,7 +91,15 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       : storage === "app" && opts.os
         ? appStore(opts.os, collection, { checks })
         : memoryStore(collection, { checks });
-  const View = opts.view === "table" ? TableView : opts.view === "manage" ? ManageView : opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
+  const names: readonly MountView[] = opts.view === undefined ? ["page"] : typeof opts.view === "string" ? [opts.view] : opts.view;
+  const Views = names.map((n) => VIEWS[n] ?? CollectionView);
+  const View = () => (
+    <>
+      {Views.map((V, i) => (
+        <V key={i} />
+      ))}
+    </>
+  );
   const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks }) : undefined);
   const root = createRoot(el);
   root.render(
