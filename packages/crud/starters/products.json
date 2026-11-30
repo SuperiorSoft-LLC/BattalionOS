@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "slug": "products",
+  "label": "Products",
+  "labelSingular": "Product",
+  "titleField": "name",
+  "fields": [
+    { "name": "name", "type": "text", "label": "Name", "required": true, "maxLength": 120 },
+    { "name": "price", "type": "text", "label": "Price", "required": true, "maxLength": 20, "placeholder": "9.99", "hint": "TODO(CRUD-5): type number, min 0, once the number kind is on crud-sdk." },
+    { "name": "sku", "type": "text", "label": "SKU", "required": true, "maxLength": 64 },
+    { "name": "description", "type": "text", "label": "Description", "multiline": true },
+    { "name": "inStock", "type": "text", "label": "In stock", "maxLength": 3, "placeholder": "yes", "hint": "TODO(CRUD-5): type boolean once the boolean kind is on crud-sdk." }
+  ]
+}

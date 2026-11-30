@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* The views' look. Every colour and size is a --bcrud-* variable: set them on any parent to restyle, or leave this file
+   out and style the bcrud-* classes yourself. Light by default, dark under prefers-color-scheme. */
+:root {
+  --bcrud-font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bcrud-fg: #1d2430; --bcrud-muted: #5d6778; --bcrud-bg: #f6f7f9; --bcrud-card: #ffffff;
+  --bcrud-border: #d6dae1; --bcrud-accent: #3b6fd8; --bcrud-accent-fg: #ffffff; --bcrud-row-on: #e8effc;
+  --bcrud-danger: #b42318; --bcrud-danger-bg: #fdecea; --bcrud-radius: 8px; --bcrud-gap: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bcrud-fg: #e6e9ef; --bcrud-muted: #9aa3b2; --bcrud-bg: #15181d; --bcrud-card: #1d2128;
+    --bcrud-border: #333a45; --bcrud-accent: #6c9bff; --bcrud-accent-fg: #0d1117; --bcrud-row-on: #26324a;
+    --bcrud-danger: #ff8a80; --bcrud-danger-bg: #3a1f1f;
+  }
+}
+.bcrud-page { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.5fr); gap: var(--bcrud-gap); align-items: start; font: var(--bcrud-font); color: var(--bcrud-fg); }
+@media (max-width: 640px) { .bcrud-page { grid-template-columns: 1fr; } }
+.bcrud-card { font: var(--bcrud-font); color: var(--bcrud-fg); background: var(--bcrud-card); border: 1px solid var(--bcrud-border); border-radius: var(--bcrud-radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.bcrud-title { font-size: 15px; font-weight: 600; margin: 0; }
+.bcrud-count { font-weight: 500; color: var(--bcrud-muted); font-size: 12px; border: 1px solid var(--bcrud-border); border-radius: 999px; padding: 0 7px; margin-left: 4px; }
+.bcrud-field { display: flex; flex-direction: column; gap: 4px; }
+.bcrud-label { font-size: 12px; font-weight: 600; color: var(--bcrud-muted); }
+.bcrud-required { color: var(--bcrud-danger); }
+.bcrud-input { font: inherit; color: inherit; background: transparent; border: 1px solid var(--bcrud-border); border-radius: 6px; padding: 6px 9px; outline: none; resize: vertical; }
+.bcrud-input:focus-visible { border-color: var(--bcrud-accent); }
+.bcrud-input[aria-invalid="true"] { border-color: var(--bcrud-danger); }
+.bcrud-hint { margin: 0; font-size: 11px; color: var(--bcrud-muted); }
+.bcrud-error-line { margin: 0; font-size: 12px; color: var(--bcrud-danger); }
+.bcrud-banner { margin: 0; font-size: 13px; color: var(--bcrud-danger); background: var(--bcrud-danger-bg); border-radius: 6px; padding: 7px 10px; }
+.bcrud-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.bcrud-button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--bcrud-border); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+.bcrud-button:disabled { opacity: 0.6; cursor: default; }
+.bcrud-primary { background: var(--bcrud-accent); color: var(--bcrud-accent-fg); border-color: var(--bcrud-accent); }
+.bcrud-read-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bcrud-where { margin: -6px 0 0; font-size: 11px; color: var(--bcrud-muted); font-family: ui-monospace, Consolas, monospace; }
+.bcrud-muted { margin: 0; color: var(--bcrud-muted); }
+.bcrud-read-body { display: grid; grid-template-columns: minmax(140px, 1fr) 1.6fr; gap: var(--bcrud-gap); min-height: 0; }
+.bcrud-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--bcrud-border); border-radius: 6px; overflow: auto; max-height: 360px; }
+.bcrud-row { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; cursor: pointer; border-bottom: 1px solid var(--bcrud-border); }
+.bcrud-row:last-child { border-bottom: 0; }
+.bcrud-row-on { background: var(--bcrud-row-on); }
+.bcrud-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcrud-row-date { color: var(--bcrud-muted); font-size: 12px; flex: none; }
+.bcrud-dl { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.bcrud-dl-row dt { font-size: 12px; font-weight: 600; color: var(--bcrud-muted); }
+.bcrud-dl-row dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.bcrud-meta dd { font-size: 12px; color: var(--bcrud-muted); }
+.bcrud-text-multi { white-space: pre-wrap; }
+.bcrud-empty { color: var(--bcrud-muted); }
+.bcrud-invalid { font-size: 12px; color: var(--bcrud-muted); }

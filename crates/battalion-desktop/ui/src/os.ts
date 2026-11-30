@@ -16,19 +16,55 @@ export interface InstalledApp {
   previous?: string | null;
   /** The badge the running app put on itself (`os_badge`), or null. */
   badge?: string | null;
+  /** UPDATE-LIVE-1: "Later" was chosen for this version; it applies by itself at the next start or idle moment. */
+  pendingUpdate?: string | null;
+  /** ARMORY-CHANNEL-SWITCH: the channels the app's catalog entry lists (cached catalog; empty when unknown). */
+  channels?: string[];
+  /** The version the app's channel offers (cached feed, newer or not); null when the channel has no build yet. */
+  channelVersion?: string | null;
+  /** ARMORY-LOCAL-2: installed from a folder on this machine (marked "Local"; "Reinstall from folder" picks `path` again). */
+  local?: { path: string; signing: Signing } | null;
+  /** PERSONAL-APPS-1: a personal app (an agent built it for this person; private, never published): who made it, the local repo. */
+  personal?: { agent: string; repo: string } | null;
+  /** BOS-ARMORY-APP-1: the app holds `armory.manage` (the Armory, signed by the OS key): "Open Armory" opens it, its icon has the mark. */
+  manager?: boolean;
 }
-export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null }
+/** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
+export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
+/** PERSONAL-APPS-1: the answer to a prompt (`os_personal_answer`). */
+export interface PersonalAnswer { rid: string; state: "approved" | "declined" | "failed"; id?: string | null; version?: string | null; from?: string | null; message: string }
+/** ARMORY-LOCAL-2: how a folder package was signed. */
+export type Signing = "trusted" | "ownKey" | "unsigned";
+/** ARMORY-LOCAL-2: what `os_install_from_folder` answers. A `confirm` waits for the person; call again with `path` and the flag. */
+export type FolderResult =
+  | { ok: true; id: string; version: string; from?: string | null; signing: Signing }
+  | { cancelled: true }
+  | { confirm: "unsigned" | "replacesCatalog"; message: string; path: string };
+export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean }
+/** UPDATE-LIVE-1: what `os_update_app` answers when the running app did not get ready in time (the new version stays staged). */
+export interface NotReady { notReady: true; version: string; reason: string; etaMs?: number | null }
+export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null }
+/** LOCAL-REPO-1: a private local app repo (`os_local_repos`). `registered` = listed in os.json, managed there. */
+export interface LocalRepo { name: string; path: string; registered: boolean; /** ARMORY-LOCAL-2: a folder kept elsewhere; removing it removes only the link. */ linked?: boolean }
 export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean }
 /** AND-3b: where the page's files are, when the host serves them itself by request interception (Android; absent on the desktop). */
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
-import type { OsUpdateInfo } from "./osUpdate";
+import type { FirstRunEvent } from "./firstRunNotice";
+import { androidInstall, updateChannel, type OsUpdateInfo } from "./osUpdate";
+import type { Win } from "./store";
+import type { ArmoryEvent } from "./frames";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
-export interface ArmoryProgress { id: string; op: ArmoryOp; stage: string; bytes?: number | null; total?: number | null; percent?: number | null }
+export interface ArmoryProgress { id: string; op: ArmoryOp; stage: string; bytes?: number | null; total?: number | null; percent?: number | null; reason?: string | null; etaMs?: number | null }
 
 /** BOS-27: the OS window (no Windows title bar; the shell draws it). Close hides the window; the OS and apps go on. */
 export type ResizeEdge = "North" | "South" | "East" | "West" | "NorthEast" | "NorthWest" | "SouthEast" | "SouthWest";
+/** OPEN-WITH-1: one app the chooser offers for a file. */
+export interface OpenWithCandidate { id: string; name: string; label: string }
+/** OPEN-WITH-1: what an open did: the app it went to (`opened`, null when the person cancelled), or the chooser to show. */
+export type OpenWithResult = { opened: string | null; path: string } | { choose: OpenWithCandidate[]; path: string; ext: string };
+
 export interface OsWindow {
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
@@ -37,17 +73,45 @@ export interface OsWindow {
   startResize(edge: ResizeEdge): Promise<void>;
   /** Calls [cb] with the maximized state now and at every change; returns the unsubscribe. */
   onMaximized(cb: (maximized: boolean) => void): () => void;
+  /** BOS-LAYOUT-1: logical px the maximized window reaches past the monitor's work area (all 0 when not maximized). Absent: none. */
+  workAreaInset?(): Promise<Inset>;
 }
+export interface Inset { top: number; right: number; bottom: number; left: number }
 
 export interface Os {
   window: OsWindow;
   listApps(): Promise<InstalledApp[]>;
   catalog(): Promise<Catalog>;
+  /** LOCAL-REPO-1: the local repos and their add / rename / remove. Optional: a host without them shows no Local repos tab. */
+  localRepos?(): Promise<LocalRepo[]>;
+  addLocalRepo?(name: string): Promise<void>;
+  renameLocalRepo?(name: string, newName: string): Promise<void>;
+  removeLocalRepo?(name: string): Promise<void>;
+  /** ARMORY-LOCAL-2: list a folder kept elsewhere (with catalog.json) as a local repo; no `path` = the folder picker. */
+  linkLocalRepo?(name: string, path?: string): Promise<void>;
+  /** ARMORY-LOCAL-2 "Install from folder…". */
+  installFromFolder?(req: FolderRequest): Promise<FolderResult>;
+  /** PERSONAL-APPS-1: the personal apps waiting for the person's Install / Decline. Optional: a host without them shows no prompt. */
+  personalRequests?(): Promise<PersonalOffer[]>;
+  /** PERSONAL-APPS-1: the person's click. Only this installs a personal app. */
+  personalAnswer?(rid: string, approve: boolean): Promise<PersonalAnswer>;
+  /** PERSONAL-APPS-1: an agent asked (`os://personal-request`); returns the unsubscribe. */
+  onPersonalRequest?(cb: () => void): () => void;
   install(id: string, channel?: string): Promise<void>;
-  update(id: string): Promise<void>;
+  /** Resolves with [NotReady] when the app did not get ready in time; `now` = "Update now". */
+  update(id: string, now?: boolean): Promise<NotReady | void>;
+  /** "Later": the update applies by itself at the app's next start or idle moment. */
+  updateLater(id: string): Promise<void>;
+  /** ARMORY-CHANNEL-SWITCH: move an installed app to another listed channel. Installs nothing; an update still never downgrades. */
+  setChannel(id: string, channel: string): Promise<void>;
+  /** An app was updated (`os://app-updated`); returns the unsubscribe. */
+  onAppUpdated(cb: (id: string) => void): () => void;
   remove(id: string): Promise<void>;
   rollback(id: string): Promise<void>;
   startApp(id: string): Promise<void>;
+  /** BOS-EXIT-TASKBAR-1: end one app (`os_stop_app`): its process stops (its `stop`, the timeout, then its job) and the host drops
+   *  its windows. BOS-EXIT-TASKBAR-2: closing the app's main window does the same in the host (Exit); minimizing never does. */
+  stopApp(id: string): Promise<void>;
   /** `os_open_app_window`: opens the app inside this window (the host checks it, then emits `os://app-open`, heard by `onOpen`). */
   openAppWindow(id: string): Promise<void>;
   /** The page of an app for its frame: the origin it has and its entry url (`os_app_page`). */
@@ -64,6 +128,44 @@ export interface Os {
   frameOpenExternal(id: string, url: string): Promise<void>;
   frameLoginOpen(id: string, url: string): Promise<void>;
   frameLoginClose(id: string): Promise<void>;
+  /** BOS-NOTIFY-1: a desktop notice of the app of a frame (`os_frame_notify`; `notifications`, rate-limited per app). */
+  frameNotify(id: string, args: { title: string; text?: string; tag?: string; route?: string }): Promise<void>;
+  /** BOS-NOTIFY-1: the person clicked a desktop notice of app `id` (`os://frame-notify-click`); returns the unsubscribe. */
+  onFrameNotifyClick(cb: (e: { id: string; tag: string | null; route: string | null }) => void): () => void;
+  /** FS-API-1: a file call of the app of a frame (`os_frame_fs`); the host checks `files.read` and the path. */
+  frameFs(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** FS-API-2: app `id`'s frame closed: the host drops its file watches (`os_frame_fs_close`). */
+  frameFsClose?(id: string): Promise<void>;
+  /** APP-API-1: a store call of app `id`'s page (`os_frame_store`): its own key/value store. */
+  frameStore?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** FS-API-1: a watched path of app `id` changed (`os://frame-fs-changed`); returns the unsubscribe. */
+  onFrameFsChanged(cb: (e: { id: string; watch: string; path: string; change: string }) => void): () => void;
+  /** OPEN-WITH-1: app `id`'s page asks to open a file (`os_frame_open_with`): `{opened, path}`, or `{choose, path, ext}` for the chooser. */
+  frameOpenWith?(id: string, args: Record<string, unknown>): Promise<OpenWithResult>;
+  /** OPEN-WITH-1: the person chose `appId` for `path` (`os_open_with_pick`); `always` remembers it for the type. */
+  openWithPick?(path: string, appId: string, always: boolean): Promise<OpenWithResult>;
+  /** OPEN-WITH-1: the default app per extension (`os_open_with_defaults`); `clear` forgets one first. */
+  openWithDefaults?(clear?: string): Promise<Record<string, string>>;
+  /** OPEN-WITH-1: the files handed to app `id` since it last asked (`os_frame_open_file_take`). */
+  frameOpenFileTake?(id: string): Promise<string[]>;
+  /** OPEN-WITH-1: a file was handed to app `id` (`os://open-file`); returns the unsubscribe. */
+  onOpenFile?(cb: (e: { id: string; path: string }) => void): () => void;
+  /** FS-API-1: the OS root folder (`os_fs_info`), shown in Settings. */
+  fsInfo(): Promise<{ root: string }>;
+  /** AND-4: a page's native call on a phone, checked by the host against the app's manifest: `{call, args}` for its slot. */
+  framePhoneCall(id: string, cmd: string, args?: Record<string, unknown>): Promise<{ call: string; args: unknown }>;
+  /** WM-2: a window call for the app of a frame (`os_frame_win_<x>` for `os_win_<x>`); the host checks the `window` permission. */
+  frameWin(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** WM-8: the OS moved or resized float `wid` of app `id` (`os_shell_win_bounds`). */
+  shellWinBounds?(id: string, wid: string, bounds: { x: number; y: number; w: number; h: number }): Promise<unknown>;
+  /** WM-8: "Pop out to its own window": float `wid` becomes a native window, same key and route (`os_shell_win_pop_out`). */
+  shellWinPopOut?(id: string, wid: string): Promise<unknown>;
+  /** WINDOW-MODEL-1: open (from its `ui.window`) or bring forward app `id`'s main window; the window row. Absent: no window manager (a phone). */
+  shellWinMain?(id: string): Promise<Win>;
+  /** WINDOW-MODEL-1: the OS's own window call on a window of app `id` (taskbar, OS-drawn chrome); no `window` permission of the app. */
+  shellWin?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** WM-2: `os://win` (the payload as the host sent it, `{bos:1, event:"os_win", id, wid, change, ...}`); returns the unsubscribe. */
+  onWin(cb: (payload: unknown) => void): () => void;
   /** The sign-in window of an app reached an address (`os://frame-login-url`) or ended (`os://frame-login-closed`); returns the unsubscribe. */
   onFrameLogin(cb: (e: { id: string; url?: string; closed?: boolean }) => void): () => void;
   /** BOS-19: the app a start from outside asked for (`--open <id>`), once; `null` when none (`os_take_open_request`). */
@@ -81,10 +183,22 @@ export interface Os {
   osUpdateState(): Promise<OsUpdateInfo>;
   /** Read the OS feed now (`os_update_check`). A missing feed is not an error: the answer is what was known. */
   osUpdateCheck(): Promise<OsUpdateInfo>;
+  /** BOS-NIGHTLY-CHANNEL-1: put the OS on another update channel and check again (`os_update_set_channel`). */
+  osUpdateSetChannel?(channel: string): Promise<OsUpdateInfo>;
   /** Download, verify, stop the apps, install, start again (`os_update_install`). Returns only when it did not work. */
   osUpdateInstall(): Promise<void>;
   /** A check of the OS feed finished (`os://os-update`); returns the unsubscribe. */
   onOsUpdate(cb: (i: OsUpdateInfo) => void): () => void;
+  /** The apps the first run just installed, once (`os_take_first_run_notice`). */
+  takeFirstRunNotice(): Promise<string[]>;
+  /** The first-run install of the default apps progressed (`os://first-run`); returns the unsubscribe. */
+  onFirstRun(cb: (e: FirstRunEvent) => void): () => void;
+  /** BOS-ARMORY-APP-1: an Armory call of app `id`'s page (`os_frame_armory`); the host checks `armory.manage`. */
+  frameArmory?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** BOS-ARMORY-APP-1: the host events the Armory app hears (progress, an app changed, the OS update); returns the unsubscribe. */
+  onArmoryEvent?(cb: (event: ArmoryEvent, payload: unknown) => void): () => void;
+  /** BOS-ARMORY-APP-1: "Repair Armory": the apps the OS carries are put back from its own copy (`os_armory_repair`). */
+  armoryRepair?(): Promise<unknown>;
 }
 
 interface Tauri {
@@ -103,15 +217,20 @@ const win = () => (tauri() as unknown as { window: { getCurrentWindow(): TauriWi
 
 /** BOS-31: a developer build says so (the window mark), and reports its dev apps' reloads and load failures. Absent in a release build. */
 export interface DevAppEvent { id: string; status: "started" | "restarted" | "failed"; ms?: number; error?: string }
-export const devMark = (): Promise<boolean> => (call<{ dev?: boolean }>("os_window_info").then((r) => r.dev === true, () => false));
-/** AND-UI-1: the platform the host runs on (`android`, `windows`, ...), or null when the host does not say (or is absent). */
-export const hostPlatform = (): Promise<string | null> => {
+/** REF-UI-6: the one reader of `os_window_info`. Never throws: no host (a browser, a test) or a refused call reads as `{}`. */
+export interface WindowInfo { dev?: boolean; groupWindows?: boolean; platform?: string }
+export const windowInfo = (): Promise<WindowInfo> => {
   try {
-    return call<{ platform?: string }>("os_window_info").then((r) => r.platform ?? null, () => null);
+    return call<WindowInfo | null>("os_window_info").then((r) => r ?? {}, () => ({}));
   } catch {
-    return Promise.resolve(null);
+    return Promise.resolve({});
   }
 };
+export const devMark = (): Promise<boolean> => windowInfo().then((r) => r.dev === true);
+/** WM-3: the setting `bos.taskbar.groupWindows` (os.json `{"taskbar": {"groupWindows": false}}`); true unless the host says false. */
+export const taskbarGroupWindows = (): Promise<boolean> => windowInfo().then((r) => r.groupWindows !== false);
+/** AND-UI-1: the platform the host runs on (`android`, `windows`, ...), or null when the host does not say (or is absent). */
+export const hostPlatform = (): Promise<string | null> => windowInfo().then((r) => r.platform ?? null);
 export const onDevApp = (cb: (e: DevAppEvent) => void): (() => void) => {
   const sub = tauri().event.listen("os://dev-app", (e) => cb(e.payload as DevAppEvent));
   return () => void sub.then((off) => off());
@@ -131,14 +250,37 @@ export const hostOs: Os = {
       const sub = w.onResized(look);
       return () => void sub.then((off) => off());
     },
+    workAreaInset: () => call<Inset>("os_main_inset"),
   },
   listApps: () => call("os_list_apps"),
   catalog: async () => normalizeCatalog(await call<Catalog>("os_catalog")),
+  localRepos: async () => (await call<{ repos: LocalRepo[] }>("os_local_repos")).repos,
+  addLocalRepo: async (name) => void (await call("os_local_repo_add", { name })),
+  renameLocalRepo: async (name, newName) => void (await call("os_local_repo_rename", { name, newName })),
+  removeLocalRepo: async (name) => void (await call("os_local_repo_remove", { name })),
+  linkLocalRepo: async (name, path) => void (await call("os_local_repo_link", { name, path })),
+  installFromFolder: (req) => call<FolderResult>("os_install_from_folder", { ...req }),
+  personalRequests: () => call<PersonalOffer[]>("os_personal_requests"),
+  personalAnswer: (rid, approve) => call<PersonalAnswer>("os_personal_answer", { rid, approve }),
+  onPersonalRequest(cb) {
+    const sub = tauri().event.listen("os://personal-request", () => cb());
+    return () => void sub.then((off) => off());
+  },
   install: async (id, channel) => void (await call("os_install_app", { id, channel })),
-  update: async (id) => void (await call("os_update_app", { id })),
+  update: async (id, now) => {
+    const r = await call<Record<string, unknown>>("os_update_app", { id, now: now ?? false });
+    return r && r.notReady ? (r as unknown as NotReady) : undefined;
+  },
+  updateLater: async (id) => void (await call("os_update_later", { id })),
+  setChannel: async (id, channel) => void (await call("os_set_app_channel", { id, channel })),
+  onAppUpdated(cb) {
+    const sub = tauri().event.listen("os://app-updated", (e) => cb((e.payload as { id: string }).id));
+    return () => void sub.then((off) => off());
+  },
   remove: async (id) => void (await call("os_remove_app", { id })),
   rollback: async (id) => void (await call("os_rollback_app", { id })),
   startApp: async (id) => void (await call("os_start_app", { id })),
+  stopApp: async (id) => void (await call("os_stop_app", { id })),
   openAppWindow: (id) => call("os_open_app_window", { id }),
   appPage: (id) => call("os_app_page", { id }),
   appStatus: (id) => call("os_app_status", { id }),
@@ -153,6 +295,37 @@ export const hostOs: Os = {
   frameOpenExternal: async (id, url) => void (await call("os_frame_open_external", { id, url })),
   frameLoginOpen: async (id, url) => void (await call("os_frame_login_open", { id, url })),
   frameLoginClose: async (id) => void (await call("os_frame_login_close", { id })),
+  frameNotify: async (id, args) => void (await call("os_frame_notify", { id, args })),
+  onFrameNotifyClick(cb) {
+    const sub = tauri().event.listen("os://frame-notify-click", (e) => cb(e.payload as { id: string; tag: string | null; route: string | null }));
+    return () => void sub.then((off) => off());
+  },
+  frameFs: (id, cmd, args) => call("os_frame_fs", { id, cmd, args }),
+  frameFsClose: async (id) => void (await call("os_frame_fs_close", { id })),
+  frameStore: (id, cmd, args) => call("os_frame_store", { id, cmd, args }),
+  onFrameFsChanged(cb) {
+    const sub = tauri().event.listen("os://frame-fs-changed", (e) => cb(e.payload as { id: string; watch: string; path: string; change: string }));
+    return () => void sub.then((off) => off());
+  },
+  fsInfo: () => call("os_fs_info"),
+  frameOpenWith: (id, args) => call("os_frame_open_with", { id, args }),
+  openWithPick: (path, appId, always) => call("os_open_with_pick", { path, appId, always }),
+  openWithDefaults: (clear) => call("os_open_with_defaults", clear ? { clear } : {}),
+  frameOpenFileTake: (id) => call("os_frame_open_file_take", { id }),
+  onOpenFile(cb) {
+    const sub = tauri().event.listen("os://open-file", (e) => cb(e.payload as { id: string; path: string }));
+    return () => void sub.then((off) => off());
+  },
+  framePhoneCall: (id, cmd, args) => call("os_frame_phone_call", { id, cmd, args: args ?? {} }),
+  frameWin: (id, cmd, args) => call(cmd.replace(/^os_win_/, "os_frame_win_"), { id, args }),
+  shellWinBounds: (id, wid, bounds) => call("os_shell_win_bounds", { id, wid, bounds }),
+  shellWinPopOut: (id, wid) => call("os_shell_win_pop_out", { id, wid }),
+  shellWinMain: (id) => call("os_shell_win_main", { id }),
+  shellWin: (id, cmd, args) => call("os_shell_win", { id, cmd, args }),
+  onWin(cb) {
+    const sub = tauri().event.listen("os://win", (e) => cb(e.payload));
+    return () => void sub.then((off) => off());
+  },
   onFrameLogin(cb) {
     const a = tauri().event.listen("os://frame-login-url", (e) => cb(e.payload as { id: string; url: string }));
     const b = tauri().event.listen("os://frame-login-closed", (e) => cb({ ...(e.payload as { id: string }), closed: true }));
@@ -175,9 +348,32 @@ export const hostOs: Os = {
   },
   osUpdateState: () => call("os_update_state"),
   osUpdateCheck: () => call("os_update_check"),
-  osUpdateInstall: async () => void (await call("os_update_install")),
+  osUpdateSetChannel: (channel) => call("os_update_set_channel", { channel }),
+  osUpdateInstall: async () => {
+    // Desktop: the host hands over to the installer and ends. Android (BOS-AND-SELFUPDATE-1): it answers the checked APK, which
+    // goes to Android's installer here; when that does not install it, the apps start again and the reason is the error.
+    const r = await call<{ apk?: string; sha256?: string; installWaitMs?: number } | null>("os_update_install");
+    const c = updateChannel();
+    if (!r?.apk || !c) return;
+    const res = await androidInstall(c, r.apk, r.sha256 ?? "", r.installWaitMs);
+    if (res.ok) return;
+    await call("os_update_abort").catch(() => {});
+    throw new Error(res.error ?? "Android did not install the update.");
+  },
   onOsUpdate(cb) {
     const sub = tauri().event.listen("os://os-update", (e) => cb(e.payload as OsUpdateInfo));
+    return () => void sub.then((off) => off());
+  },
+  takeFirstRunNotice: () => call("os_take_first_run_notice"),
+  frameArmory: (id, cmd, args) => call("os_frame_armory", { id, cmd, args }),
+  onArmoryEvent(cb) {
+    const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
+    const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
+    return () => subs.forEach((s) => void s.then((off) => off()));
+  },
+  armoryRepair: () => call("os_armory_repair"),
+  onFirstRun(cb) {
+    const sub = tauri().event.listen("os://first-run", (e) => cb(e.payload as FirstRunEvent));
     return () => void sub.then((off) => off());
   },
 };

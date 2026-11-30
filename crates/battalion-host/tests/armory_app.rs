@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MPL-2.0
+//! BOS-ARMORY-APP-1: the Armory as an app. `armory.manage` is held only by an app signed with the OS publisher key (refused
+//! at install on every path otherwise); the bundled copy installs on first start, is put back when missing or broken,
+//! "Repair" replaces it, and it updates itself from its catalog entry like any app, in the same process.
+
+use battalion_host::armory::devicekey::DeviceKey;
+use battalion_host::armory::pack::{pack, PackOptions};
+use battalion_host::armory::{Armory, ArmoryError, FolderOptions, RemoveOptions, Settings, UpdateOptions};
+use battalion_host::state::Current;
+use battalion_host::supervisor::{platform_key, Settings as SupSettings};
+use battalion_host::Paths;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+mod common;
+
+const MANAGE: &str = "armory.manage";
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("bos-armory-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+fn file_url(p: &Path) -> String {
+    let s = p.display().to_string().replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
+/// An unpacked page app `id` at `version` asking for `perms`.
+fn app_folder(root: &Path, id: &str, version: &str, perms: &[&str]) -> PathBuf {
+    let d = root.join(format!("src-{id}-{version}"));
+    std::fs::create_dir_all(&d).unwrap();
+    let m = serde_json::json!({"manifest": 1, "id": id, "name": "Armory", "version": version, "publisher": "BattalionOS", "contract": {"min": 1, "max": 1}, "ui": {"entry": "index.html"}, "permissions": perms});
+    std::fs::write(d.join("app.json"), m.to_string()).unwrap();
+    std::fs::write(d.join("index.html"), format!("<p>{id} {version}</p>")).unwrap();
+    d
+}
+
+/// Pack it for this platform with `key` into `out` (the files `bundled/` or a feed folder holds).
+fn packed(root: &Path, out: &Path, id: &str, version: &str, perms: &[&str], key: &DeviceKey) -> battalion_host::armory::pack::Packed {
+    let mut o = PackOptions::new(app_folder(root, id, version, perms), out);
+    o.platforms = vec![platform_key()];
+    o.base_url = Some(file_url(out));
+    pack(&o, key).unwrap()
+}
+
+fn armory(paths: &Paths, os_key: Option<&DeviceKey>) -> Armory {
+    let sup = common::sup(paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
+    let a = Armory::with_parts(paths.clone(), sup, "1.0.0", Settings::load(paths), Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }));
+    if let Some(k) = os_key {
+        // The host gives the key as tauri.conf.json holds it: base64 of the whole .pub file.
+        use base64::Engine;
+        a.trust_os_key(&base64::engine::general_purpose::STANDARD.encode(format!("untrusted comment: minisign public key\n{}\n", k.public_line())));
+    }
+    a
+}
+
+fn home(root: &Path) -> Paths {
+    let p = Paths::new(root.join("home"));
+    p.ensure().unwrap();
+    p
+}
+fn version_of(paths: &Paths, id: &str) -> Option<String> {
+    Current::load(&paths.current_json(id).unwrap()).unwrap().map(|c| c.version)
+}
+
+/// A catalog (a `file:` source in os.json) listing app `id` from `feed_dir`'s catalog-entry.json.
+fn catalog_with(paths: &Paths, feed_dir: &Path) {
+    let entry: serde_json::Value = serde_json::from_slice(&std::fs::read(feed_dir.join("catalog-entry.json")).unwrap()).unwrap();
+    let cat = feed_dir.join("catalog.json");
+    std::fs::write(&cat, serde_json::json!({"schema": 2, "apps": [entry]}).to_string()).unwrap();
+    std::fs::write(paths.os_json(), serde_json::json!({"armory": {"sources": [file_url(&cat)]}}).to_string()).unwrap();
+}
+
+#[test]
+fn armory_manage_is_refused_at_install_unless_the_os_key_signed_it() {
+    let root = tmp("gate");
+    let paths = home(&root);
+    let os = DeviceKey::generate().unwrap();
+    let other = DeviceKey::generate().unwrap();
+    let a = armory(&paths, Some(&os));
+    let yes = FolderOptions { allow_unsigned: true, replace_catalog: true };
+    let privileged = |e: ArmoryError| assert!(matches!(&e, ArmoryError::Privileged { permission, .. } if permission == MANAGE), "{e}");
+    // Package file signed with another key, even agreed to as "unsigned local": refused.
+    let p = packed(&root, &root.join("other"), "evil-armory", "1.0.0", &[MANAGE], &other);
+    privileged(a.install_from_path(&p.packages[0], &yes).unwrap_err());
+    // An unpacked folder (no signature at all): refused.
+    privileged(a.install_from_path(&app_folder(&root, "evil-two", "1.0.0", &[MANAGE, "files.user"]), &yes).unwrap_err());
+    // A catalog entry with another key: refused at the same check.
+    catalog_with(&paths, &root.join("other"));
+    privileged(armory(&paths, Some(&os)).install("evil-armory", "stable").unwrap_err());
+    assert_eq!(version_of(&paths, "evil-armory"), None, "nothing half installed");
+    // No OS key given at all (a host that names none): nobody may hold it, the OS key's own package included.
+    let p = packed(&root, &root.join("os"), "armory", "1.0.0", &[MANAGE], &os);
+    privileged(armory(&paths, None).install_from_path(&p.packages[0], &yes).unwrap_err());
+    // The same app without the permission installs as any local app.
+    let plain = packed(&root, &root.join("plain"), "plain-app", "1.0.0", &[], &other);
+    a.install_from_path(&plain.packages[0], &yes).unwrap();
+    assert!(!a.holds_privileged("plain-app", MANAGE));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_bundled_copy_installs_on_first_start_and_is_kept_after() {
+    let root = tmp("first");
+    let paths = home(&root);
+    let os = DeviceKey::generate().unwrap();
+    let bundled = root.join("bundled");
+    packed(&root, &bundled, "armory", "1.0.0", &[MANAGE, "files.user"], &os);
+    let a = armory(&paths, Some(&os));
+    assert_eq!(a.bundled_in(&bundled).len(), 1);
+    let r = a.ensure_bundled(&bundled);
+    let out = r[0].1.as_ref().unwrap();
+    assert_eq!((out.id.as_str(), out.version.as_str(), out.action), ("armory", "1.0.0", "installed"));
+    assert!(a.holds_privileged("armory", MANAGE), "signed by the OS key and asks for it");
+    assert!(a.local_install("armory").is_none(), "not marked Local: it came with the OS");
+    assert_eq!(a.installed().unwrap().iter().find(|x| x.id == "armory").unwrap().channel.as_deref(), Some("stable"));
+    // The next start: whole and as new, so nothing is done.
+    assert_eq!(a.ensure_bundled(&bundled)[0].1.as_ref().unwrap().action, "kept");
+    // A bundled copy signed with another key is never installed.
+    let other_dir = root.join("bundled-other");
+    packed(&root, &other_dir, "armory", "1.0.0", &[MANAGE], &DeviceKey::generate().unwrap());
+    let fresh = home(&root.join("second"));
+    assert!(armory(&fresh, Some(&os)).ensure_bundled(&other_dir)[0].1.is_err());
+    assert_eq!(version_of(&fresh, "armory"), None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_missing_or_broken_armory_is_put_back_and_repair_replaces_it() {
+    let root = tmp("repair");
+    let paths = home(&root);
+    let os = DeviceKey::generate().unwrap();
+    let bundled = root.join("bundled");
+    packed(&root, &bundled, "armory", "1.0.0", &[MANAGE], &os);
+    let a = armory(&paths, Some(&os));
+    a.ensure_bundled(&bundled);
+    let data = paths.data_dir("armory").unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("prefs.json"), "{}").unwrap();
+    // Broken: its files are gone. The next start puts it back.
+    std::fs::remove_dir_all(paths.content_dir("armory", "1.0.0").unwrap()).unwrap();
+    assert!(!a.is_whole("armory"));
+    assert_eq!(a.ensure_bundled(&bundled)[0].1.as_ref().unwrap().action, "installed");
+    assert!(a.is_whole("armory") && a.holds_privileged("armory", MANAGE));
+    // Removed by the person: the next start installs it again (it boots with the OS).
+    a.remove("armory", &RemoveOptions::default()).unwrap();
+    assert_eq!(version_of(&paths, "armory"), None);
+    assert_eq!(a.ensure_bundled(&bundled)[0].1.as_ref().unwrap().action, "installed");
+    // Repair, whole or not: the bundled copy replaces it. The data stays.
+    let r = a.repair_bundled(&bundled, "armory").unwrap();
+    assert_eq!((r.action, r.from.as_deref()), ("installed", Some("1.0.0")));
+    std::fs::write(paths.current_json("armory").unwrap(), "not json").unwrap();
+    a.repair_bundled(&bundled, "armory").unwrap();
+    assert!(a.is_whole("armory"));
+    assert!(data.join("prefs.json").is_file(), "the app's data survives a repair");
+    // Nothing bundled for that id: a plain error, nothing touched.
+    assert!(a.repair_bundled(&bundled, "files").unwrap_err().to_string().contains("no copy"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_armory_updates_itself_from_its_catalog_entry_and_a_newer_one_is_kept() {
+    let root = tmp("self");
+    let paths = home(&root);
+    let os = DeviceKey::generate().unwrap();
+    let bundled = root.join("bundled");
+    packed(&root, &bundled, "armory", "1.0.0", &[MANAGE], &os);
+    let a = armory(&paths, Some(&os));
+    a.ensure_bundled(&bundled);
+    // Its own feed entry, 1.0.1, signed with the OS key: an ordinary app update (no restart of anything but the app).
+    let feed = root.join("feed");
+    packed(&root, &feed, "armory", "1.0.1", &[MANAGE], &os);
+    catalog_with(&paths, &feed);
+    let a = armory(&paths, Some(&os));
+    let pid = std::process::id();
+    let u = a.update("armory", &UpdateOptions::default()).unwrap();
+    assert_eq!((u.from.as_str(), u.to.as_str()), ("1.0.0", "1.0.1"));
+    assert_eq!(std::process::id(), pid);
+    assert!(a.holds_privileged("armory", MANAGE));
+    assert!(paths.content_dir("armory", "1.0.1").unwrap().join("index.html").is_file());
+    // The next start keeps the newer one (the bundled 1.0.0 is older).
+    assert_eq!(a.ensure_bundled(&bundled)[0].1.as_ref().unwrap().action, "kept");
+    assert_eq!(version_of(&paths, "armory").as_deref(), Some("1.0.1"));
+    // A feed signed by another key cannot take it over: the OS key is pinned.
+    let evil = root.join("evil");
+    packed(&root, &evil, "armory", "1.0.2", &[MANAGE], &DeviceKey::generate().unwrap());
+    catalog_with(&paths, &evil);
+    let e = armory(&paths, Some(&os)).update("armory", &UpdateOptions::default()).unwrap_err();
+    assert!(matches!(e, ArmoryError::KeyChanged | ArmoryError::Privileged { .. }), "{e}");
+    assert_eq!(version_of(&paths, "armory").as_deref(), Some("1.0.1"));
+    // An older install is brought up to the bundled copy through the update switch (rollback still works).
+    let older = home(&root.join("older"));
+    let b2 = root.join("bundled-2");
+    packed(&root, &root.join("b-old"), "armory", "0.9.0", &[MANAGE], &os);
+    let a2 = armory(&older, Some(&os));
+    a2.ensure_bundled(&root.join("b-old"));
+    packed(&root, &b2, "armory", "1.0.0", &[MANAGE], &os);
+    let r = a2.ensure_bundled(&b2);
+    assert_eq!((r[0].1.as_ref().unwrap().action, r[0].1.as_ref().unwrap().from.as_deref()), ("replaced", Some("0.9.0")));
+    assert_eq!(a2.rollback("armory").unwrap().to, "0.9.0");
+    let _ = std::fs::remove_dir_all(root);
+}

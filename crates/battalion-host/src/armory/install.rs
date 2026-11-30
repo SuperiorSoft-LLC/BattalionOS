@@ -16,6 +16,14 @@ use crate::supervisor::{platform_key, state_dir_of};
 use battalion_app_api::{env, Manifest, CONTRACT};
 use std::sync::Mutex;
 
+/// How `place_new` puts a checked package folder in place (REF-NEW-1).
+pub(crate) enum Place {
+    /// A staging folder of ours: renamed.
+    Move,
+    /// A person's folder: copied, the source left as it was.
+    Copy,
+}
+
 static JOURNAL_GATE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +46,15 @@ pub struct InstalledApp {
     pub available: Option<String>,
     /// The version a rollback would go back to, when one is kept.
     pub previous: Option<String>,
+    /// UPDATE-LIVE-1: the version "Later" was chosen for (applied at the next start or idle moment).
+    pub pending_update: Option<String>,
+    /// ARMORY-CHANNEL-SWITCH: the version the cached feed of the app's channel names (any order against the installed
+    /// one); `None` when that channel has no readable feed yet.
+    pub channel_version: Option<String>,
+    /// ARMORY-CHANNEL-SWITCH: the channel names the app's catalog entry lists (cached catalog; empty when unknown).
+    pub channels: Vec<String>,
+    /// ARMORY-LOCAL-2: installed from a folder on this machine (marked "Local"; "Reinstall from folder" picks it again).
+    pub local: Option<super::LocalInstall>,
 }
 
 impl Armory {
@@ -60,6 +77,7 @@ impl Armory {
     /// Every app that has a `current.json`.
     pub fn installed(&self) -> Result<Vec<InstalledApp>> {
         let mut out = Vec::new();
+        let mut channels_of = self.cached_channels();
         let rd = match std::fs::read_dir(self.paths.apps()) {
             Ok(r) => r,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
@@ -68,15 +86,40 @@ impl Armory {
         for e in rd.flatten() {
             let id = e.file_name().to_string_lossy().to_string();
             if let Ok(Some(cur)) = self.load_current(&id) {
-                let channel = self.load_meta(&id).map(|m| m.channel);
+                let meta = self.load_meta(&id);
+                let pending_update = meta.as_ref().and_then(|m| m.pending_update.clone());
+                let channel = meta.map(|m| m.channel);
                 let (name, icon) = self.card_of(&id, &cur.version);
                 let previous = cur.previous.clone().filter(|v| self.paths.version_dir(&id, v).is_ok_and(|d| d.join("app.json").is_file()));
                 let available = self.cached_newer(&id, &cur.version, channel.as_deref());
-                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous });
+                let channel_version = self.cached_version(&id, channel.as_deref());
+                let channels = channels_of.remove(&id).unwrap_or_default();
+                let local = self.local_install(&id);
+                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local });
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
+    }
+
+    /// ARMORY-CHANNEL-SWITCH: move an installed app to another channel its catalog entry lists. Only `Meta.channel`
+    /// is rewritten (atomically); nothing is downloaded or installed and the installed files are not touched. The next
+    /// update check reads the new channel's feed, and an update still refuses anything not newer than what is installed.
+    pub fn set_channel(&self, id: &str, channel: &str) -> Result<()> {
+        self.paths.app_dir(id)?;
+        let _lock = self.lock_app(id)?;
+        if self.load_current(id)?.is_none() {
+            return Err(ArmoryError::NotInstalled(id.into()));
+        }
+        let entry = self.find(id)?;
+        if !entry.app.channels.contains_key(channel) {
+            return Err(ArmoryError::NoChannel { id: id.into(), channel: channel.into() });
+        }
+        let path = meta_path(&self.paths, id)?;
+        let mut meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
+        meta.channel = channel.into();
+        store::write_json(&path, &meta)?;
+        Ok(())
     }
 
     /// Install `id` from the catalog, on `channel` (`stable` when you have no other).
@@ -85,14 +128,65 @@ impl Armory {
         let lock = self.lock_app(id)?;
         let r = self.install_locked(id, channel);
         drop(lock);
-        if r.is_err() && matches!(self.load_current(id), Ok(None)) {
-            // Nothing of the app is left: tidy the folder the lock created.
+        if r.is_err() {
+            self.tidy_empty_app_dir(id);
+        }
+        r
+    }
+
+    /// REF-NEW-1: after a failed new install with nothing of the app left (no `current.json`), remove the folder
+    /// the lock created. Call it with the app lock dropped.
+    pub(crate) fn tidy_empty_app_dir(&self, id: &str) {
+        if matches!(self.load_current(id), Ok(None)) {
             if let Ok(d) = self.paths.app_dir(id) {
                 let _ = std::fs::remove_file(d.join("armory.lock"));
                 let _ = std::fs::remove_dir(d);
             }
         }
-        r
+    }
+
+    /// REF-NEW-1: end a new install's transaction: commit (after the `commit` crash point) on success; on failure
+    /// put the app back to absent and abort the journal entry.
+    pub(crate) fn end_new<T>(&self, j: &Journal, tx: u64, id: &str, version: &str, r: Result<T>) -> Result<T> {
+        match r {
+            Ok(v) => {
+                self.point("commit");
+                j.commit(tx)?;
+                Ok(v)
+            }
+            Err(e) => {
+                self.undo_install(id, version);
+                let _ = j.abort(tx, &e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    /// REF-NEW-1: the steps of a new install after its package is downloaded and checked: place the files
+    /// (`src` moved or copied into the version folder), write `Meta`, `Installed`, run the init, `Stopped`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn place_new(&self, j: &Journal, tx: u64, cur: &mut Current, src: &Path, manifest: &Manifest, channel: &str, place: Place) -> Result<()> {
+        let id = manifest.id.as_str();
+        let cur_path = self.paths.current_json(id)?;
+        self.step(j, tx, "place")?;
+        let vdir = self.paths.version_dir(id, &cur.version)?;
+        remove_tree(&vdir)?;
+        match place {
+            Place::Move => std::fs::rename(src, &vdir)?,
+            Place::Copy => super::folder::copy_tree(src, &vdir)?,
+        }
+        let custom = manifest.state.as_ref().and_then(|s| s.dir.get(std::env::consts::OS)).is_some_and(|d| !d.is_empty());
+        let meta = Meta { channel: channel.into(), state_schema: schema_of(manifest), previous_state_schema: None, custom_state_dir: custom, pending_update: None };
+        store::write_json(&meta_path(&self.paths, id)?, &meta)?;
+        cur.transition(&cur_path, AppState::Installed)?;
+
+        if let Some(init) = &manifest.init {
+            self.step(j, tx, "init")?;
+            cur.transition(&cur_path, AppState::Initialising)?;
+            self.run_init(id, manifest, &vdir, &init.exec, &init.args)?;
+        }
+        cur.transition(&cur_path, AppState::Stopped)?;
+        Ok(())
     }
 
     fn install_locked(&self, id: &str, channel: &str) -> Result<Installed> {
@@ -103,18 +197,8 @@ impl Armory {
         let (feed, _stale) = self.feed(&entry.app, channel)?;
         let plat = self.plan(&entry.app, &feed)?;
         let (j, tx) = self.begin_tx(id, "install", &feed.version)?;
-        match self.install_steps(&j, tx, &entry.app, &feed, &plat, channel) {
-            Ok(v) => {
-                self.point("commit");
-                j.commit(tx)?;
-                Ok(v)
-            }
-            Err(e) => {
-                self.undo_install(id, &feed.version);
-                let _ = j.abort(tx, &e.to_string());
-                Err(e)
-            }
-        }
+        let r = self.install_steps(&j, tx, &entry.app, &feed, &plat, channel);
+        self.end_new(&j, tx, id, &feed.version, r)
     }
 
     fn install_steps(&self, j: &Journal, tx: u64, app: &battalion_app_api::CatalogApp, feed: &battalion_app_api::Feed, plat: &battalion_app_api::FeedPlatform, channel: &str) -> Result<Installed> {
@@ -131,22 +215,7 @@ impl Armory {
             }
             Ok(())
         })?;
-
-        self.step(j, tx, "place")?;
-        let vdir = self.paths.version_dir(id, &feed.version)?;
-        remove_tree(&vdir)?;
-        std::fs::rename(&dir, &vdir)?;
-        let custom = manifest.state.as_ref().and_then(|s| s.dir.get(std::env::consts::OS)).is_some_and(|d| !d.is_empty());
-        let meta = Meta { channel: channel.into(), state_schema: schema_of(&manifest), previous_state_schema: None, custom_state_dir: custom };
-        store::write_json(&meta_path(&self.paths, id)?, &meta)?;
-        cur.transition(&cur_path, AppState::Installed)?;
-
-        if let Some(init) = &manifest.init {
-            self.step(j, tx, "init")?;
-            cur.transition(&cur_path, AppState::Initialising)?;
-            self.run_init(id, &manifest, &vdir, &init.exec, &init.args)?;
-        }
-        cur.transition(&cur_path, AppState::Stopped)?;
+        self.place_new(j, tx, &mut cur, &dir, &manifest, channel, Place::Move)?;
         Ok(Installed { id: id.into(), version: feed.version.clone() })
     }
 
@@ -166,37 +235,41 @@ impl Armory {
     }
 
     /// Run the manifest's init part to its end, in the app's state folder. A failing or hanging
-    /// init fails the install.
-    fn run_init(&self, id: &str, m: &Manifest, vdir: &Path, exec: &str, args: &[String]) -> Result<()> {
+    /// init fails the install. REF-PROC-2: spawned like the worker (`process::spawn`): its own job, so a
+    /// timeout ends everything it started; the OS's own `BATTALION_*` (and the manifest's `envScrub`)
+    /// removed; its log rotated first.
+    pub(crate) fn run_init(&self, id: &str, m: &Manifest, vdir: &Path, exec: &str, args: &[String]) -> Result<()> {
         let state_dir = state_dir_of(m, &self.paths, id).map_err(|e| ArmoryError::Init(e.to_string()))?;
         std::fs::create_dir_all(&state_dir)?;
         let log_path = self.paths.logs().join(format!("{id}-init.log"));
-        std::fs::create_dir_all(self.paths.logs())?;
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
-        let mut cmd = std::process::Command::new(vdir.join(exec));
-        cmd.args(args)
-            .current_dir(vdir)
-            .stdin(std::process::Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .env(env::CONTRACT, CONTRACT.to_string())
-            .env(env::APP_ID, id)
-            .env(env::APP_VERSION, &m.version)
-            .env(env::APP_DIR, vdir)
-            .env(env::STATE_DIR, &state_dir);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let _ = platform_key();
-        let mut child = cmd.spawn().map_err(|e| ArmoryError::Init(format!("could not run {exec}: {e}")))?;
+        let scrub = m.process_for(&platform_key()).map(|p| p.env_scrub.clone()).unwrap_or_default();
+        let env_remove = crate::process::os_env_remove(&scrub);
+        let env: Vec<(String, String)> = vec![
+            (env::CONTRACT.into(), CONTRACT.to_string()),
+            (env::APP_ID.into(), id.into()),
+            (env::APP_VERSION.into(), m.version.clone()),
+            (env::APP_DIR.into(), vdir.display().to_string()),
+            (env::STATE_DIR.into(), state_dir.display().to_string()),
+        ];
+        let rotate = crate::applog::Settings::load(&self.paths);
+        let crate::process::Spawned { mut child, job } = crate::process::spawn(&crate::process::Spec {
+            exe: &vdir.join(exec),
+            args: args.iter().map(Into::into).collect(),
+            cwd: vdir,
+            env: &env,
+            env_remove: &env_remove,
+            log: &log_path,
+            rotate: Some(&rotate),
+            stdin_piped: false,
+        })
+        .map_err(|e| ArmoryError::Init(format!("could not run {exec}: {e}")))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(self.settings.init_timeout_ms);
         loop {
             match child.try_wait()? {
                 Some(s) if s.success() => return Ok(()),
                 Some(s) => return Err(ArmoryError::Init(format!("{exec} exited with {s}; see {}", log_path.display()))),
                 None if std::time::Instant::now() >= deadline => {
+                    job.kill(); // the whole group, not only the direct child
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(ArmoryError::Init(format!("{exec} did not end within {} ms", self.settings.init_timeout_ms)));

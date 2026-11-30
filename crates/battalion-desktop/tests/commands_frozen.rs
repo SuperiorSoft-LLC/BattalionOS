@@ -54,7 +54,7 @@ fn every_command_checks_the_calling_window() {
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
         assert!(chunk.contains("window: WebviewWindow"), "{name} takes no calling window");
-        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("crate::access::LOGIN");
+        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN");
         assert!(body_checked, "{name} does not check who is calling");
     }
 }
@@ -126,7 +126,7 @@ fn the_os_update_commands_are_shell_only_and_never_granted_to_an_app_window() {
     let app = read("capabilities/app.json");
     let main = read("capabilities/main.json");
     let src = read("src/commands.rs");
-    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install")] {
+    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install"), ("os_update_set_channel", "os-update-set-channel")] {
         assert!(main.contains(&format!("allow-{perm}\"")), "main is granted {name}");
         assert!(!app.contains(perm), "{name} is not for app windows");
         let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
@@ -145,4 +145,216 @@ fn a_release_build_has_no_door_to_another_feed_or_key() {
     }
     assert!(!read("Cargo.toml").contains("default = [\"gui\", \"test-update\"]"), "test-update is not a default feature");
     assert!(read("Cargo.toml").contains("default = [\"gui\"]"));
+}
+
+#[test]
+fn the_window_model_and_its_calls_are_documented() {
+    // OS-WINDOW-1 (WM-1): the model is in docs/commands.md. WM-2: the os_win_* calls and the os_win event.
+    let docs = std::fs::read_to_string(format!("{}/../../docs/commands.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(docs.contains("## Windows (OS-WINDOW-1)"));
+    assert!(docs.contains("bos.windows.saveDebounceMs"));
+    assert!(docs.contains("`os://win`") && docs.contains("event: \"os_win\""));
+}
+
+const WIN_CALLS: &[&str] = &["open", "close", "minimize", "restore", "maximize", "focus", "snap", "set", "list"];
+
+#[test]
+fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() {
+    // WM-2: os_win_* for an app's own window (app-* and native win-*), the app taken from the label; os_frame_win_* main only.
+    let app = read("capabilities/app.json");
+    let main = read("capabilities/main.json");
+    let src = read("src/commands.rs");
+    assert!(app.contains("\"win-*\""), "native windows of an app get the app capability");
+    let names: BTreeSet<String> = commands().into_iter().map(|c| c.1).collect();
+    for c in WIN_CALLS {
+        let (own, frame) = (format!("os_win_{c}"), format!("os_frame_win_{c}"));
+        assert!(names.contains(&own) && names.contains(&frame), "{own} and {frame} are commands");
+        assert!(app.contains(&format!("allow-os-win-{c}\"")), "app windows are granted {own}");
+        assert!(!main.contains(&format!("allow-os-win-{c}\"")), "the shell uses {frame}, not {own}");
+        assert!(main.contains(&format!("allow-os-frame-win-{c}\"")) && !app.contains(&format!("os-frame-win-{c}")), "{frame} is main only");
+        let body = |n: &str| src.split(&format!("pub async fn {n}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap().to_string();
+        let own_body = body(&own);
+        assert!(own_body.contains("authorize_win_caller("), "{own} speaks for the app of its label");
+        let sig = own_body.split(')').next().unwrap();
+        assert!(!sig.contains(" id:"), "{own} must not take an app id");
+        assert!(body(&frame).contains("authorize_shell("), "{frame} is for the shell only");
+    }
+    // Every call checks the `window` permission, and there is no cap on the number of windows.
+    let rules = read("src/win_calls.rs");
+    assert!(rules.contains("frame_calls::require(app, permissions, cmd)"));
+    // REF-PERM-2 (3540ca7) named each permission once in manifest.rs: the rule maps to PERM_WINDOW, which must be "window".
+    assert!(read("src/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
+    assert_eq!(battalion_app_api::manifest::PERM_WINDOW, "window");
+    let settings = read("src/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
+    assert!(!settings.to_lowercase().contains("max"), "bos.windows.max stays unset: no cap");
+}
+
+// ---- POPOUT-FIX-2: a command the UI calls is allowed for the window that calls it ----
+// build.rs names every os_* command in the app manifest, so Tauri refuses ("Command X not allowed by ACL") any of them a window's
+// capability does not grant. os_shell_win_pop_out (and os_shell_win_bounds, os_local_repo_*, os_install_from_folder) shipped
+// without a grant on `main`: the float's "Pop out to its own window" and the end of every float move/resize were refused.
+
+/// The permissions a capability file grants (every quoted `allow-...` / `core:...` string).
+fn granted(cap: &str) -> BTreeSet<String> {
+    read(cap).split('"').filter(|s| s.starts_with("allow-") || s.starts_with("core:")).map(str::to_string).collect()
+}
+
+/// `os_foo_bar` -> `allow-os-foo-bar` (Tauri's generated permission for an app-manifest command).
+fn perm(cmd: &str) -> String {
+    format!("allow-{}", cmd.replace('_', "-"))
+}
+
+/// Every `os_*` name a source passes as the FIRST argument of `call(` / `call<T>(` / `invoke(` (a direct Tauri invoke).
+fn invoked(src: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for opener in ["call(\"", "invoke(\"", ">(\""] {
+        for part in src.split(opener).skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+            if name.starts_with("os_") && part[name.len()..].starts_with('"') {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_shell_only_command_is_granted_to_main() {
+    // A command that only `main` may call (authorize_shell) is useless, and refused by the ACL, without main's grant.
+    let main = granted("capabilities/main.json");
+    let src = read("src/commands.rs");
+    for chunk in src.split("#[tauri::command]").skip(1) {
+        let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        if chunk.contains("authorize_shell(") {
+            assert!(main.contains(&perm(name)), "{name} is a shell command but capabilities/main.json does not grant {}", perm(name));
+        }
+    }
+}
+
+#[test]
+fn every_command_the_shell_ui_calls_is_granted_to_main() {
+    // The shell's screens (ui/src, all but the native window host page) run in `main` and call commands through os.ts.
+    let main = granted("capabilities/main.json");
+    let build = read("build.rs");
+    let calls = invoked(&read("ui/src/os.ts"));
+    assert!(calls.contains("os_shell_win_pop_out") && calls.contains("os_shell_win_bounds"), "the scan finds os.ts's calls");
+    for c in &calls {
+        assert!(build.contains(&format!("\"{c}\"")), "os.ts calls {c}, which is not in build.rs COMMANDS");
+        assert!(main.contains(&perm(c)), "the shell calls {c} but capabilities/main.json does not grant {}", perm(c));
+    }
+}
+
+#[test]
+fn every_command_and_window_call_of_a_native_window_is_granted_to_win_windows() {
+    // The native window host page (label win-*) is covered by app.json and native.json together.
+    let (app, native) = (read("capabilities/app.json"), read("capabilities/native.json"));
+    assert!(app.contains("\"win-*\"") && native.contains("\"win-*\""));
+    let mut win: BTreeSet<String> = granted("capabilities/app.json");
+    win.extend(granted("capabilities/native.json"));
+    let host = read("ui/src/window.tsx") + &read("ui/src/nativeWindow.ts");
+    let calls = invoked(&host);
+    assert!(calls.contains("os_app_status"), "the scan finds the host page's calls");
+    for c in calls.iter().chain(WIN_CALLS.iter().map(|c| format!("os_win_{c}")).collect::<Vec<_>>().iter()) {
+        assert!(win.contains(&perm(c)), "a native window calls {c} but no win-* capability grants {}", perm(c));
+    }
+    // Its bar drags the window and its edges resize it (decorations are off, so the page starts both).
+    for (js, p) in [("startDragging()", "core:window:allow-start-dragging"), ("startResizeDragging(", "core:window:allow-start-resize-dragging")] {
+        assert!(host.contains(js), "the native window host page calls {js}");
+        assert!(win.contains(p), "a native window calls {js} but no win-* capability grants {p}");
+    }
+}
+
+// ---- WINDOW-MODEL-1: one window builder ----
+// A pop-out window showed another taskbar icon than the OS window: each window was built on its own, some without `.icon()`. Every
+// OS window is now built by `os_window::builder`, which sets a defined icon (the app's own, or the OS icon).
+
+#[test]
+fn every_os_window_is_built_by_the_one_builder() {
+    let dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+    let mut seen = 0;
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+            continue;
+        }
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let src = std::fs::read_to_string(&p).unwrap();
+        let n = src.matches("WebviewWindowBuilder::new(").count();
+        if name == "os_window.rs" {
+            assert_eq!(n, 1, "os_window.rs builds every window, once");
+            assert!(src.contains(".icon("), "the one builder sets the window icon");
+            seen += 1;
+        } else {
+            assert_eq!(n, 0, "src/{name} builds a window itself; use os_window::builder (it gives the window its icon)");
+        }
+    }
+    assert_eq!(seen, 1, "src/os_window.rs exists");
+    for f in ["src/main.rs", "src/host.rs", "src/commands.rs", "src/native_tauri.rs"] {
+        assert!(read(f).contains("os_window::builder("), "{f} builds its windows with os_window::builder");
+    }
+}
+
+#[test]
+fn the_android_shell_window_is_built_by_the_one_builder_too() {
+    // WINDOW-MODEL-2: the phone's one window (`main`) used to call WebviewWindowBuilder::new itself, outside the guard above.
+    let dir = format!("{}/../battalion-android/src", env!("CARGO_MANIFEST_DIR"));
+    let mut files = 0;
+    let mut builder_calls = 0;
+    for e in std::fs::read_dir(&dir).expect("crates/battalion-android/src") {
+        let p = e.unwrap().path();
+        if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+            continue;
+        }
+        files += 1;
+        let src = std::fs::read_to_string(&p).unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(src.matches("WebviewWindowBuilder::new(").count(), 0, "battalion-android/src/{name} builds a window itself; use battalion_desktop::os_window::builder");
+        assert!(!src.contains("WebviewWindowBuilder"), "battalion-android/src/{name} names WebviewWindowBuilder; windows come from os_window::builder");
+        builder_calls += src.matches("os_window::builder(").count();
+    }
+    assert!(files > 0, "the scan finds the android sources");
+    assert_eq!(builder_calls, 1, "the phone builds its one window (main) with os_window::builder");
+    // Phone behaviour unchanged: the builder sets the icon only on the desktop.
+    let b = read("src/os_window.rs");
+    let at = b.find("let b = match icon(").expect("the builder sets the icon");
+    assert!(b[..at].trim_end().ends_with("#[cfg(desktop)]") && b.contains("#[cfg(not(desktop))]"), "the icon stays a desktop-only call");
+}
+
+#[test]
+fn every_frame_call_of_a_native_window_is_a_shell_frame_call_and_granted_to_win_windows() {
+    // WINDOW-MODEL-2: a native window's frame reaches the same os_frame_* commands as the shell's frames (os.ts), and the host lets
+    // a win-* label make them for its own app only (access::authorize_frame).
+    let native = granted("capabilities/native.json");
+    let shell = invoked(&read("ui/src/os.ts"));
+    let page = read("ui/src/nativeWindow.ts");
+    let list = page.split("NATIVE_FRAME_CALLS = [").nth(1).and_then(|r| r.split(']').next()).expect("nativeWindow.ts lists NATIVE_FRAME_CALLS");
+    let calls: Vec<&str> = list.split('"').filter(|s| s.starts_with("os_frame_")).collect();
+    assert!(calls.contains(&"os_frame_fs") && calls.contains(&"os_frame_store"), "the list names the file and store calls");
+    let cmds = read("src/commands.rs");
+    for c in &calls {
+        assert!(shell.contains(*c), "{c} is not a call the shell makes in os.ts (a native window must reuse the same API)");
+        assert!(native.contains(&perm(c)), "a native window calls {c} but capabilities/native.json does not grant {}", perm(c));
+        assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")), "{c} must accept a native window of its own app (access::authorize_frame)");
+    }
+}
+
+#[test]
+fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
+    // BOS-ARMORY-APP-1: an app's page reaches the engine only through os_frame_armory, which checks the frame's app holds
+    // armory.manage (installed signed by the OS key) before anything runs; Repair is the shell's alone. Neither is granted to
+    // an app window, and only the native windows' host page (an app's pop-out) gets os_frame_armory beside main.
+    let src = read("src/commands.rs");
+    let body = src.split("pub async fn os_frame_armory(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    let gate = body.find("authorize_frame(").expect("checks the calling window");
+    let holds = body.find("holds_privileged(").expect("checks the permission and the key");
+    let run = body.find("armory_call(").expect("then runs the call");
+    assert!(gate < holds && holds < run && body.contains("armory_calls::require("), "window, then holder, then the call");
+    let repair = src.split("pub async fn os_armory_repair(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    assert!(repair.contains("authorize_shell("), "Repair is for the shell only");
+    let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
+    for c in ["os-frame-armory", "os-armory-repair"] {
+        assert!(main.contains(&format!("allow-{c}\"")), "main is granted {c}");
+        assert!(!app.contains(c), "{c} is not for app windows");
+    }
+    assert!(native.contains("allow-os-frame-armory\"") && !native.contains("os-armory-repair"));
 }

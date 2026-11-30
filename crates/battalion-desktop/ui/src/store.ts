@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // The shell's state, pure so every app state, offline and failed install are tested without a window. One owner: the model; the views
 // only read it through the selectors below. Nothing here names an app.
-import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp } from "./os";
+import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady } from "./os";
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
-export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string };
+export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null };
 
 export interface Model {
   /** False until the first installed list arrives (the desktop shows a loading state, not the first-run card). */
@@ -25,9 +25,42 @@ export interface Model {
   views: string[];
   /** The view that fills the app area, or null (the desktop). A minimized view is in `views` but not active. */
   active: string | null;
+  /** AND-6: apps whose phone slot ended by itself (crash, memory, reuse). Their taskbar button stays, marked ended; a tap opens them fresh. */
+  ended: string[];
+  /** WM-3: each app's open windows (from the WM, `os_win_list`), by app id. */
+  wins?: Record<string, Win[]>;
+  /** WM-3: `bos.taskbar.groupWindows` (default true); false = one taskbar button per window. */
+  groupWindows?: boolean;
+  /** WINDOW-MODEL-1: the desktop's window manager is the one source of the app windows: `views` and `active` follow its main
+   *  windows (`projectViews`). Off on a phone (no windows of its own: the views stay the shell's slot list). */
+  wm?: boolean;
 }
 
-export const initial: Model = { loaded: false, installed: [], listError: null, catalog: null, catalogError: null, catalogLoading: false, installs: {}, ops: {}, progress: {}, firstRunDismissed: false, views: [], active: null };
+/** WINDOW-MODEL-1: which title-bar controls a window shows (the WM resolves every one). */
+export interface WinChrome { minimize?: boolean; maximize?: boolean; close?: boolean; popOut?: boolean }
+
+/** WM-3: one window row as the WM lists it (the fields the taskbar reads). */
+export interface Win { wid: string; app: string; title: string; icon?: string | null; badge?: { count?: number; text?: string } | null; attention?: boolean; state: unknown; z?: number; /** WM-8: `inline` | `float` | `native` | `fill` (WINDOW-MODEL-1), the route and bounds the WM keeps. */ kind?: string; route?: string; bounds?: { x: number; y: number; w: number; h: number }; /** WM-7: a native window's own memory, when the runtime tells it. */ memoryMb?: number;
+  /** WINDOW-MODEL-1: the app's main window (key `bos:main`), its controls, resize, minimum size and taskbar entry (default true). */
+  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean }
+
+/** WINDOW-MODEL-1: app `id`'s main window, if it has one open. */
+export const mainOf = (m: Model, id: string): Win | undefined => (m.wins?.[id] ?? []).find((w) => w.main === true);
+/** A main window the shell draws with the app's frame: `fill` (the desktop area) or windowed (`float`). A `native` one is its own OS window. */
+const drawn = (w: Win) => w.kind === "fill" || w.kind === "float";
+
+/** WINDOW-MODEL-1: `views` and `active` from the WM's main windows. A view is open while its main window (fill or windowed) is;
+ *  the active view is the topmost `fill` main window that is not minimized (minimizing it shows the one below, or the desktop). */
+export function projectViews(m: Model): Model {
+  if (!m.wm) return m;
+  const mains = Object.values(m.wins ?? {}).flatMap((ws) => ws.filter((w) => w.main === true && drawn(w)));
+  const ids = new Set(mains.map((w) => w.app));
+  const views = [...m.views.filter((id) => ids.has(id)), ...[...ids].filter((id) => !m.views.includes(id))];
+  const top = mains.filter((w) => w.kind === "fill" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1);
+  return { ...m, views, active: top?.app ?? null };
+}
+
+export const initial: Model = { loaded: false, installed: [], listError: null, catalog: null, catalogError: null, catalogLoading: false, installs: {}, ops: {}, progress: {}, firstRunDismissed: false, views: [], active: null, ended: [] };
 
 export type Action =
   | { type: "installed-loaded"; apps: InstalledApp[] }
@@ -42,11 +75,17 @@ export type Action =
   | { type: "op-done"; id: string }
   | { type: "op-failed"; id: string; op: ArmoryOp; error: string }
   | { type: "op-dismissed"; id: string }
+  | { type: "op-not-ready"; id: string; version: string; reason: string; etaMs: number | null }
   | { type: "progress"; p: ArmoryProgress }
   | { type: "dismiss-first-run" }
   | { type: "view-open"; id: string }
   | { type: "view-minimize"; id: string }
-  | { type: "view-close"; id: string };
+  | { type: "view-close"; id: string }
+  | { type: "view-ended"; id: string }
+  | { type: "wins-loaded"; id: string; wins: Win[] }
+  | { type: "win-closed"; id: string; wid: string }
+  | { type: "group-windows"; on: boolean }
+  | { type: "wm"; on: boolean };
 
 const without = <T,>(r: Record<string, T>, id: string): Record<string, T> => {
   const { [id]: _gone, ...rest } = r;
@@ -59,7 +98,9 @@ export function reduce(m: Model, a: Action): Model {
       // An app that is gone (removed) has no view: its frame ends with it.
       const gone = (id: string) => !a.apps.some((x) => x.id === id && x.state !== "absent" && x.state !== "removing");
       const views = m.views.filter((id) => !gone(id));
-      return { ...m, loaded: true, installed: a.apps, listError: null, views, active: m.active && views.includes(m.active) ? m.active : null };
+      // BOS-ARMORY-APP-1: its windows end with it too (the Armory removing itself left an empty window frame on the desktop).
+      const wins = m.wins && Object.fromEntries(Object.entries(m.wins).filter(([id]) => !gone(id)));
+      return { ...m, loaded: true, installed: a.apps, listError: null, views, ...(wins ? { wins } : {}), active: m.active && views.includes(m.active) ? m.active : null };
     }
     case "installed-failed":
       return { ...m, loaded: true, listError: a.error };
@@ -82,16 +123,30 @@ export function reduce(m: Model, a: Action): Model {
       return { ...m, ops: without(m.ops, a.id), progress: without(m.progress, a.id) };
     case "op-failed":
       return { ...m, ops: { ...m.ops, [a.id]: { kind: "failed", op: a.op, error: a.error } }, progress: without(m.progress, a.id) };
+    case "op-not-ready":
+      return { ...m, ops: { ...m.ops, [a.id]: { kind: "not-ready", op: "update", version: a.version, reason: a.reason, etaMs: a.etaMs } }, progress: without(m.progress, a.id) };
     case "progress":
       return { ...m, progress: { ...m.progress, [a.p.id]: a.p } };
     case "dismiss-first-run":
       return { ...m, firstRunDismissed: true };
     case "view-open":
-      return { ...m, views: m.views.includes(a.id) ? m.views : [...m.views, a.id], active: a.id };
+      return { ...m, views: m.views.includes(a.id) ? m.views : [...m.views, a.id], active: a.id, ended: m.ended.filter((id) => id !== a.id) };
     case "view-minimize":
       return { ...m, active: m.active === a.id ? null : m.active };
     case "view-close":
-      return { ...m, views: m.views.filter((id) => id !== a.id), active: m.active === a.id ? null : m.active };
+      return { ...m, views: m.views.filter((id) => id !== a.id), active: m.active === a.id ? null : m.active, ended: m.ended.filter((id) => id !== a.id) };
+    case "view-ended":
+      return { ...m, views: m.views.filter((id) => id !== a.id), active: m.active === a.id ? null : m.active, ended: m.ended.includes(a.id) ? m.ended : [...m.ended, a.id] };
+    case "wins-loaded":
+      return projectViews({ ...m, wins: a.wins.length ? { ...(m.wins ?? {}), [a.id]: a.wins } : without(m.wins ?? {}, a.id) });
+    case "win-closed": {
+      const left = (m.wins?.[a.id] ?? []).filter((w) => w.wid !== a.wid);
+      return projectViews({ ...m, wins: left.length ? { ...(m.wins ?? {}), [a.id]: left } : without(m.wins ?? {}, a.id) });
+    }
+    case "group-windows":
+      return { ...m, groupWindows: a.on };
+    case "wm":
+      return { ...m, wm: a.on };
   }
 }
 
@@ -106,16 +161,35 @@ export type AppView =
 
 const STAGE: Partial<Record<AppStateName, string>> = { downloading: "Downloading", verifying: "Verifying", initialising: "Setting up", updating: "Updating", removing: "Removing" };
 /** The journal's step names, as the Armory reports them, in words. */
-const STEP: Record<string, string> = { download: "Downloading", verify: "Verifying", unpack: "Unpacking", place: "Placing files", init: "Setting up", stop: "Stopping", switch: "Switching version", start: "Starting", done: "Done", mark: "Removing", delete: "Removing files", forget: "Finishing" };
+const STEP: Record<string, string> = { download: "Downloading", verify: "Verifying", unpack: "Unpacking", place: "Placing files", prepare: "Waiting for the app", init: "Setting up", stop: "Stopping", switch: "Switching version", start: "Starting", done: "Done", mark: "Removing", delete: "Removing files", forget: "Finishing" };
 const mb = (n: number) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
 
 /** What the progress bar and its caption show: the stage in words and the percent (null = no measure, a moving bar). */
+/** UPDATE-LIVE-1: "about 1 min", "about 20 s"; null when the app gave no estimate. */
+export function aboutText(ms: number | null | undefined): string | null {
+  if (ms == null || !(ms > 0)) return null;
+  const s = Math.ceil(ms / 1000);
+  return s < 60 ? `about ${s} s` : `about ${Math.round(s / 60)} min`;
+}
+/** "Agent Hub will update when its agents finish their current step (about 1 min)." */
+export const waitText = (label: string, reason: string, etaMs?: number | null): string => {
+  const about = aboutText(etaMs);
+  return `${label} will update when ${reason}${about ? ` (${about})` : ""}.`;
+};
+
 export function progressOf(m: Model, id: string): { text: string; percent: number | null } | null {
   const p = m.progress[id];
   if (!p) return null;
+  if (p.stage === "prepare" && p.reason) return { text: waitText(labelOf(m, id), p.reason, p.etaMs), percent: null };
   const text = STEP[p.stage] ?? p.stage;
   const known = p.percent != null;
   return { text: known && p.total ? `${text}: ${mb(p.bytes ?? 0)} of ${mb(p.total)} MB (${p.percent}%)` : text, percent: known ? p.percent! : null };
+}
+/** REF-UI-5: the app id of a folder install's live progress. The folder's app id is known only once the host answers, so while it
+ *  runs its reports are the ones (install or update) that no catalog install, op of this session or the OS row (`skip`) owns. */
+export function folderProgressId(m: Model, skip: string[] = []): string | null {
+  const ids = Object.keys(m.progress).filter((id) => !skip.includes(id) && !m.installs[id] && !m.ops[id] && (m.progress[id]!.op === "install" || m.progress[id]!.op === "update"));
+  return ids[ids.length - 1] ?? null;
 }
 const RUNNING: AppStateName[] = ["running", "starting", "stopping"];
 
@@ -150,11 +224,59 @@ export const taskItems = (m: Model): TaskItem[] =>
     .map((a) => ({ id: a.id, running: a.state === "running", badge: a.state === "failed", mark: a.badge ?? null }));
 
 /** A taskbar button: a live or failed app (`taskItems`), and any app with a view, even one that stopped. `active` = it fills the app area. */
-export interface BarItem extends TaskItem { open: boolean; active: boolean }
+/** `ended` (AND-6): the app's phone slot ended; the button stays, not running, and a tap opens the app fresh (as Windows shows a closed app). */
+/** WM-3: `key` is unique per button; `windows` are the app's open windows (grouped), or the one window of an ungrouped button (`wid`).
+ *  `mark` is the app badge (`os_badge`), or, when there is none, the sum of its windows' counts. `attention`: a window asks for it. */
+export interface BarWindow { wid: string; title: string; icon: string | null; mark: string | null; attention: boolean; minimized: boolean; memoryMb: number | null }
+export interface BarItem extends TaskItem { key: string; open: boolean; active: boolean; ended: boolean; windows: BarWindow[]; wid?: string; attention: boolean;
+  /** BOS-EXIT-TASKBAR-1: the app runs with no view and no window left (its window was closed; its process goes on). The button says
+   *  so, and its menu ends the app (`os_stop_app`). */ background?: boolean; /** MIN-FLOAT-1: the button of one float window (its own entry, never folded into its app's). */ float?: boolean;
+  /** WINDOW-MODEL-1: the app's main window this button stands for (its wid, minimized, its kind). */ main?: { wid: string; minimized: boolean; kind: string } }
+
+const winMark = (w: Win): string | null => (w.badge?.text ? w.badge.text : w.badge?.count ? String(w.badge.count) : null);
+const barWindow = (w: Win): BarWindow => ({ wid: w.wid, title: w.title, icon: w.icon ?? null, mark: winMark(w), attention: w.attention === true, minimized: w.state === "minimized" && w.kind !== "native", memoryMb: typeof w.memoryMb === "number" ? w.memoryMb : null });
+/** WM-8: a native window is a real OS window (it minimizes into the OS taskbar), so the BOS taskbar never shows it as minimized. */
+/** The sum of the windows' counts, or null when none has one. */
+export const winCountSum = (ws: readonly Win[]): number | null => {
+  const counts = ws.map((w) => w.badge?.count ?? 0);
+  const sum = counts.reduce((a, b) => a + b, 0);
+  return sum > 0 ? sum : null;
+};
+
 export const barItems = (m: Model): BarItem[] => {
   const live = taskItems(m);
-  const extra = m.views.filter((id) => !live.some((t) => t.id === id)).map((id) => ({ id, running: false, badge: false, mark: m.installed.find((a) => a.id === id)?.badge ?? null }));
-  return [...live, ...extra].map((t) => ({ ...t, open: m.views.includes(t.id), active: m.active === t.id }));
+  // WINDOW-MODEL-1: one rule for every window: an app has a button while it has a window with a taskbar entry (not only while its
+  // process runs or a view is open), so a popped-out window of a stopped UI-only app is never lost from the taskbar.
+  const windowed = Object.entries(m.wins ?? {}).filter(([, ws]) => ws.some((w) => w.taskbar !== false)).map(([id]) => id);
+  const extra = [...m.views, ...(m.ended ?? []), ...windowed].filter((id, i, all) => all.indexOf(id) === i && !live.some((t) => t.id === id)).map((id) => ({ id, running: false, badge: false, mark: m.installed.find((a) => a.id === id)?.badge ?? null }));
+  const group = m.groupWindows !== false;
+  // The float on top of the float layer (the one a click on its button minimizes, as on Windows). A windowed main window is one too.
+  const topFloat = Object.values(m.wins ?? {}).flat().filter((w) => w.kind === "float" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1)?.wid;
+  return [...live, ...extra].flatMap((t): BarItem[] => {
+    const ended = (m.ended ?? []).includes(t.id) && !m.views.includes(t.id);
+    const all = ended ? [] : [...(m.wins?.[t.id] ?? [])].filter((w) => w.taskbar !== false).sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+    // WINDOW-MODEL-1: the app's button IS its main window; the button's list holds the app's other windows.
+    const main = mainOf(m, t.id);
+    const hiddenMain = main?.taskbar === false;
+    // MIN-FLOAT-1: a float is drawn by the OS above every app view, so it is a window of the desktop, not of its app's view: it gets
+    // its own button (minimized or not), and the app's button never restores it (restoring the app keeps a minimized float hidden).
+    const wins = all.filter((w) => w.kind !== "float" && !w.main);
+    const floats = all.filter((w) => w.kind === "float" && !w.main).map((w): BarItem => {
+      const bw = barWindow(w);
+      return { ...t, running: false, open: false, active: !bw.minimized && w.wid === topFloat, ended: false, key: `${t.id}/${w.wid}`, wid: w.wid, float: true, mark: bw.mark, badge: false, windows: [bw], attention: bw.attention };
+    });
+    // A main window that asked for no entry: the app's button goes unless something else keeps it (its process, its other windows).
+    if (hiddenMain && wins.length === 0 && !live.some((x) => x.id === t.id)) return floats;
+    const sum = winCountSum(wins);
+    const mainUp = main !== undefined && main.state !== "minimized" && (main.kind === "fill" ? m.active === t.id : main.wid === topFloat || main.kind === "native");
+    const open = m.views.includes(t.id) || main !== undefined;
+    const base = { ...t, running: ended ? false : t.running, open, background: !ended && t.running && !open && all.length === 0, active: m.wm && main ? mainUp : m.active === t.id, ended, ...(main ? { main: { wid: main.wid, minimized: main.state === "minimized", kind: main.kind ?? "fill" } } : {}) };
+    if (group || wins.length === 0) {
+      return [{ ...base, key: t.id, mark: t.mark ?? (sum === null ? null : String(sum)), windows: wins.map(barWindow), attention: wins.some((w) => w.attention === true) }, ...floats];
+    }
+    // Ungrouped ("never combine"): one button per window, each with its own badge and attention.
+    return [...wins.map((w) => { const bw = barWindow(w); return { ...base, key: `${t.id}/${w.wid}`, wid: w.wid, mark: bw.mark, windows: [bw], attention: bw.attention }; }), ...floats];
+  });
 };
 
 /** What the app area shows for a view: the page, or the app's state (with Retry where starting it again helps). */
@@ -214,47 +336,77 @@ export const iconOf = (m: Model, id: string): string | null => m.installed.find(
 export const availableOf = (m: Model, id: string): string | null => m.installed.find((a) => a.id === id)?.available ?? null;
 /** The version a rollback goes back to, or null. */
 export const previousOf = (m: Model, id: string): string | null => m.installed.find((a) => a.id === id)?.previous ?? null;
-
-/** The install flow ("it auto installs then should appear on the desktop"): install, then reload the installed list so the icon appears. */
-export interface Flow { install(id: string): Promise<void>; listApps(): Promise<InstalledApp[]> }
-export async function runInstall(f: Flow, dispatch: (a: Action) => void, id: string, errText: (e: unknown) => string): Promise<boolean> {
-  dispatch({ type: "install-started", id });
-  try {
-    await f.install(id);
-  } catch (e) {
-    dispatch({ type: "install-failed", id, error: errText(e) });
-    return false;
+/** ARMORY-CHANNEL-SWITCH: the channels the picker offers, from the catalog entry: stable, prerelease, nightly first (in that
+ *  order, when listed), then any other. Empty when the catalog names none (the picker is hidden). */
+export const channelsOf = (m: Model, id: string): string[] => {
+  const listed = m.installed.find((a) => a.id === id)?.channels ?? [];
+  const known = ["stable", "prerelease", "nightly"];
+  return [...known.filter((c) => listed.includes(c)), ...listed.filter((c) => !known.includes(c)).sort()];
+};
+/** Compare dotted versions numerically ("0.8.10" > "0.8.8"); a pre-release suffix sorts before its release. */
+export const compareVersions = (a: string, b: string): number => {
+  const [ca, pa = ""] = a.split("-", 2);
+  const [cb, pb = ""] = b.split("-", 2);
+  const na = ca!.split(".").map(Number), nb = cb!.split(".").map(Number);
+  for (let i = 0; i < Math.max(na.length, nb.length); i++) {
+    const d = (na[i] ?? 0) - (nb[i] ?? 0);
+    if (d) return Math.sign(d);
   }
-  try {
-    dispatch({ type: "installed-loaded", apps: await f.listApps() });
-  } catch (e) {
-    dispatch({ type: "installed-failed", error: errText(e) });
-  }
-  dispatch({ type: "install-done", id });
-  return true;
-}
+  if (pa === pb) return 0;
+  return pa === "" ? 1 : pb === "" ? -1 : pa < pb ? -1 : 1;
+};
+/** ARMORY-CHANNEL-SWITCH: what the picker says about the app's current channel. `none`: the channel has no build yet; `stays`:
+ *  its build is older than the installed one, so the app stays where it is (never a silent downgrade, no update offered). */
+export type ChannelNote = { kind: "none" } | { kind: "stays"; installed: string; channel: string } | null;
+export const channelNoteOf = (m: Model, id: string): ChannelNote => {
+  const a = m.installed.find((x) => x.id === id);
+  if (!a || !(a.channels ?? []).length) return null;
+  if (!a.channelVersion) return { kind: "none" };
+  return compareVersions(a.channelVersion, a.version) < 0 ? { kind: "stays", installed: a.version, channel: a.channel } : null;
+};
+export const channelText = (n: ChannelNote): string | null =>
+  n?.kind === "none" ? "No builds on this channel yet" : n?.kind === "stays" ? `Stays on ${n.installed} until ${n.channel} passes it` : null;
+/** UPDATE-LIVE-1: the version "Later" was chosen for. */
+export const pendingOf = (m: Model, id: string): string | null => m.installed.find((a) => a.id === id)?.pendingUpdate ?? null;
 
-/** Update, rollback or remove: run it, reload the installed list, and keep the error for Retry when it fails. Only this app's phase changes. */
-export interface OpFlow { run(id: string, op: ArmoryOp): Promise<void>; listApps(): Promise<InstalledApp[]> }
-export async function runOp(f: OpFlow, dispatch: (a: Action) => void, id: string, op: ArmoryOp, errText: (e: unknown) => string): Promise<boolean> {
-  dispatch({ type: "op-started", id, op });
+/** REF-UI-3: the one runner of an app op (install, update, rollback, remove): run it, ALWAYS reload the installed list (a failed
+ *  install too, so the view shows what the host left), and keep the error for Retry when it fails. Only this app's phase changes.
+ *  An install keeps its own phase (`installs`: the view's installing / failed); the other ops keep theirs in `ops`. */
+export interface OpFlow { run(id: string, op: ArmoryOp): Promise<NotReady | void>; listApps(): Promise<InstalledApp[]> }
+export async function runAppOp(f: OpFlow, dispatch: (a: Action) => void, id: string, op: ArmoryOp, errText: (e: unknown) => string): Promise<boolean> {
+  const install = op === "install";
+  dispatch(install ? { type: "install-started", id } : { type: "op-started", id, op });
   let ok = true;
   try {
-    await f.run(id, op);
+    const r = await f.run(id, op);
+    if (r && r.notReady) {
+      ok = false;
+      dispatch({ type: "op-not-ready", id, version: r.version, reason: r.reason, etaMs: r.etaMs ?? null });
+    }
   } catch (e) {
     ok = false;
-    dispatch({ type: "op-failed", id, op, error: errText(e) });
+    dispatch(install ? { type: "install-failed", id, error: errText(e) } : { type: "op-failed", id, op, error: errText(e) });
   }
   try {
     dispatch({ type: "installed-loaded", apps: await f.listApps() });
   } catch (e) {
     if (ok) dispatch({ type: "installed-failed", error: errText(e) });
   }
-  if (ok) dispatch({ type: "op-done", id });
+  if (ok) dispatch(install ? { type: "install-done", id } : { type: "op-done", id });
   return ok;
 }
+
+/** The install flow ("it auto installs then should appear on the desktop"): install, then reload the installed list so the icon appears. */
+export interface Flow { install(id: string): Promise<void>; listApps(): Promise<InstalledApp[]> }
+export const runInstall = (f: Flow, dispatch: (a: Action) => void, id: string, errText: (e: unknown) => string): Promise<boolean> =>
+  runAppOp({ run: (i) => f.install(i), listApps: () => f.listApps() }, dispatch, id, "install", errText);
+
+/** Update, rollback or remove (REF-UI-3: the same runner as install). */
+export const runOp = runAppOp;
 
 /** BOS-29: the Armory is part of the OS, not an app. Its desktop icon has this fixed id (a colon never occurs in an app id); nothing about it is stored in app.json or the catalog. */
 export const ARMORY_ICON = "os:armory";
 /** The desktop's icons: the Armory first, then one per installed app. It is always there (no app installed, offline) and is not in the installed list. */
 export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
+/** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
+export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;

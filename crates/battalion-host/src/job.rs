@@ -59,9 +59,8 @@ mod sys {
         pub fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
         pub fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         pub fn TerminateJobObject(job: *mut c_void, code: u32) -> i32;
-        pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        pub fn CloseHandle(h: *mut c_void) -> i32;
     }
+    pub use crate::win32::{CloseHandle, OpenProcess};
 }
 
 #[cfg(windows)]

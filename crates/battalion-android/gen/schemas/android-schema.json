@@ -249,6 +249,12 @@
           "markdownDescription": "Enables the os_frame_open_external command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_frame_phone_call command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-phone-call",
+          "markdownDescription": "Enables the os_frame_phone_call command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_frame_pick_file command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-frame-pick-file",
@@ -321,10 +327,22 @@
           "markdownDescription": "Enables the os_stop_app command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_take_first_run_notice command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-take-first-run-notice",
+          "markdownDescription": "Enables the os_take_first_run_notice command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_take_open_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-take-open-request",
           "markdownDescription": "Enables the os_take_open_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_update_abort command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-update-abort",
+          "markdownDescription": "Enables the os_update_abort command without any pre-configured scope."
         },
         {
           "description": "Enables the os_update_app command without any pre-configured scope.",
@@ -343,6 +361,12 @@
           "type": "string",
           "const": "allow-os-update-install",
           "markdownDescription": "Enables the os_update_install command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_update_later command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-update-later",
+          "markdownDescription": "Enables the os_update_later command without any pre-configured scope."
         },
         {
           "description": "Enables the os_update_state command without any pre-configured scope.",
@@ -429,6 +453,12 @@
           "markdownDescription": "Denies the os_frame_open_external command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_frame_phone_call command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-phone-call",
+          "markdownDescription": "Denies the os_frame_phone_call command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_frame_pick_file command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-frame-pick-file",
@@ -501,10 +531,22 @@
           "markdownDescription": "Denies the os_stop_app command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_take_first_run_notice command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-take-first-run-notice",
+          "markdownDescription": "Denies the os_take_first_run_notice command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_take_open_request command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-take-open-request",
           "markdownDescription": "Denies the os_take_open_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_update_abort command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-update-abort",
+          "markdownDescription": "Denies the os_update_abort command without any pre-configured scope."
         },
         {
           "description": "Denies the os_update_app command without any pre-configured scope.",
@@ -523,6 +565,12 @@
           "type": "string",
           "const": "deny-os-update-install",
           "markdownDescription": "Denies the os_update_install command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_update_later command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-update-later",
+          "markdownDescription": "Denies the os_update_later command without any pre-configured scope."
         },
         {
           "description": "Denies the os_update_state command without any pre-configured scope.",

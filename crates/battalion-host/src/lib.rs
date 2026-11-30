@@ -3,18 +3,25 @@
 //! write them, what was in flight when the OS died, and the one state machine per app.
 //! Knows no app by name.
 
+pub mod applog;
+pub mod appstore;
 pub mod armory;
 pub mod dev;
 pub mod firstrun;
+pub mod fs;
 pub mod job;
 pub mod journal;
 pub mod lock;
+pub mod openwith;
 pub mod paths;
 pub mod process;
+pub mod roots;
+pub mod xfer;
 pub mod state;
 pub mod store;
 pub mod supervisor;
 pub mod uiport;
+pub mod win32;
 pub mod worker;
 
 pub use journal::{Journal, JournalEntry, Pending};

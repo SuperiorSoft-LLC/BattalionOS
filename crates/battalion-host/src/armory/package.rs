@@ -9,9 +9,8 @@ use super::*;
 use crate::supervisor::platform_key;
 use battalion_app_api::manifest::safe_rel_path;
 use battalion_app_api::{CatalogApp, Feed, FeedPlatform, Manifest, ManifestError, CONTRACT};
-use minisign_verify::{PublicKey, Signature};
 use progress::Progress;
-use std::io::{Read, Write};
+use std::io::Read;
 
 impl Armory {
     /// Checks that need no download: the app's and the feed's contract, then the platform entry.
@@ -46,53 +45,14 @@ impl Armory {
         if let Some(d) = dest.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mut rd = self.fetcher.open(&plat.url).map_err(|e| ArmoryError::Fetch { url: plat.url.clone(), reason: e.to_string() })?;
-        let mut out = std::fs::File::create(dest)?;
-        let mut sha = Sha256::new();
-        let (mut buf, mut got) = (vec![0u8; 64 * 1024], 0u64);
-        let mut pace = progress::Pace::new();
-        loop {
-            let n = rd.read(&mut buf).map_err(|e| ArmoryError::Fetch { url: plat.url.clone(), reason: format!("connection lost after {got} bytes: {e}") })?;
-            if n == 0 {
-                break;
-            }
-            got += n as u64;
-            if got > plat.size {
-                return Err(ArmoryError::SizeMismatch { expected: plat.size, got });
-            }
-            sha.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
-            if let Some(p) = pace.tick(got, plat.size) {
-                self.report(Progress::bytes(who.0, who.1, p.0, p.1));
-            }
-        }
-        if got != plat.size {
-            return Err(ArmoryError::SizeMismatch { expected: plat.size, got });
-        }
-        out.sync_all()?;
-        if !hex(&sha.finalize()).eq_ignore_ascii_case(&plat.sha256) {
-            return Err(ArmoryError::ShaMismatch);
-        }
+        let mut report = |got: u64, total: u64| self.report(Progress::bytes(who.0, who.1, got, total));
+        net::fetch_to(&*self.fetcher, &plat.url, dest, net::Size::Exact(plat.size), Some(&plat.sha256), &mut report)?;
         Ok(())
     }
 
     /// Minisign over the package bytes, streamed. `key` is the pinned key.
     pub(crate) fn verify_signature(&self, file: &Path, signature: &str, key: &str) -> Result<()> {
-        let bad = |e: minisign_verify::Error| ArmoryError::BadSignature(e.to_string());
-        let key = key.trim();
-        let pk = if key.contains('\n') { PublicKey::decode(key) } else { PublicKey::from_base64(key) }.map_err(bad)?;
-        let sig = Signature::decode(signature.trim()).map_err(bad)?;
-        let mut v = pk.verify_stream(&sig).map_err(bad)?;
-        let mut f = std::fs::File::open(file)?;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            v.update(&buf[..n]);
-        }
-        v.finalize().map_err(bad)
+        sig::verify_stream(file, signature, key)
     }
 
     /// Unzip `zip_path` into the empty-or-new folder `dest`. Refuses a path that leaves the
@@ -209,6 +169,7 @@ impl Armory {
             steps("unpack")?;
             self.unpack(&part, &dir)?;
             let m = self.check_manifest(&dir, &app.id, &feed.version)?;
+            self.check_privileged(&m, Some(key))?;
             if self.settings.pages_only {
                 pages_only_check(&dir, &m)?;
             }

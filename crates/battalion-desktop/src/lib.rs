@@ -3,15 +3,22 @@
 //! per-app file server) need no GUI and are tested without one; `gui` adds the Tauri 2 host.
 
 pub mod access;
+pub mod armory_calls;
 pub mod badge;
 pub mod events;
 pub mod frame_calls;
 pub mod launch;
+#[cfg(feature = "gui")]
+pub mod native_tauri;
+pub mod native;
+pub mod lowmem;
 pub mod osupdate;
 pub mod serve;
 #[cfg(feature = "gui")]
 pub mod shortcuts;
 pub mod webview2;
+pub mod win_calls;
+pub mod windows;
 
 #[cfg(feature = "gui")]
 pub mod commands;
@@ -21,3 +28,7 @@ pub mod devmode;
 pub mod front;
 #[cfg(feature = "gui")]
 pub mod host;
+#[cfg(feature = "gui")]
+pub mod os_window;
+#[cfg(all(feature = "gui", not(target_os = "android")))]
+pub mod toast;

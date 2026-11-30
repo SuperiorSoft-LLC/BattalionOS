@@ -21,19 +21,32 @@
 //! One Armory action runs per app at a time (`apps/<id>/armory.lock`). Every number is a named
 //! setting in `os.json` under `"armory"` ([`Settings`]) with a default.
 
+pub mod bundled;
 pub mod catalog;
+pub mod devicekey;
 pub mod exit;
+pub mod folder;
 pub mod info;
 pub mod install;
+pub mod localrepo;
+pub(crate) mod net;
 pub mod osupdate;
+pub mod pack;
 pub mod package;
+pub mod personal;
 pub mod progress;
 pub mod recover;
 pub mod remove;
+pub(crate) mod sig;
+pub mod trust;
 pub mod update;
 
+pub use bundled::{Bundled, BundledOutcome, BUNDLED_DIR};
 pub use catalog::{CatalogEntry, Listing};
+pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
+pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
+pub use personal::{InboxEvent, InboxRequest, InboxResult, PersonalApp, PersonalOffer};
 pub use install::{Installed, InstalledApp};
 pub use progress::{Progress, ProgressSink};
 pub use recover::Recovered;
@@ -67,8 +80,14 @@ pub struct Settings {
     /// Versions kept on disk per app (current + previous = 2). Older ones are deleted.
     pub keep_versions: usize,
     pub init_timeout_ms: u64,
-    /// Ask a running app whether it is busy before an update; a busy app is not updated.
+    /// Ask a running app to get ready before an update (its `prepare`, else its health `busy`). Off: the app is stopped at once.
     pub check_busy: bool,
+    /// UPDATE-LIVE-1: how long an update waits for a running app to say it is ready before it offers "Update now" / "Later".
+    pub prepare_wait_ms: u64,
+    /// How often the app is asked again while the update waits.
+    pub prepare_poll_ms: u64,
+    /// How often the desktop looks for an idle app whose update was put off ("Later").
+    pub pending_check_ms: u64,
     pub http_timeout_ms: u64,
     /// AND-1: this OS runs app pages only (Android): a package with native content (ELF, dex, JAR/APK,
     /// DLL/EXE, Mach-O by magic bytes) and an app with `init` are refused. Default: on for Android, off elsewhere.
@@ -76,6 +95,12 @@ pub struct Settings {
     /// AND-2, developer setting (off by default, every platform): also fetch `http:` urls whose host is
     /// loopback (`127.0.0.1`, `[::1]`, `localhost`), for a test catalog or feed. Never on by default.
     pub dev_allow_loopback_http: bool,
+    /// LOCAL-REPO-1: extra local repos kept outside `<home>/local-repos/` (`[{"name","path"}]`). Read only.
+    pub local_repos: Vec<LocalRepoSetting>,
+    /// PERSONAL-APPS-1: how often the OS reads its inbox (`<home>/inbox/`) for an agent's request.
+    pub inbox_poll_ms: u64,
+    /// A request file larger than this is refused unread.
+    pub max_request_bytes: u64,
 }
 
 impl Default for Settings {
@@ -91,24 +116,22 @@ impl Default for Settings {
             keep_versions: 2,
             init_timeout_ms: 120_000,
             check_busy: true,
+            prepare_wait_ms: 180_000,
+            prepare_poll_ms: 1_000,
+            pending_check_ms: 60_000,
             http_timeout_ms: 30_000,
             pages_only: cfg!(target_os = "android"),
             dev_allow_loopback_http: false,
+            local_repos: Vec::new(),
+            inbox_poll_ms: 1_000,
+            max_request_bytes: 64 << 10,
         }
     }
 }
 
 impl Settings {
     pub fn load(paths: &Paths) -> Settings {
-        #[derive(Deserialize, Default)]
-        struct Os {
-            #[serde(default)]
-            armory: Settings,
-        }
-        match store::read_json::<Os>(&paths.os_json()) {
-            Ok(Some(o)) => o.armory,
-            _ => Settings::default(),
-        }
+        battalion_app_api::settings::section(&paths.os_json(), "armory")
     }
 }
 
@@ -138,6 +161,10 @@ pub enum ArmoryError {
     Manifest(String),
     /// The package root holds another kind of manifest (`module.json`) instead of `app.json`.
     NotAnApp(String),
+    /// LOCAL-REPO-1: a local repo operation was refused.
+    LocalRepo(String),
+    /// ARMORY-LOCAL-2: an install from a folder waits for the person to agree (the text says to what).
+    NeedsConfirm(Confirm),
     IdMismatch { expected: String, got: String },
     VersionMismatch { expected: String, got: String },
     AlreadyInstalled(String),
@@ -147,6 +174,9 @@ pub enum ArmoryError {
     Busy,
     /// The app reports work in flight; update later or force.
     AppBusy(u32),
+    /// UPDATE-LIVE-1: the app did not get ready within `prepareWaitMs`. The new version stays staged; the app works on.
+    /// `reason` completes "<app> will update when ..."; `eta_ms` is the app's own estimate.
+    NotReady { version: String, reason: String, eta_ms: Option<u64> },
     WrongState(String),
     /// The new version never became ready. `rolled_back`: the old version runs again; otherwise
     /// the app is left failed (the state schema changed, or the old version did not start either).
@@ -156,6 +186,8 @@ pub enum ArmoryError {
     Init(String),
     /// AND-1: refused on a platform that runs app pages only; the text says why.
     PagesOnly(String),
+    /// BOS-ARMORY-APP-1: the app asks for a privileged permission (`armory.manage`) and is not signed by the OS publisher.
+    Privileged { id: String, permission: String },
     Io(String),
 }
 
@@ -173,6 +205,7 @@ impl std::fmt::Display for ArmoryError {
             NoPlatform(p) if p.starts_with("android-") => write!(f, "not available on phones yet (the feed has no {p} package)"),
             NoPlatform(p) => write!(f, "the feed has no package for {p}"),
             PagesOnly(m) => write!(f, "not installed: {m}; on this device BattalionOS runs app pages only"),
+            Privileged { id, permission } => write!(f, "app '{id}' asks for the '{permission}' permission, which only an app signed by BattalionOS itself may have; refused"),
             ContractNotSupported { id, os, min, max } => write!(f, "app '{id}' needs contract {min}..{max}, this OS speaks {os}"),
             OsTooOld { need, have } => write!(f, "the app needs OS {need} or newer, this is {have}"),
             TooLarge { what, limit } => write!(f, "{what} is larger than the limit of {limit} bytes"),
@@ -185,15 +218,19 @@ impl std::fmt::Display for ArmoryError {
             Zip(m) => write!(f, "package is not a valid zip: {m}"),
             Manifest(m) => write!(f, "package manifest: {m}"),
             NotAnApp(m) => write!(f, "this package is not an app: {m}"),
+            LocalRepo(m) => write!(f, "local repo: {m}"),
+            NeedsConfirm(m) => write!(f, "{m}"),
             IdMismatch { expected, got } => write!(f, "package is app '{got}', expected '{expected}'"),
             VersionMismatch { expected, got } => write!(f, "package is version {got}, the feed says {expected}"),
             AlreadyInstalled(i) => write!(f, "app '{i}' is already installed"),
             NotInstalled(i) => write!(f, "app '{i}' is not installed"),
             UpToDate(v) => write!(f, "already at {v}"),
             Busy => write!(f, "the app is busy with another Armory action"),
-            AppBusy(n) => write!(f, "the app reports {n} unit(s) of work in flight"),
+            AppBusy(n) => write!(f, "the app is still working ({n} {} running); update when it is done, or choose Update now", if *n == 1 { "task" } else { "tasks" }),
+            NotReady { version, reason, .. } => write!(f, "version {version} is downloaded and ready; the app will update when {reason}. Choose Update now to update anyway (its work is saved and resumed), or Later"),
             WrongState(m) => write!(f, "{m}"),
-            UpdateFailed { reason, rolled_back } => write!(f, "update failed ({}): {reason}", if *rolled_back { "rolled back" } else { "not rolled back" }),
+            UpdateFailed { reason, rolled_back: true } => write!(f, "the new version did not start ({reason}); the previous version runs again. Try again later, or report it to the app's maker"),
+            UpdateFailed { reason, rolled_back: false } => write!(f, "the new version did not start ({reason}) and the previous version could not be started for you; choose Roll back, or install the app again"),
             SchemaBump { from, to } => write!(f, "state schema changes {from} -> {to}; the automatic rollback is refused"),
             NoPrevious => write!(f, "there is no previous version to go back to"),
             Init(m) => write!(f, "init failed: {m}"),
@@ -219,6 +256,10 @@ pub type Result<T> = std::result::Result<T, ArmoryError>;
 /// (a cut connection, a server that lies).
 pub trait Fetcher: Send + Sync {
     fn open(&self, url: &str) -> io::Result<Box<dyn Read + Send>>;
+    /// BOS-UPDATE-1: the reader and the size the server announced (0 when unknown), so a download can show a real percent.
+    fn open_sized(&self, url: &str) -> io::Result<(Box<dyn Read + Send>, u64)> {
+        Ok((self.open(url)?, 0))
+    }
 }
 
 pub struct DefaultFetcher {
@@ -228,6 +269,13 @@ pub struct DefaultFetcher {
 }
 
 pub use battalion_app_api::catalog::is_loopback_http;
+
+/// A local path as a `file://` url (forward slashes, a `\\?\` prefix dropped). REF-SMALL-1: the one copy.
+pub(crate) fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_start_matches("//?/").to_string();
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
 
 /// `file:///C:/x/y`, `file:///x/y`, `file:C:\x\y` -> a path.
 pub fn file_url_path(url: &str) -> Option<PathBuf> {
@@ -240,8 +288,14 @@ pub fn file_url_path(url: &str) -> Option<PathBuf> {
 
 impl Fetcher for DefaultFetcher {
     fn open(&self, url: &str) -> io::Result<Box<dyn Read + Send>> {
+        self.open_sized(url).map(|(r, _)| r)
+    }
+
+    fn open_sized(&self, url: &str) -> io::Result<(Box<dyn Read + Send>, u64)> {
         if let Some(p) = file_url_path(url) {
-            return Ok(Box::new(std::fs::File::open(p)?));
+            let f = std::fs::File::open(p)?;
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            return Ok((Box::new(f), len));
         }
         let loopback = self.allow_loopback_http && is_loopback_http(url);
         if !url.starts_with("https://") && !loopback {
@@ -250,7 +304,8 @@ impl Fetcher for DefaultFetcher {
         let t = std::time::Duration::from_millis(self.timeout_ms);
         let agent = ureq::AgentBuilder::new().timeout_connect(t).timeout_read(t).build();
         let resp = agent.get(url).call().map_err(|e| io::Error::other(e.to_string()))?;
-        Ok(Box::new(resp.into_reader()))
+        let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        Ok((Box::new(resp.into_reader()), len))
     }
 }
 
@@ -261,6 +316,9 @@ pub struct Armory {
     pub(crate) settings: Settings,
     pub(crate) os_version: Version,
     pub(crate) sink: std::sync::Mutex<Option<ProgressSink>>,
+    /// BOS-ARMORY-APP-1: the OS publisher's key lines ([`trust`]): the only keys that may sign an app holding a privileged
+    /// permission. Empty = no app may hold one.
+    pub(crate) os_keys: std::sync::RwLock<Vec<String>>,
 }
 
 impl Armory {
@@ -278,7 +336,7 @@ impl Armory {
     }
     pub fn with_parts(paths: Paths, sup: Supervisor, os_version: &str, settings: Settings, fetcher: Arc<dyn Fetcher>) -> Armory {
         let os_version = Version::parse(os_version).unwrap_or(Version { parts: [0, 0, 0], pre: None });
-        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None) }
+        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None), os_keys: Default::default() }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -319,13 +377,7 @@ impl Armory {
 
     /// Read a small remote document, capped.
     pub(crate) fn fetch_small(&self, url: &str, max: u64, what: &'static str) -> Result<Vec<u8>> {
-        let rd = self.fetcher.open(url).map_err(|e| ArmoryError::Fetch { url: url.into(), reason: e.to_string() })?;
-        let mut buf = Vec::new();
-        rd.take(max + 1).read_to_end(&mut buf).map_err(|e| ArmoryError::Fetch { url: url.into(), reason: e.to_string() })?;
-        if buf.len() as u64 > max {
-            return Err(ArmoryError::TooLarge { what, limit: max });
-        }
-        Ok(buf)
+        net::fetch_small(&*self.fetcher, url, max, what)
     }
 }
 
@@ -342,6 +394,16 @@ pub struct Meta {
     /// The app named its own state folder; the OS never deletes it.
     #[serde(default, rename = "customStateDir")]
     pub custom_state_dir: bool,
+    /// UPDATE-LIVE-1: "Later" was chosen for this version; it is applied at the app's next start or next idle moment.
+    #[serde(default, rename = "pendingUpdate", skip_serializing_if = "Option::is_none")]
+    pub pending_update: Option<String>,
+}
+
+impl Meta {
+    /// REF-SMALL-1: the sidecar of an app that has none yet, on `channel`.
+    pub fn default_for(channel: &str) -> Meta {
+        Meta { channel: channel.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None }
+    }
 }
 
 pub(crate) fn meta_path(paths: &Paths, id: &str) -> Result<PathBuf> {

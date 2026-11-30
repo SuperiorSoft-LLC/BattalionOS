@@ -51,7 +51,8 @@ pub fn sync(paths: &Paths, armory: &Armory) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     apply(&dir, &exe, &want, &write, &del)?;
     let new: BTreeMap<String, String> = write.into_iter().collect();
-    std::fs::write(&map_path, serde_json::to_string_pretty(&new).unwrap_or_default()).map_err(|e| e.to_string())?;
+    // REF-WR-1: atomic, so a crash mid-write never leaves a broken map (read back as empty, re-creating every shortcut).
+    battalion_host::store::write_atomic(&map_path, serde_json::to_string_pretty(&new).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     if new.is_empty() {
         let _ = std::fs::remove_dir(&dir); // only when empty
     }
@@ -60,7 +61,6 @@ pub fn sync(paths: &Paths, armory: &Armory) -> Result<(), String> {
 
 #[cfg(windows)]
 fn apply(dir: &Path, exe: &Path, want: &[Want], write: &[(String, String)], del: &[String]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     for f in del {
         let _ = std::fs::remove_file(dir.join(f));
     }
@@ -82,10 +82,7 @@ fn apply(dir: &Path, exe: &Path, want: &[Want], write: &[(String, String)], del:
             q(&format!("{},0", icon.to_string_lossy())),
         ));
     }
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
+    let out = battalion_host::process::quiet(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps]))
         .output()
         .map_err(|e| e.to_string())?;
     if out.status.success() {

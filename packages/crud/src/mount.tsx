@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MPL-2.0
+// The no-Node way in: `mount(element, {...})` draws a view into a plain page. The prebuilt `dist/battalion-crud.js`
+// (React inside) exports it, so an app of plain files (templates/plain-app of BattalionOS) uses the views with no build.
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { BUILTIN_KINDS, type FieldKind } from "./fields";
+import { parseCollection, type Collection } from "./schema";
+import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type RecordStore } from "./stores";
+import { checksOf, CollectionProvider, CollectionView, CreateView, ReadView } from "./views";
+
+export interface MountOptions {
+  /** The collection definition (an object or its JSON text). It is checked; a bad one is shown, not mounted. */
+  collection: unknown;
+  /** One OS call (`frameTransport(...).send`, `bos.call`). Without it the records stay in memory. */
+  os?: OsCall;
+  /** `files` (default with `os`): shared JSON files under `root`; `app`: the app's own store; `memory`. */
+  storage?: "files" | "app" | "memory";
+  /** The folder of the collections (`files`). Default `Collections`. */
+  root?: string;
+  /** `files`: use the definition kept beside the records when there is one (default true). */
+  useKeptDefinition?: boolean;
+  /** `files`: write `collection` beside the records when none is kept there yet (default true). */
+  keepDefinition?: boolean;
+  /** Which view: the whole page (default), the create form or the read list. */
+  view?: "page" | "create" | "read";
+  kinds?: Readonly<Record<string, FieldKind>>;
+}
+
+export interface Mounted {
+  collection: Collection;
+  store: RecordStore;
+  unmount(): void;
+}
+
+function showProblem(el: Element, text: string): void {
+  const p = document.createElement("p");
+  p.className = "bcrud-banner";
+  p.setAttribute("role", "alert");
+  p.textContent = text;
+  el.replaceChildren(p);
+}
+
+/** Draw a view of one collection into `el`. Rejects (after showing why in `el`) when the definition is bad. */
+export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
+  const kinds = { ...BUILTIN_KINDS, ...opts.kinds };
+  const types = Object.keys(kinds);
+  const storage = opts.storage ?? (opts.os ? "files" : "memory");
+  let parsed = parseCollection(opts.collection, types);
+  if (!parsed.ok) {
+    const text = "Bad collection definition: " + parsed.problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message)).join("; ");
+    showProblem(el, text);
+    throw new Error(text);
+  }
+  if (storage === "files" && opts.os) {
+    const at = { root: opts.root };
+    try {
+      if (opts.useKeptDefinition !== false) {
+        const kept = await readDefinition(opts.os, parsed.value.slug, at);
+        if (kept !== undefined) {
+          const k = parseCollection(kept, types);
+          if (k.ok) parsed = k;
+          else console.warn("battalion-crud: the kept definition is bad, using the app's own", k.problems);
+        }
+      }
+      if (opts.keepDefinition !== false) await writeDefinitionIfMissing(opts.os, parsed.value, at);
+    } catch (e) {
+      // No files permission, a read-only root: the view still runs on the app's own definition; the list shows the refusal.
+      console.warn("battalion-crud:", (e as Error).message);
+    }
+  }
+  const collection = parsed.value;
+  const checks = checksOf(kinds);
+  const store =
+    storage === "files" && opts.os
+      ? fsStore(opts.os, collection, { root: opts.root, checks })
+      : storage === "app" && opts.os
+        ? appStore(opts.os, collection, { checks })
+        : memoryStore(collection, { checks });
+  const View = opts.view === "create" ? CreateView : opts.view === "read" ? ReadView : CollectionView;
+  const root = createRoot(el);
+  root.render(
+    <StrictMode>
+      <CollectionProvider collection={collection} store={store} kinds={opts.kinds}>
+        <View />
+      </CollectionProvider>
+    </StrictMode>,
+  );
+  return { collection, store, unmount: () => root.unmount() };
+}

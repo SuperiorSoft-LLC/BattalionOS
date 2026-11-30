@@ -932,3 +932,175 @@ impl NewForTest for Armory {
         w.armory_with(st, Some(f))
     }
 }
+
+// ---- UPDATE-LIVE-1: prepare for update ----------------------------------------------------
+
+fn running_prepare(w: &World, id: &'static str, mode: &'static str, st: Settings) -> Armory {
+    w.publish(&Pkg { mode, ..Pkg::new(id, "1.0.0") });
+    let a = w.armory_with(st, None);
+    a.install(id, "stable").unwrap();
+    a.sup().start(id).unwrap();
+    a
+}
+
+fn prepare_log(w: &World, id: &str) -> Vec<String> {
+    std::fs::read_to_string(w.paths.data_dir(id).unwrap().join("prepare.log")).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+#[test]
+fn an_update_waits_until_a_busy_app_is_ready_then_applies_by_itself() {
+    let w = World::new("prep-wait");
+    let st = Settings { prepare_poll_ms: 150, ..w.settings() };
+    let a = running_prepare(&w, "prep-one", "prepare", st);
+    let seen = listen(&a);
+    w.publish(&Pkg::new("prep-one", "2.0.0"));
+    let up = a.update("prep-one", &UpdateOptions::default()).expect("applied once the app said ready (no Retry)");
+    assert_eq!(up.to, "2.0.0");
+    assert_eq!(version_answering(&w, "prep-one"), "2.0.0");
+    let log = prepare_log(&w, "prep-one");
+    assert!(log.iter().any(|l| l == "wait") && log.last().map(String::as_str) == Some("ready"), "{log:?}");
+    assert!(!log.iter().any(|l| l == "refused"), "the OS sent the app's secret: {log:?}");
+    let ev = seen.lock().unwrap().clone();
+    let stages: Vec<&str> = ev.iter().map(|p| p.stage.as_str()).collect();
+    let (place, prep, stop) = (stages.iter().position(|s| *s == "place"), stages.iter().position(|s| *s == "prepare"), stages.iter().position(|s| *s == "stop"));
+    assert!(place.is_some() && place < prep && prep < stop, "staged first, then wait, then stop: {stages:?}");
+    let w1 = ev.iter().find(|p| p.stage == "prepare").unwrap();
+    assert_eq!(w1.reason.as_deref(), Some("its demo work finishes"));
+    assert!(w1.eta_ms.is_some_and(|e| e > 0 && e <= 1500), "{:?}", w1.eta_ms);
+}
+
+#[test]
+fn an_app_that_does_not_get_ready_keeps_working_and_update_now_applies_the_staged_version() {
+    let w = World::new("prep-never");
+    let st = Settings { prepare_poll_ms: 100, prepare_wait_ms: 500, ..w.settings() };
+    let a = running_prepare(&w, "prep-two", "prepare-never", st);
+    let pid = process_pid(&w, "prep-two");
+    w.publish(&Pkg::new("prep-two", "2.0.0"));
+    match a.update("prep-two", &UpdateOptions::default()) {
+        Err(ArmoryError::NotReady { version, reason, eta_ms }) => {
+            assert_eq!((version.as_str(), reason.as_str()), ("2.0.0", "its demo work finishes"));
+            assert!(eta_ms.is_some());
+            let text = ArmoryError::NotReady { version, reason, eta_ms }.to_string();
+            assert!(text.contains("Update now") && text.contains("Later") && !text.contains("unit(s)"), "{text}");
+        }
+        other => panic!("expected NotReady, got {other:?}"),
+    }
+    assert_eq!((process_pid(&w, "prep-two"), version_answering(&w, "prep-two")), (pid, "1.0.0".to_string()), "the app was never stopped");
+    assert_eq!(prepare_log(&w, "prep-two").last().map(String::as_str), Some("cancel"), "told to carry on");
+    assert!(w.paths.version_dir("prep-two", "2.0.0").unwrap().join("app.json").is_file(), "the new version stays staged");
+    // "Update now": the staged version is used (no download), the app checkpoints at once.
+    let z = w.root.join("pkgs").join("prep-two-2.0.0.zip");
+    std::fs::remove_file(&z).unwrap();
+    let up = a.update("prep-two", &UpdateOptions { now: true, ..Default::default() }).expect("update now");
+    assert_eq!(up.to, "2.0.0");
+    assert_eq!(version_answering(&w, "prep-two"), "2.0.0");
+    assert_eq!(prepare_log(&w, "prep-two").last().map(String::as_str), Some("now"));
+}
+
+#[test]
+fn later_applies_at_the_next_idle_moment_or_the_next_start() {
+    let w = World::new("prep-later");
+    let st = Settings { prepare_poll_ms: 100, prepare_wait_ms: 300, ..w.settings() };
+    let a = running_prepare(&w, "prep-three", "prepare-never", st);
+    w.publish(&Pkg::new("prep-three", "2.0.0"));
+    assert!(matches!(a.update("prep-three", &UpdateOptions::default()), Err(ArmoryError::NotReady { .. })));
+    assert_eq!(a.defer_update("prep-three").unwrap(), "2.0.0");
+    assert_eq!(a.pending_update("prep-three").as_deref(), Some("2.0.0"));
+    // Busy: it stays pending and the app keeps running the old version.
+    assert_eq!(a.apply_pending("prep-three").unwrap(), None);
+    assert_eq!(version_answering(&w, "prep-three"), "1.0.0");
+    assert_eq!(prepare_log(&w, "prep-three").last().map(String::as_str), Some("cancel"));
+    // The app is not running (its next start): the pending version is applied, ready for the start.
+    a.sup().stop("prep-three").unwrap();
+    let up = a.apply_pending("prep-three").unwrap().expect("applied");
+    assert_eq!((up.from.as_str(), up.to.as_str()), ("1.0.0", "2.0.0"));
+    assert_eq!(w.current("prep-three").unwrap().version, "2.0.0");
+    assert_eq!(a.pending_update("prep-three"), None, "nothing pending after it is applied");
+    assert_eq!(a.apply_pending("prep-three").unwrap(), None);
+}
+
+// ---- ARMORY-CHANNEL-SWITCH: set_channel, no silent downgrade ---------------------------------
+
+impl World {
+    /// Publish `p` on `channel` (its own feed file) and list the channels in the catalog. A channel without a published
+    /// feed is listed with a url that does not exist (a 404).
+    fn publish_on(&self, p: &Pkg, channel: &str, listed: &[&str]) {
+        let zip = self.zip_bytes(p);
+        let zpath = self.root.join("pkgs").join(format!("{}-{}.zip", p.id, p.version));
+        std::fs::write(&zpath, &zip).unwrap();
+        let feed = serde_json::json!({
+            "version": p.version, "contract": p.contract.0, "stateSchema": p.schema,
+            "platforms": { platform_key(): { "url": file_url(&zpath), "signature": sign(&key(p.signer), &zip), "sha256": battalion_host::armory::sha256_hex(&zip), "size": zip.len() } }
+        });
+        std::fs::write(self.root.join("feeds").join(format!("{}-{channel}.json", p.id)), feed.to_string()).unwrap();
+        let chans: serde_json::Map<String, serde_json::Value> =
+            listed.iter().map(|c| (c.to_string(), serde_json::json!(file_url(&self.root.join("feeds").join(format!("{}-{c}.json", p.id)))))).collect();
+        let app = serde_json::json!({ "id": p.id, "name": p.id, "publicKey": pub_b64(&key(*self.catalog_key.borrow())), "contract": { "min": p.contract.0, "max": p.contract.1 }, "channels": chans });
+        std::fs::write(self.catalog_path(), serde_json::json!({ "schema": 2, "apps": [app] }).to_string()).unwrap();
+    }
+    fn channel_of(&self, id: &str) -> String {
+        store::read_json::<serde_json::Value>(&self.paths.app_dir(id).unwrap().join("armory.json")).ok().flatten().map(|v| v["channel"].as_str().unwrap_or("").to_string()).unwrap_or_default()
+    }
+}
+
+#[test]
+fn set_channel_persists_a_listed_channel_and_refuses_an_unlisted_one() {
+    let w = World::new("chan-set");
+    w.publish_on(&Pkg::new("chan-set", "0.8.8"), "stable", &["stable", "prerelease"]);
+    let a = w.armory();
+    assert!(matches!(a.set_channel("chan-set", "prerelease"), Err(ArmoryError::NotInstalled(_))));
+    a.install("chan-set", "stable").unwrap();
+    a.set_channel("chan-set", "prerelease").unwrap();
+    assert_eq!(a.installed().unwrap()[0].channel.as_deref(), Some("prerelease"));
+    assert_eq!(a.installed().unwrap()[0].channels, vec!["prerelease".to_string(), "stable".to_string()]);
+    assert!(matches!(a.set_channel("chan-set", "nightly"), Err(ArmoryError::NoChannel { .. })));
+    assert_eq!(a.installed().unwrap()[0].channel.as_deref(), Some("prerelease"));
+    assert_eq!(w.current("chan-set").unwrap().version, "0.8.8", "nothing installed by a switch");
+}
+
+#[test]
+fn prerelease_offers_its_newer_build_and_stable_offers_nothing() {
+    let w = World::new("chan-offer");
+    w.publish_on(&Pkg::new("chan-offer", "0.8.8"), "stable", &["stable", "prerelease"]);
+    w.publish_on(&Pkg::new("chan-offer", "0.8.10"), "prerelease", &["stable", "prerelease"]);
+    let a = w.armory();
+    a.install("chan-offer", "stable").unwrap();
+    assert!(!a.check_update("chan-offer", None).unwrap().newer);
+    assert!(matches!(a.update("chan-offer", &UpdateOptions::default()), Err(ArmoryError::UpToDate(_))));
+    a.set_channel("chan-offer", "prerelease").unwrap();
+    let av = a.check_update("chan-offer", None).unwrap();
+    assert!(av.newer && av.available == "0.8.10");
+    let app = &a.installed().unwrap()[0];
+    assert_eq!((app.available.as_deref(), app.channel_version.as_deref()), (Some("0.8.10"), Some("0.8.10")));
+}
+
+#[test]
+fn switching_back_to_an_older_channel_never_downgrades() {
+    let w = World::new("chan-down");
+    w.publish_on(&Pkg::new("chan-down", "0.8.8"), "stable", &["stable", "prerelease"]);
+    w.publish_on(&Pkg::new("chan-down", "0.8.10"), "prerelease", &["stable", "prerelease"]);
+    let a = w.armory();
+    a.install("chan-down", "prerelease").unwrap();
+    a.set_channel("chan-down", "stable").unwrap();
+    assert_eq!(w.channel_of("chan-down"), "stable");
+    assert!(!a.check_update("chan-down", None).unwrap().newer);
+    assert!(matches!(a.update("chan-down", &UpdateOptions::default()), Err(ArmoryError::UpToDate(_))));
+    assert_eq!(w.current("chan-down").unwrap().version, "0.8.10");
+    assert!(w.paths.version_dir("chan-down", "0.8.10").unwrap().join("app.json").is_file());
+    assert!(!w.paths.version_dir("chan-down", "0.8.8").unwrap().exists());
+    let app = &a.installed().unwrap()[0];
+    assert_eq!((app.available.as_deref(), app.channel_version.as_deref()), (None, Some("0.8.8")));
+}
+
+#[test]
+fn a_channel_feed_that_is_missing_is_no_offer_not_an_error() {
+    let w = World::new("chan-404");
+    w.publish_on(&Pkg::new("chan-404", "0.8.8"), "stable", &["stable", "nightly"]);
+    let a = w.armory();
+    a.install("chan-404", "stable").unwrap();
+    a.set_channel("chan-404", "nightly").unwrap();
+    let e = a.find("chan-404").unwrap();
+    assert_eq!(a.offer(&e, "nightly").version, None);
+    let app = &a.installed().unwrap()[0];
+    assert_eq!((app.available.as_deref(), app.channel_version.as_deref()), (None, None));
+}

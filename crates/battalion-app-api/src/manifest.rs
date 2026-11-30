@@ -36,6 +36,34 @@ pub struct Manifest {
     pub cli: Vec<CliSpec>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// OPEN-WITH-1: the file types the app opens (`os_open_with` offers it for them). Empty = it opens none.
+    #[serde(default, rename = "fileTypes")]
+    pub file_types: Vec<FileType>,
+}
+
+/// OPEN-WITH-1: one kind of file an app opens: extensions (`"md"`, no dot) and/or MIME types (`"text/markdown"`, `"text/*"`),
+/// and the label a person sees in the chooser ("Markdown document").
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FileType {
+    pub label: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub mime: Vec<String>,
+}
+
+/// An extension of `fileTypes`: 1 to 16 of `a-z`, `0-9`, `-`, `_`, `+` (lower case, no dot).
+pub fn valid_extension(e: &str) -> bool {
+    (1..=16).contains(&e.len()) && e.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_' | b'+'))
+}
+
+/// A MIME type of `fileTypes`: `type/subtype` or `type/*`, lower case, at most 127 characters.
+pub fn valid_mime(m: &str) -> bool {
+    let tok = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'.' | b'+' | b'_'));
+    match m.split_once('/') {
+        Some((t, s)) => m.len() <= 127 && tok(t) && (s == "*" || tok(s)),
+        None => false,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -82,10 +110,101 @@ pub struct UiSpec {
     pub connect: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// `ui.window`: how the app's main window opens (WINDOW-MODEL-1). Every field is optional; an app that sets nothing opens `fill`
+/// with no chrome, as every app did before. `width`/`height` are the initial size (they were required; every old manifest still loads).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowSpec {
-    pub width: u32,
-    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// `fill` (default) | `windowed` | `external`. Kept as text so an unknown mode is refused by name (`BadWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Initial position in the desktop area (windowed) or on the monitor (external).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<u32>,
+    /// Which title-bar controls show. Absent: none for `fill`, all for `windowed` and `external`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<crate::windows::WindowChrome>,
+    /// The main window has a taskbar entry (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskbar: Option<bool>,
+}
+
+/// WINDOW-MODEL-1: how an app's main window launches (`ui.window.mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchMode {
+    /// Fills the desktop area above the taskbar (a full-screen app).
+    #[default]
+    Fill,
+    /// A window inside the desktop (the Files app).
+    Windowed,
+    /// Its own OS window.
+    External,
+}
+
+impl LaunchMode {
+    pub fn parse(s: &str) -> Option<LaunchMode> {
+        match s {
+            "fill" => Some(LaunchMode::Fill),
+            "windowed" => Some(LaunchMode::Windowed),
+            "external" => Some(LaunchMode::External),
+            _ => None,
+        }
+    }
+}
+
+/// The largest width or height a manifest may ask for (px).
+pub const WINDOW_MAX_PX: u32 = 16384;
+
+impl WindowSpec {
+    /// The launch mode (an unknown one is refused at validation, so it never reaches here; `fill` then).
+    pub fn launch_mode(&self) -> LaunchMode {
+        self.mode.as_deref().and_then(LaunchMode::parse).unwrap_or_default()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if let Some(m) = &self.mode {
+            if LaunchMode::parse(m).is_none() {
+                return Err(format!("mode '{m}' is not fill, windowed or external"));
+            }
+        }
+        for (name, v) in [("width", self.width), ("height", self.height), ("minWidth", self.min_width), ("minHeight", self.min_height)] {
+            if let Some(v) = v {
+                if v == 0 || v > WINDOW_MAX_PX {
+                    return Err(format!("{name} {v} is not 1 to {WINDOW_MAX_PX}"));
+                }
+            }
+        }
+        if let (Some(min), Some(w)) = (self.min_width, self.width) {
+            if min > w {
+                return Err(format!("minWidth {min} is larger than width {w}"));
+            }
+        }
+        if let (Some(min), Some(h)) = (self.min_height, self.height) {
+            if min > h {
+                return Err(format!("minHeight {min} is larger than height {h}"));
+            }
+        }
+        for (name, v) in [("x", self.x), ("y", self.y)] {
+            if let Some(v) = v {
+                if !(0..=WINDOW_MAX_PX as i64).contains(&v) {
+                    return Err(format!("{name} {v} is not 0 to {WINDOW_MAX_PX}"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -134,6 +253,10 @@ pub enum ManifestError {
     EmptyExec(&'static str),
     BadCliName(String),
     UnknownPermission(String),
+    /// OPEN-WITH-1: a `fileTypes` entry with no label, no extension and no MIME type, or a malformed one; the reason says which.
+    BadFileType(String),
+    /// WINDOW-MODEL-1: `ui.window` asks for something the OS cannot do; the reason says which field.
+    BadWindow(String),
     /// No process part for this platform and no UI part either: nothing to run or show.
     NothingToRun,
 }
@@ -156,6 +279,8 @@ impl std::fmt::Display for ManifestError {
             EmptyExec(w) => write!(f, "{w} has no library (or exec)"),
             BadCliName(n) => write!(f, "cli name '{n}' is not allowed"),
             UnknownPermission(p) => write!(f, "permission '{p}' is not known"),
+            BadFileType(r) => write!(f, "fileTypes: {r}"),
+            BadWindow(r) => write!(f, "ui.window: {r}"),
             NothingToRun => write!(f, "app has neither a process part for this platform nor a UI part"),
         }
     }
@@ -163,7 +288,28 @@ impl std::fmt::Display for ManifestError {
 impl std::error::Error for ManifestError {}
 
 /// Permissions v1 knows. Unknown ones are refused: a typo must not silently grant nothing.
-pub const PERMISSIONS: &[&str] = &["process.spawn", "network", "files.user", "window", "login.window"];
+/// FS-API-1 adds `files.read` (list, stat, read and watch under the OS root folder).
+/// FS-API-2 adds `files.write` (write, mkdir, rename, copy, trash and delete under the OS root folder).
+/// AND-4 adds `notifications` (an app posts notices on its own channel) and `scan.code` (the OS scans a QR code for the page).
+/// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
+/// ([`PRIVILEGED_PERMISSIONS`]).
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE];
+
+/// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
+/// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
+
+// REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
+pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
+pub const PERM_NETWORK: &str = "network";
+pub const PERM_FILES_USER: &str = "files.user";
+pub const PERM_WINDOW: &str = "window";
+pub const PERM_LOGIN_WINDOW: &str = "login.window";
+pub const PERM_NOTIFICATIONS: &str = "notifications";
+pub const PERM_SCAN_CODE: &str = "scan.code";
+pub const PERM_FILES_READ: &str = "files.read";
+pub const PERM_FILES_WRITE: &str = "files.write";
+pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
@@ -253,6 +399,9 @@ impl Manifest {
         }
         if let Some(ui) = &self.ui {
             check("ui.entry", &ui.entry)?;
+            if let Some(w) = &ui.window {
+                w.check().map_err(BadWindow)?;
+            }
         }
         if let Some(init) = &self.init {
             if init.exec.trim().is_empty() {
@@ -269,6 +418,20 @@ impl Manifest {
         for p in &self.permissions {
             if !PERMISSIONS.contains(&p.as_str()) {
                 return Err(UnknownPermission(p.clone()));
+            }
+        }
+        for t in &self.file_types {
+            if t.label.trim().is_empty() || t.label.chars().count() > 80 || t.label.chars().any(char::is_control) {
+                return Err(BadFileType(format!("label '{}' must be 1 to 80 characters, no control characters", t.label)));
+            }
+            if t.extensions.is_empty() && t.mime.is_empty() {
+                return Err(BadFileType(format!("'{}' names no extension and no MIME type", t.label)));
+            }
+            if let Some(e) = t.extensions.iter().find(|e| !valid_extension(e)) {
+                return Err(BadFileType(format!("extension '{e}' is not allowed (lower case a-z, 0-9, '-', '_', '+', no dot, 1 to 16)")));
+            }
+            if let Some(m) = t.mime.iter().find(|m| !valid_mime(m)) {
+                return Err(BadFileType(format!("MIME type '{m}' is not type/subtype (lower case)")));
             }
         }
         if !self.process.contains_key(platform) && self.ui.is_none() {

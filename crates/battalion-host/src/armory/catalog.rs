@@ -13,6 +13,8 @@ pub struct CatalogEntry {
     pub source: String,
     /// The app's contract range includes the contract this OS speaks.
     pub compatible: bool,
+    /// LOCAL-REPO-1: from a local repo on this machine (signed with this device's local key).
+    pub from_local_repo: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -74,14 +76,30 @@ impl Armory {
                     continue;
                 }
                 let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
-                out.apps.push(CatalogEntry { app, source: src.clone(), compatible });
+                out.apps.push(CatalogEntry { app, source: src.clone(), compatible, from_local_repo: false });
             }
         }
-        if !self.settings.sources.is_empty() && !any {
+        // LOCAL-REPO-1: local repos after the remote sources (a remote id wins), read from disk, never cached.
+        let before = out.apps.len();
+        self.local_catalog(&mut out, &mut seen);
+        if !self.settings.sources.is_empty() && !any && out.apps.len() == before {
             let why = out.source_errors.first().map(|(_, e)| e.clone()).unwrap_or_default();
             return Err(ArmoryError::Offline(why));
         }
         Ok(out)
+    }
+
+    /// ARMORY-CHANNEL-SWITCH: the channel names each app's catalog entry lists, from the cached catalogs only (no
+    /// network; first source wins, as in [`Armory::catalog`]). An app no cached catalog names is absent.
+    pub fn cached_channels(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut out = std::collections::BTreeMap::new();
+        for src in &self.settings.sources {
+            let Some((apps, _)) = std::fs::read_to_string(self.catalog_cache(src)).ok().and_then(|t| Catalog::parse_lenient(&t).ok()) else { continue };
+            for app in apps {
+                out.entry(app.id.clone()).or_insert_with(|| app.channels.keys().cloned().collect());
+            }
+        }
+        out
     }
 
     pub fn find(&self, id: &str) -> Result<CatalogEntry> {
@@ -97,6 +115,11 @@ impl Armory {
         let fresh = self
             .fetch_small(url, self.settings.max_feed_bytes, "feed")
             .and_then(|b| String::from_utf8(b).map_err(|e| ArmoryError::Feed(e.to_string())))
+            // ARMORY-LOCAL-2: a feed read from a file may name its packages by a path relative to itself.
+            .map(|t| match file_url_path(url).as_deref().and_then(Path::parent) {
+                Some(dir) => super::localrepo::resolve_relative(&t, dir, &["platforms", "*", "url"]),
+                None => t,
+            })
             .and_then(|t| Feed::parse(&t).map(|f| (t, f)).map_err(|e| ArmoryError::Feed(e.to_string())));
         match fresh {
             Ok((text, feed)) => {

@@ -16,10 +16,10 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 37
-    namespace = "org.battalionos.os.devtest"
+    namespace = "org.battalionos.os"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "org.battalionos.os.devtest"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"   // BOS-CLEARTEXT-1: release too (ws:// to the PC)
+        applicationId = "org.battalionos.os"
         minSdk = 28
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -75,6 +75,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // AND-4: os_scan_code (QR only); Google's scanner shows the camera, the page gets only the text.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

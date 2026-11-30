@@ -17,16 +17,20 @@ describe("the BattalionOS row", () => {
     expect(osRowActions(info(), { kind: "working" })).toEqual([]);
     expect(osRowActions(info({ installing: true }), { kind: "idle" })).toEqual([]);
   });
+  it("after a failure the one button reads Try again, never Update and Retry side by side (ARMORY-OSROW-1)", () => {
+    expect(osRowActions(info(), { kind: "failed", error: "x" })).toEqual(["Try again"]);
+  });
   it("marks the Armory icon for an OS update or an app update, and for nothing else", () => {
     expect(armoryHasUpdate([app("a")], null)).toBe(false);
     expect(armoryHasUpdate([app("a")], info({ available: null }))).toBe(false);
     expect(armoryHasUpdate([app("a")], info())).toBe(true);
     expect(armoryHasUpdate([app("a", "2.0.0")], null)).toBe(true);
   });
-  it("confirms in words and names an app that reports work in flight", () => {
+  it("confirms in words and names an app that is still busy", () => {
     expect(confirmText(info({ running: ["a"] }))).toBe("BattalionOS restarts; every running app stops first and starts again.");
     const t = confirmText(info({ running: ["a", "b"], busy: [{ id: "a", name: "Demo App", busy: 2 }] }));
-    expect(t).toContain("Demo App reports work in flight");
+    expect(t).toContain("Demo App is finishing current work, which would be cut short.");
+    expect(t).not.toMatch(/in flight|unit/);
   });
   it("a failed update says why and can be tried again", async () => {
     const seen: OsPhase[] = [];

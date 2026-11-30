@@ -1,0 +1,10 @@
+# Used by BuildKit for tools/fs-service/Dockerfile (context = repo root).
+**/target
+**/node_modules
+**/.git
+.git
+**/*.log
+**/.env
+**/*.pem
+**/*.key
+tools/fs-service/secrets

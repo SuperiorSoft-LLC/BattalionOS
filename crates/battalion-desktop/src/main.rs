@@ -10,7 +10,7 @@ fn main() {
     }
     use battalion_desktop::{commands::*, host::Host};
     use battalion_host::Paths;
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{Manager, WebviewUrl};
 
     // A stale WebView2 registration (Windows Sandbox's image has one) would leave the window blank white.
     if let Some(dir) = battalion_desktop::webview2::apply_fallback() {
@@ -20,7 +20,9 @@ fn main() {
     let _ = paths.ensure();
     // The installer's first-run.json may name the catalog; seed it before the Armory reads os.json.
     if let Some(plan) = battalion_host::firstrun::plan_path_beside_exe() {
-        let _ = battalion_host::firstrun::seed_sources(&paths, &plan);
+        if let Err(e) = battalion_host::firstrun::seed_sources(&paths, &plan) {
+            eprintln!("first run: {e}");
+        }
     }
     // BOS-31, developer builds only: `--dev-app <folder> [--dev-url <loopback url>]` (repeatable) takes an app from its folder.
     #[cfg(feature = "dev")]
@@ -55,6 +57,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             os_window_info,
+            os_main_inset,
             os_list_apps,
             os_app_status,
             os_app_health,
@@ -65,25 +68,71 @@ fn main() {
             os_badge,
             os_show_desktop,
             os_catalog,
+            os_local_repos,
+            os_local_repo_add,
+            os_local_repo_rename,
+            os_local_repo_remove,
+            os_install_from_folder,
+            os_local_repo_link,
+            os_personal_requests,
+            os_personal_answer,
             os_install_app,
             os_open_login,
             os_login_done,
             os_update_app,
+            os_update_later,
+            os_set_app_channel,
             os_rollback_app,
             os_remove_app,
             os_exit,
             os_first_run_retry,
+            os_take_first_run_notice,
             os_app_page,
             os_frame_badge,
             os_frame_pick_folder,
             os_frame_pick_file,
+            os_frame_phone_call,
             os_frame_open_external,
             os_frame_login_open,
             os_frame_login_close,
+            os_frame_notify,
+            os_frame_fs,
+            os_frame_store,
+            os_frame_open_with,
+            os_open_with_pick,
+            os_open_with_defaults,
+            os_frame_open_file_take,
+            os_fs_info,
+            os_frame_fs_close,
             os_take_open_request,
             os_update_state,
             os_update_check,
-            os_update_install
+            os_update_set_channel,
+            os_update_install,
+            os_win_open,
+            os_win_close,
+            os_win_minimize,
+            os_win_restore,
+            os_win_maximize,
+            os_win_focus,
+            os_win_snap,
+            os_win_set,
+            os_win_list,
+            os_frame_win_open,
+            os_frame_win_close,
+            os_frame_win_minimize,
+            os_frame_win_restore,
+            os_frame_win_maximize,
+            os_frame_win_focus,
+            os_frame_win_snap,
+            os_frame_win_set,
+            os_frame_win_list,
+            os_shell_win_bounds,
+            os_shell_win_pop_out,
+            os_shell_win_main,
+            os_shell_win,
+            os_frame_armory,
+            os_armory_repair
         ])
         .setup(move |app| {
             #[cfg(feature = "dev")]
@@ -115,15 +164,38 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_secs(battalion_desktop::osupdate::CHECK_EVERY_SECS));
                 }
             });
+            // UPDATE-LIVE-1: an update "Later" was chosen for applies by itself the next moment its app is idle.
+            let h4 = app.handle().clone();
+            std::thread::spawn(move || {
+                let host = h4.state::<Host>();
+                let every = std::time::Duration::from_millis(host.armory.settings().pending_check_ms.max(1000));
+                loop {
+                    std::thread::sleep(every);
+                    tauri::async_runtime::block_on(battalion_desktop::commands::apply_pending_updates(&h4, &host));
+                }
+            });
+            // PERSONAL-APPS-1: the inbox an agent writes requests into (a personal app waits for the person's click).
+            let h5 = app.handle().clone();
+            std::thread::spawn(move || {
+                let host = h5.state::<Host>();
+                let every = std::time::Duration::from_millis(host.armory.settings().inbox_poll_ms.max(200));
+                loop {
+                    tauri::async_runtime::block_on(battalion_desktop::commands::process_inbox(&h5, &host));
+                    std::thread::sleep(every);
+                }
+            });
             // First open: install what the installer asked for (its checkbox), in the background, with progress events.
             let h2 = app.handle().clone();
             std::thread::spawn(move || {
                 let host = h2.state::<Host>();
+                // BOS-ARMORY-APP-1: the apps the OS carries (the Armory) first, so they are there before anything else runs.
+                tauri::async_runtime::block_on(battalion_desktop::commands::ensure_bundled(&h2, &host));
                 battalion_desktop::host::run_first_run(&h2, &host);
                 // Start menu: one shortcut per installed app (after first run, which may have installed some).
                 tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(&host));
             });
-            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon).
+            let win = battalion_desktop::os_window::builder(app, "main", WebviewUrl::App("index.html".into()), None)?
                 .title(if battalion_host::dev::ENABLED { "BattalionOS (dev)" } else { "BattalionOS" })
                 .inner_size(1200.0, 800.0)
                 // BOS-27: no Windows title bar; the shell draws the bar (the OS's own, or the app's when it has one).

@@ -1,32 +1,92 @@
 // SPDX-License-Identifier: MPL-2.0
 // The shell: reads the installed list from the host, owns the model, wires the views. An app opens inside this window (os_open_app_window
 // -> os://app-open): its page fills the app area above the taskbar, in a frame that is hidden, never reloaded, on minimize.
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
-import { Button, RefusalBanner } from "../kit";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Button, NoticeCard, RefusalBanner, type BannerTone } from "../kit";
+
+/** REF-UI-1: the shell notice: its text and the tone it is drawn in. */
+type Notice = { text: string; tone: BannerTone };
 import { closeAsks, closeNoticeSeen, CLOSE_NOTICE_TEXT } from "./closeNotice";
+import { firstRunInstalled, firstRunNoticeText } from "./firstRunNotice";
 import { Armory } from "./Armory";
 import { AppFrames } from "./AppFrames";
 import { Desktop } from "./Desktop";
+import { PhoneSettings } from "./PhoneSettings";
+import { OpenWithChooser } from "./OpenWithChooser";
+import type { ChooseOpenWith } from "./AppFrames";
+import { send, slotChannel } from "./slots";
 import { FirstRun } from "./FirstRun";
-import { errText, hostPlatform, type ArmoryOp, type Os } from "./os";
+import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
-import { armoryHasUpdate, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, reduce, runInstall, runOp, showFirstRun } from "./store";
-import { Taskbar } from "./Taskbar";
+import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, type Win } from "./store";
+import { Taskbar, type WinOp } from "./Taskbar";
+import { FloatWindows } from "./FloatWindows";
+import { appAt, takeEarlyTap } from "./earlyTaps";
 import { ResizeEdges, TitleBar } from "./TitleBar";
+import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
+import { PersonalPrompt } from "./PersonalPrompt";
+import type { PersonalOffer } from "./os";
+import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
   const [m, dispatch] = useReducer(reduce, initial);
   const [armory, setArmory] = useState(false);
   const [start, setStart] = useState(false);
-  // AND-UI-1: the layout follows the host's platform. Until it answers the shell is the desktop one (Windows is unchanged).
-  const [layout, setLayout] = useState<Layout>("desktop");
-  useEffect(() => void platform().then((p) => setLayout(layoutFor(p, navigator.userAgent))), [platform]);
+  // AND-UI-1: the layout follows the host's platform. AND-6: until it answers, the user agent decides (a phone opens with one tap
+  // from the first moment) and the desktop shows a loading state that holds taps, so no early tap is lost.
+  const [layout, setLayout] = useState<Layout>(() => layoutFor(null, navigator.userAgent));
+  const [platformKnown, setPlatformKnown] = useState(false);
+  useEffect(() => void platform().then((p) => { setLayout(layoutFor(p, navigator.userAgent)); setPlatformKnown(true); }), [platform]);
   const phone = layout === "phone";
-  const [notice, setNotice] = useState<string | null>(null);
+  // BOS-LAYOUT-1: maximized, the window's overflow past the work area (the shell pads itself by it so the taskbar stays on screen).
+  const [inset, setInset] = useState(NO_INSET);
+  useEffect(() => {
+    const read = os.window.workAreaInset;
+    if (phone || !read) return;
+    let live = true;
+    const off = os.window.onMaximized((max) => {
+      if (!max) return live && setInset(NO_INSET);
+      read().then((i) => live && setInset(cleanInset(i)), () => live && setInset(NO_INSET));
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [os, phone]);
+  // REF-UI-1: a notice is {text, tone}; the tone is set with the notice, never guessed by comparing texts
+  // (PERSONAL-UPDATE-HANG-1's success notice is drawn green, every other notice stays the red refusal).
+  const [notice, setNote] = useState<Notice | null>(null);
+  const setNotice = useCallback((text: string | null, tone: BannerTone = "danger") => setNote(text === null ? null : { text, tone }), []);
+  const [firstRunIds, setFirstRunIds] = useState<string[]>([]);
+  // BOS-AND-SELFUPDATE-1: the version whose "ready" notice was put off (it comes back for a newer one).
+  const [osPutOff, setOsPutOff] = useState<string | null>(null);
   const [osInfo, setOsInfo] = useState<OsUpdateInfo | null>(null);
   const [osPhase, setOsPhase] = useState<OsPhase>({ kind: "idle" });
 
+  // WINDOW-MODEL-1: on the desktop every app window, its main window included, is a row of the host's window manager: the views
+  // follow its main windows (store `projectViews`), and opening, minimizing and closing an app are window calls. A phone has no
+  // windows of its own and keeps its slot views.
+  const wmOn = !phone && platformKnown && !!os.shellWinMain && !!os.shellWin;
+  useEffect(() => dispatch({ type: "wm", on: wmOn }), [wmOn]);
+  const mRef = useRef(m);
+  mRef.current = m;
+  const winCall = useCallback((id: string, cmd: string, args: Record<string, unknown>) => (os.shellWin ? os.shellWin(id, cmd, args) : os.frameWin(id, cmd, args)), [os]);
+  const loadWins = useCallback((id: string) => {
+    if (phone) return; // no window calls on a phone yet (WM-2)
+    void winCall(id, "os_win_list", {}).then((r) => dispatch({ type: "wins-loaded", id, wins: Array.isArray(r) ? (r as Win[]) : [] }), () => {});
+  }, [winCall, phone]);
+  const openMain = useCallback((id: string) => os.shellWinMain!(id).then(() => loadWins(id)), [os, loadWins]);
+  /** The main window call `cmd` for app `id`; false when it has no main window (the plain view path then). */
+  const mainCall = useCallback((id: string, cmd: string): boolean => {
+    const w = mainOf(mRef.current, id);
+    if (!wmOn || !w) return false;
+    void winCall(id, cmd, { wid: w.wid }).then(() => {
+      if (cmd === "os_win_close") dispatch({ type: "win-closed", id, wid: w.wid });
+      loadWins(id);
+    }, (e) => setNotice(errText(e)));
+    return true;
+  }, [wmOn, winCall, loadWins]);
   const loadInstalled = useCallback(async () => {
     try {
       dispatch({ type: "installed-loaded", apps: await os.listApps() });
@@ -38,21 +98,30 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     dispatch({ type: "catalog-loading" });
     try {
       dispatch({ type: "catalog-loaded", catalog: await os.catalog() });
+      // BOS-PRE-025: the host works out each installed app's `available` from the feed it just read, so the Installed row
+      // shows "Update to X" only once the installed list is read again.
+      void loadInstalled();
     } catch (e) {
       dispatch({ type: "catalog-failed", error: errText(e) });
     }
-  }, [os]);
+  }, [os, loadInstalled]);
 
   useEffect(() => {
     void loadInstalled();
     void loadCatalog();
     const offChange = os.onChange(() => void loadInstalled());
     const offProgress = os.onProgress((p) => dispatch({ type: "progress", p }));
-    const offOpen = os.onOpen((id) => dispatch({ type: "view-open", id }));
+    const offOpen = os.onOpen((id) => showRef.current(id));
     // BOS-30: the OS's own update. A host without it (or a feed that is down) leaves the row hidden; nothing is shown as an error.
     void os.osUpdateState().then(setOsInfo, () => {});
     const offOs = os.onOsUpdate(setOsInfo);
+    // BOS-DEFAULT-INF: the default apps the first open installed are named once (the host sends `done` on that run only).
+    // The run may finish before this listens, so the host holds the ids until taken: ask now, and again on `done`.
+    const takeNotice = () => void os.takeFirstRunNotice().then((ids) => { if (ids.length) { setFirstRunIds(ids); void loadInstalled(); } }, () => {});
+    takeNotice();
+    const offFirstRun = os.onFirstRun((e) => { if (firstRunInstalled(e).length) takeNotice(); });
     return () => {
+      offFirstRun();
       offOs();
       offChange();
       offProgress();
@@ -73,7 +142,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       try {
         // The host checks the app and says `os://app-open`; the view shows "Starting…" while a stopped app starts.
         await os.openAppWindow(id);
-        dispatch({ type: "view-open", id });
+        await show(id);
         // The list this callback holds can be older than the app (the first open of a new window, a fresh install): read it again.
         const fresh = m.installed.some((a) => a.id === id) ? m : reduce(m, { type: "installed-loaded", apps: await os.listApps() });
         if (needsStart(fresh, id)) {
@@ -99,7 +168,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         await open(id);
       } else {
         setNotice(`${id} is not installed here. Install it from the Armory.`);
-        setArmory(true);
+        openArmoryRef.current();
       }
     } catch (e) {
       setNotice(`Could not open the requested app: ${errText(e)}`);
@@ -111,8 +180,89 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     // Once per window start and per request; `open` changes with the model and must not re-run a request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [os]);
-  const minimize = useCallback((id: string) => dispatch({ type: "view-minimize", id }), []);
-  const closeView = useCallback((id: string) => dispatch({ type: "view-close", id }), []);
+  // PERSONAL-APPS-1: an agent's app waits for this person's Install / Decline; the first waiting one is shown.
+  const [personal, setPersonal] = useState<PersonalOffer[]>([]);
+  const loadPersonal = useCallback(async () => {
+    if (!os.personalRequests) return;
+    try {
+      setPersonal(await os.personalRequests());
+    } catch {
+      setPersonal([]);
+    }
+  }, [os]);
+  useEffect(() => {
+    void loadPersonal();
+    return os.onPersonalRequest?.(() => void loadPersonal());
+  }, [os, loadPersonal]);
+  // While a prompt shows, the list is read again now and then: a request answered or withdrawn elsewhere goes away.
+  useEffect(() => {
+    if (personal.length === 0) return;
+    const t = setInterval(() => void loadPersonal(), PERSONAL_RECHECK_MS);
+    return () => clearInterval(t);
+  }, [personal.length, loadPersonal]);
+  // Closing a prompt (its X) is not an answer: it is hidden until the next request; the agent keeps waiting.
+  const [hidden, setHidden] = useState<string[]>([]);
+  const shown = personal.filter((o) => !hidden.includes(o.rid));
+  const answerPersonal = useCallback(
+    async (rid: string, approve: boolean) => {
+      const r = await os.personalAnswer!(rid, approve);
+      setNotice(r.message, answerTone(r.state) === "ok" ? "ok" : "danger");
+      await loadPersonal();
+      if (r.state === "approved") {
+        await loadInstalled();
+        void loadCatalog();
+      }
+    },
+    [os, loadPersonal, loadInstalled, loadCatalog],
+  );
+  // Show app `id`: its main window opens or comes forward (the WM), or, on a phone, its slot view.
+  const show = useCallback(async (id: string) => {
+    if (!wmOn) return dispatch({ type: "view-open", id });
+    await openMain(id);
+  }, [wmOn, openMain]);
+  // The slot the float layer gives each windowed main window (AppFrames puts the app's frame there).
+  const [mainSlots, setMainSlots] = useState<Record<string, HTMLElement | null>>({});
+  const onMainSlot = useCallback((wid: string, el: HTMLElement | null) => setMainSlots((s) => (s[wid] === el ? s : { ...s, [wid]: el })), []);
+  const showNow = (id: string) => void show(id).catch((e) => setNotice(`Could not open ${id}: ${errText(e)}`));
+  const showRef = useRef(showNow);
+  showRef.current = showNow;
+  const minimize = useCallback((id: string) => { if (!mainCall(id, "os_win_minimize")) dispatch({ type: "view-minimize", id }); }, [mainCall]);
+  // BOS-EXIT-TASKBAR-2: close is Exit: closing the main window makes the host stop the app (its button goes until it is opened again).
+  // Without a main window (no window manager) the view closes and the app is stopped here. A phone slot ends with its view already.
+  // Minimize (above) keeps the app running and on the taskbar.
+  const exitApp = useCallback((id: string) => {
+    if (mainCall(id, "os_win_close")) return dispatch({ type: "view-close", id });
+    dispatch({ type: "view-close", id });
+    if (!phone) void os.stopApp(id).then(() => loadInstalled(), (e) => setNotice(`Could not end ${labelOf(mRef.current, id)}: ${errText(e)}`));
+  }, [mainCall, os, phone, loadInstalled]);
+  const closeView = exitApp;
+  const endedView = useCallback((id: string) => dispatch({ type: "view-ended", id }), []);
+  // AND-6: phone Settings ("Apps open at once"); the host owns the value and reports it with the slots.
+  const [settings, setSettings] = useState(false);
+  const [slotLimit, setSlotLimit] = useState<{ inUse: number; max: number } | null>(null);
+  // FS-API-1: desktop Settings show the OS root folder (read from the host when opened).
+  const [filesRoot, setFilesRoot] = useState<string | null>(null);
+  // OPEN-WITH-1: the default app per file type, read when Settings open.
+  const [defaultApps, setDefaultApps] = useState<Record<string, string> | null>(null);
+  const openDesktopSettings = useCallback(() => {
+    setSettings(true);
+    os.fsInfo().then((r) => setFilesRoot(r.root), (e) => setFilesRoot(`not available: ${errText(e)}`));
+    os.openWithDefaults?.().then(setDefaultApps, () => setDefaultApps({}));
+  }, [os]);
+  const forgetDefault = useCallback((ext: string) => void os.openWithDefaults?.(ext).then(setDefaultApps, (e) => setNotice(`Could not forget the default app: ${errText(e)}`)), [os]);
+  // OPEN-WITH-1: the "Open with" chooser: one at a time; a new request cancels the one on screen.
+  const [chooser, setChooser] = useState<{ req: Parameters<ChooseOpenWith>[0]; done: (p: { appId: string; always: boolean } | null) => void } | null>(null);
+  const chooseOpenWith = useCallback<ChooseOpenWith>(
+    (req) =>
+      new Promise((resolve) =>
+        setChooser((prev) => {
+          prev?.done(null);
+          return { req, done: (p) => { setChooser(null); resolve(p); } };
+        }),
+      ),
+    [],
+  );
+  const setInUse = useCallback((n: number) => { const c = slotChannel(); if (c) send(c, { op: "config", inUse: n }); }, []);
   const retry = useCallback(
     async (id: string) => {
       try {
@@ -125,16 +275,48 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     [os, loadInstalled],
   );
   // A taskbar button: the view that is showing goes back to the desktop (it keeps its state); any other opens or shows.
-  const task = useCallback((id: string) => (m.active === id ? minimize(id) : void open(id)), [m.active, minimize, open]);
-  const install = useCallback((id: string) => void runInstall(os, dispatch, id, errText), [os]);
+  // WINDOW-MODEL-1: the app's button stands for its main window: showing (fill on top, or the top windowed one) minimizes it,
+  // anything else opens or restores it. Without a main window (a phone) the view toggles as before.
+  const task = useCallback((id: string) => {
+    const up = m.wm && mainOf(m, id) ? barItems(m).find((t) => t.key === id)?.active === true : m.active === id;
+    return up ? minimize(id) : void open(id);
+  }, [m, minimize, open]);
+  // REF-UI-3: install is one more app op through the one runner.
   const op = useCallback(
     (id: string, kind: ArmoryOp) => {
-      const run = { update: os.update, rollback: os.rollback, remove: os.remove, install: os.install }[kind];
-      void runOp({ run: (i) => run(i), listApps: () => os.listApps() }, dispatch, id, kind, errText).then((ok) => ok && void loadCatalog());
+      const run = { update: (i: string) => os.update(i), rollback: os.rollback, remove: os.remove, install: (i: string) => os.install(i) }[kind];
+      void runAppOp({ run: (i) => run(i), listApps: () => os.listApps() }, dispatch, id, kind, errText).then((ok) => ok && void loadCatalog());
     },
     [os, loadCatalog],
   );
+  const install = useCallback((id: string) => op(id, "install"), [op]);
+  // UPDATE-LIVE-1: "Update now" (the app checkpoints at once) and "Later" (applies at its next start or idle moment).
+  const updateNow = useCallback(
+    (id: string) => void runAppOp({ run: (i) => os.update(i, true), listApps: () => os.listApps() }, dispatch, id, "update", errText).then((ok) => ok && void loadCatalog()),
+    [os, loadCatalog],
+  );
+  const later = useCallback(
+    (id: string) =>
+      void os.updateLater(id).then(
+        async () => {
+          dispatch({ type: "op-dismissed", id });
+          dispatch({ type: "installed-loaded", apps: await os.listApps() });
+        },
+        (e) => dispatch({ type: "op-failed", id, op: "update", error: errText(e) }),
+      ),
+    [os],
+  );
+  const setChannel = useCallback(
+    (id: string, channel: string) =>
+      void os.setChannel(id, channel).then(
+        async () => dispatch({ type: "installed-loaded", apps: await os.listApps() }),
+        (e) => dispatch({ type: "op-failed", id, op: "update", error: errText(e) }),
+      ),
+    [os],
+  );
   const exit = useCallback(() => void os.exit().catch((e) => setNotice(`Could not exit: ${errText(e)}`)), [os]);
+  // BOS-EXIT-TASKBAR-1/2: End (the menu of an app's button) is the same Exit as closing the app's main window.
+  const end = exitApp;
 
   // BOS-34: X hides the window; the first time it says so first, with Exit beside it.
   const [closeNotice, setCloseNotice] = useState(false);
@@ -150,35 +332,112 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   });
 
   const ids = useMemo(() => desktopIds(m), [m]);
-  const icons = useMemo(() => iconIds(m), [m]);
-  const openArmory = useCallback(() => { setArmory(true); void loadCatalog(); void os.osUpdateCheck().then(setOsInfo, () => {}); }, [loadCatalog, os]);
+  // BOS-ARMORY-APP-1: on the desktop the Armory is an app (the one holding armory.manage): its icon is an app icon like any other,
+  // and "Open Armory" opens it in the standard app window. The phone keeps its built-in Armory panel for now.
+  const manager = managerOf(m);
+  const icons = useMemo(() => (phone ? iconIds(m) : desktopIds(m)), [m, phone]);
+  const [armoryMissing, setArmoryMissing] = useState(false);
+  const openArmory = useCallback(() => {
+    if (phone) {
+      setArmory(true);
+      void loadCatalog();
+      void os.osUpdateCheck().then(setOsInfo, () => {});
+    } else if (manager) {
+      setArmoryMissing(false);
+      void open(manager);
+    } else {
+      setArmoryMissing(true);
+    }
+  }, [phone, manager, open, loadCatalog, os]);
+  const openArmoryRef = useRef(openArmory);
+  openArmoryRef.current = openArmory;
+  // BOS-ARMORY-APP-1: "Repair Armory": the OS puts its own copy back (no Armory needed for this, nor for the OS update).
+  const repairArmory = useCallback(() => {
+    setArmoryMissing(false);
+    void os.armoryRepair?.().then(
+      () => { setNotice("The Armory was repaired.", "ok"); void loadInstalled(); },
+      (e) => setNotice(`Could not repair the Armory: ${errText(e)}`),
+    );
+  }, [os, loadInstalled, setNotice]);
+  // AND-6 (f4f965ad): once the desktop is drawn, a tap made earlier (splash, blank page, loading state) opens the icon under it.
+  const ready = m.loaded && platformKnown;
+  // WM-3: the taskbar shows each app's windows (read from the WM); a click there restores, focuses or closes one through the WM.
+  useEffect(() => void taskbarGroupWindows().then((on) => dispatch({ type: "group-windows", on })), []);
+  useEffect(() => os.onWin((p) => {
+    const e = p as { id?: unknown; wid?: unknown; change?: unknown };
+    if (typeof e.id !== "string") return;
+    if (e.change === "closed" && typeof e.wid === "string") dispatch({ type: "win-closed", id: e.id, wid: e.wid });
+    loadWins(e.id);
+  }), [os, loadWins]);
+  const viewIds = m.views.join(",");
+  useEffect(() => { for (const id of m.views) loadWins(id); }, [viewIds, loadWins]); // eslint-disable-line react-hooks/exhaustive-deps
+  const winOp = useCallback((id: string, wid: string, op: WinOp) => {
+    // WINDOW-MODEL-1: a click on the OS taskbar is the OS's call (no `window` permission of the app is asked).
+    void winCall(id, op === "focus" ? "os_win_focus" : op === "minimize" ? "os_win_minimize" : "os_win_close", { wid }).then(() => {
+      if (op === "close") dispatch({ type: "win-closed", id, wid });
+      loadWins(id);
+    }, (e) => setNotice(errText(e)));
+  }, [os, loadWins]);
+  const openRef = useRef<(id: string) => void>(() => {});
+  openRef.current = (id) => (id === ARMORY_ICON ? openArmory() : void open(id));
+  useEffect(() => {
+    if (!ready) return;
+    void takeEarlyTap().then((t) => {
+      if (!t || !phone) return;
+      requestAnimationFrame(() => { const id = appAt(t.x, t.y); if (id) openRef.current(id); });
+    });
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const view = useCallback((id: string) => appView(m, id), [m]);
   const label = useCallback((id: string) => (id === ARMORY_ICON ? "Armory" : labelOf(m, id)), [m]);
+  // The update mark (an OS or app update) sits on the Armory's icon: the built-in one on a phone, the Armory app's on the desktop.
+  const badge = useCallback((id: string) => (id === ARMORY_ICON || id === manager ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : (m.installed.find((a) => a.id === id)?.badge ?? null)) : (m.installed.find((a) => a.id === id)?.badge ?? null)), [m, manager, osInfo]);
   const icon = useCallback((id: string) => iconOf(m, id), [m]);
 
+  const osReady = osReadyText(osInfo, osPutOff);
+
   return (
-    <div className="flex h-screen flex-col bg-background text-foreground" data-layout={layout} style={phone ? PHONE_INSETS : undefined}>
+    <div className={SHELL_CLASS} data-layout={layout} data-shell style={shellStyle(phone, inset, PHONE_INSETS)}>
       {!phone && <ResizeEdges win={os.window} />}
       <TitleBar win={os.window} appName={m.active ? labelOf(m, m.active) : null} onClose={closeWindow} phone={phone} />
       {closeNotice && (
-        <div role="alertdialog" aria-label="BattalionOS keeps running" className="mx-3 mt-2 flex flex-col gap-2 rounded-lg border bg-card p-3">
-          <p className="text-sm">{CLOSE_NOTICE_TEXT}</p>
-          <div className="flex gap-2">
-            <Button size="sm" onClick={hideWindow}>Hide the window</Button>
-            <Button size="sm" variant="ghost" onClick={() => { setCloseNotice(false); exit(); }}>Exit BattalionOS</Button>
-          </div>
-        </div>
+        <NoticeCard role="alertdialog" label="BattalionOS keeps running" stacked text={CLOSE_NOTICE_TEXT} actions={<>
+          <Button size="sm" onClick={hideWindow}>Hide the window</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setCloseNotice(false); exit(); }}>Exit BattalionOS</Button>
+        </>} />
+      )}
+      {firstRunIds.length > 0 && (
+        <NoticeCard text={firstRunNoticeText(firstRunIds.map(label))} actions={<>
+          <Button size="sm" variant="ghost" onClick={openArmory}>Open Armory</Button>
+          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setFirstRunIds([])}>OK</Button>
+        </>} />
+      )}
+      {armoryMissing && (
+        <NoticeCard role="alertdialog" label="The Armory is missing" text="The Armory is not installed or could not be loaded. Repair puts back the copy that came with BattalionOS (its settings stay)." actions={<>
+          {os.armoryRepair && <Button size="sm" onClick={repairArmory}>Repair Armory</Button>}
+          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setArmoryMissing(false)}>Close</Button>
+        </>} />
+      )}
+      {osReady && !armory && (
+        <NoticeCard data-os-ready text={osReady} actions={<>
+          {/* BOS-ARMORY-APP-1: with no Armory app the OS update still runs, from here. */}
+          <Button size="sm" onClick={phone || manager ? openArmory : () => void runOsUpdate(os, setOsPhase, errText)}>Update</Button>
+          <Button size="sm" variant="ghost" aria-label="Later" onClick={() => setOsPutOff(osInfo?.available?.version ?? null)}>Later</Button>
+        </>} />
       )}
       <div className="px-3 pt-2 empty:hidden">
-        <RefusalBanner text={notice ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
+        <RefusalBanner tone={notice?.tone ?? "danger"} text={notice?.text ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
-      <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={(id) => (id === ARMORY_ICON ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : null) : m.installed.find((a) => a.id === id)?.badge ?? null)} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
-        <AppFrames m={m} os={os} close={closeView} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} />
-        {!m.loaded && <div className="absolute inset-0 grid place-items-center text-sm text-muted-foreground" role="status">Loading…</div>}
-        {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={() => setArmory(true)} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
-        {armory && <Armory m={m} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }) }} a={{ install, update: (id) => op(id, "update"), rollback: (id) => op(id, "rollback"), remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
+      <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={badge} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
+        <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
+        {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
+        {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
+        {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
+        {phone && armory && <Armory m={m} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
-      <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onExit={exit} start={start} onStart={setStart} phone={phone} />
+      <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
+      {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} />}
+      {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
+      {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>
   );
 }

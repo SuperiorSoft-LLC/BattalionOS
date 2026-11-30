@@ -38,6 +38,21 @@ pwsh packaging/test-msi.ps1          # installs it silently both ways and checks
 The template is `windows/main.wxs` (from the Infantry AI per-user template, cut down, plus the page); the plan
 component is `windows/first-run.wxs`.
 
+## The bundled Armory (BOS-ARMORY-APP-1)
+
+The Armory is an app of its own (repo battalionos-armory), preinstalled with the OS. `release-os.ps1 -Bundled <folder>`
+lays its package (`armory-<v>-windows-x86_64.bosapp` + `.minisig`, signed with the OS updater key) beside the executable
+as `bundled\`. At every start the OS installs it when it is missing, broken or older than that copy (a newer one, updated
+from the catalog, is kept); Start > Repair Armory puts it back from the same copy.
+
+BOS-PREINSTALL-1: Files is preinstalled the same way. `bundled-apps.json` names the apps every release carries;
+`fetch-bundled.ps1 -OutDir <folder>` gathers them: each from its repo's latest release (made by that repo's
+`release.yml`, signed in CI with the OS updater key), or, while a repo has no release, its public repo at the pinned
+commit built and signed with the key in `BOS_APP_SIGNING_KEY`. Each package is checked against the OS key
+(`verify-minisig.mjs`). A release run without `-Bundled`, or with one of those apps missing, fails; only a
+`-TestBuild` may leave them out (with a warning). `os-desktop-release.yml` runs both steps. The apps update on
+their own afterwards, from their catalog entries (battalionOS-apps), with no OS release.
+
 ## First-install kit for Windows Sandbox
 
 `packaging/make-sandbox-kit.ps1` builds a folder (outside the repos) with a real app package, a local catalog and feed

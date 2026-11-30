@@ -156,3 +156,65 @@ fn an_app_is_a_library_exec_is_refused_with_a_clear_message() {
     v["cli"] = json!([{"name": "tool", "exec": "bin/tool.exe"}]);
     assert!(Manifest::parse(&v.to_string(), P, CONTRACT).is_ok());
 }
+
+/// OPEN-WITH-1: `fileTypes` loads, and each malformed entry is refused with its reason.
+#[test]
+fn file_types_validate() {
+    let mut v = good();
+    v["fileTypes"] = json!([{"label": "Text", "extensions": ["txt", "md"], "mime": ["text/plain", "text/*"]}, {"label": "Pictures", "mime": ["image/png"]}]);
+    let m = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!(m.file_types.len(), 2);
+    assert_eq!(m.file_types[0].extensions, vec!["txt", "md"]);
+    assert!(Manifest::parse(&good().to_string(), P, CONTRACT).unwrap().file_types.is_empty());
+    // A newer field inside an entry is ignored like any unknown field.
+    let mut v = good();
+    v["fileTypes"] = json!([{"label": "Text", "extensions": ["txt"], "icon": "x.png"}]);
+    assert!(Manifest::parse(&v.to_string(), P, CONTRACT).is_ok());
+    for bad in [
+        json!([{"label": "", "extensions": ["txt"]}]),
+        json!([{"label": "Nothing"}]),
+        json!([{"label": "Dot", "extensions": [".txt"]}]),
+        json!([{"label": "Upper", "extensions": ["TXT"]}]),
+        json!([{"label": "Long", "extensions": ["a".repeat(17)]}]),
+        json!([{"label": "Mime", "mime": ["text"]}]),
+        json!([{"label": "Mime", "mime": ["Text/Plain"]}]),
+        json!([{"label": "Mime", "mime": ["*/*"]}]),
+    ] {
+        assert!(matches!(refuse(|v| v["fileTypes"] = bad.clone()), ManifestError::BadFileType(_)), "{bad}");
+    }
+}
+
+/// WINDOW-MODEL-1: `ui.window` launch mode, size and chrome. Nothing set = fill (every app before); old {width, height} still loads.
+#[test]
+fn ui_window_mode_and_options() {
+    use battalion_app_api::manifest::LaunchMode;
+    let with = |w: Value| -> Result<Manifest, ManifestError> {
+        let mut v = good();
+        v["ui"] = json!({"entry": "ui/index.html", "window": w});
+        Manifest::parse(&v.to_string(), P, CONTRACT)
+    };
+    let w = with(json!({"width": 1000, "height": 680})).unwrap().ui.unwrap().window.unwrap();
+    assert_eq!((w.launch_mode(), w.width, w.height), (LaunchMode::Fill, Some(1000), Some(680)));
+    assert_eq!(with(json!({})).unwrap().ui.unwrap().window.unwrap().launch_mode(), LaunchMode::Fill);
+    let full = with(json!({"mode": "windowed", "width": 900, "height": 600, "x": 10, "y": 20, "resizable": false, "minWidth": 400, "minHeight": 300, "chrome": {"maximize": false, "popOut": false}, "taskbar": true})).unwrap();
+    let w = full.ui.unwrap().window.unwrap();
+    assert_eq!(w.launch_mode(), LaunchMode::Windowed);
+    assert_eq!((w.resizable, w.min_width, w.chrome.unwrap().maximize, w.chrome.unwrap().minimize), (Some(false), Some(400), Some(false), None));
+    assert_eq!(with(json!({"mode": "external"})).unwrap().ui.unwrap().window.unwrap().launch_mode(), LaunchMode::External);
+    for bad in [json!({"mode": "fullscreen"}), json!({"width": 0}), json!({"height": 20000}), json!({"width": 500, "minWidth": 600}), json!({"height": 500, "minHeight": 501}), json!({"x": -1})] {
+        assert!(matches!(with(bad.clone()), Err(ManifestError::BadWindow(_))), "{bad}");
+    }
+}
+
+/// REF-PERM-1 (guard): the `permissions` enum of app.schema.json equals `manifest::PERMISSIONS`, so a manifest the OS
+/// accepts also passes a catalog repo's CI. Fails today: the schema lists 5 of the 9 (no `notifications`, `scan.code`,
+/// `files.read`, `files.write`). Fix: the rest of REF-PERM-1 (add the 4 names to app.schema.json).
+#[test]
+fn ref_perm_1_schema_permissions_equal_the_os_list() {
+    let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
+    let mut schema: Vec<String> = v["properties"]["permissions"]["items"]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
+    let mut os: Vec<String> = battalion_app_api::manifest::PERMISSIONS.iter().map(|s| s.to_string()).collect();
+    schema.sort();
+    os.sort();
+    assert_eq!(schema, os);
+}

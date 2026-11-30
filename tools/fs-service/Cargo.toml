@@ -1,0 +1,23 @@
+[package]
+name = "bos-fs-service"
+version = "0.0.1"
+edition = "2021"
+license = "MPL-2.0"
+description = "FS-REMOTE-1: one folder served over HTTP with the os_fs_* calls, rules and errors of battalion-fs"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "bos-fs-service"
+path = "src/main.rs"
+
+[dependencies]
+# Only the file core: no host, no ureq/zip/libloading (FS-REMOTE-1), so the image is a small static musl build.
+battalion-fs.workspace = true
+serde_json.workspace = true
+tiny_http = "0.12"
+
+[dev-dependencies]
+tempfile = "3"

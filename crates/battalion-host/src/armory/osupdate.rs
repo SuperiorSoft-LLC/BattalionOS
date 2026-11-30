@@ -7,8 +7,6 @@
 //! the next start (the new version, or the old one when the installer was cancelled) and the apps that ran are started again.
 
 use super::*;
-use minisign_verify::{PublicKey, Signature};
-use std::io::Write;
 
 /// Where the OS looks for itself. Data, read from the OS's config; the key is the one in `tauri.conf.json`
 /// (`plugins.updater.pubkey`: base64 of a minisign `.pub` file).
@@ -28,6 +26,26 @@ pub struct OsUpdate {
     pub url: String,
     #[serde(skip)]
     pub signature: String,
+    /// BOS-AND-SELFUPDATE-1: the APK's sha256 (hex) from an Android feed; empty for a signed desktop installer.
+    #[serde(skip)]
+    pub sha256: String,
+}
+
+/// BOS-AND-SELFUPDATE-1: where BattalionOS on Android looks for itself: `bos-android.json` (written by
+/// `.github/workflows/android-release.yml`: `{version, versionCode, url, sha256, commit}`). The APK is checked against the
+/// feed's sha256 here; Android itself (and the OS's install step) checks that its signing certificate is the installed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApkFeed {
+    pub url: String,
+    /// Test builds only (cargo feature `test-update` of battalion-android): read a loopback `http:` feed and APK.
+    pub allow_loopback_http: bool,
+}
+
+#[derive(Deserialize)]
+struct ApkLatest {
+    version: String,
+    url: String,
+    sha256: String,
 }
 
 /// An app that reports work in flight.
@@ -57,6 +75,16 @@ struct Resume {
 }
 
 const MAX_OS_FEED: u64 = 256 << 10;
+/// A page of the release list (10 releases with their assets is well under this).
+const MAX_OS_RELEASE_LIST: u64 = 2 << 20;
+
+/// BOS-NIGHTLY-CHANNEL-1: the channels the OS row offers; the first is the default.
+pub const OS_CHANNELS: [&str; 2] = ["stable", "prerelease"];
+
+#[derive(Serialize, Deserialize)]
+struct OsChannel {
+    channel: String,
+}
 const MAX_OS_PACKAGE: u64 = 1 << 30;
 
 fn decode_text(b64: &str, what: &str) -> Result<String> {
@@ -69,17 +97,100 @@ impl Armory {
     /// Is a newer BattalionOS offered? `Ok(None)`: same or older. An error (no feed, 404, offline, a broken file) is the caller's to
     /// keep quiet about: the Armory works without it.
     pub fn os_check(&self, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
-        let bytes = self.fetch_small(&feed.url, MAX_OS_FEED, "OS feed")?;
-        let latest: Latest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
-        let newer = match (Version::parse(&latest.version), Version::parse(current)) {
-            (Some(n), Some(o)) => n > o,
-            _ => return Err(ArmoryError::Feed(format!("OS feed version '{}' or own version '{current}' is not major.minor.patch", latest.version))),
-        };
+        let latest = self.os_read_latest(&feed.url)?;
+        Self::os_offer(latest, feed, current)
+    }
+
+    fn os_read_latest(&self, url: &str) -> Result<Latest> {
+        let bytes = self.fetch_small(url, MAX_OS_FEED, "OS feed")?;
+        serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))
+    }
+
+    fn os_offer(latest: Latest, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
+        let newer = net::os_newer(&latest.version, current)?;
         if !newer {
             return Ok(None);
         }
         let plat = latest.platforms.get(&format!("{}-msi", feed.platform)).or_else(|| latest.platforms.get(&feed.platform)).ok_or_else(|| ArmoryError::NoPlatform(feed.platform.clone()))?;
-        Ok(Some(OsUpdate { version: latest.version, notes: latest.notes, url: plat.url.clone(), signature: plat.signature.clone() }))
+        Ok(Some(OsUpdate { version: latest.version, notes: latest.notes, url: plat.url.clone(), signature: plat.signature.clone(), sha256: String::new() }))
+    }
+
+    /// BOS-NIGHTLY-CHANNEL-1: the check on the `prerelease` channel. `releases` is a release list in the GitHub releases API
+    /// shape (`[{tag_name, prerelease, draft, assets: [{name, browser_download_url}]}]`, read without a token); the newest
+    /// pre-release `v<version>` that carries a `latest.json` is read, and so is the stable feed, and the higher of the two by
+    /// the OS version compare is the one offered (a stable release that passed the pre-release wins). Either read may fail
+    /// alone; both failing is the error. The installer is checked against the same pinned key as on stable.
+    pub fn os_check_prerelease(&self, feed: &OsFeed, releases: &str, current: &str) -> Result<Option<OsUpdate>> {
+        let stable = self.os_read_latest(&feed.url);
+        let pre = self.os_newest_prerelease(releases).and_then(|url| self.os_read_latest(&url));
+        let latest = match (stable, pre) {
+            (Ok(s), Ok(p)) => {
+                if net::os_newer(&p.version, &s.version).unwrap_or(false) {
+                    p
+                } else {
+                    s
+                }
+            }
+            (Ok(s), Err(_)) => s,
+            (Err(_), Ok(p)) => p,
+            (Err(e), Err(_)) => return Err(e),
+        };
+        Self::os_offer(latest, feed, current)
+    }
+
+    /// The `latest.json` URL of the newest non-draft pre-release `v<major.minor.patch[-pre]>` in the release list.
+    fn os_newest_prerelease(&self, releases: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Asset {
+            name: String,
+            browser_download_url: String,
+        }
+        #[derive(Deserialize)]
+        struct Release {
+            tag_name: String,
+            #[serde(default)]
+            prerelease: bool,
+            #[serde(default)]
+            draft: bool,
+            #[serde(default)]
+            assets: Vec<Asset>,
+        }
+        let bytes = self.fetch_small(releases, MAX_OS_RELEASE_LIST, "OS release list")?;
+        let list: Vec<Release> = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS release list: {e}")))?;
+        let mut best: Option<(String, String)> = None;
+        for r in list.into_iter().filter(|r| r.prerelease && !r.draft) {
+            let Some(v) = r.tag_name.strip_prefix('v') else { continue };
+            let Some(a) = r.assets.into_iter().find(|a| a.name == "latest.json") else { continue };
+            let better = match &best {
+                None => net::os_newer(v, "0.0.0").is_ok(),
+                Some((bv, _)) => net::os_newer(v, bv).unwrap_or(false),
+            };
+            if better {
+                best = Some((v.to_string(), a.browser_download_url));
+            }
+        }
+        best.map(|(_, u)| u).ok_or_else(|| ArmoryError::Feed("OS release list: no pre-release with a latest.json".into()))
+    }
+
+    fn os_channel_path(&self) -> PathBuf {
+        self.paths.root().join("os-channel.json")
+    }
+
+    /// BOS-NIGHTLY-CHANNEL-1: the OS's update channel, one of [`OS_CHANNELS`] (the same names as an app's channels). `stable`
+    /// unless the person picked another.
+    pub fn os_channel(&self) -> String {
+        match store::read_json::<OsChannel>(&self.os_channel_path()) {
+            Ok(Some(c)) if OS_CHANNELS.contains(&c.channel.as_str()) => c.channel,
+            _ => OS_CHANNELS[0].to_string(),
+        }
+    }
+
+    pub fn set_os_channel(&self, channel: &str) -> Result<()> {
+        if !OS_CHANNELS.contains(&channel) {
+            return Err(ArmoryError::NoChannel { id: "battalionos".into(), channel: channel.into() });
+        }
+        store::write_json(&self.os_channel_path(), &OsChannel { channel: channel.into() })?;
+        Ok(())
     }
 
     /// Download the installer into `<home>/staging` and check its signature against the pinned key. A bad signature, a short
@@ -87,7 +198,7 @@ impl Armory {
     pub fn os_stage(&self, feed: &OsFeed, upd: &OsUpdate, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
         let dir = self.paths.staging();
         std::fs::create_dir_all(&dir)?;
-        let safe: String = upd.version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+        let safe = net::safe_name(&upd.version);
         let dest = dir.join(format!("BattalionOS-{safe}.msi"));
         let r = self.os_download(feed, upd, &dest, on_bytes);
         if r.is_err() {
@@ -96,43 +207,69 @@ impl Armory {
         r.map(|_| dest)
     }
 
+    /// Stream `url` into `dest` (capped at `MAX_OS_PACKAGE`); returns the sha256 (hex) of what was written.
+    /// BOS-UPDATE-1: the announced size gives the bar a percent (0 = unknown, the bar stays indeterminate).
+    fn os_fetch_to(&self, fetcher: &dyn Fetcher, url: &str, dest: &Path, what: &'static str, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<String> {
+        net::fetch_to(fetcher, url, dest, net::Size::AtMost(MAX_OS_PACKAGE, what), None, on_bytes)
+    }
+
     fn os_download(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
-        let mut rd = self.fetcher.open(&upd.url).map_err(|e| ArmoryError::Fetch { url: upd.url.clone(), reason: e.to_string() })?;
-        let mut out = std::fs::File::create(dest)?;
-        let (mut buf, mut got) = (vec![0u8; 64 * 1024], 0u64);
-        let mut pace = progress::Pace::new();
-        loop {
-            let n = rd.read(&mut buf).map_err(|e| ArmoryError::Fetch { url: upd.url.clone(), reason: format!("connection lost after {got} bytes: {e}") })?;
-            if n == 0 {
-                break;
-            }
-            got += n as u64;
-            if got > MAX_OS_PACKAGE {
-                return Err(ArmoryError::TooLarge { what: "installer", limit: MAX_OS_PACKAGE });
-            }
-            out.write_all(&buf[..n])?;
-            if pace.tick(got, 0).is_some() {
-                on_bytes(got, 0);
-            }
-        }
-        out.sync_all()?;
-        on_bytes(got, got);
-        drop(out);
+        self.os_fetch_to(&*self.fetcher, &upd.url, dest, "installer", on_bytes)?;
         let pk_text = decode_text(&feed.pubkey, "the OS key")?;
         let sig_text = decode_text(&upd.signature, "the installer signature")?;
-        let bad = |e: minisign_verify::Error| ArmoryError::BadSignature(e.to_string());
-        let pk = PublicKey::decode(&pk_text).map_err(bad)?;
-        let sig = Signature::decode(&sig_text).map_err(bad)?;
-        let mut v = pk.verify_stream(&sig).map_err(bad)?;
-        let mut f = std::fs::File::open(dest)?;
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            v.update(&buf[..n]);
+        sig::verify_stream(dest, &sig_text, &pk_text)
+    }
+
+    fn apk_fetcher(&self, feed: &ApkFeed) -> Arc<dyn Fetcher> {
+        if feed.allow_loopback_http {
+            Arc::new(DefaultFetcher { timeout_ms: self.settings.http_timeout_ms, allow_loopback_http: true })
+        } else {
+            self.fetcher.clone()
         }
-        v.finalize().map_err(bad)
+    }
+
+    /// BOS-AND-SELFUPDATE-1: is a newer BattalionOS for Android offered? `Ok(None)`: same or older. An error (no feed, 404,
+    /// offline, a broken file) is the caller's to keep quiet about, as with [`Armory::os_check`].
+    pub fn os_check_apk(&self, feed: &ApkFeed, current: &str) -> Result<Option<OsUpdate>> {
+        let bytes = net::fetch_small(&*self.apk_fetcher(feed), &feed.url, MAX_OS_FEED, "OS feed")?;
+        let latest: ApkLatest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
+        let newer = net::os_newer(&latest.version, current)?;
+        if !newer {
+            return Ok(None);
+        }
+        let sha = latest.sha256.trim().to_ascii_lowercase();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
+        }
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha }))
+    }
+
+    /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a
+    /// connection that dies leaves no file. Nothing is stopped here: the caller stops the apps once the APK is good.
+    pub fn os_stage_apk(&self, feed: &ApkFeed, upd: &OsUpdate, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
+        let dir = self.paths.staging();
+        std::fs::create_dir_all(&dir)?;
+        // One staged APK at a time: an older one left by a cancelled update goes.
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().ends_with(".apk") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        let safe = net::safe_name(&upd.version);
+        let dest = dir.join(format!("BattalionOS-{safe}.apk"));
+        let r = self.os_fetch_to(&*self.apk_fetcher(feed), &upd.url, &dest, "APK", on_bytes).and_then(|got| {
+            if got == upd.sha256 {
+                Ok(())
+            } else {
+                Err(ArmoryError::BadSignature(format!("the downloaded BattalionOS {} does not match the update feed (sha256 {got}, expected {})", upd.version, upd.sha256)))
+            }
+        });
+        if r.is_err() {
+            let _ = std::fs::remove_file(&dest);
+        }
+        r.map(|_| dest)
     }
 
     /// Download + verify, and only then stop the apps. Returns the installer and the apps that were running (to start again).

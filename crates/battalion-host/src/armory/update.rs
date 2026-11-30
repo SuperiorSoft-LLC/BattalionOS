@@ -2,9 +2,15 @@
 //! Update with rollback.
 //!
 //! ```text
-//! (the old version keeps running while the new one downloads and is checked)
-//! steps: download, verify, unpack, place, stop, switch, start, done      then commit
+//! (the old version keeps running while the new one downloads, is checked and is placed: it is staged)
+//! steps: download, verify, unpack, place, [prepare], stop, switch, start, done      then commit
 //! ```
+//! UPDATE-LIVE-1, `prepare`: a running app that names `prepare` in its ready file is asked to get ready (it stops starting
+//! new work and lets work in progress finish) and asked again every `preparePollMs` until it answers ready; then it is
+//! stopped. An app without `prepare` is waited for until its health says `busy` 0. When `prepareWaitMs` passes first, the
+//! app is told to carry on (`cancel`), the staged version stays and the update answers `NotReady`; the caller offers
+//! "Update now" (`now`: the app checkpoints at once) or "Later" ([Armory::defer_update]: applied by [Armory::apply_pending]
+//! at the app's next start or next idle moment). A staged version folder is reused by the next try (it was verified when placed).
 //! `switch` writes `current.json` as `{version: new, previous: old, state: updating}`. The new
 //! version has to become ready (the supervisor's `start`). If it does not:
 //! - same state schema: `current.json` goes back to the old version and it is started again,
@@ -22,8 +28,46 @@ use battalion_app_api::Version;
 pub struct UpdateOptions {
     /// Another channel than the one the app was installed on.
     pub channel: Option<String>,
-    /// Update although the app reports work in flight.
+    /// Update without asking the app (no prepare, no busy check).
     pub force: bool,
+    /// Ask the app to checkpoint now ("Update now"): `prepare` with `now`, so it answers ready at once.
+    pub now: bool,
+    /// How long to wait for the app to get ready; `None` = the setting `prepareWaitMs`. `Some(0)` = ask once.
+    pub wait_ms: Option<u64>,
+}
+
+/// REF-UPD-1: whose key a new version may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyPolicy {
+    /// The installed key: another one is refused (`KeyChanged`). The catalog.
+    Pinned,
+    /// The new version's key replaces it (the folder path asks its own confirm first).
+    Replace,
+}
+
+/// REF-UPD-1: how [Armory::apply_version] treats one source. The catalog and a folder differ only here.
+#[derive(Debug, Clone)]
+pub(crate) struct ApplyOptions {
+    /// Refuse a version that is not newer (`UpToDate`).
+    pub require_newer: bool,
+    pub key_policy: KeyPolicy,
+    /// A running app is asked to get ready first ([Armory::wait_ready], with `update`'s `now` / `wait_ms`).
+    pub wait_ready: bool,
+    /// A `Failed` app passes the state check.
+    pub allow_failed: bool,
+    /// The word in the wrong-state refusal ("update", "reinstall").
+    pub verb: &'static str,
+    pub update: UpdateOptions,
+}
+
+impl ApplyOptions {
+    pub(crate) fn catalog(update: UpdateOptions, wait_ready: bool) -> Self {
+        ApplyOptions { require_newer: true, key_policy: KeyPolicy::Pinned, wait_ready, allow_failed: false, verb: "update", update }
+    }
+    /// Today's folder rules (REF-UPD-0 pins them; REF-UPD-3 would flip `require_newer` / `wait_ready`).
+    pub(crate) fn folder() -> Self {
+        ApplyOptions { require_newer: false, key_policy: KeyPolicy::Replace, wait_ready: false, allow_failed: true, verb: "reinstall", update: UpdateOptions::default() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,65 +105,92 @@ impl Armory {
     pub fn update(&self, id: &str, opts: &UpdateOptions) -> Result<Updated> {
         self.paths.app_dir(id)?;
         let _lock = self.lock_app(id)?;
-        let cur_path = self.paths.current_json(id)?;
-        let mut cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        if !matches!(cur.state, AppState::Stopped | AppState::Running | AppState::Installed) {
-            return Err(ArmoryError::WrongState(format!("app '{id}' is {}; it must be stopped or running to update", cur.state.name())));
-        }
-        let meta = self.load_meta(id).unwrap_or(Meta { channel: "stable".into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false });
+        let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
+        let meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
         let channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
         let entry = self.find(id)?;
         let key = entry.app.public_key.trim().to_string();
-        if !cur.public_key.is_empty() && cur.public_key.trim() != key {
+        let aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
+        // The state and key are refused before anything is downloaded.
+        self.check_apply(id, &cur, &key, None, &aopts)?;
+        let (feed, _stale) = self.feed(&entry.app, &channel)?;
+        let new = feed.version.clone();
+        self.check_apply(id, &cur, &key, Some(&new), &aopts)?;
+        let plat = self.plan(&entry.app, &feed)?;
+        self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
+            // Everything up to `prepare` leaves the running app alone. A version placed by an earlier try is used as it is.
+            if let Some(m) = self.staged_manifest(id, &new) {
+                return Ok(m);
+            }
+            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, "update", &mut |s| self.step(j, tx, s))?;
+            let placed = (|| -> Result<()> {
+                self.step(j, tx, "place")?;
+                remove_tree(vdir)?;
+                std::fs::rename(&dir, vdir)?;
+                Ok(())
+            })();
+            if let Err(e) = placed {
+                let _ = remove_tree(&dir);
+                return Err(e);
+            }
+            Ok(manifest)
+        })
+    }
+
+    /// REF-UPD-1: the state, key and version rules of [Armory::apply_version], also asked before anything is fetched.
+    /// `new` = `None` checks only the state and the key.
+    pub(crate) fn check_apply(&self, id: &str, cur: &Current, key: &str, new: Option<&str>, o: &ApplyOptions) -> Result<()> {
+        let ok_state = matches!(cur.state, AppState::Stopped | AppState::Running | AppState::Installed) || (o.allow_failed && matches!(cur.state, AppState::Failed(_)));
+        if !ok_state {
+            return Err(ArmoryError::WrongState(format!("app '{id}' is {}; it must be stopped or running to {}", cur.state.name(), o.verb)));
+        }
+        if o.key_policy == KeyPolicy::Pinned && !cur.public_key.is_empty() && cur.public_key.trim() != key.trim() {
             return Err(ArmoryError::KeyChanged);
         }
-        let (feed, _stale) = self.feed(&entry.app, &channel)?;
-        let (old, new) = (cur.version.clone(), feed.version.clone());
-        match (Version::parse(&new), Version::parse(&old)) {
-            (Some(n), Some(o)) if n > o => {}
-            _ => return Err(ArmoryError::UpToDate(old)),
-        }
-        let plat = self.plan(&entry.app, &feed)?;
-        let was_running = cur.state == AppState::Running;
-        if was_running && self.settings.check_busy && !opts.force {
-            if let Ok(h) = self.sup.health(id) {
-                if let Some(n) = h.busy.filter(|n| *n > 0) {
-                    return Err(ArmoryError::AppBusy(n));
-                }
+        if let (Some(new), true) = (new, o.require_newer) {
+            match (Version::parse(new), Version::parse(&cur.version)) {
+                (Some(n), Some(o)) if n > o => {}
+                _ => return Err(ArmoryError::UpToDate(cur.version.clone())),
             }
         }
+        Ok(())
+    }
 
+    /// REF-UPD-1: the one update sequence, for the catalog and a folder: the checks ([Armory::check_apply]), the journal
+    /// (`update`, `old|new`), `place` (the caller's `place` puts version `new` into its folder and answers its manifest),
+    /// the optional ready wait, [Armory::switch_and_start], commit or abort, and prune. The caller holds the app's lock.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_version(&self, id: &str, mut cur: Current, key: String, new: &str, meta: Meta, o: &ApplyOptions, place: &mut dyn FnMut(&crate::journal::Journal, u64, &Path) -> Result<battalion_app_api::Manifest>) -> Result<Updated> {
+        self.check_apply(id, &cur, &key, Some(new), o)?;
+        let cur_path = self.paths.current_json(id)?;
+        let old = cur.version.clone();
+        let was_running = cur.state == AppState::Running;
         let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{new}"))?;
-        // Everything up to `place` leaves the running app alone.
-        let staged = self.fetch_and_check(&entry.app, &feed, &plat, &key, "update", &mut |s| self.step(&j, tx, s));
-        let (dir, manifest) = match staged {
-            Ok(x) => x,
+        let vdir = self.paths.version_dir(id, new)?;
+        let manifest = match place(&j, tx, &vdir) {
+            Ok(m) => m,
             Err(e) => {
                 let _ = j.abort(tx, &e.to_string());
                 return Err(e);
             }
         };
         let new_schema = schema_of(&manifest);
-        let vdir = self.paths.version_dir(id, &new)?;
-        let placed = (|| -> Result<()> {
-            self.step(&j, tx, "place")?;
-            remove_tree(&vdir)?;
-            std::fs::rename(&dir, &vdir)?;
-            Ok(())
-        })();
-        if let Err(e) = placed {
-            let _ = remove_tree(&dir);
-            let _ = j.abort(tx, &e.to_string());
-            return Err(e);
+        if was_running && o.wait_ready {
+            if let Err(e) = self.wait_ready(id, new, &o.update) {
+                // The staged version is kept for the next try; the journal holds nothing open for it.
+                let _ = j.abort(tx, &e.to_string());
+                return Err(e);
+            }
         }
-
-        let r = self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, &new, was_running, &meta, new_schema);
-        match r {
+        if o.key_policy == KeyPolicy::Replace {
+            cur.public_key = key;
+        }
+        match self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema) {
             Ok(()) => {
                 self.point("commit");
                 j.commit(tx)?;
                 self.prune_versions(id);
-                Ok(Updated { id: id.into(), from: old, to: new })
+                Ok(Updated { id: id.into(), from: old, to: new.to_string() })
             }
             Err(e) => {
                 let _ = j.abort(tx, &e.to_string());
@@ -129,7 +200,7 @@ impl Armory {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn switch_and_start(&self, j: &crate::journal::Journal, tx: u64, id: &str, cur: &mut Current, cur_path: &Path, old: &str, new: &str, was_running: bool, meta: &Meta, new_schema: u32) -> Result<()> {
+    pub(crate) fn switch_and_start(&self, j: &crate::journal::Journal, tx: u64, id: &str, cur: &mut Current, cur_path: &Path, old: &str, new: &str, was_running: bool, meta: &Meta, new_schema: u32) -> Result<()> {
         let vdir_new = self.paths.version_dir(id, new)?;
         let give_up = |e: ArmoryError| {
             // Nothing switched yet: the old version is intact.
@@ -150,7 +221,7 @@ impl Armory {
             cur.previous = orig_previous.clone();
             give_up(e.into())
         })?;
-        let new_meta = Meta { state_schema: new_schema, previous_state_schema: Some(meta.state_schema), ..meta.clone() };
+        let new_meta = Meta { state_schema: new_schema, previous_state_schema: Some(meta.state_schema), pending_update: None, ..meta.clone() };
         store::write_json(&meta_path(&self.paths, id)?, &new_meta)?;
         cur.transition(cur_path, AppState::Stopped)?;
 
@@ -190,6 +261,98 @@ impl Armory {
                 }
                 Err(ArmoryError::UpdateFailed { reason, rolled_back })
             }
+        }
+    }
+
+    /// The manifest of version `version` when it is already placed (staged by an earlier try) and still checks out.
+    fn staged_manifest(&self, id: &str, version: &str) -> Option<battalion_app_api::Manifest> {
+        let vdir = self.paths.version_dir(id, version).ok()?;
+        if !vdir.join("app.json").is_file() {
+            return None;
+        }
+        self.check_manifest(&vdir, id, version).ok()
+    }
+
+    /// Asks the running app to get ready for the update to `to` until it is, or the wait ends (then `NotReady`, and the
+    /// app is told to carry on). Each answer that is not ready is reported as a `prepare` progress.
+    pub(crate) fn wait_ready(&self, id: &str, to: &str, opts: &UpdateOptions) -> Result<()> {
+        use battalion_app_api::PrepareRequest;
+        let wait = std::time::Duration::from_millis(opts.wait_ms.unwrap_or(self.settings.prepare_wait_ms));
+        let poll = std::time::Duration::from_millis(self.settings.prepare_poll_ms.max(50));
+        let started = std::time::Instant::now();
+        let ask = PrepareRequest { to: Some(to.to_string()), now: opts.now, cancel: false };
+        let mut asked = false;
+        loop {
+            self.point("prepare");
+            let (reason, eta_ms) = match self.sup.prepare(id, &ask) {
+                Ok(Some(a)) if a.ready => return Ok(()),
+                Ok(Some(a)) => {
+                    asked = true;
+                    (a.reason.filter(|r| !r.trim().is_empty()).unwrap_or_else(|| "it finishes its current work".into()), a.eta_ms)
+                }
+                // No `prepare`: the app is ready when its health says nothing is busy.
+                Ok(None) => match self.sup.health(id).map(|h| h.busy.unwrap_or(0)) {
+                    Ok(0) | Err(_) => return Ok(()),
+                    Ok(n) => (format!("its {n} running {} finish", if n == 1 { "task" } else { "tasks" }), None),
+                },
+                // PERSONAL-UPDATE-HANG-1: nothing live to ask (a pages-only app has no process; a process that already ended
+                // has nothing left to checkpoint). Asking again cannot change that, so it is ready now; waiting here held the
+                // update (and the person's Install click) for the whole prepare wait.
+                Err(crate::supervisor::SupError::WrongState(_)) => return Ok(()),
+                // It names `prepare` and gives no valid answer: still running, so it is asked again.
+                Err(e) => {
+                    asked = true;
+                    (format!("it answers (it did not: {e})"), None)
+                }
+            };
+            if started.elapsed() >= wait {
+                if asked {
+                    let _ = self.sup.prepare(id, &PrepareRequest { cancel: true, ..Default::default() });
+                }
+                return Err(ArmoryError::NotReady { version: to.to_string(), reason, eta_ms });
+            }
+            self.report(Progress::waiting(id, &reason, eta_ms));
+            std::thread::sleep(poll.min(wait.saturating_sub(started.elapsed())).max(std::time::Duration::from_millis(10)));
+        }
+    }
+
+    /// "Later": the staged (or offered) newer version is applied by [Armory::apply_pending] at the app's next start or next
+    /// idle moment. The app is told to carry on with its work.
+    pub fn defer_update(&self, id: &str) -> Result<String> {
+        let a = self.check_update(id, None)?;
+        if !a.newer {
+            return Err(ArmoryError::UpToDate(a.installed));
+        }
+        let _lock = self.lock_app(id)?;
+        let mut meta = self.load_meta(id).ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
+        meta.pending_update = Some(a.available.clone());
+        store::write_json(&meta_path(&self.paths, id)?, &meta)?;
+        let _ = self.sup.prepare(id, &battalion_app_api::PrepareRequest { cancel: true, ..Default::default() });
+        Ok(a.available)
+    }
+
+    /// The version "Later" was chosen for, if any.
+    pub fn pending_update(&self, id: &str) -> Option<String> {
+        self.load_meta(id).and_then(|m| m.pending_update)
+    }
+
+    /// Applies a pending update ("Later") when the moment is right: the app is not running (its next start), or it is
+    /// idle now (it answers ready at once). `Ok(None)` = nothing pending, or the app is busy (it stays pending).
+    pub fn apply_pending(&self, id: &str) -> Result<Option<Updated>> {
+        if self.pending_update(id).is_none() {
+            return Ok(None);
+        }
+        match self.update(id, &UpdateOptions { wait_ms: Some(0), ..Default::default() }) {
+            Ok(u) => Ok(Some(u)),
+            Err(ArmoryError::NotReady { .. }) | Err(ArmoryError::Busy) => Ok(None),
+            Err(ArmoryError::UpToDate(_)) => {
+                if let Some(mut m) = self.load_meta(id) {
+                    m.pending_update = None;
+                    let _ = store::write_json(&meta_path(&self.paths, id)?, &m);
+                }
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
     }
 

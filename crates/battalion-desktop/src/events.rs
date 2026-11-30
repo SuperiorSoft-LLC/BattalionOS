@@ -17,11 +17,26 @@ pub const FIRST_RUN: &str = "os://first-run";
 pub const FRAME_LOGIN_URL: &str = "os://frame-login-url";
 /// `{id}` (BOS-25): the sign-in window of app `id` is gone.
 pub const FRAME_LOGIN_CLOSED: &str = "os://frame-login-closed";
+/// `{id, tag, route}` (BOS-NOTIFY-1): the person clicked a desktop notice of app `id`. The shell brings the app forward and tells
+/// that app's frame `{bos: 1, event: "os_notify_click", tag, route}`.
+pub const FRAME_NOTIFY_CLICK: &str = "os://frame-notify-click";
+/// FS-API-1: a watched path under the OS root changed: `{id, watch, path, change}` (the shell tells that app's frame only).
+pub const FRAME_FS_CHANGED: &str = "os://frame-fs-changed";
+/// (OPEN-WITH-1) `{id, path}`: "open with" handed file `path` to app `id`; the shell tells that app's frame (`os_open_file`).
+pub const OPEN_FILE: &str = "os://open-file";
 /// (BOS-19) A start from outside asked for app `id` (`--open <id>`): the shell asks `os_take_open_request` and opens it.
 pub const OPEN_REQUEST: &str = "os://open-request";
+/// (PERSONAL-APPS-1) `{rid, id}`: an agent asked to install a personal app; the shell reads `os_personal_requests` and shows the prompt.
+pub const PERSONAL_REQUEST: &str = "os://personal-request";
 /// (BOS-30) `{current, available: {version, notes} | null}`: a check of the OS's own feed finished (the Armory shows it).
 pub const OS_UPDATE: &str = "os://os-update";
 
 /// `{id, status, ms?, error?}` (BOS-31, developer builds only): a dev app started (`started`), restarted after its library changed
 /// (`restarted`, `ms` from the change seen to ready) or did not start (`failed`, `error`; the watching goes on).
 pub const DEV_APP: &str = "os://dev-app";
+/// UPDATE-LIVE-1: an app was updated, `{id, from, to}`: the shell closes its view and opens it again on the new version.
+pub const APP_UPDATED: &str = "os://app-updated";
+/// OS-WINDOW-1 (WM-2): `{bos: 1, event: "os_win", id, wid, change, ...}` to the owning app's windows only (the shell, `app-<id>` and its
+/// native `win-<id>-<n>`). `change` is `state` (`state`, `bounds`), `closed` or `focus` (`z`, `state`). The shell forwards it to that app's
+/// frames without `id`.
+pub const WIN: &str = "os://win";

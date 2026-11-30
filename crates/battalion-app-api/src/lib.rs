@@ -6,14 +6,17 @@
 
 pub mod abi;
 pub mod catalog;
+pub mod geometry;
 pub mod manifest;
 pub mod runtime;
 pub mod schemas;
+pub mod settings;
 pub mod version;
+pub mod windows;
 
 pub use catalog::{Catalog, CatalogApp, Feed, FeedPlatform};
 pub use manifest::{Manifest, ManifestError};
-pub use runtime::{env, Health, ReadyError, ReadyFile};
+pub use runtime::{env, Health, PrepareAnswer, PrepareRequest, ReadyError, ReadyFile};
 pub use version::Version;
 
 /// The contract version this crate speaks.

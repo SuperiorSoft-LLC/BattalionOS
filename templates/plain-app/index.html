@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plain App</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; color: #1d2430; background: #f6f7f9; }
+      .card { background: #fff; border: 1px solid #d6dae1; border-radius: 8px; padding: 16px 20px; max-width: 520px; }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #8c96a8; background: #fff; cursor: pointer; }
+      #status.ok { color: #17713a; }
+      #status.err { color: #b42318; }
+      code { background: #eef0f4; padding: 1px 4px; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Plain App</h1>
+      <p>No Node, no build: <code>app.json</code>, this page and two <code>.js</code> files.</p>
+      <p id="status">Calling the OS…</p>
+      <p>Clicks kept in the app's own store: <strong id="clicks">?</strong></p>
+      <button id="click" disabled>Click</button>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

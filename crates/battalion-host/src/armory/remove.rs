@@ -12,6 +12,12 @@ use super::*;
 use crate::state::AppState;
 use crate::supervisor::AppStatus;
 
+/// REF-RM-1: every per-app marker file the OS writes into `apps/<id>` (`local.json`: [super::folder], `personal.json`:
+/// [super::personal]). A remove deletes each, so the app folder is left empty and goes; a new marker is added here.
+pub(crate) const LOCAL_MARKER: &str = "local.json";
+pub(crate) const PERSONAL_MARKER: &str = "personal.json";
+pub(crate) const APP_MARKERS: [&str; 2] = [LOCAL_MARKER, PERSONAL_MARKER];
+
 #[derive(Debug, Clone, Default)]
 pub struct RemoveOptions {
     pub purge_state: bool,
@@ -79,6 +85,9 @@ impl Armory {
             }
         }
         let _ = std::fs::remove_file(meta_path(&self.paths, id)?);
+        for marker in APP_MARKERS {
+            let _ = std::fs::remove_file(app_dir.join(marker));
+        }
         let _ = remove_tree(&self.paths.root().join("run").join(id));
         if purge && !custom {
             remove_tree(&self.paths.data_dir(id)?)?;

@@ -1,0 +1,16 @@
+[package]
+name = "battalion-fs"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "The OS file API core: path rules, the root check and the os_fs_* calls (re-exported by battalion-host::fs)"
+
+[dependencies]
+battalion-app-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+# FS-API-1: the final path (FS-API-2: + the recycle bin, SHFileOperationW) of an open handle (GetFinalPathNameByHandleW), the TOCTOU-safe root check.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }

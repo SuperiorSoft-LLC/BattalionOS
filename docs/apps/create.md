@@ -1,5 +1,7 @@
 # Create an app: app.json
 
+New here? Start with [Make your own app](make-your-own-app.md): a template, a typed client ([`@battalionos/app-api`](app-api.md)) and a packer, so you need nothing but this repo and Node.
+
 Every app has one manifest, `app.json`, at the root of its package (or of its folder while you develop it). This page
 lists every field, from `crates/battalion-app-api/src/manifest.rs` (`Manifest`), then shows how to run an app from its
 folder with live reload. What an app is: [overview.md](overview.md).
@@ -57,7 +59,9 @@ else is refused ("<field> path '...' leaves the package").
 | `init` | object | no | A program in the package run once at install, to its end, in the app's state folder (see below). Refused on Android. |
 | `state` | object | no | Where the app's data lives (see below). |
 | `cli` | list | no | Command-line programs the app ships: `[{ "name", "exec" }]`. `name` follows the `id` rule; `exec` is a path in the package. The OS never starts them. |
-| `permissions` | list | no | What the app's page may ask the OS for. Known values: `process.spawn`, `network`, `files.user`, `window`, `login.window`. An unknown value is refused, so a typo never grants nothing silently. The page's native calls are gated by this list ([commands.md](../commands.md#native-calls-of-a-page-in-a-frame-bos-25)). |
+| `permissions` | list | no | What the app's page may ask the OS for. Known values: `process.spawn` (never granted on a phone), `network`, `files.user`, `window`, `login.window`, `notifications`, `scan.code`, `files.read` (FS-API-1: list, stat, read and watch anything under the OS root folder, the `fs.root` setting; see [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1); `files.user` does not grant it, and it does not grant the `files.user` pickers), `files.write` (FS-API-2: write, mkdir, rename, copy, trash and delete under the OS root; see [commands.md](../commands.md#file-calls-write-side-fs-api-2); it does not grant `files.read`, so a file manager asks for both). An unknown value is refused, so a typo never grants nothing silently. The page's native calls are gated by this list ([commands.md](../commands.md#native-calls-of-a-page-in-a-frame-bos-25)). |
+
+| `fileTypes` | list | no | OPEN-WITH-1: the files the app opens, offered in the OS's "Open with" chooser: `[{ "label", "extensions"?, "mime"? }]`. `label` is what a person reads ("Markdown document", 1 to 80 characters); `extensions` are lower case without the dot (`"md"`; `a-z`, `0-9`, `-`, `_`, `+`, up to 16); `mime` are `type/subtype` or `type/*` (`"text/plain"`, `"image/*"`), matched through the MIME type the OS looks up from the file's extension. Each entry names at least one extension or MIME type. A malformed entry refuses the manifest; an unknown field inside an entry is ignored, and an OS older than OPEN-WITH-1 ignores `fileTypes` entirely. Needs a `ui`: the file reaches the app's page. See [commands.md](../commands.md#open-with-open-with-1). |
 
 At least one of a process part for the running platform or a `ui` is required.
 
@@ -75,6 +79,22 @@ always `android-aarch64` ([android.md](android.md)).
 | `envScrub` | `[]` | Prefixes (`A-Z`, `0-9`, `_`; e.g. `MYAPP_`) of the OS's own environment the app must not inherit. `BATTALION_*` is always removed, then the contract values are set. |
 | `readyTimeoutMs` | `60000` | How long the app has to write its ready file. |
 | `stopTimeoutMs` | `10000` | How long after a stop request before the OS ends the worker's job. |
+
+### Prepare for an update
+
+Optional (UPDATE-LIVE-1). An app that would lose work when it is stopped names a path in its ready file:
+`"prepare": "/prepare-update"`. Before an update, the OS calls `POST <url><prepare>` with the per-start secret
+(`tokenFile`) as `Authorization: Bearer`, and a JSON body:
+
+| Body | The app does |
+|---|---|
+| `{"to": "<version>"}` | Gets ready: stops starting new work, lets work in progress finish. Answers `{"ready": true}` when it can be stopped without losing anything, else `{"ready": false, "etaMs": <ms>, "reason": "<phrase>"}`. The OS asks again until it is ready, so every call is idempotent. |
+| `{"to": "<version>", "now": true}` | "Update now": saves what it needs to resume the work it cuts, then answers `{"ready": true}`. |
+| `{"cancel": true}` | The update is not happening now: back to normal work. |
+
+`reason` completes the sentence "<App name> will update when ...", e.g. `"its agents finish their current step"`. After
+`ready`, the OS stops the app the normal way, switches the version and starts it. An app without `prepare` is waited for
+until its health answer says `busy` 0.
 
 ### ui
 

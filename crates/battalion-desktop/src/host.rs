@@ -9,7 +9,7 @@ use battalion_host::supervisor::platform_key;
 use battalion_host::{Paths, Supervisor};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WindowEvent};
 
 pub struct Host {
     pub paths: Paths,
@@ -25,13 +25,34 @@ pub struct Host {
     pub open_request: Mutex<Option<String>>,
     /// BOS-30: the newer BattalionOS the last check found, and whether an install runs.
     pub os_update: Mutex<crate::osupdate::OsUpdateState>,
+    /// The first-run plan carried in the build, for a host with no `first-run.json` beside its executable (Android).
+    /// `None` = read the file beside the executable (the Windows installer lays it down when its checkbox is checked).
+    pub first_run_plan: Option<&'static str>,
+    /// BOS-DEFAULT-INF: the apps the first run just installed, until the shell takes them (`os_take_first_run_notice`) to
+    /// name them once. Held here because the run may finish before the shell listens to `os://first-run`.
+    pub first_run_notice: Mutex<Vec<String>>,
+    /// OS-WINDOW-1 (WM-1): the window manager actor's handle (the window table and its persistence).
+    pub windows: crate::windows::Windows,
 }
 
 impl Host {
     pub fn new(paths: Paths) -> Host {
         let sup = Supervisor::new(paths.clone());
         let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), env!("CARGO_PKG_VERSION")));
-        Host { paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default() }
+        // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
+        // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
+        if let Some(f) = crate::osupdate::feed() {
+            armory.trust_os_key(&f.pubkey);
+        }
+        let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
+        tauri::async_runtime::spawn(wm);
+        Host { windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()) }
+    }
+
+    /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
+    pub fn with_first_run_plan(mut self, plan: &'static str) -> Host {
+        self.first_run_plan = Some(plan);
+        self
     }
 }
 
@@ -88,9 +109,7 @@ pub fn page_of(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String, Pa
 
 /// [`page_of`], with the way the page is served given (`intercept`: the host serves the files itself, no server is started).
 pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String, Page>>, id: &str, intercept: bool) -> Result<PageInfo, String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
+    let cur = installed(paths, id)?;
     let mut pages = pages.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(p) = pages.get(id) {
         if p.version == cur.version {
@@ -99,8 +118,7 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
     }
     pages.remove(id); // drops the old server: its port is free for the new one
     let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
+    let m = manifest_in(&vdir)?;
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no page"))?;
     let entry = ui.entry.trim_start_matches('/').to_string();
     let page_dir = std::path::Path::new(&entry).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
@@ -134,25 +152,39 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
 
 /// Is app `id` installed with a page? (`os_open_app_window` checks it before the shell opens a view.)
 pub fn page_exists(paths: &Paths, id: &str) -> Result<(), String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
-    let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
+    let m = manifest_of(paths, id)?;
     m.ui.as_ref().map(|_| ()).ok_or_else(|| format!("app '{id}' has no page"))
 }
 
 /// The permissions the installed manifest of app `id` declares (BOS-25: the native calls of a frame check them). Read at every call,
 /// so an update that changes them is followed.
 pub fn permissions_of(paths: &Paths, id: &str) -> Result<Vec<String>, String> {
-    let cur = battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
+    Ok(manifest_of(paths, id)?.permissions)
+}
+
+/// OPEN-WITH-1: the installed manifest of app `id` (its `fileTypes`, name and permissions).
+pub fn manifest_of(paths: &Paths, id: &str) -> Result<Manifest, String> {
+    let cur = installed(paths, id)?;
+    manifest_in(&paths.content_dir(id, &cur.version).map_err(|e| e.0)?)
+}
+
+/// REF-MAN-1: the `current.json` of installed app `id` (the one place "is not installed" is said).
+fn installed(paths: &Paths, id: &str) -> Result<battalion_host::Current, String> {
+    battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))?;
-    let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
+        .ok_or_else(|| format!("app '{id}' is not installed"))
+}
+
+/// REF-MAN-1: the `app.json` in an installed version folder, parsed for this platform.
+fn manifest_in(vdir: &std::path::Path) -> Result<Manifest, String> {
     let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
-    Ok(m.permissions.clone())
+    Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))
+}
+
+/// BOS-NOTIFY-1: the installed manifest's permissions and name of app `id` (a desktop notice names the app it is for).
+pub fn permissions_and_name(paths: &Paths, id: &str) -> Result<(Vec<String>, String), String> {
+    let m = manifest_of(paths, id)?;
+    Ok((m.permissions, m.name))
 }
 
 /// The app's own url while it runs, asked at every request of the page server: an app that restarts listens on a new port, and the
@@ -178,14 +210,16 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
     let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))?;
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
 
+    // WINDOW-MODEL-1: the window's icon (os_window): the app's own, or the OS icon.
+    let app_icon = m.icon.as_ref().map(|i| vdir.join(i));
     let page_dir = std::path::Path::new(ui.entry.trim_start_matches('/')).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
     let srv = AppServer::start_with_page_dir(vdir, page_dir, ui.connect.clone()).map_err(|e| e.to_string())?;
     let url = format!("{}/{}", srv.origin(), ui.entry.trim_start_matches('/'));
     let data = host.paths.webview_dir(id).map_err(|e| e.0)?;
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let (w, h) = ui.window.as_ref().map(|w| (w.width as f64, w.height as f64)).unwrap_or((1100.0, 720.0));
+    let (w, h) = ui.window.as_ref().map(|w| (w.width.unwrap_or(1100) as f64, w.height.unwrap_or(720) as f64)).unwrap_or((1100.0, 720.0));
     let parsed = url.parse().map_err(|e| format!("{e}"))?;
-    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
+    let win = crate::os_window::builder(app, &label, WebviewUrl::External(parsed), app_icon.as_deref())?
         .title(id)
         .inner_size(w, h)
         .data_directory(data)
@@ -206,6 +240,20 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
     Ok(())
 }
 
+/// WINDOW-MODEL-1: app `id`'s own icon file (app.json `icon`, inside its installed version), or None (the app names none, or is
+/// not installed). Read at each window's opening, so an update's new icon is followed.
+pub fn app_icon_path(paths: &Paths, id: &str) -> Option<std::path::PathBuf> {
+    let cur = battalion_host::Current::load(&paths.current_json(id).ok()?).ok()??;
+    let vdir = paths.content_dir(id, &cur.version).ok()?;
+    let m = Manifest::parse(&std::fs::read_to_string(vdir.join("app.json")).ok()?, &platform_key(), CONTRACT).ok()?;
+    m.icon.map(|i| vdir.join(i))
+}
+
+/// BOS-ARMORY-APP-1: the folder beside the OS executable that holds the apps the OS carries (`bundled/`, laid down by the MSI).
+pub fn bundled_dir() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(battalion_host::armory::BUNDLED_DIR))
+}
+
 pub fn app_id_of_label(label: &str) -> Option<&str> {
     label.strip_prefix(APP_PREFIX)
 }
@@ -214,11 +262,10 @@ pub fn app_id_of_label(label: &str) -> Option<&str> {
 /// Blocking; call it from a thread. Emits `os://first-run` and, per app, `os://app-state`.
 pub fn run_first_run(app: &AppHandle, host: &Host) -> battalion_host::firstrun::Outcome {
     use battalion_host::firstrun::{self as fr, Event, Outcome};
-    let Some(plan) = fr::plan_path_beside_exe() else { return Outcome::NothingToDo };
     let emit = |p: serde_json::Value| {
         let _ = app.emit(events::FIRST_RUN, p);
     };
-    fr::run(&host.armory, &plan, &mut |ev| match ev {
+    let mut on_event = |ev| match ev {
         Event::Start(ids) => emit(serde_json::json!({"status": "start", "ids": ids})),
         Event::AppInstalled(id) => {
             emit(serde_json::json!({"status": "installed", "id": id}));
@@ -227,11 +274,21 @@ pub fn run_first_run(app: &AppHandle, host: &Host) -> battalion_host::firstrun::
         Event::Finished(o) => emit(match o {
             Outcome::NothingToDo => serde_json::json!({"status": "nothing"}),
             Outcome::AlreadyDone => serde_json::json!({"status": "already-done"}),
-            Outcome::Done(ids) => serde_json::json!({"status": "done", "ids": ids}),
+            Outcome::Done(ids) => {
+                *host.first_run_notice.lock().unwrap_or_else(|p| p.into_inner()) = ids.clone();
+                serde_json::json!({"status": "done", "ids": ids})
+            }
             Outcome::Offline { id, reason } => serde_json::json!({"status": "offline", "id": id, "error": reason}),
             Outcome::Failed { id, reason } => serde_json::json!({"status": "failed", "id": id, "error": reason}),
         }),
-    })
+    };
+    match host.first_run_plan {
+        Some(text) => fr::run_text(&host.armory, text, &mut on_event),
+        None => match fr::plan_path_beside_exe() {
+            Some(plan) => fr::run(&host.armory, &plan, &mut on_event),
+            None => Outcome::NothingToDo,
+        },
+    }
 }
 
 #[cfg(test)]

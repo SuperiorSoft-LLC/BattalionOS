@@ -79,13 +79,17 @@ impl Armory {
         }
         if cur.version == old {
             // Never switched, or already rolled back. Drop the new files; settle a half state.
+            let mut outcome = "undone";
             if new != old {
                 let _ = remove_tree(&self.paths.version_dir(id, new)?);
+            } else if let Some(o) = super::folder::settle_reinstall(&self.paths, id, old)? {
+                // REF-SAME-1: a same-version reinstall cut short in its swap.
+                outcome = o;
             }
             if matches!(cur.state, AppState::Updating) {
                 cur.transition(&cur_path, AppState::Stopped)?;
             }
-            return Ok("undone".into());
+            return Ok(outcome.into());
         }
         // Switched to `new`, never confirmed.
         let meta = self.load_meta(id);
