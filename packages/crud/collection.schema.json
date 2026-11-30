@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://battalionos.dev/schemas/crud/collection-1.json",
+  "title": "Battalion CRUD collection definition, format 1",
+  "description": "The one rule set for a collection definition (docs/crud/DESIGN.md section 4). Read by `bos-pack bake` (Rust) and kept equal to src/schema.ts parseCollection by test/collection-schema.test.ts. Rules JSON Schema cannot say are in x-crossRules and checked by both sides.",
+  "type": "object",
+  "required": ["format", "slug", "fields"],
+  "properties": {
+    "format": { "const": 1 },
+    "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+    "label": { "$ref": "#/$defs/nonEmpty" },
+    "labelSingular": { "$ref": "#/$defs/nonEmpty" },
+    "titleField": { "type": "string" },
+    "fields": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/field" } }
+  },
+  "$defs": {
+    "nonEmpty": { "type": "string", "pattern": "\\S" },
+    "count": { "type": "integer", "minimum": 0 },
+    "field": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$", "not": { "enum": ["id", "createdAt", "updatedAt"] } },
+        "type": { "type": "string", "enum": ["text"] },
+        "label": { "$ref": "#/$defs/nonEmpty" },
+        "hint": { "$ref": "#/$defs/nonEmpty" },
+        "required": { "type": "boolean" }
+      }
+    }
+  },
+  "x-typeOptions": {
+    "text": {
+      "multiline": { "type": "boolean" },
+      "minLength": { "$ref": "#/$defs/count" },
+      "maxLength": { "$ref": "#/$defs/count" },
+      "placeholder": { "$ref": "#/$defs/nonEmpty" }
+    }
+  },
+  "x-crossRules": ["fields[].name unique", "titleField names a field", "minLength <= maxLength"]
+}

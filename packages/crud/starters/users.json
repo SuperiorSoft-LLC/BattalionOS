@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "slug": "users",
+  "label": "Users",
+  "labelSingular": "User",
+  "titleField": "name",
+  "fields": [
+    { "name": "name", "type": "text", "label": "Name", "required": true, "maxLength": 120 },
+    { "name": "email", "type": "text", "label": "Email", "required": true, "maxLength": 254, "placeholder": "name@example.com", "hint": "TODO(CRUD-5): an email check once field kinds land." },
+    { "name": "role", "type": "text", "label": "Role", "maxLength": 32, "placeholder": "member", "hint": "TODO(CRUD-5): type select (admin, editor, member) once the select kind is on crud-sdk." }
+  ]
+}
