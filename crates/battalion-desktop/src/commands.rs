@@ -1779,15 +1779,22 @@ pub async fn os_shell_win_main(window: WebviewWindow, app: AppHandle, host: Stat
 }
 
 /// WINDOW-MODEL-1: the OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws: focus, minimize,
-/// restore, maximize, snap, close, list). Main only. As the OS, it needs no `window` permission of the app, so an app that never asked
-/// for windows still has its main window listed and minimized. `os_win_open` is not served here (`os_shell_win_main` opens).
+/// restore, maximize, snap, close, list). Main, and (BOS-WINCHROME-1) the OS bar of a native window for that one window's
+/// [crate::win_calls::CHROME] calls. As the OS, it needs no `window` permission of the app, so an app that never asked for windows
+/// still has its windows listed, minimized, maximized and closed. `os_win_open` is not served here (`os_shell_win_main` opens).
 #[tauri::command]
 pub async fn os_shell_win(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    authorize_shell(window.label(), "os_shell_win").map_err(|e| e.to_string())?;
+    let native = window.label().starts_with(crate::access::WIN_PREFIX);
+    if !native {
+        authorize_shell(window.label(), "os_shell_win").map_err(|e| e.to_string())?;
+    }
     let cmd: &'static str = crate::win_calls::COMMANDS.iter().copied().find(|c| *c == cmd && *c != crate::win_calls::OPEN && *c != crate::win_calls::SET).ok_or_else(|| format!("'{cmd}' is not a window call the OS makes here"))?;
     let mut args = args.filter(|a| a.is_object()).unwrap_or_else(|| json!({}));
     if let Some(o) = args.as_object_mut() {
         o.remove("id");
+    }
+    if native {
+        crate::win_calls::own_chrome(window.label(), &id, cmd, &args)?;
     }
     win_run_as(&app, &host, &id, cmd, args, true).await
 }

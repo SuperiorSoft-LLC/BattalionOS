@@ -37,6 +37,16 @@ export type NativeOs = Pick<Os, "framePickFolder" | "framePickFile" | "frameOpen
 /** The host commands behind [NativeOs], granted to `win-*` by capabilities/native.json (checked by tests/commands_frozen.rs). */
 export const NATIVE_FRAME_CALLS = ["os_frame_pick_folder", "os_frame_pick_file", "os_frame_open_external", "os_frame_login_open", "os_frame_login_close", "os_frame_notify", "os_frame_fs", "os_frame_store", "os_frame_open_with", "os_frame_open_file_take", "os_frame_armory"] as const;
 
+/** BOS-WINCHROME-1: a bar call on native window `me` (Minimize, Maximize / Restore, Close, and the frame's own close / minimize).
+ *  It is the OS's call (`os_shell_win`, as the float and fill bars), on this window only, so it needs no `window` permission of the
+ *  app: every app's window has these by default. A refusal is logged, never swallowed. */
+export function chromeCall(me: NativeIdentity, invoke: Invoke, cmd: "os_win_minimize" | "os_win_maximize" | "os_win_restore" | "os_win_close" | "os_win_focus"): Promise<unknown> {
+  return invoke("os_shell_win", { id: me.app, cmd, args: { wid: me.wid } }).catch((e) => {
+    console.error(`${cmd} on ${me.wid} failed:`, e);
+    throw e;
+  });
+}
+
 /** The bridge backend of the frame in native window `me`. Closing or minimizing the content acts on this window. The app calls go
  *  through `os`, the same host calls as the shell's frames (no second copy of the API). */
 export function nativeBackend(me: NativeIdentity, invoke: Invoke, os: NativeOs): FrameBackend {
@@ -47,8 +57,8 @@ export function nativeBackend(me: NativeIdentity, invoke: Invoke, os: NativeOs):
     badge: async (_id, count, text) => {
       await invoke("os_win_set", { wid: me.wid, badge: count === undefined && text === undefined ? null : { count, text } });
     },
-    close: () => void invoke("os_win_close", { wid: me.wid }),
-    minimize: () => void invoke("os_win_minimize", { wid: me.wid }),
+    close: () => void chromeCall(me, invoke, "os_win_close").catch(() => {}),
+    minimize: () => void chromeCall(me, invoke, "os_win_minimize").catch(() => {}),
     // WINDOW-MODEL-2: the app id is always this window's app (`answer` already refused a message naming another one).
     pickFolder: (_id, title) => os.framePickFolder(me.app, title),
     pickFile: (_id, title) => os.framePickFile(me.app, title),

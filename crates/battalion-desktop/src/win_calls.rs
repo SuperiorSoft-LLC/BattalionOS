@@ -23,6 +23,24 @@ pub const LIST: &str = "os_win_list";
 /// Every page-facing window call (frozen in docs/commands.md). The shell serves each as `os_frame_win_<x>`.
 pub const COMMANDS: &[&str] = &[OPEN, CLOSE, MINIMIZE, RESTORE, MAXIMIZE, FOCUS, SNAP, SET, LIST];
 
+/// BOS-WINCHROME-1: the calls the OS-drawn bar of a window makes on that window (Minimize, Maximize / Restore, Close, a press that
+/// focuses it). Every window has them by default; an app only turns a button off (`ui.window.chrome`), it never has to ask for them.
+pub const CHROME: &[&str] = &[MINIMIZE, MAXIMIZE, RESTORE, CLOSE, FOCUS];
+
+/// BOS-WINCHROME-1: may the OS host page of native window `label` (`win-<app>-<n>`) make chrome call `cmd` on app `id`'s window
+/// `args.wid`? Yes for its OWN window only, and only the [CHROME] calls. It then acts as the OS (no `window` permission of the
+/// app), as the float and fill bars drawn by the shell do, so one window is one window wherever it is drawn.
+pub fn own_chrome(label: &str, id: &str, cmd: &str, args: &Value) -> Result<(), String> {
+    let (app, wid) = crate::native::wid_of_label(label).ok_or_else(|| format!("'{label}' is not a native window"))?;
+    if app != id || args.get("wid").and_then(Value::as_str) != Some(wid.as_str()) {
+        return Err(format!("the bar of {label} acts on its own window only"));
+    }
+    if !CHROME.contains(&cmd) {
+        return Err(format!("'{cmd}' is not a call of a window's bar"));
+    }
+    Ok(())
+}
+
 /// The answer of one call and the event it causes (to the owning app's frames only).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Done {
@@ -607,5 +625,50 @@ mod tests {
         call(&wm, "bb", &win(), OPEN, &json!({"key": "k", "kind": "float"}), BIG).await.unwrap();
         let second = wm.list(Some("bb")).await.unwrap().into_iter().find(|w| !w.main).unwrap();
         assert!(!crate::windows::closing_exits_app(CLOSE, Some(&second)));
+    }
+
+    /// BOS-WINCHROME-1: the Armory (no `window` permission, as most apps) popped out to a native window. Its OS-drawn bar asked as
+    /// the APP (`os_win_minimize` from the window's host page): refused, so the buttons did nothing. The bar now asks as the OS, for
+    /// its own window only, and works for every app.
+    #[tokio::test]
+    async fn the_bar_of_a_native_window_works_for_an_app_without_window_permission() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let armory: Vec<String> = vec!["armory.manage".into(), "files.user".into()];
+        let mut a = main_open_args(&ui(json!({"mode": "external", "width": 920, "height": 680})), "Armory");
+        a["bounds"] = json!({"x": 40, "y": 40, "w": 920, "h": 680});
+        let wid = call_os(&wm, "armory", OPEN, &a, BIG, true).await.unwrap().result["wid"].as_str().unwrap().to_string();
+        let label = crate::native::label_of(&wid).unwrap().0;
+        let own = json!({"wid": wid});
+        // Before: as the app, refused.
+        for cmd in [MINIMIZE, MAXIMIZE, CLOSE] {
+            let err = call_on(&wm, "armory", &armory, cmd, &own, BIG, true).await.unwrap_err();
+            assert!(err.contains("no 'window' permission"), "{cmd}: {err}");
+        }
+        // After: the bar's calls are the OS's.
+        for cmd in [MINIMIZE, RESTORE, MAXIMIZE, RESTORE, FOCUS] {
+            own_chrome(&label, "armory", cmd, &own).unwrap();
+            call_os(&wm, "armory", cmd, &own, BIG, true).await.unwrap();
+        }
+        let before = wm.list(Some("armory")).await.unwrap().into_iter().find(|w| w.wid == wid).unwrap();
+        own_chrome(&label, "armory", CLOSE, &own).unwrap();
+        call_os(&wm, "armory", CLOSE, &own, BIG, true).await.unwrap();
+        assert!(wm.list(Some("armory")).await.unwrap().is_empty());
+        assert!(crate::windows::closing_exits_app(CLOSE, Some(&before)), "closing the main window is Exit");
+    }
+
+    #[test]
+    fn the_bar_of_a_native_window_acts_on_its_own_window_only() {
+        let own = json!({"wid": "w-armory-1"});
+        assert_eq!(own_chrome("win-armory-1", "armory", MINIMIZE, &own), Ok(()));
+        assert!(own_chrome("win-armory-1", "armory", MINIMIZE, &json!({"wid": "w-armory-2"})).is_err(), "another window of the app");
+        assert!(own_chrome("win-armory-1", "files", MINIMIZE, &json!({"wid": "w-files-1"})).is_err(), "another app");
+        assert!(own_chrome("win-armory-1", "armory", MINIMIZE, &json!({})).is_err(), "no wid");
+        for cmd in [OPEN, SET, SNAP, LIST] {
+            assert!(own_chrome("win-armory-1", "armory", cmd, &own).is_err(), "{cmd} is not a bar call");
+        }
+        for label in ["main", "app-armory", "login", "win-armory"] {
+            assert!(own_chrome(label, "armory", MINIMIZE, &own).is_err(), "{label}");
+        }
     }
 }

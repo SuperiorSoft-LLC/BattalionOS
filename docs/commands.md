@@ -139,7 +139,7 @@ own entry (MIN-FLOAT-1).
 | Command | Args | Result |
 |---|---|---|
 | `os_shell_win_main` | `id` | The main window row of app `id`: opened from its `ui.window`, or the open one focused (a minimized one restored). Main only; as the OS, no `window` permission is asked. |
-| `os_shell_win` | `id`, `cmd`, `args?` | The OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws): `cmd` one of `os_win_close`, `os_win_minimize`, `os_win_restore`, `os_win_maximize`, `os_win_focus`, `os_win_snap`, `os_win_list`; same answers. Main only; no `window` permission of the app is asked. |
+| `os_shell_win` | `id`, `cmd`, `args?` | The OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws): `cmd` one of `os_win_close`, `os_win_minimize`, `os_win_restore`, `os_win_maximize`, `os_win_focus`, `os_win_snap`, `os_win_list`; same answers. Main, and (BOS-WINCHROME-1) the OS bar of a native window `win-<app>-<n>` for its own window only (`os_win_minimize`, `os_win_maximize`, `os_win_restore`, `os_win_close`, `os_win_focus`); no `window` permission of the app is asked. |
 
 Icons: every OS window (the OS window, an app's `app-<id>` window, its native windows and its sign-in window) is built by one builder
 (`src/os_window.rs`) that sets its icon: the app's own `icon` from app.json (png or ico; another format falls back) for an app's
