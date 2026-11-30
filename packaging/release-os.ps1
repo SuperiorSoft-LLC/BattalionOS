@@ -23,6 +23,8 @@
 # its .minisig, signed with the SAME key as the OS (the updater key; the OS refuses an armory.manage app signed with any
 # other). They are laid down as bundled\ beside the executable (Tauri bundle resources); the OS installs each one at its
 # first start, puts it back when missing or broken, and offers Start > Repair Armory from it.
+# BOS-PREINSTALL-1: a release (not -TestBuild) must pass -Bundled, holding every app of packaging/bundled-apps.json (the
+# Armory and Files); packaging/fetch-bundled.ps1 gathers them, verified with the OS key. Without them the script fails.
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][string]$OutDir,
@@ -69,14 +71,23 @@ try {
         if ($Bundled) {
             $pkgs = @(Get-ChildItem -LiteralPath $Bundled -Filter '*-windows-x86_64.bosapp' -File)
             if (-not $pkgs) { throw "-Bundled: no *-windows-x86_64.bosapp in $Bundled" }
+            # BOS-PREINSTALL-1: a release carries every app of packaging/bundled-apps.json (the Armory, Files), or none is built.
+            foreach ($want in (Get-Content (Join-Path $repo 'packaging\bundled-apps.json') -Raw | ConvertFrom-Json).apps.id) {
+                if (-not ($pkgs | Where-Object { $_.Name -match "^$([regex]::Escape($want))-\d+\.\d+\.\d+[^-]*-windows-x86_64\.bosapp$" })) {
+                    if ($TestBuild) { Write-Warning "-Bundled: $Bundled has no $want package (allowed for a -TestBuild only)" } else { throw "-Bundled: $Bundled has no $want package; a release carries every app of packaging/bundled-apps.json" }
+                }
+            }
             New-Item -ItemType Directory -Force $stage | Out-Null
             foreach ($p in $pkgs) {
                 if (-not (Test-Path -LiteralPath "$($p.FullName).minisig")) { throw "-Bundled: $($p.Name) has no .minisig beside it" }
                 Copy-Item -LiteralPath $p.FullName, "$($p.FullName).minisig" $stage
             }
             $msiConf.bundle | Add-Member -NotePropertyName resources -NotePropertyValue ([ordered]@{ '../../packaging/.bundled/' = 'bundled/' }) -Force
+        } elseif ($TestBuild) {
+            Write-Warning 'no -Bundled: this test MSI carries no Armory (the OS opens with no app store; Repair Armory has nothing to repair from)'
         } else {
-            Write-Warning 'no -Bundled: this MSI carries no Armory (the OS opens with no app store; Repair Armory has nothing to repair from)'
+            # BOS-PREINSTALL-1: a release never ships without its preinstalled apps (packaging/fetch-bundled.ps1 gathers them).
+            throw 'no -Bundled: a release carries the Armory and Files; gather them with packaging/fetch-bundled.ps1 -OutDir <folder> and pass -Bundled <folder>'
         }
         # Relative paths in the committed config are relative to crates\battalion-desktop; keep them so by writing it into packaging\.
         $conf = Join-Path $repo "packaging\.build-config-$Version.json"

@@ -73,6 +73,16 @@ jobs:
         with: { node-version: '22' }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # BOS-PREINSTALL-1: the preinstalled apps (packaging/bundled-apps.json: the Armory, Files). Each from its repo's latest
+      # release, or, with none yet, its public repo at the pinned commit built and signed here with the same OS key. All are
+      # verified with the OS key; one missing or unverified fails the run, so no release ships without them.
+      - name: Gather the preinstalled apps (packaging/fetch-bundled.ps1)
+        shell: pwsh
+        env:
+          BOS_APP_SIGNING_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          & ./packaging/fetch-bundled.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled')
       - name: Build, sign and write latest.json (packaging/release-os.ps1)
         shell: pwsh
         env:
@@ -85,7 +95,7 @@ jobs:
           $env:BATTALION_UPDATER_KEY_FILE = $key
           try {
             $notes = ([string](Get-Content (Join-Path $env:RUNNER_TEMP 'notes.txt') -Raw)).Trim()
-            & ./packaging/release-os.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes
+            & ./packaging/release-os.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes -Bundled (Join-Path $env:RUNNER_TEMP 'bundled')
           } finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
       - name: Publish release v<version> (latest)
         shell: pwsh
