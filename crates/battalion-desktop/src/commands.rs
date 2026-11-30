@@ -194,6 +194,13 @@ pub async fn os_open_app_window(window: WebviewWindow, app: AppHandle, host: Sta
     let paths = host.paths.clone();
     let id2 = id.clone();
     blocking(move || crate::host::page_exists(&paths, &id2)).await??;
+    // BOS-BG-1: the desktop runs in the background (no window): build it again; its shell opens the app from the open request.
+    #[cfg(not(target_os = "android"))]
+    if app.get_webview_window(crate::access::MAIN).is_none() {
+        *host.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
+        crate::front::bring_main_to_front(&app);
+        return Ok(());
+    }
     if let Some(main) = app.get_webview_window(crate::access::MAIN) {
         #[cfg(desktop)]
         let _ = main.unminimize();
@@ -860,6 +867,15 @@ pub async fn os_badge(window: WebviewWindow, app: AppHandle, host: State<'_, Hos
 #[tauri::command]
 pub async fn os_show_desktop(window: WebviewWindow, app: AppHandle) -> R<()> {
     authorize_self(window.label(), "os_show_desktop").map_err(|e| e.to_string())?;
+    // BOS-BG-1: the desktop runs in the background (no window): build it again, in front, and minimize the caller as below.
+    #[cfg(not(target_os = "android"))]
+    if app.get_webview_window(crate::access::MAIN).is_none() {
+        crate::front::bring_main_to_front(&app);
+        #[cfg(desktop)]
+        return window.minimize().map_err(|e| e.to_string());
+        #[cfg(mobile)]
+        return Ok(());
+    }
     let main = app.get_webview_window(crate::access::MAIN).ok_or("the desktop window is not open")?;
     #[cfg(desktop)]
     main.unminimize().map_err(|e| e.to_string())?;
