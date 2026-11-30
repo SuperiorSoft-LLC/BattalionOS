@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FS-API-1: the OS file API, read side. BattalionOS has ONE root folder (the `fs.root` setting, by default `BattalionOS`
-//! in the user's home folder); an app with `files.read` may list, stat, read and watch anything under it, nothing else.
+//! FS-API-1: the OS file API, read side. BattalionOS has ONE root folder (the `fs.root` setting; by default the OS's own
+//! `BattalionOS Files` folder in the user's home folder, BOS-FSROOT-1, see [`choose_default_root`]); an app with `files.read` may list, stat, read and watch anything under it, nothing else.
 //!
 //! Every path an app passes is relative to the root, `/`-separated, and resolved here, the one place. The lexical rules
 //! refuse absolute paths, drives, `\`, `.`/`..` segments, empty segments, control characters, device names (`CON`,
@@ -63,14 +63,24 @@ pub fn permission_for(cmd: &str) -> Option<&'static str> {
     }
 }
 
-/// The folder name of the default root, under the user's home folder.
-pub const DEFAULT_ROOT_NAME: &str = "BattalionOS";
+/// BOS-FSROOT-1: the folder name of the default root, under the user's home folder. A space, not a dash: git checkouts and
+/// worktrees are named `BattalionOS`, `BattalionOS-<x>`, never with a space, and "Files" says what the folder is for.
+pub const DEFAULT_ROOT_NAME: &str = "BattalionOS Files";
+/// The default root before BOS-FSROOT-1 (`<home>/BattalionOS`). It collided with the BattalionOS source checkout, so it is
+/// used now only when the OS made it ([`ROOT_MARKER`] present) and it is no repo (no `.git`).
+pub const LEGACY_ROOT_NAME: &str = "BattalionOS";
+/// BOS-FSROOT-1: the file the OS writes in a default root it made (`{"createdBy": "BattalionOS"}`). A default root without it
+/// is someone else's folder and is not used. Pages never see it: it is left out of the root's listing and every call on it is
+/// refused, so a person cannot delete it from an app by accident.
+pub const ROOT_MARKER: &str = ".battalionos-root";
+/// The PHONE's default root folder name (beside the OS home, FS-API-AND-1); unchanged by BOS-FSROOT-1.
+pub const PHONE_ROOT_NAME: &str = "BattalionOS";
 
 /// `os.json` `{"fs": {...}}`. Every field has a default; a missing or broken `os.json` gives the defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// The OS root folder; empty = `<user home>/BattalionOS`.
+    /// The OS root folder, used as is; empty = the OS's own default ([`choose_default_root`]).
     pub root: Option<String>,
     /// The most bytes one `os_fs_read` answers (a larger file is read in chunks with `offset`).
     pub read_max_bytes: u64,
@@ -88,11 +98,14 @@ pub struct Settings {
     pub copy_max_entries: usize,
     /// FS-REMOTE-3: the most bytes one copy or move between two roots carries (all its files together).
     pub cross_copy_max_bytes: u64,
+    /// BOS-FSROOT-1: how many default folders (`BattalionOS Files`, `BattalionOS Files 2`, ...) are tried when the first ones
+    /// are someone else's (a repo, or no OS marker and not empty).
+    pub default_root_tries: usize,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024 }
+        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024, default_root_tries: 9 }
     }
 }
 
@@ -101,32 +114,118 @@ impl Settings {
         battalion_app_api::settings::section(&paths.os_json(), "fs")
     }
 
-    /// The root this setting names: `fs.root` when set, else `<user home>/BattalionOS`.
+    /// The root this setting names: `fs.root` when set, else the default ([`choose_default_root`]).
     pub fn root_path(&self) -> Option<PathBuf> {
         self.root_path_for(None)
     }
 
     /// FS-API-AND-1: as `root_path`, with the OS home known. On Android the default is `phone_root(os_home)` (the app's own
-    /// files, beside the OS home); elsewhere it is `default_root()`, unchanged.
+    /// files, beside the OS home); elsewhere it is [`choose_default_root`] in the user's home folder.
     pub fn root_path_for(&self, os_home: Option<&Path>) -> Option<PathBuf> {
+        self.root_choice(os_home).map(|c| c.path)
+    }
+
+    /// The root and how it was chosen. An explicit `fs.root` wins and is used as is (never marked, never checked for a repo).
+    pub fn root_choice(&self, os_home: Option<&Path>) -> Option<RootChoice> {
         match self.root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-            Some(r) => Some(PathBuf::from(r)),
-            None if cfg!(target_os = "android") => os_home.and_then(phone_root),
-            None => default_root(),
+            Some(r) => Some(RootChoice { path: PathBuf::from(r), mark: false, skipped: vec![] }),
+            None if cfg!(target_os = "android") => os_home.and_then(phone_root).map(|path| RootChoice { path, mark: false, skipped: vec![] }),
+            None => user_home().and_then(|h| choose_default_root(&h, self.default_root_tries)),
         }
     }
 }
 
-/// `<user home>/BattalionOS` (`USERPROFILE` on Windows, `HOME` elsewhere).
-pub fn default_root() -> Option<PathBuf> {
+/// The user's home folder (`USERPROFILE` on Windows, `HOME` elsewhere).
+pub fn user_home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(DEFAULT_ROOT_NAME))
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// `<user home>/BattalionOS Files`: the first default candidate (what [`choose_default_root`] picks on a new install).
+pub fn default_root() -> Option<PathBuf> {
+    user_home().map(|h| h.join(DEFAULT_ROOT_NAME))
+}
+
+/// The default root picked by [`choose_default_root`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootChoice {
+    pub path: PathBuf,
+    /// The OS makes this folder its own: [`Fs::open`] writes [`ROOT_MARKER`] in it (it is missing or empty).
+    pub mark: bool,
+    /// Each default folder passed over and why, for the log.
+    pub skipped: Vec<String>,
+}
+
+/// How a default-root folder is judged: `Ok(true)` = the OS takes it and marks it (missing or empty), `Ok(false)` = already
+/// the OS's own (marked, no repo), `Err(why)` = someone else's. A `.git` (a folder in a repo, a file in a worktree) makes it a
+/// project, marker or not.
+fn judge(p: &Path) -> Result<bool, String> {
+    if !p.exists() {
+        return Ok(true);
+    }
+    if !p.is_dir() {
+        return Err("is not a folder".into());
+    }
+    if p.join(".git").exists() {
+        return Err("is a git repo or worktree (.git)".into());
+    }
+    if p.join(ROOT_MARKER).is_file() {
+        return Ok(false);
+    }
+    match std::fs::read_dir(p).map(|mut d| d.next().is_none()) {
+        Ok(true) => Ok(true),
+        Ok(false) => Err(format!("was not made by BattalionOS (no {ROOT_MARKER}) and is not empty")),
+        Err(e) => Err(format!("cannot be read ({:?})", e.kind())),
+    }
+}
+
+/// BOS-FSROOT-1: the default root in `home` when `fs.root` is unset. No file is ever moved or deleted here.
+/// 1. `<home>/BattalionOS` (the old default) is kept when it holds [`ROOT_MARKER`] and no `.git`: an OS that made it keeps its
+///    files. Otherwise (a repo, or no marker) it is passed over, untouched.
+/// 2. Then `BattalionOS Files`, `BattalionOS Files 2`, ... (`tries` names in all): the first one that is missing or empty (the
+///    OS creates and marks it) or already marked and no repo.
+///
+/// `None` when every candidate is someone else's (set `fs.root`).
+pub fn choose_default_root(home: &Path, tries: usize) -> Option<RootChoice> {
+    let mut skipped = Vec::new();
+    let legacy = home.join(LEGACY_ROOT_NAME);
+    if legacy.exists() {
+        match judge(&legacy) {
+            Ok(false) => return Some(RootChoice { path: legacy, mark: false, skipped }),
+            Ok(true) => skipped.push(format!("{} (empty, not marked; the new default is used)", display(&legacy))),
+            Err(why) => skipped.push(format!("{} ({why})", display(&legacy))),
+        }
+    }
+    for n in 1..=tries.max(1) {
+        let p = if n == 1 { home.join(DEFAULT_ROOT_NAME) } else { home.join(format!("{DEFAULT_ROOT_NAME} {n}")) };
+        match judge(&p) {
+            Ok(mark) => return Some(RootChoice { path: p, mark, skipped }),
+            Err(why) => skipped.push(format!("{} ({why})", display(&p))),
+        }
+    }
+    None
+}
+
+/// Log each passed-over default folder once per process (the root is chosen again on every file call).
+fn log_skipped(skipped: &[String]) {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    for s in skipped {
+        if seen.insert(s.clone()) {
+            eprintln!("battalion-fs: default root: not using {s}");
+        }
+    }
+}
+
+fn is_marker(seg: &str) -> bool {
+    seg.eq_ignore_ascii_case(ROOT_MARKER)
 }
 
 /// FS-API-AND-1: the default root on a phone: `BattalionOS` beside the OS home (`<app data>/os` -> `<app data>/BattalionOS`),
 /// so inside the app's own private storage, never under the OS home. A phone has no user home folder to put it in.
 pub fn phone_root(os_home: &Path) -> Option<PathBuf> {
-    os_home.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.join(DEFAULT_ROOT_NAME))
+    os_home.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.join(PHONE_ROOT_NAME))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,8 +473,20 @@ impl Fs {
     /// The root from `os.json` (`fs.root`, else the default), created when missing; the OS home is kept out.
     pub fn open<P: OsPaths + ?Sized>(paths: &P) -> Result<Fs, FsError> {
         let settings = Settings::load(paths);
-        let root = settings.root_path_for(Some(paths.os_home())).ok_or_else(|| FsError::NoRoot("no home folder to put it in; set fs.root in os.json".into()))?;
-        Fs::with_root(&root, Some(paths.os_home()), settings)
+        let choice = settings.root_choice(Some(paths.os_home())).ok_or_else(|| FsError::NoRoot("no free default folder in the home folder; set fs.root in os.json".into()))?;
+        log_skipped(&choice.skipped);
+        let fs = Fs::with_root(&choice.path, Some(paths.os_home()), settings)?;
+        if choice.mark {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(fs.root.join(ROOT_MARKER)) {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    let _ = f.write_all(br#"{"createdBy": "BattalionOS"}"#);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(FsError::NoRoot(format!("cannot mark it as the OS's own ({:?})", e.kind()))),
+            }
+        }
+        Ok(fs)
     }
 
     /// The root `root` (created when missing). `os_home`, when it lies under the root, stays out of reach.
@@ -395,6 +506,9 @@ impl Fs {
     /// `root` joined with the checked segments (not yet opened, so not yet trusted).
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, FsError> {
         let segs = check_rel(rel, self.settings.max_path_chars)?;
+        if segs.len() == 1 && is_marker(segs[0]) {
+            return Err(FsError::LeavesRoot); // BOS-FSROOT-1: the OS's marker is not a page's to read, change or delete
+        }
         Ok(segs.iter().fold(self.root.clone(), |p, s| p.join(s)))
     }
 
@@ -430,6 +544,7 @@ impl Fs {
             .flatten()
             .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
             .filter(|(_, p)| !self.os_home.as_deref().is_some_and(|h| under(p, h)))
+            .filter(|(n, _)| !(rel.is_empty() && is_marker(n)))
             .collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         let total = names.len();

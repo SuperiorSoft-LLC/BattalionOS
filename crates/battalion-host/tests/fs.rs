@@ -203,8 +203,8 @@ fn the_root_comes_from_os_json_and_is_created_when_missing() {
     assert!(want.is_dir());
     assert_eq!(fs.settings.list_max, 7);
     assert_eq!(fs.root(), std::fs::canonicalize(&want).unwrap());
-    // Default: <user home>/BattalionOS.
-    assert!(Settings::default().root_path().unwrap().ends_with("BattalionOS"));
+    // Default (BOS-FSROOT-1): the OS's own folder, never <user home>/BattalionOS by name alone (tests/fs_root.rs).
+    assert_eq!(battalion_host::fs::DEFAULT_ROOT_NAME, "BattalionOS Files");
 }
 
 #[test]

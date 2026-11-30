@@ -310,8 +310,24 @@ own slot, which runs it with Android and answers through the hub:
 ("starting a program is never allowed on a phone"). The sign-in window calls are not served on a phone yet.
 ### File calls of a page in a frame (FS-API-1)
 
-BattalionOS has ONE root folder: the setting `fs.root` (os.json `{"fs": {"root": "D:\\Data"}}`), by default `BattalionOS` in the
-user's home folder (`%USERPROFILE%\BattalionOS`, `$HOME/BattalionOS`), created when missing and shown in Settings (Start menu).
+BattalionOS has ONE root folder: the setting `fs.root` (os.json `{"fs": {"root": "D:\\Data"}}`), by default the OS's own
+`BattalionOS Files` folder in the user's home folder (`%USERPROFILE%\BattalionOS Files`, `$HOME/BattalionOS Files`), created when
+missing and shown in Settings (Start menu).
+
+**The default root (BOS-FSROOT-1).** An explicit `fs.root` is used as is, whatever it holds. With `fs.root` unset the OS picks the
+first of these, every time it opens the root, and never moves or deletes a file:
+
+1. `<home>/BattalionOS` (the default before BOS-FSROOT-1) when it holds the OS marker `.battalionos-root` and no `.git`: an OS that
+   made it keeps its files. A `BattalionOS` folder without the marker (a source checkout, or anyone's own folder) or with a `.git`
+   (a repo folder, or a worktree's `.git` file) is passed over and left untouched.
+2. `<home>/BattalionOS Files`, then `BattalionOS Files 2` ... up to `fs.defaultRootTries` names: the first that is missing or empty
+   (the OS creates it and writes the marker) or already has the marker and no `.git`. A non-empty folder without the marker, or any
+   folder with a `.git`, is passed over.
+
+Each folder passed over is logged once (`battalion-fs: default root: not using <path> (<why>)`). When every name is taken the root
+answers `no_root` (set `fs.root`). The marker is the OS's: it is left out of the root's listing and every call that names it is
+refused (`leaves_root`). A folder the OS made before BOS-FSROOT-1 has no marker, so it is passed over like any other: its files stay
+where they are; set `fs.root` to it to keep using it. On a phone the default is unchanged (below).
 An app with `files.read` in its installed `app.json` may reach anything under it, nothing outside it. Same message form and identity
 rule as BOS-25. `files.user` (the pickers) is unchanged and does not grant these calls. The write side is FS-API-2.
 
@@ -335,7 +351,7 @@ An error is a string ending in its code in brackets, e.g. `path leaves the OS ro
 `not_found`, `not_a_folder`, `not_a_file`, `not_text`, `too_many_watches`, `no_such_watch`, `bad_args`, `no_root`, `io`. No error
 names an OS path.
 
-Settings (os.json `fs`, each with a default): `root` (`<home>/BattalionOS`), `readMaxBytes` (4194304), `listMax` (1000),
+Settings (os.json `fs`, each with a default): `root` (the default root above), `defaultRootTries` (9), `readMaxBytes` (4194304), `listMax` (1000),
 `watchMax` (32), `watchPollMs` (1000), `maxPathChars` (1024).
 
 The shell serves them with these main-only commands:
@@ -353,7 +369,7 @@ same main-only commands (`os_frame_fs`, `os_frame_fs_close`, `os_fs_info`, `os_f
 
 | Call | Desktop | Android |
 |---|---|---|
-| default root (`fs.root` unset) | `<user home>/BattalionOS` | `<app data>/BattalionOS`: the OS app's own private storage, beside the OS home (`<app data>/os`), never under it. Removed with the app. `fs.root` in os.json still overrides it |
+| default root (`fs.root` unset) | `<user home>/BattalionOS Files` (the default root rules above) | `<app data>/BattalionOS`: the OS app's own private storage, beside the OS home (`<app data>/os`), never under it. Removed with the app. `fs.root` in os.json still overrides it |
 | `os_fs_list` / `stat` / `read` / `write` / `mkdir` / `rename` / `copy` / `delete` | yes | yes, same |
 | `os_fs_watch` / `unwatch` | poll every `fs.watchPollMs` | the same poll |
 | `os_fs_trash` | the recycle bin | refused `[io]` ("no recycle bin ... use os_fs_delete"): delete only |
