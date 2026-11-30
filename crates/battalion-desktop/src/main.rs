@@ -10,7 +10,7 @@ fn main() {
     }
     use battalion_desktop::{commands::*, host::Host};
     use battalion_host::Paths;
-    use tauri::{Manager, WebviewUrl};
+    use tauri::Manager;
 
     // A stale WebView2 registration (Windows Sandbox's image has one) would leave the window blank white.
     if let Some(dir) = battalion_desktop::webview2::apply_fallback() {
@@ -194,17 +194,8 @@ fn main() {
                 // Start menu: one shortcut per installed app (after first run, which may have installed some).
                 tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(&host));
             });
-            // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon).
-            let win = battalion_desktop::os_window::builder(app, "main", WebviewUrl::App("index.html".into()), None)?
-                .title(if battalion_host::dev::ENABLED { "BattalionOS (dev)" } else { "BattalionOS" })
-                .inner_size(1200.0, 800.0)
-                // BOS-27: no Windows title bar; the shell draws the bar (the OS's own, or the app's when it has one).
-                .decorations(false)
-                ;
-            // BOS-31, developer builds: the OS window's own web data, inside the dev data folder (never beside the exe or in a shared place).
-            #[cfg(feature = "dev")]
-            let win = win.data_directory(app.state::<Host>().paths.root().join("webview-os"));
-            win.build()?;
+            // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon); BOS-BG-1 builds it again from the tray.
+            battalion_desktop::front::build_main(app.handle())?;
             // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
             battalion_desktop::front::tray(app.handle())?;
             Ok(())
