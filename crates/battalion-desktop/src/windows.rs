@@ -575,8 +575,8 @@ mod tests {
     async fn only_closing_the_main_window_exits_the_app() {
         let (_d, p) = home();
         let wm = start(&p, 10_000);
-        let main = wm.open("infantry-ai", OpenSpec { key: MAIN_KEY.into(), main: true, ..spec(MAIN_KEY) }, BIG).await.unwrap();
-        let other = wm.open("infantry-ai", spec("popout.1"), BIG).await.unwrap();
+        let main = wm.open("sample-app", OpenSpec { key: MAIN_KEY.into(), main: true, ..spec(MAIN_KEY) }, BIG).await.unwrap();
+        let other = wm.open("sample-app", spec("popout.1"), BIG).await.unwrap();
         assert!(closing_exits_app(crate::win_calls::CLOSE, Some(&main)));
         assert!(!closing_exits_app(crate::win_calls::CLOSE, Some(&other)));
         assert!(!closing_exits_app(crate::win_calls::MINIMIZE, Some(&main)));
