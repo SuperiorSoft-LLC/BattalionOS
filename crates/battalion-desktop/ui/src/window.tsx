@@ -7,7 +7,7 @@ import "../kit/styles.css";
 import { WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
 import { winTokens } from "../kit/lib/win-tokens";
 import { answer, themeEvents, winEventFor, type FrameEntry } from "./frames";
-import { forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
+import { chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
 import { hostOs } from "./os";
 
 interface Tauri {
@@ -49,7 +49,8 @@ function NativeWindow() {
   }, []);
 
   if (!me) return null;
-  const call = (cmd: string) => void tauri().core.invoke(cmd, { wid: me.wid });
+  // BOS-WINCHROME-1: the bar's buttons are the OS's (no `window` permission of the app), as on a float or a fill window.
+  const call = (cmd: Parameters<typeof chromeCall>[2]) => void chromeCall(me, (c, a) => tauri().core.invoke(c, a), cmd).catch(() => {});
   const onLoad = () => {
     const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
     for (const t of themeEvents(entries(), winTokens(dark))) post(t);

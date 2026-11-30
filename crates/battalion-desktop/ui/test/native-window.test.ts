@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // WM-6: a native window's host page: its identity, and the frame in it speaks for its own app and its own wid only.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { answer } from "../src/frames";
 import page from "../src/window.tsx?raw";
-import { forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE, type NativeEventsOs, type NativeOs } from "../src/nativeWindow";
+import { chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE, type NativeEventsOs, type NativeOs } from "../src/nativeWindow";
 
 const me = { app: "demo-app", wid: "w-demo-app-3", title: "Chat", origin: "http://127.0.0.1:4100", src: "http://127.0.0.1:4100/session/e7" };
 
@@ -50,7 +50,8 @@ describe("native window host page", () => {
     await ask("os_win_snap", { wid: me.wid, zone: "left" });
     expect(calls).toEqual([
       ["os_app_status", { id: "demo-app" }],
-      ["os_win_close", { wid: me.wid }],
+      // BOS-WINCHROME-1: the frame's own close is the OS's on this window (no `window` permission), as in main.
+      ["os_shell_win", { id: "demo-app", cmd: "os_win_close", args: { wid: me.wid } }],
       ["os_win_set", { wid: me.wid, badge: { count: 4, text: undefined } }],
       ["os_win_snap", { wid: me.wid, zone: "left" }],
     ]);
@@ -59,6 +60,17 @@ describe("native window host page", () => {
     expect(await answer(frames, { source: child, origin: "http://127.0.0.1:9", data: { bos: 1, id: "r2", cmd: "os_win_list" } }, be)).toBeNull();
     // A code scanner is a phone's; a native window is the desktop's.
     expect((await ask("os_scan_code"))?.message).toMatchObject({ ok: false, error: "'os_scan_code' is not available in a native window" });
+  });
+
+  it("BOS-WINCHROME-1: the bar of a native window asks as the OS, for this window only, and a refusal is not swallowed", async () => {
+    const calls: [string, unknown][] = [];
+    const ok = async (cmd: string, args?: Record<string, unknown>) => { calls.push([cmd, args]); return null; };
+    for (const cmd of ["os_win_minimize", "os_win_maximize", "os_win_restore", "os_win_close"] as const) await chromeCall(me, ok, cmd);
+    expect(calls).toEqual(["os_win_minimize", "os_win_maximize", "os_win_restore", "os_win_close"].map((cmd) => ["os_shell_win", { id: "demo-app", cmd, args: { wid: me.wid } }]));
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(chromeCall(me, async () => { throw new Error("refused"); }, "os_win_close")).rejects.toThrow("refused");
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
   });
 
   it("WINDOW-MODEL-2: the frame gets the same app API as a frame in main, always for this window's own app", async () => {
@@ -135,6 +147,9 @@ describe("native window host page", () => {
   it("WINDOW-MODEL-2: the host page wires the shell's own host calls and events into the frame", () => {
     expect(page).toContain("nativeBackend(me, (cmd, args) => tauri().core.invoke(cmd, args), hostOs)");
     expect(page).toContain("forwardNativeEvents(hostOs, entries, post)");
+    // BOS-WINCHROME-1: the bar's buttons go through chromeCall (the OS's call), never the app's own os_win_* call.
+    expect(page).toContain("chromeCall(me,");
+    expect(page).not.toMatch(/invoke\(cmd, \{ wid/);
   });
 
   it("POPOUT-FIX-2: the app's frame fills the window (not the iframe's default 150px) and its edges resize the window", () => {
