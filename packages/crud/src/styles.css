@@ -111,3 +111,4 @@
 .bcrud-markdown pre { overflow-x: auto; padding: 8px; border: 1px solid var(--bcrud-border); border-radius: var(--bcrud-radius); }
 .bcrud-markdown blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--bcrud-border); color: var(--bcrud-muted); }
 .bcrud-table td .bcrud-markdown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 1.6em; }
+.bcrud-markdown a { color: var(--bcrud-accent); }
