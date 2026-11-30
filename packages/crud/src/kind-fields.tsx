@@ -3,7 +3,7 @@
 // select, textarea): no date or picker library, so the bundle stays light. A relation reads the records of the other
 // collection through a `RelationSource` an app gives with <RelationSourceProvider> (mount() gives one over the files);
 // without one, it falls back to a plain id box. docs/crud/DESIGN.md, "Field components".
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { FieldDisplayProps, FieldInputProps, FieldKind } from "./fields";
 import {
   booleanCheck, dateCheck, KIND_OPTION_RULES, multilineCheck, numberCheck, relationCheck, selectCheck, selectOptions,
@@ -135,7 +135,13 @@ export function MultilineDisplay({ value }: FieldDisplayProps) {
 /** One record of another collection, as a picker shows it. */
 export interface RelationChoice { id: string; title: string }
 /** The records of the collection with this slug. A rejection is shown as one line; the id box stays usable. */
-export type RelationSource = (slug: string) => Promise<RelationChoice[]>;
+export type RelationSource = ((slug: string) => Promise<RelationChoice[]>) & {
+  /** Optional: forget what is cached for `slug` (every slug without one), so the next call reads again. */
+  refresh?(slug?: string): void;
+  /** Optional: call `onChange` when the records of `slug` may have changed (the cache is already dropped then).
+   *  Resolves with the stop function. Without it, a picker re-reads when it gets focus. */
+  watch?(slug: string, onChange: () => void): Promise<() => void>;
+};
 
 const RelationContext = createContext<RelationSource | undefined>(undefined);
 
@@ -145,9 +151,32 @@ export function RelationSourceProvider({ source, children }: { source: RelationS
 }
 
 /** The choices of one related collection: `undefined` while loading or without a source. */
-export function useRelationChoices(slug: string): { choices?: RelationChoice[]; error?: string; hasSource: boolean } {
+export function useRelationChoices(slug: string): { choices?: RelationChoice[]; error?: string; hasSource: boolean; refresh(): void } {
   const source = useContext(RelationContext);
   const [state, setState] = useState<{ choices?: RelationChoice[]; error?: string }>({});
+  const [tick, setTick] = useState(0);
+  const watching = useRef(false);
+  // Follow the related collection: its records added or removed on this page or elsewhere show without a reopen.
+  useEffect(() => {
+    watching.current = false;
+    if (!source?.watch) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    source.watch(slug, () => setTick((t) => t + 1)).then(
+      (s) => (gone ? s() : ((stop = s), (watching.current = true))),
+      () => {}, // no watch: the picker re-reads on focus instead
+    );
+    return () => {
+      gone = true;
+      watching.current = false;
+      stop?.();
+    };
+  }, [source, slug]);
+  const refresh = useCallback(() => {
+    if (!source || watching.current) return;
+    source.refresh?.(slug);
+    setTick((t) => t + 1);
+  }, [source, slug]);
   useEffect(() => {
     if (!source) return;
     let live = true;
@@ -158,13 +187,13 @@ export function useRelationChoices(slug: string): { choices?: RelationChoice[]; 
     return () => {
       live = false;
     };
-  }, [source, slug]);
-  return { ...state, hasSource: source !== undefined };
+  }, [source, slug, tick]);
+  return { ...state, hasSource: source !== undefined, refresh };
 }
 
 export function RelationInput(p: FieldInputProps) {
   const f = p.def as RelationField;
-  const { choices, error, hasSource } = useRelationChoices(f.collection);
+  const { choices, error, hasSource, refresh } = useRelationChoices(f.collection);
   const value = typeof p.value === "string" ? p.value : "";
   if (!hasSource || error || !choices)
     return (
@@ -175,7 +204,7 @@ export function RelationInput(p: FieldInputProps) {
     );
   const known = value === "" || choices.some((c) => c.id === value);
   return (
-    <select {...aria(p)} className="bcrud-input" disabled={p.disabled} value={value} onChange={(e) => p.onChange(e.target.value)}>
+    <select {...aria(p)} className="bcrud-input" onFocus={refresh} disabled={p.disabled} value={value} onChange={(e) => p.onChange(e.target.value)}>
       <option value="">{choices.length ? (p.def.required ? "Choose…" : "(none)") : `(no records in ${f.collection})`}</option>
       {!known && <option value={value}>{value} (not found)</option>}
       {choices.map((c) => (

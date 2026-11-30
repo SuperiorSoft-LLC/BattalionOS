@@ -84,6 +84,10 @@ impl Rules {
                 return false;
             }
         }
+        // x-regex: the string is itself a pattern (a text field's `pattern`), so it must compile.
+        if node.get("x-regex").is_some() && !v.as_str().is_some_and(|s| regex::Regex::new(s).is_ok()) {
+            return false;
+        }
         if node.get("x-day").is_some() && !v.as_str().is_some_and(is_day) {
             return false;
         }
@@ -204,6 +208,8 @@ pub fn check(text: &str) -> Result<Value, Vec<Problem>> {
                         let msg = match (key.as_str(), n.get("type").and_then(Value::as_str)) {
                             ("options", _) => "must be a list of at least one choice",
                             ("collection", _) => "must be the slug of another collection",
+                            ("format", _) => "must be \"email\"",
+                            (_, _) if n.get("x-regex").is_some() => "must be a regular expression",
                             (_, _) if n.get("x-day").is_some() => "must be a date (YYYY-MM-DD)",
                             (_, Some("boolean")) => "must be true or false",
                             (_, Some("integer")) => "must be a whole number of 0 or more",

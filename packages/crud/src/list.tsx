@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { recordTitle, type CrudRecord } from "./records";
 import { fieldLabel, type Collection, type FieldDef } from "./schema";
-import type { RecordStore } from "./stores";
+import { sharedWatch, type RecordStore } from "./stores";
 import { useCollection } from "./views";
 
 /** A field name, or one of the record's own keys. */
@@ -106,14 +106,13 @@ export function useLiveRecords(store: RecordStore, reload: () => unknown, opts: 
       setMode("poll");
       if (pollMs > 0) poll = setInterval(() => void reload(), pollMs);
     };
-    if (store.watch) {
+    const watch = sharedWatch(store);
+    if (watch) {
       setMode("watch");
-      store
-        .watch(() => {
-          clearTimeout(timer);
-          timer = setTimeout(() => void reload(), debounceMs);
-        })
-        .then((s) => (gone ? s() : (stop = s)), () => !gone && startPoll());
+      watch(() => {
+        clearTimeout(timer);
+        timer = setTimeout(() => void reload(), debounceMs);
+      }).then((s) => (gone ? s() : (stop = s)), () => !gone && startPoll());
     } else startPoll();
     return () => {
       gone = true;

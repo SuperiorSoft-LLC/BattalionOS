@@ -1,18 +1,47 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* The views' look. Every colour and size is a --bcrud-* variable: set them on any parent to restyle, or leave this file
-   out and style the bcrud-* classes yourself. Light by default, dark under prefers-color-scheme. */
-:root {
+/* SPDX-License-Identifier: MPL-2.0 */
+/* The views' look. Every colour and size is a --bcrud-* variable; an app sets any of them on :root (or any parent) to
+   restyle, or leaves this file out and styles the bcrud-* classes itself. CRUD-9: the defaults follow the OS theme: the
+   OS window tokens (--bos-win-*, put on the page by theme.ts from the os_theme event) when present, else this palette;
+   the scheme is the OS one (data-bos-scheme) inside the OS, prefers-color-scheme outside. All at zero specificity
+   (:where), so an app's own rule always wins. */
+:where(:root) {
   --bcrud-font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  --bcrud-fg: #1d2430; --bcrud-muted: #5d6778; --bcrud-bg: #f6f7f9; --bcrud-card: #ffffff;
-  --bcrud-border: #d6dae1; --bcrud-accent: #3b6fd8; --bcrud-accent-fg: #ffffff; --bcrud-row-on: #e8effc;
-  --bcrud-danger: #b42318; --bcrud-danger-bg: #fdecea; --bcrud-radius: 8px; --bcrud-gap: 12px;
+  --bcrud-radius: var(--bos-win-radius, 8px); --bcrud-gap: 12px;
+  --bcrud-fg: var(--bos-win-fg, #1d2430);
+  --bcrud-muted: #5d6778;
+  --bcrud-bg: var(--bos-win-bg, #f6f7f9);
+  --bcrud-card: #ffffff;
+  --bcrud-border: var(--bos-win-border, #d6dae1);
+  --bcrud-accent: var(--bos-win-focus-ring, #3b6fd8);
+  --bcrud-accent-fg: #ffffff;
+  --bcrud-row-on: var(--bos-win-btn-hover, #e8effc);
+  --bcrud-danger: var(--bos-win-btn-danger, #b42318);
+  --bcrud-danger-bg: #fdecea;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bcrud-fg: #e6e9ef; --bcrud-muted: #9aa3b2; --bcrud-bg: #15181d; --bcrud-card: #1d2128;
-    --bcrud-border: #333a45; --bcrud-accent: #6c9bff; --bcrud-accent-fg: #0d1117; --bcrud-row-on: #26324a;
-    --bcrud-danger: #ff8a80; --bcrud-danger-bg: #3a1f1f;
-  }
+@media (prefers-color-scheme: dark) { :where(:root:not([data-bos-scheme="light"])) {
+  --bcrud-fg: var(--bos-win-fg, #e6e9ef);
+  --bcrud-muted: #9aa3b2;
+  --bcrud-bg: var(--bos-win-bg, #15181d);
+  --bcrud-card: #1d2128;
+  --bcrud-border: var(--bos-win-border, #333a45);
+  --bcrud-accent: var(--bos-win-focus-ring, #6c9bff);
+  --bcrud-accent-fg: #0d1117;
+  --bcrud-row-on: var(--bos-win-btn-hover, #26324a);
+  --bcrud-danger: var(--bos-win-btn-danger, #ff8a80);
+  --bcrud-danger-bg: #3a1f1f;
+} }
+:where(:root[data-bos-scheme="dark"]) {
+  --bcrud-fg: var(--bos-win-fg, #e6e9ef);
+  --bcrud-muted: #9aa3b2;
+  --bcrud-bg: var(--bos-win-bg, #15181d);
+  --bcrud-card: #1d2128;
+  --bcrud-border: var(--bos-win-border, #333a45);
+  --bcrud-accent: var(--bos-win-focus-ring, #6c9bff);
+  --bcrud-accent-fg: #0d1117;
+  --bcrud-row-on: var(--bos-win-btn-hover, #26324a);
+  --bcrud-danger: var(--bos-win-btn-danger, #ff8a80);
+  --bcrud-danger-bg: #3a1f1f;
 }
 .bcrud-page { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.5fr); gap: var(--bcrud-gap); align-items: start; font: var(--bcrud-font); color: var(--bcrud-fg); }
 @media (max-width: 640px) { .bcrud-page { grid-template-columns: 1fr; } }

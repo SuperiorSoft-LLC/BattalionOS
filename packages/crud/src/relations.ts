@@ -5,9 +5,13 @@
 import type { RelationChoice, RelationSource } from "./kind-fields";
 import { BUILTIN_CHECKS, recordTitle, type CrudRecord, type FieldCheck } from "./records";
 import { BUILTIN_FIELD_TYPES, parseCollection, type Collection } from "./schema";
-import { fsStore, memoryStore, readDefinition, StoreError, type FsStoreOptions, type OsCall, type RecordStore } from "./stores";
+import { fsStore, memoryStore, readDefinition, sharedWatch, StoreError, type FsStoreOptions, type OsCall, type RecordStore } from "./stores";
 
-function cached(load: (slug: string) => Promise<RelationChoice[]>): RelationSource & { refresh(slug?: string): void } {
+function cached(
+  load: (slug: string) => Promise<RelationChoice[]>,
+  /** The store of `slug`, for `watch` (one shared watch per store, `sharedWatch`). */
+  storeOf?: (slug: string) => Promise<RecordStore | undefined>,
+): RelationSource & { refresh(slug?: string): void } {
   const memo = new Map<string, Promise<RelationChoice[]>>();
   const src = (slug: string) => {
     let p = memo.get(slug);
@@ -18,7 +22,17 @@ function cached(load: (slug: string) => Promise<RelationChoice[]>): RelationSour
     }
     return p;
   };
-  return Object.assign(src, { refresh: (slug?: string) => (slug ? memo.delete(slug) : memo.clear()) });
+  const refresh = (slug?: string) => void (slug ? memo.delete(slug) : memo.clear());
+  const watch = async (slug: string, onChange: () => void) => {
+    const store = await storeOf?.(slug);
+    const w = store && sharedWatch(store);
+    if (!w) throw new StoreError(`"${slug}" cannot be watched`, "unsupported");
+    return w(() => {
+      refresh(slug);
+      onChange();
+    });
+  };
+  return Object.assign(src, { refresh }, storeOf ? { watch } : {});
 }
 
 const toChoices = (c: Collection, records: CrudRecord[]) => records.map((r) => ({ id: r.id, title: recordTitle(c, r) }));
@@ -26,16 +40,22 @@ const toChoices = (c: Collection, records: CrudRecord[]) => records.map((r) => (
 /** Choices from collections on the OS files, read through their kept definitions. */
 export function filesRelationSource(
   os: OsCall,
-  opts: Pick<FsStoreOptions, "root" | "fsRoot"> & { types?: readonly string[]; checks?: Readonly<Record<string, FieldCheck>> } = {},
+  opts: Pick<FsStoreOptions, "root" | "fsRoot" | "onEvent"> & { types?: readonly string[]; checks?: Readonly<Record<string, FieldCheck>> } = {},
 ) {
-  return cached(async (slug) => {
+  const stores = new Map<string, RecordStore>();
+  const src = cached(async (slug) => {
     const kept = await readDefinition(os, slug, opts);
     if (kept === undefined) throw new StoreError(`no collection "${slug}" (no ${slug}/collection.json)`, "not_found");
     const p = parseCollection(kept, opts.types ?? BUILTIN_FIELD_TYPES);
     if (!p.ok) throw new StoreError(`the definition of "${slug}" is bad: ${p.problems[0]!.path} ${p.problems[0]!.message}`, "invalid");
-    const list = await fsStore(os, p.value, { ...opts, checks: opts.checks ?? BUILTIN_CHECKS }).list();
-    return toChoices(p.value, list.records);
-  });
+    let store = stores.get(slug);
+    if (!store) stores.set(slug, (store = fsStore(os, p.value, { ...opts, checks: opts.checks ?? BUILTIN_CHECKS })));
+    return toChoices(p.value, (await store.list()).records);
+  }, opts.onEvent ? async (slug) => {
+    if (!stores.has(slug)) await src(slug);
+    return stores.get(slug);
+  } : undefined);
+  return src;
 }
 
 /** Choices from stores the app already has (a memory store, an app store, a remote one), keyed by slug. */
@@ -44,7 +64,7 @@ export function storesRelationSource(stores: Readonly<Record<string, { collectio
     const s = stores[slug];
     if (!s) throw new StoreError(`no collection "${slug}"`, "not_found");
     return toChoices(s.collection, (await s.store.list()).records);
-  });
+  }, async (slug) => stores[slug]?.store);
 }
 
 /** A fixed list, for tests and samples. */

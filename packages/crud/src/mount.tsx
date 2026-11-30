@@ -11,6 +11,7 @@ import { filesRelationSource } from "./relations";
 import { checksOf, CollectionProvider, CollectionView, CreateView, ReadView } from "./views";
 import { ManageView } from "./edit";
 import { TableView } from "./list";
+import { followOsTheme } from "./theme";
 
 export interface MountOptions {
   /** The collection definition (an object or its JSON text). It is checked; a bad one is shown, not mounted. */
@@ -56,6 +57,7 @@ function showProblem(el: Element, text: string): void {
 
 /** Draw a view of one collection into `el`. Rejects (after showing why in `el`) when the definition is bad. */
 export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
+  followOsTheme(); // CRUD-9: the default skin takes the OS theme (theme.ts)
   const kinds = { ...BUILTIN_KINDS, ...opts.kinds };
   const types = Object.keys(kinds);
   const rules = rulesOf(kinds);
@@ -100,7 +102,7 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
       ))}
     </>
   );
-  const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks }) : undefined);
+  const relations = opts.relations ?? (storage === "files" && opts.os ? filesRelationSource(opts.os, { root: opts.root, types, checks, onEvent: opts.onEvent }) : undefined);
   const root = createRoot(el);
   root.render(
     <StrictMode>

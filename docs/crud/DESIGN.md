@@ -181,7 +181,13 @@ Headless first, each part usable alone (`src/list.tsx`):
 | `<Pager list>` | Previous / page n of m / next, for any `RecordList`. |
 
 Store: `RecordStore.watch?(onChange)` is optional (additive). `fsStore(os, c, {onEvent})` has it when given the page's
-OS events (`bos.onEvent`, or `listen` of `bos-frame.js`); `memoryStore` has it; `appStore` has none, so lists poll it.
+OS events (`bos.onEvent`, or `listen` of `bos-frame.js`); `memoryStore` has it; `appStore` has none, so lists poll it:
+the OS key/value store (`battalion-host` `appstore.rs`) sends no change event, its only writers are the app's own pages,
+and writes through one provider show at once anyway (CRUD-8 checked; add `watch` there when the OS gains a store event).
+
+One watch per store (CRUD-8): `sharedWatch(store)` wraps `store.watch` ref-counted (a `WeakMap` per store). The first
+subscriber starts the store's watch, the last stop ends it. `useLiveRecords` and the relation picker use it, so any number
+of tables over one collection (in one provider or several sharing the store) cost one OS watch.
 
 Overrides, lightest first: `--bcrud-*` / `.bcrud-table*` classes; props (`pageSize`, `initialSort`, `initialDir`,
 `filterFields`, `heading`, `empty`, `onSelect`); one cell (`cells={{title: r => ...}}`); the columns (`columns={[...columnsOf(c), extra]}`);
@@ -225,7 +231,11 @@ interface FieldKind { check: FieldCheck; Input: ComponentType<FieldInputProps>; 
 ```
 
 `check` is framework-free (`records.ts`), so a script, a store and a test all use the same rule. `text` is built in:
-it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`. A
+it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`.
+CRUD-8 added `pattern` (a JS regular expression, `u` flag, matched against the whole value), `patternMessage` (the
+error shown instead of "<label> is not in the right form") and `format: "email"` (a named pattern, `TEXT_FORMATS`; the
+input becomes `type="email"`). A pattern that does not compile is refused in the definition by both `parseCollection` and
+`bos-pack bake` (schema key `x-regex`); keep patterns to the syntax JS and Rust `regex` share (no look-around). A
 required field with no value is refused. Keys that are not fields are dropped. 
 
 **The registry (CRUD-5).** `BUILTIN_KINDS` is the registry: type -> `{check, Input, Display, options?}`. `options` is the
@@ -245,6 +255,10 @@ controls only, no date or picker library.
 A relation's picker reads the other collection through a `RelationSource` (`slug -> [{id, title}]`), given with
 `<RelationSourceProvider>`; `mount()` gives `filesRelationSource` (the other collection's kept definition and records,
 cached per slug, `refresh()`), and `storesRelationSource` / `memoryRelationSource` cover stores the app already holds.
+CRUD-8: a source may also have `watch(slug, onChange)`; the stores sources have it, and `filesRelationSource` has it when
+given `onEvent` (`mount()` passes it). The picker then follows the other collection: a record added on the same page or by
+another app appears without a reopen (the cache for that slug is dropped on each change, so it is still read once per
+change, not per picker). A source without `watch` re-reads when the picker gets focus.
 Without a source the input is an id box. A missing record shows its id (`(not found)` in the picker), never an error:
 the check does not look across collections. Rich text is still to come.
 
@@ -263,12 +277,33 @@ kind (`kinds={{rating}}` with its own `options` rule).
 - Two providers on one page (two collections) keep separate records and separate element ids (`useId`). This is
   tested.
 
+## 8b. The skin follows the OS theme (CRUD-9)
+
+The OS already pushes its window tokens (`--bos-win-*`, `kit/lib/win-tokens.ts`, WM-4) to every app frame as
+`{bos:1, event:"os_theme", tokens}` at start and on a light/dark change. `theme.ts` (`followOsTheme`, called once by
+`mount`, exported for apps that render the components themselves) puts those tokens on the page root and sets
+`data-bos-scheme="light|dark"` from the window background. `styles.css` maps the skin onto them:
+
+| `--bcrud-*` | OS token | | `--bcrud-*` | OS token |
+|---|---|---|---|---|
+| `fg` | `--bos-win-fg` | | `accent` | `--bos-win-focus-ring` |
+| `bg` | `--bos-win-bg` | | `row-on` | `--bos-win-btn-hover` |
+| `border` | `--bos-win-border` | | `danger` | `--bos-win-btn-danger` |
+| `radius` | `--bos-win-radius` | | | |
+
+The rest (`muted`, `card`, `accent-fg`, `danger-bg`) come from the skin's light or dark palette, picked by the OS
+scheme. Every mapping falls back to the pre-CRUD-9 value, so outside the OS (no event) the look is unchanged and the
+scheme follows `prefers-color-scheme`. No new token names, no runtime dependency, no OS change: the skin reuses the
+event the window chrome already gets. Trade-off: the OS has no general UI token set yet (only window chrome tokens), so
+`card` and `muted` are not OS-driven; when the OS gains such tokens, map them here with the same fallback pattern.
+
 ## 9. Override or replace
 
 These run from the lightest change to the heaviest. None of them edits a package file, so none of them puts the app
 under MPL-2.0 (section 3).
 
-1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes.
+1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes. The skin's own
+   rules sit at zero specificity (`:where(:root)`), so any app rule on `:root` or a parent wins, in either OS theme.
 2. **Props:** `submitLabel`, `heading`, `order`, `initial`, `renderDetail`.
 3. **One field:** `inputs={{title: MyTitleInput}}` and `displays={{...}}`, keyed by field name.
 4. **One type, everywhere:** `kinds={{text: myText}}`, or add a type (`kinds={{rating: ratingKind}}`, then pass
