@@ -277,12 +277,33 @@ kind (`kinds={{rating}}` with its own `options` rule).
 - Two providers on one page (two collections) keep separate records and separate element ids (`useId`). This is
   tested.
 
+## 8b. The skin follows the OS theme (CRUD-9)
+
+The OS already pushes its window tokens (`--bos-win-*`, `kit/lib/win-tokens.ts`, WM-4) to every app frame as
+`{bos:1, event:"os_theme", tokens}` at start and on a light/dark change. `theme.ts` (`followOsTheme`, called once by
+`mount`, exported for apps that render the components themselves) puts those tokens on the page root and sets
+`data-bos-scheme="light|dark"` from the window background. `styles.css` maps the skin onto them:
+
+| `--bcrud-*` | OS token | | `--bcrud-*` | OS token |
+|---|---|---|---|---|
+| `fg` | `--bos-win-fg` | | `accent` | `--bos-win-focus-ring` |
+| `bg` | `--bos-win-bg` | | `row-on` | `--bos-win-btn-hover` |
+| `border` | `--bos-win-border` | | `danger` | `--bos-win-btn-danger` |
+| `radius` | `--bos-win-radius` | | | |
+
+The rest (`muted`, `card`, `accent-fg`, `danger-bg`) come from the skin's light or dark palette, picked by the OS
+scheme. Every mapping falls back to the pre-CRUD-9 value, so outside the OS (no event) the look is unchanged and the
+scheme follows `prefers-color-scheme`. No new token names, no runtime dependency, no OS change: the skin reuses the
+event the window chrome already gets. Trade-off: the OS has no general UI token set yet (only window chrome tokens), so
+`card` and `muted` are not OS-driven; when the OS gains such tokens, map them here with the same fallback pattern.
+
 ## 9. Override or replace
 
 These run from the lightest change to the heaviest. None of them edits a package file, so none of them puts the app
 under MPL-2.0 (section 3).
 
-1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes.
+1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes. The skin's own
+   rules sit at zero specificity (`:where(:root)`), so any app rule on `:root` or a parent wins, in either OS theme.
 2. **Props:** `submitLabel`, `heading`, `order`, `initial`, `renderDetail`.
 3. **One field:** `inputs={{title: MyTitleInput}}` and `displays={{...}}`, keyed by field name.
 4. **One type, everywhere:** `kinds={{text: myText}}`, or add a type (`kinds={{rating: ratingKind}}`, then pass

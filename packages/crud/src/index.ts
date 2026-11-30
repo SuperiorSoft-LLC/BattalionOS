@@ -11,4 +11,5 @@ export * from "./relations";
 export * from "./views";
 export * from "./edit";
 export * from "./list";
+export { applyOsTheme, followOsTheme, isDarkColor } from "./theme";
 export { mount, type MountOptions, type Mounted } from "./mount";
