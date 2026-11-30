@@ -19,7 +19,7 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, winListIds, type Win } from "./store";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
@@ -369,8 +369,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     if (e.change === "closed" && typeof e.wid === "string") dispatch({ type: "win-closed", id: e.id, wid: e.wid });
     loadWins(e.id);
   }), [os, loadWins]);
-  const viewIds = m.views.join(",");
-  useEffect(() => { for (const id of m.views) loadWins(id); }, [viewIds, loadWins]); // eslint-disable-line react-hooks/exhaustive-deps
+  const winIds = winListIds(m).join(",");
+  useEffect(() => { for (const id of winIds ? winIds.split(",") : []) loadWins(id); }, [winIds, loadWins]);
   const winOp = useCallback((id: string, wid: string, op: WinOp) => {
     // WINDOW-MODEL-1: a click on the OS taskbar is the OS's call (no `window` permission of the app is asked).
     void winCall(id, op === "focus" ? "os_win_focus" : op === "minimize" ? "os_win_minimize" : "os_win_close", { wid }).then(() => {

@@ -223,6 +223,12 @@ export const taskItems = (m: Model): TaskItem[] =>
     .filter((a) => RUNNING.includes(a.state) || a.state === "failed")
     .map((a) => ({ id: a.id, running: a.state === "running", badge: a.state === "failed", mark: a.badge ?? null }));
 
+/** BG-REBUILD (2dcd348a): the apps whose window list the shell reads: every app with a view and every running app. A desktop rebuilt
+ *  after "Run OS in background" has no views yet, so a running app's open native windows are read here, not left to its next
+ *  window event (until then its button said "running in the background, no window"). */
+export const winListIds = (m: Model): string[] =>
+  [...m.views, ...taskItems(m).filter((t) => t.running).map((t) => t.id)].filter((id, i, all) => all.indexOf(id) === i);
+
 /** A taskbar button: a live or failed app (`taskItems`), and any app with a view, even one that stopped. `active` = it fills the app area. */
 /** `ended` (AND-6): the app's phone slot ended; the button stays, not running, and a tap opens the app fresh (as Windows shows a closed app). */
 /** WM-3: `key` is unique per button; `windows` are the app's open windows (grouped), or the one window of an ungrouped button (`wid`).
