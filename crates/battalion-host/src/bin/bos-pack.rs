@@ -5,7 +5,11 @@
 //! ```text
 //! bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <https://.../>] [--platforms a,b] [--channel <name>]
 //! bos-pack --new-key <file>        make an unprotected minisign key (<file>, and its public half <file>.pub)
+//! bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]
 //! ```
+//! CRUD-6 `bake`: a plain no-build app that mounts the core CRUD views (packages/crud) for one collection definition,
+//! checked with packages/crud/collection.schema.json. A re-bake keeps a file the user edited unless `--force`.
+//! CRUD-7: the baked page loads the crud library the OS serves (`/_bos/sdk/crud/1/`); `--embed` copies it into `lib/` instead.
 //! `<app-folder>` holds `app.json` at its root (an unpacked app). `--out` (default `out`) is left out of the package when
 //! it is inside the app folder. `--key`: a minisign secret key file without a password (`minisign -G -W`, or `--new-key`);
 //! without it a THROWAWAY key signs (fine for a local test, never for a release). The key is read from the path given
@@ -15,8 +19,12 @@ use battalion_host::armory::devicekey::DeviceKey;
 use battalion_host::armory::pack::{pack, PackOptions};
 use std::path::PathBuf;
 
+#[path = "bake/mod.rs"]
+mod bake;
+
 fn usage() -> ! {
-    eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64] [--channel stable]\n       bos-pack --new-key <file>");
+    eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64] [--channel stable]\n       bos-pack --new-key <file>
+       bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]");
     std::process::exit(64)
 }
 
@@ -44,8 +52,49 @@ fn new_key(path: PathBuf) {
     println!("Made {} (secret: keep it private) and {} (public: its line goes in your catalog entry)", path.display(), pubp.display());
 }
 
+fn bake_cmd(mut args: impl Iterator<Item = String>) {
+    let (mut pos, mut o) = (Vec::new(), bake::BakeOptions { views: vec![], id: None, force: false, embed: false });
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--views" => o.views = args.next().unwrap_or_else(|| usage()).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+            "--id" => o.id = Some(args.next().unwrap_or_else(|| usage())),
+            "--force" => o.force = true,
+            "--embed" => o.embed = true,
+            s if s.starts_with("--") => usage(),
+            _ => pos.push(a),
+        }
+    }
+    let [def, out] = pos.as_slice() else { usage() };
+    let text = std::fs::read_to_string(def).unwrap_or_else(|e| fail(format!("{def}: {e}")));
+    let doc = bake::check(&text).unwrap_or_else(|ps| {
+        for p in &ps {
+            eprintln!("{def}: {p}");
+        }
+        fail(format!("{def}: {} problem(s); nothing written", ps.len()))
+    });
+    let done = bake::bake(&doc, std::path::Path::new(out), &o).unwrap_or_else(|e| fail(e));
+    let mut kept = 0;
+    for (f, a) in &done {
+        let w = match a {
+            bake::Action::Wrote => "wrote   ",
+            bake::Action::Replaced => "replaced",
+            bake::Action::Same => "same    ",
+            bake::Action::Kept => {
+                kept += 1;
+                "KEPT    "
+            }
+        };
+        println!("  {w} {f}");
+    }
+    println!("Baked {} into {}{}", doc["slug"].as_str().unwrap_or(""), out, if kept > 0 { format!(" ({kept} file(s) you edited were kept; --force replaces them)") } else { String::new() });
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("bake") {
+        args.next();
+        return bake_cmd(args);
+    }
     let (mut out, mut key, mut base, mut plats, mut channel, mut app) = (None, None, None, None, None, None::<String>);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| usage());

@@ -120,6 +120,11 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
     let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
     let m = manifest_in(&vdir)?;
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no page"))?;
+    // CRUD-7: an app that declares an OS library major this OS does not ship still opens (its own copy may cover it); say so.
+    let missing = battalion_host::sdk::unserved(&m.sdk);
+    if !missing.is_empty() {
+        eprintln!("app '{id}' asks for OS libraries this OS does not serve: {}", missing.join(", "));
+    }
     let entry = ui.entry.trim_start_matches('/').to_string();
     let page_dir = std::path::Path::new(&entry).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
     // BOS-31: a dev app with a dev server url shows that page (its own hot reload works); the same frame, origin check and

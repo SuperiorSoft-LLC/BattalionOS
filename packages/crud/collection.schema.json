@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://battalionos.dev/schemas/crud/collection-1.json",
+  "title": "Battalion CRUD collection definition, format 1",
+  "description": "The one rule set for a collection definition (docs/crud/DESIGN.md section 4). Read by `bos-pack bake` (Rust) and kept equal to src/schema.ts parseCollection by test/collection-schema.test.ts. Rules JSON Schema cannot say are in x-crossRules and checked by both sides.",
+  "type": "object",
+  "required": [
+    "format",
+    "slug",
+    "fields"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "label": {
+      "$ref": "#/$defs/nonEmpty"
+    },
+    "labelSingular": {
+      "$ref": "#/$defs/nonEmpty"
+    },
+    "titleField": {
+      "type": "string"
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/field"
+      }
+    }
+  },
+  "$defs": {
+    "nonEmpty": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "not": {
+            "enum": [
+              "id",
+              "createdAt",
+              "updatedAt"
+            ]
+          }
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "text",
+            "number",
+            "boolean",
+            "date",
+            "select",
+            "multiline",
+            "relation"
+          ]
+        },
+        "label": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "hint": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "finite": {
+      "type": "number"
+    },
+    "day": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "x-day": true
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "choice": {
+      "x-oneOf": [
+        "nonEmptyString",
+        "{value: non-empty string, label?: string}"
+      ]
+    }
+  },
+  "x-typeOptions": {
+    "text": {
+      "multiline": {
+        "type": "boolean"
+      },
+      "minLength": {
+        "$ref": "#/$defs/count"
+      },
+      "maxLength": {
+        "$ref": "#/$defs/count"
+      },
+      "placeholder": {
+        "$ref": "#/$defs/nonEmpty"
+      }
+    },
+    "number": {
+      "min": {
+        "$ref": "#/$defs/finite"
+      },
+      "max": {
+        "$ref": "#/$defs/finite"
+      },
+      "integer": {
+        "type": "boolean"
+      },
+      "step": {
+        "$ref": "#/$defs/finite"
+      },
+      "placeholder": {
+        "$ref": "#/$defs/nonEmpty"
+      }
+    },
+    "boolean": {},
+    "date": {
+      "min": {
+        "$ref": "#/$defs/day"
+      },
+      "max": {
+        "$ref": "#/$defs/day"
+      }
+    },
+    "select": {
+      "options": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "$ref": "#/$defs/choice"
+        },
+        "x-required": true
+      }
+    },
+    "multiline": {
+      "minLength": {
+        "$ref": "#/$defs/count"
+      },
+      "maxLength": {
+        "$ref": "#/$defs/count"
+      },
+      "rows": {
+        "$ref": "#/$defs/count"
+      },
+      "placeholder": {
+        "$ref": "#/$defs/nonEmpty"
+      }
+    },
+    "relation": {
+      "collection": {
+        "$ref": "#/$defs/slug",
+        "x-required": true
+      }
+    }
+  },
+  "x-crossRules": [
+    "fields[].name unique",
+    "titleField names a field",
+    "minLength <= maxLength",
+    "number min <= max",
+    "number step > 0",
+    "date min/max are real calendar days, min <= max",
+    "select options values unique",
+    "multiline rows >= 1"
+  ]
+}

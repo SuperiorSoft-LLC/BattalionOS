@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "slug": "products",
+  "label": "Products",
+  "labelSingular": "Product",
+  "titleField": "name",
+  "fields": [
+    { "name": "name", "type": "text", "label": "Name", "required": true, "maxLength": 120 },
+    { "name": "price", "type": "number", "label": "Price", "required": true, "min": 0, "step": 0.01, "placeholder": "9.99" },
+    { "name": "sku", "type": "text", "label": "SKU", "required": true, "maxLength": 64 },
+    { "name": "category", "type": "select", "label": "Category", "options": ["clothing", "electronics", "home", "other"] },
+    { "name": "description", "type": "multiline", "label": "Description" },
+    { "name": "inStock", "type": "boolean", "label": "In stock" }
+  ]
+}

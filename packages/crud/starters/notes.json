@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "slug": "notes",
+  "label": "Notes",
+  "labelSingular": "Note",
+  "titleField": "title",
+  "fields": [
+    { "name": "title", "type": "text", "label": "Title", "required": true, "maxLength": 120 },
+    { "name": "body", "type": "multiline", "label": "Body", "hint": "Plain text." }
+  ]
+}
