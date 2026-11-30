@@ -118,7 +118,8 @@
         "$ref": "#/$defs/nonEmpty"
       },
       "pattern": {
-        "$ref": "#/$defs/nonEmpty",
+        "type": "string",
+        "pattern": "\\S",
         "x-regex": true
       },
       "patternMessage": {

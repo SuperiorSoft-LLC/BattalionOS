@@ -181,7 +181,13 @@ Headless first, each part usable alone (`src/list.tsx`):
 | `<Pager list>` | Previous / page n of m / next, for any `RecordList`. |
 
 Store: `RecordStore.watch?(onChange)` is optional (additive). `fsStore(os, c, {onEvent})` has it when given the page's
-OS events (`bos.onEvent`, or `listen` of `bos-frame.js`); `memoryStore` has it; `appStore` has none, so lists poll it.
+OS events (`bos.onEvent`, or `listen` of `bos-frame.js`); `memoryStore` has it; `appStore` has none, so lists poll it:
+the OS key/value store (`battalion-host` `appstore.rs`) sends no change event, its only writers are the app's own pages,
+and writes through one provider show at once anyway (CRUD-8 checked; add `watch` there when the OS gains a store event).
+
+One watch per store (CRUD-8): `sharedWatch(store)` wraps `store.watch` ref-counted (a `WeakMap` per store). The first
+subscriber starts the store's watch, the last stop ends it. `useLiveRecords` and the relation picker use it, so any number
+of tables over one collection (in one provider or several sharing the store) cost one OS watch.
 
 Overrides, lightest first: `--bcrud-*` / `.bcrud-table*` classes; props (`pageSize`, `initialSort`, `initialDir`,
 `filterFields`, `heading`, `empty`, `onSelect`); one cell (`cells={{title: r => ...}}`); the columns (`columns={[...columnsOf(c), extra]}`);
@@ -225,7 +231,11 @@ interface FieldKind { check: FieldCheck; Input: ComponentType<FieldInputProps>; 
 ```
 
 `check` is framework-free (`records.ts`), so a script, a store and a test all use the same rule. `text` is built in:
-it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`. A
+it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`.
+CRUD-8 added `pattern` (a JS regular expression, `u` flag, matched against the whole value), `patternMessage` (the
+error shown instead of "<label> is not in the right form") and `format: "email"` (a named pattern, `TEXT_FORMATS`; the
+input becomes `type="email"`). A pattern that does not compile is refused in the definition by both `parseCollection` and
+`bos-pack bake` (schema key `x-regex`); keep patterns to the syntax JS and Rust `regex` share (no look-around). A
 required field with no value is refused. Keys that are not fields are dropped. 
 
 **The registry (CRUD-5).** `BUILTIN_KINDS` is the registry: type -> `{check, Input, Display, options?}`. `options` is the
@@ -245,6 +255,10 @@ controls only, no date or picker library.
 A relation's picker reads the other collection through a `RelationSource` (`slug -> [{id, title}]`), given with
 `<RelationSourceProvider>`; `mount()` gives `filesRelationSource` (the other collection's kept definition and records,
 cached per slug, `refresh()`), and `storesRelationSource` / `memoryRelationSource` cover stores the app already holds.
+CRUD-8: a source may also have `watch(slug, onChange)`; the stores sources have it, and `filesRelationSource` has it when
+given `onEvent` (`mount()` passes it). The picker then follows the other collection: a record added on the same page or by
+another app appears without a reopen (the cache for that slug is dropped on each change, so it is still read once per
+change, not per picker). A source without `watch` re-reads when the picker gets focus.
 Without a source the input is an id box. A missing record shows its id (`(not found)` in the picker), never an error:
 the check does not look across collections. Rich text is still to come.
 
