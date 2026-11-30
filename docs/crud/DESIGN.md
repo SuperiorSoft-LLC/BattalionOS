@@ -1,0 +1,243 @@
+# Battalion CRUD views: design
+
+Status: first slice built (Create and Read, text field). The name stays neutral ("Battalion CRUD views") until the
+owner picks StarbaseCMS or SateliteCMS. This repository covers the core building blocks only, not the CMS and not
+site deployment.
+
+## 1. Goal
+
+A developer or an agent describes a **collection** (products, users, notes) as JSON. It then gets working views to
+create, read, edit and delete the records, and can ship them in one of two ways:
+
+- **standalone**: the views are the whole app (`apps/notes`).
+- **embedded**: the views are parts inside a bigger app (`apps/workbench`).
+
+Each view, field and store can be overridden or replaced. The building blocks are small, framework-light and usable
+without Node.
+
+## 2. What already existed and was reused
+
+The search for existing work found nothing CRUD- or collection-shaped (BattalionOS history, the infantry board, the
+done tickets). This design is built on the following existing pieces:
+
+| Existing piece | How it is used |
+|---|---|
+| `@battalionos/app-api` (`packages/app-api`, vendored here at `ab1bfd5`) | Every OS call goes through it: `bos.call` in a Vite app, or the generated `bos-frame.js` transport in a plain app. Its **local backend** (`localTransport`) drives all the store tests, so the tests see the OS's real result shapes and refusal codes. |
+| `os_fs_*` calls (`files.read`, `files.write`) | The shared record files (section 5). `os_fs_write` is atomic and refuses an existing name when `overwrite: false`, and a create depends on both. |
+| `os_store_*` (no permission) | `appStore`: records private to one app. |
+| `templates/plain-app` + `bos-frame.js` + `docs/apps/no-node.md` | The Notes app is a plain app. It is packed with `bos-pack` and has no build step (section 10). |
+| `bos-pack` (`battalion-host`) | Packs `apps/notes` unchanged (checked: both platforms, 78 KB). |
+| `scripts/bos-dev.ps1` `-Install` / `-Run` | Installs the folder through the same OS install path as Armory, "Install from folder", headless. |
+| battalionos-files layout (Vite → `dist-app/` = `app.json` + `ui/`) | The Workbench app's build. |
+| Kit `Field` block (`crates/battalion-desktop/ui/kit/blocks/field.tsx`) | The field row has the same shape: label, control, one hint line. The kit itself is **not** imported, because it needs Tailwind and the OS's build. Third-party apps (Files, Armory) do not use it either. Plain CSS with `--bcrud-*` variables keeps the package light. |
+
+## 3. Packages and the licensing boundary
+
+| Path | License | What it is |
+|---|---|---|
+| `packages/crud` (`@battalion/crud`) | **MPL-2.0** | The core: schema loader, record checks, stores, React views, `mount()`. |
+| `packages/crud/dist/battalion-crud.js` | MPL-2.0 | The same code as one ES module with React inside, for plain apps. |
+| `apps/notes`, `apps/workbench` | Apache-2.0 | Sample apps, like the BattalionOS templates. |
+| `vendor/app-api` | Apache-2.0 | An unchanged copy of the SDK client. |
+
+**MPL-2.0 is file-level copyleft.** An app that imports `@battalion/crud`, or ships `battalion-crud.js` unchanged,
+keeps its own license for its own files. Only a changed file *of the package* must stay MPL-2.0 and be shared. Every
+override in section 9 is done from the app's own files (props, kinds, a replacement component), so overriding never
+changes a package file. A team that wants a different base can fork the files, which then stay MPL-2.0.
+
+> License note for the owner: the brief said "MPL-3". There is no MPL-3; the latest is **MPL-2.0**, the license already
+> used for the BattalionOS core. This repo uses MPL-2.0. Please confirm.
+
+**Where this goes next:** the brief asks for "maybe part of the CORE SDK". The proposal is to move `packages/crud` into
+the BattalionOS repo as `packages/crud` beside `packages/app-api`, with the prebuilt `battalion-crud.js` beside the
+`bos-frame.js` of `templates/plain-app`. The move is a copy, because the package has no dependency on app-api (section 5).
+It has **not** been done in this ticket. It needs the owner's word and a branch off `origin/battalion-os`.
+
+## 4. The collection schema
+
+A collection is one JSON document. Format 1:
+
+```json
+{
+  "format": 1,
+  "slug": "notes",
+  "label": "Notes",
+  "labelSingular": "Note",
+  "titleField": "title",
+  "fields": [
+    { "name": "title", "type": "text", "label": "Title", "required": true, "maxLength": 120 },
+    { "name": "body",  "type": "text", "label": "Body",  "multiline": true, "hint": "Plain text." }
+  ]
+}
+```
+
+| Key | Rule |
+|---|---|
+| `format` | Required. This package reads `1`. A newer format is refused, never guessed at. |
+| `slug` | Required. `^[a-z][a-z0-9-]{0,63}$`. Also the folder name. |
+| `label`, `labelSingular` | Optional. They default to the slug, then to the label. |
+| `titleField` | Optional, defaults to the first field. It must name a field. |
+| `fields[]` | At least one field. `name` is `^[A-Za-z][A-Za-z0-9_]{0,63}$`, unique, and not `id`, `createdAt` or `updatedAt` (the record's own keys). `type` must have a field kind (section 7). `label`, `hint`, `required` are common to all fields. Other keys are options of the type (text: `multiline`, `minLength`, `maxLength`, `placeholder`). A custom type keeps its own options as written. |
+
+`parseCollection(doc, knownTypes)` never throws. It returns `{ok: true, value}` or `{ok: false, problems: [{path,
+message}]}`, with a JSON path for every problem (`fields[2].name: "a" is used by an earlier field`), so an agent can
+fix the file from the message alone. `loadCollection` is the throwing form, for definitions shipped in code.
+
+A record is flat: `{id, createdAt, updatedAt, ...one key per field}`. The ids sort by creation time: 9 base-36
+characters of milliseconds, a dash, then 8 random characters.
+
+### Payload-style config vs a Laravel/CakePHP "bake"
+
+| | JSON config (Payload) | Bake generator (Laravel `make:model`, CakePHP `bake`) |
+|---|---|---|
+| Source of truth | The definition, read at run time | Generated code, which the developer then owns |
+| Change a field | Edit one JSON line; every view follows | Re-bake, or hand-edit the generated files |
+| Agents | Easy: write and validate one document, with errors by path | Harder: they must change code consistently |
+| Custom UI | Through override points (section 9) | Total: it is your code |
+| Weight | No codegen, no tooling | Needs a generator |
+
+**Recommendation: the JSON definition is the source of truth, and bake is a thin generator on top of it.** A future
+`bake` command (a Lua script or a tiny CLI) would take a definition and write a starter app folder: `app.json`, the
+definition, and either a `mount()` page (standalone) or a React component built on `useCollection()` that the
+developer then owns. Bake output always still reads the same definition and the same record files, so a baked app
+and a config-driven app work on the same collection. Both stay possible, and nothing in format 1 blocks either.
+Prebaked schemas (a shop's products, a blog's posts) are simply definition files in a library.
+
+## 5. Where data lives
+
+There is no server. Records are JSON on the OS, reached through the page's own OS calls. A store needs only one
+function, `OsCall = (cmd, args) => Promise<unknown>`. That is `bos.call` of app-api, or `send` of `bos-frame.js`, so
+the package depends on neither.
+
+| Store | Layout | Permission | Use |
+|---|---|---|---|
+| `fsStore(os, c, {root?, fsRoot?, readConcurrency?})` | `Collections/<slug>/collection.json` and `Collections/<slug>/records/<id>.json` | `files.read`, `files.write` | Default. **Shared**: every app with the permissions sees the same collection. This is how Notes and Workbench share one. `fsRoot` names a remote file root (FS-REMOTE-2). |
+| `appStore(os, c)` | keys `crud/<slug>/<id>` in the app's own store | none | Private to the app. Small collections only (`store.maxBytes`, 1 MiB in all by default). |
+| `memoryStore(c)` | the page | none | A plain browser, tests. |
+
+The choices behind this layout:
+
+- **One file per record.** A create is one atomic `os_fs_write` with `overwrite: false`, so two apps creating at once
+  never lose a write. A taken id is retried with a new id (3 tries) and never overwritten.
+- **The definition is kept beside the records** (`collection.json`, written only when missing, never replaced). Any
+  app, script or agent can open the collection from its folder alone. An app that ships its own copy prefers a kept
+  definition that passes the check (`mount({useKeptDefinition})`, Workbench's `notesCollection`).
+- **Nothing read from disk is trusted.** Every record read back goes through the same check as a write. A file that
+  fails (not JSON, bad id, id not matching the file name, failing a field rule) is reported in `invalid`, with the
+  reason, and shown folded under the list. It is never dropped silently and never crashes the view.
+- **Limits are options with cheap defaults:** `readConcurrency` is 8 and the collection root is `Collections`. List
+  paging follows the OS `cursor`, and large records are read in chunks of `fs.readMaxBytes`. Both are tested with the
+  local backend's small limits.
+
+What happens when something fails:
+
+| Failure | Result |
+|---|---|
+| No records folder yet | An empty list, not an error |
+| No `files.*` permission | The list shows one banner line with the OS's text and code (`... [permission]`). `mount` still draws the views |
+| A write is refused (`too_large`, `io`, ...) | The form keeps its values and shows one line. Nothing is half-written, because the write is atomic |
+| A file disappears between the list and the read | It is skipped |
+| A stale list (one that started before a create) | Merged: a record this page made is never lost from view |
+
+Errors are `StoreError {code, message, fields?}`. The code comes from the SDK's typed error (`BosError.code`) or from
+the `[code]` that ends the OS's text. Messages are one line and never carry a stack.
+
+## 6. The view API
+
+```tsx
+<CollectionProvider collection={c} store={fsStore(bos.call, c)} kinds={...} inputs={...} displays={...}>
+  <CollectionView />                    {/* the whole page: Create beside Read, the new record selected */}
+  <CreateView onCreated submitLabel initial heading />
+  <ReadView selectedId onSelect order="newest" renderDetail heading />
+  <RecordDetail record={r} />
+</CollectionProvider>
+
+const { collection, records, invalid, status, error, reload, create, inputOf, displayOf } = useCollection();
+
+await mount(element, { collection, os, storage: "files" | "app" | "memory", view: "page" | "create" | "read" });
+```
+
+All the views under one provider share one record list. A record made by `<CreateView>` shows in `<ReadView>` and in
+anything built on `useCollection()` at once (Workbench's "at a glance" card).
+
+| Operation | Slice 1 (built) | Next |
+|---|---|---|
+| List / Read | `ReadView`, `RecordDetail`, `store.list/get` | Paging for large collections (`limit`/`cursor` on `list`), search |
+| Create | `CreateView`, `store.create` | |
+| Edit | | `EditView` (the same form with `initial`), `store.update(id, values, {expectUpdatedAt})`: refused with `conflict` when the file changed since it was read (optimistic concurrency) |
+| Delete | | `DeleteAction` with the shared confirm pattern, `store.remove(id)` (`os_fs_trash` where there is a trash, otherwise `os_fs_delete`) |
+| Live | Reload button | `fsStore` watch (`os_fs_watch`): another app's write shows without Reload |
+
+## 7. Field components
+
+A **field kind** is the whole of one type:
+
+```ts
+interface FieldKind { check: FieldCheck; Input: ComponentType<FieldInputProps>; Display: ComponentType<FieldDisplayProps> }
+```
+
+`check` is framework-free (`records.ts`), so a script, a store and a test all use the same rule. `text` is built in:
+it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`. A
+required field with no value is refused. Keys that are not fields are dropped. The next kinds are number, boolean,
+select, date, relation (a record id of another collection), and rich text. Each adds one `FieldKind` and its options to
+the definition check.
+
+## 8. Standalone and embedded
+
+- **Standalone (no Node):** `apps/notes` is `app.json`, `index.html`, `app.js`, `notes.css`, `notes.collection.json`,
+  `bos-frame.js` and `lib/battalion-crud.(js|css)`. Its `app.js` is one `mount()` call.
+- **Standalone (Vite):** `<CollectionProvider><CollectionView/></CollectionProvider>` as the root.
+- **Embedded:** `apps/workbench` places `<ReadView>` and `<CreateView heading={false} submitLabel="Add note">` in its
+  own grid, beside its own panel (a focus line in its own store) and a card built on `useCollection()`. It reads the
+  same `Collections/notes` files as Notes. In the dev OS, a note made in Notes showed in Workbench, and the other way
+  round (section 11).
+- Two providers on one page (two collections) keep separate records and separate element ids (`useId`). This is
+  tested.
+
+## 9. Override or replace
+
+These run from the lightest change to the heaviest. None of them edits a package file, so none of them puts the app
+under MPL-2.0 (section 3).
+
+1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes.
+2. **Props:** `submitLabel`, `heading`, `order`, `initial`, `renderDetail`.
+3. **One field:** `inputs={{title: MyTitleInput}}` and `displays={{...}}`, keyed by field name.
+4. **One type, everywhere:** `kinds={{text: myText}}`, or add a type (`kinds={{rating: ratingKind}}`, then pass
+   `checksOf(kinds)` to the store and the type to `parseCollection`).
+5. **One view:** use your own component instead of `<ReadView>`, built on `useCollection()`.
+6. **The store:** any object with `where`, `list`, `get` and `create` (`RecordStore`), for example a remote API later.
+7. **Everything:** use only `parseCollection`, `checkValues` and a store, with your own UI.
+
+## 10. The no-Node path
+
+The owner wants everything as light as possible. `pnpm build` in `packages/crud` makes **one** ES module,
+`dist/battalion-crud.js` (237 KB, 74 KB gzip, React 19 production inside), plus `battalion-crud.css`, and copies both
+into `apps/notes/lib`. A plain app then needs no Node at all:
+
+```js
+import { frameTransport } from "./bos-frame.js";
+import { mount } from "./lib/battalion-crud.js";
+const os = frameTransport(window.parent, window, { timeoutMs: 10000 });
+await mount(document.getElementById("app"), { collection: await (await fetch("./notes.collection.json")).json(), os: (c, a) => os.send(c, a) });
+```
+
+It is packed with `bos-pack <folder>` and installed with Armory, "Install from folder", or `bos-dev.ps1 -Install`.
+Node is needed only by whoever changes the package itself. The bundle is committed so that nobody else needs it. The
+page CSP (`script-src 'self'`, `connect-src 'self'`) allows exactly this: external module scripts, and `fetch` of the
+app's own JSON.
+
+## 11. What was checked
+
+- `packages/crud`: 33 unit tests. Schema (problems by path, defaults, custom types), record checks, the stores against
+  the SDK's local backend (one file per record, no overwrite, invalid files reported, list paging and chunked reads,
+  OS refusals including the typed errors of `bos.call`, other roots and folders, the kept definition, app store), and
+  the views in jsdom (create then read, field errors, a refusing store, selection, per-field and per-type overrides,
+  two embeds on one page, `mount`).
+- `apps/workbench`: 2 tests. The embed reads another app's records and its own create lands in the shared folder; the
+  kept definition wins.
+- A dev BattalionOS (`bos-dev.ps1`, its own `-DevRoot` and `-InstanceId`), with both apps installed headless and driven
+  only through UI Automation patterns (ValuePattern, InvokePattern; no input, no focus). The screenshots are in
+  `docs/shots/`, taken with PrintWindow:
+  `notes-0-open.png`, `notes-1-created.png` (a note created and read back; the file on disk held the same values),
+  `workbench-0-open.png` (the embed reads the note made in Notes), `workbench-1-created.png` (a note added from the
+  embed; the headless card follows), `notes-2-reads-workbench-note.png`.
