@@ -3,12 +3,21 @@
 // phone's process slots; opening one more closes the one used longest ago). The host owns the value (shared prefs `bos_slots`).
 // FS-API-1: on the desktop the same dialog shows the OS root folder (apps with `files.read` reach only what is under it; the
 // `fs.root` setting in os.json moves it).
+// PCREPO-3: on the desktop, "Your phone" shares My apps with paired phones.
 // OPEN-WITH-1: on the desktop it also lists the default app per file type ("always use this app"), each with Forget.
+import { PcRepoSettings } from "./PcRepoSettings";
+import type { PcRepoApi } from "./pcRepo";
 import { AppDialog, Button, Field, ToggleGroup, ToggleGroupItem } from "../kit";
 
-export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault }: { open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void }) {
+export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo }: { open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
   return (
     <AppDialog open={open} onOpenChange={onOpenChange} title="Settings">
+      {pcRepo && (
+        <section className="flex flex-col gap-3 border-b pb-4">
+          <h3 className="text-sm font-semibold">Your phone</h3>
+          <PcRepoSettings api={pcRepo} />
+        </section>
+      )}
       {defaultApps !== undefined && (
         <Field id="default-apps" label="Default apps" hint="The app that opens each kind of file without asking. Forget one to be asked again.">
           <div id="default-apps" className="flex flex-col gap-1" role="list">
