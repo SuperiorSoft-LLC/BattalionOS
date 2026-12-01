@@ -203,6 +203,28 @@ fn reply(s: &mut TcpStream, code: u16, text: &str, ctype: &str, csp: &str, body:
     Ok(())
 }
 
+/// SCROLL-1: the OS default scrollbar style, the same for every app page (see scrollbars.css for the override rules).
+pub const OS_SCROLLBARS_CSS: &str = include_str!("scrollbars.css");
+
+/// An app page with the OS scrollbar style as the first thing in its `<head>` (or the very first thing when it has no
+/// head), so every style of the app comes later and, being outside the `bos-default` layer, wins.
+pub fn with_os_scrollbars(page: &[u8]) -> Vec<u8> {
+    let tag = format!("<style data-bos=\"scrollbars\">{OS_SCROLLBARS_CSS}</style>");
+    let lower = String::from_utf8_lossy(page).to_ascii_lowercase();
+    // After `<head ...>` when there is one; else after the doctype; else at the start.
+    let at = match lower.find("<head") {
+        Some(i) if lower[i + 5..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) => lower[i..].find('>').map(|j| i + j + 1),
+        _ => None,
+    }
+    .or_else(|| lower.trim_start().starts_with("<!doctype").then(|| lower.find('>').map(|j| j + 1)).flatten())
+    .unwrap_or(0);
+    let mut out = Vec::with_capacity(page.len() + tag.len());
+    out.extend_from_slice(&page[..at]);
+    out.extend_from_slice(tag.as_bytes());
+    out.extend_from_slice(&page[at..]);
+    out
+}
+
 fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp: &str) -> std::io::Result<()> {
     s.set_nonblocking(false)?;
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -240,6 +262,7 @@ fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp
         match (found, sdk) {
             (_, Some(f)) => reply(&mut s, 200, "OK", mime(Path::new(f.name)), csp, f.bytes, head),
             (Ok(p), None) => match std::fs::read(&p) {
+                Ok(b) if mime(&p).starts_with("text/html") => reply(&mut s, 200, "OK", mime(&p), csp, &with_os_scrollbars(&b), head),
                 Ok(b) => reply(&mut s, 200, "OK", mime(&p), csp, &b, head),
                 Err(_) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
             },
@@ -283,6 +306,34 @@ mod tests {
         assert!(get("/shared.txt").ends_with("root"), "a file at the root wins");
         assert!(get("/nope.js").starts_with("HTTP/1.1 404"));
         assert!(get("/../secret.txt").starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn app_pages_get_the_os_scrollbars_first_in_head() {
+        let out = String::from_utf8(with_os_scrollbars(b"<!doctype html><html><head><link rel=x></head><body></body></html>")).unwrap();
+        assert!(out.starts_with("<!doctype html><html><head><style data-bos=\"scrollbars\">@") || out.contains("<head><style data-bos=\"scrollbars\">"));
+        assert!(out.find("data-bos=\"scrollbars\"").unwrap() < out.find("<link").unwrap(), "app styles come after, so they win");
+        assert!(out.contains("@layer bos-default"));
+        let bare = String::from_utf8(with_os_scrollbars(b"<p>hi</p>")).unwrap();
+        assert!(bare.starts_with("<style data-bos=\"scrollbars\">") && bare.ends_with("<p>hi</p>"));
+        let nohead = String::from_utf8(with_os_scrollbars(b"<!DOCTYPE html><header>x</header>")).unwrap();
+        assert!(nohead.starts_with("<!DOCTYPE html><style"), "<header> is not <head>");
+    }
+
+    #[test]
+    fn served_html_carries_the_style_and_other_files_do_not() {
+        let d = tree();
+        std::fs::write(d.path().join("app/ui/a.css"), "p{}").unwrap();
+        let srv = AppServer::start(d.path().join("app"), vec![]).unwrap();
+        let get = |path: &str| {
+            let mut c = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+            write!(c, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", srv.port()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out
+        };
+        assert!(get("/ui/index.html").contains("data-bos=\"scrollbars\""));
+        assert!(get("/ui/a.css").ends_with("\r\n\r\np{}"));
     }
 
     #[test]
