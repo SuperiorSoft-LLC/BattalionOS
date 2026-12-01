@@ -53,6 +53,11 @@ pub struct InboxRequest {
     /// uninstall: also delete the app's default state folders.
     #[serde(default)]
     pub purge_state: bool,
+    /// CAL-AGENT-1 (`op: "action"`): the app is `id`, the action's name, and its arguments (any JSON the app's action takes).
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub args: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +74,9 @@ pub struct InboxResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     pub message: String,
+    /// CAL-AGENT-1: what an app action answered (`done`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
 }
 
 /// What the approval prompt shows.
@@ -118,6 +126,12 @@ pub enum InboxEvent {
     Answered(InboxResult),
     /// Dev build: show app `id` (the shell opens it); finish with [`Armory::inbox_finish`].
     Open { rid: String, id: String },
+    /// CAL-AGENT-1: an app action was asked; the caller reads the app's manifest and calls [`Armory::action_request`].
+    ActionAsked(InboxRequest),
+    /// CAL-AGENT-1: a write action waits for the person: show its prompt.
+    ActionOffer(super::actions::ActionOffer),
+    /// CAL-AGENT-1: an action may run (a read, or an approved write): open the app and hand it the call.
+    ActionRun(super::actions::ActionOffer),
 }
 
 pub fn valid_rid(rid: &str) -> bool {
@@ -153,7 +167,7 @@ impl Armory {
     pub fn inbox_dir(&self) -> PathBuf {
         inbox_dir(&self.paths)
     }
-    fn staged_dir(&self, rid: &str) -> PathBuf {
+    pub(super) fn staged_dir(&self, rid: &str) -> PathBuf {
         self.inbox_dir().join("staged").join(rid)
     }
     fn result_path(&self, rid: &str) -> PathBuf {
@@ -180,7 +194,7 @@ impl Armory {
     }
 
     fn answer(&self, rid: &str, state: &str, id: Option<&str>, version: Option<&str>, from: Option<String>, message: String) -> InboxResult {
-        let r = InboxResult { schema: 1, rid: rid.into(), state: state.into(), id: id.map(str::to_string), version: version.map(str::to_string), from, message };
+        let r = InboxResult { schema: 1, rid: rid.into(), state: state.into(), id: id.map(str::to_string), version: version.map(str::to_string), from, message, result: None };
         let _ = self.inbox_finish(&r);
         r
     }
@@ -241,6 +255,10 @@ impl Armory {
                         out.push(InboxEvent::Answered(self.answer(&rid, state, req.id.as_deref(), None, None, e.to_string())));
                     }
                 }
+                continue;
+            }
+            if req.op == super::actions::ACTION_OP {
+                out.push(InboxEvent::ActionAsked(req));
                 continue;
             }
             if !DEV_OPS.contains(&req.op.as_str()) {
@@ -415,7 +433,7 @@ impl Armory {
         };
         store::write_json(&staged.join("offer.json"), &offer)?;
         let what = if offer.kind == "update" { "update" } else { "install" };
-        self.inbox_finish(&InboxResult { schema: 1, rid: req.rid.clone(), state: "waiting".into(), id: Some(id), version: Some(version), from: offer.from.clone(), message: format!("waiting for the user's approval to {what} '{}'", offer.name) })?;
+        self.inbox_finish(&InboxResult { schema: 1, rid: req.rid.clone(), state: "waiting".into(), id: Some(id), version: Some(version), from: offer.from.clone(), message: format!("waiting for the user's approval to {what} '{}'", offer.name), result: None })?;
         Ok(offer)
     }
 

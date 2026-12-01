@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { areaOf, labelOf, mainOf, type Model } from "./store";
@@ -171,6 +171,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
             return pick ? os.openWithPick!(r.path, pick.appId, pick.always) : { opened: null, path: r.path };
           },
     openFileTake: os.frameOpenFileTake ? (id) => os.frameOpenFileTake!(id) : undefined,
+    actionTake: os.frameActionTake ? (id) => os.frameActionTake!(id) : undefined,
+    actionDone: os.frameActionDone ? (id, args) => os.frameActionDone!(id, args) : undefined,
     // BOS-ARMORY-APP-1: the Armory app's calls (desktop; the phone keeps its Armory panel for now).
     armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => os.frameArmory!(id, cmd, args),
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
@@ -345,6 +347,17 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       os.onOpenFile?.((payload) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = openFileEventFor(frames, payload);
+        if (r) (r.to as Window).postMessage(r.message, r.origin);
+      }),
+    [os],
+  );
+
+  // CAL-AGENT-1: an action call waits for an app: told to THAT app's frame only (a frame not open yet takes it when its page loads).
+  useEffect(
+    () =>
+      os.onAppAction?.((payload) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
+        const r = appActionEventFor(frames, payload);
         if (r) (r.to as Window).postMessage(r.message, r.origin);
       }),
     [os],

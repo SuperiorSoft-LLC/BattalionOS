@@ -7,6 +7,9 @@
 //! bos-app [--home <dir>] install|update <folder> [--wait <s>]            developer build of the OS only (scripts/bos-dev.ps1)
 //! bos-app [--home <dir>] rollback|uninstall|open <id> [--wait <s>]       developer build of the OS only
 //! bos-app [--home <dir>] status <rid> [--wait <s>]                       the answer to an earlier request
+//! bos-app [--home <dir>] action <app id> <action> [--args <json> | --args-file <path>] --agent <name> [--wait <s>]
+//!                                                                          CAL-AGENT-1: ask an app to run one of its actions
+//!                                                                          (a write waits for the user's approval)
 //! ```
 //! `--home`: the OS data folder (default: BATTALION_HOME, else the installed OS's). One JSON line is printed: the
 //! answer, or `{"state":"waiting",...}`. Exit 0 = approved / done, 2 = still waiting (or no OS read it yet), 1 = declined,
@@ -18,13 +21,14 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 fn usage() -> ! {
-    eprintln!("usage: bos-app [--home <dir>] personal <folder> --agent <name> [--wait <s>]\n       bos-app [--home <dir>] install|update <folder> | rollback|uninstall|open <id> | status <rid> [--wait <s>]");
+    eprintln!("usage: bos-app [--home <dir>] personal <folder> --agent <name> [--wait <s>]\n       bos-app [--home <dir>] action <app id> <action> [--args <json> | --args-file <path>] --agent <name> [--wait <s>]\n       bos-app [--home <dir>] install|update <folder> | rollback|uninstall|open <id> | status <rid> [--wait <s>]");
     std::process::exit(64)
 }
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut home, mut agent, mut wait, mut purge) = (None::<String>, None::<String>, None::<f64>, false);
+    let (mut act_args, mut act_file) = (None::<String>, None::<String>);
     let mut pos = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -32,6 +36,8 @@ fn main() {
             "--agent" => agent = args.next(),
             "--wait" => wait = args.next().and_then(|w| w.parse().ok()),
             "--purge-state" => purge = true,
+            "--args" => act_args = args.next(),
+            "--args-file" => act_file = args.next(),
             "-h" | "--help" => usage(),
             _ => pos.push(a),
         }
@@ -68,6 +74,33 @@ fn main() {
                             eprintln!("bos-app: personal needs --agent <name> (shown to the user in the prompt)");
                             std::process::exit(64)
                         }
+                    }
+                }
+            }
+            "action" => {
+                let Some(action) = pos.get(2) else { usage() };
+                req["id"] = arg.clone().into();
+                req["action"] = action.clone().into();
+                let text = match (&act_args, &act_file) {
+                    (Some(_), Some(_)) => usage(),
+                    (Some(t), None) => Some(t.clone()),
+                    (None, Some(f)) => Some(std::fs::read_to_string(f).unwrap_or_else(|e| {
+                        eprintln!("bos-app: cannot read {f}: {e}");
+                        std::process::exit(64)
+                    })),
+                    (None, None) => None,
+                };
+                if let Some(t) = text {
+                    req["args"] = serde_json::from_str::<serde_json::Value>(&t).unwrap_or_else(|e| {
+                        eprintln!("bos-app: the action arguments are not JSON: {e}");
+                        std::process::exit(64)
+                    });
+                }
+                match &agent {
+                    Some(a) => req["agent"] = a.clone().into(),
+                    None => {
+                        eprintln!("bos-app: action needs --agent <name> (shown to the user when the action changes something)");
+                        std::process::exit(64)
                     }
                 }
             }

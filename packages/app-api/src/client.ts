@@ -3,6 +3,7 @@
 // APP-API-1: the promise client. Every method is one documented OS call (docs/commands.md); errors are typed (errors.ts).
 import { toError } from "./errors";
 import type { FsChangedEvent, FsCopy, FsEncoding, FsProgressEvent, FsEntry, FsList, FsRead, FsRoot, FsRootId, FsStat, FsWatch, FsWrite } from "./fs.gen";
+import type { ActionCall } from "./actions.gen";
 import type { OpenWithResult } from "./open.gen";
 import type { Transport } from "./transport";
 import type { Opened, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
@@ -37,7 +38,14 @@ export interface Bos {
   /** OPEN-WITH-1: `fn` gets each file handed to this app (a path under the OS root): the ones handed before the page loaded,
    *  then each new one. Without `files.read` the app may read and stat that one file only. Returns the unsubscribe. */
   onOpenFile(fn: (path: string) => void): () => void;
+  /** CAL-AGENT-1: run the actions agents ask this app for (declared in app.json `actions`). Each handler gets the call's
+   *  arguments; what it returns (or throws) is the agent's answer. The OS has already asked the person for a `write` action,
+   *  and opens the app when it is not open. Calls run one at a time, oldest first. Returns the unsubscribe. */
+  onAction(handlers: ActionHandlers): () => void;
 }
+
+/** CAL-AGENT-1: the page's handler of each action it declares, by name. */
+export type ActionHandlers = Record<string, (args: unknown, call: ActionCall) => unknown | Promise<unknown>>;
 
 export interface FsApi {
   /** FS-REMOTE-5: the root this api's calls name (`undefined` = the OS's own root, "local"). */
@@ -289,6 +297,41 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
         if (m.event === "os_open_file") void take();
       });
       void take();
+      return () => {
+        live = false;
+        off();
+      };
+    },
+    onAction(handlers) {
+      let live = true;
+      // The event only says "there is a call": the calls come from os_app_action_take, each handed over once; one at a time.
+      let chain: Promise<unknown> = Promise.resolve();
+      const run = async (c: ActionCall) => {
+        const h = Object.prototype.hasOwnProperty.call(handlers, c.action) ? handlers[c.action] : undefined;
+        let done: Record<string, unknown>;
+        try {
+          if (!h) throw new Error(`this app has no handler for '${c.action}'`);
+          const result = await h(c.args, c);
+          done = { rid: c.rid, ok: true, result: result === undefined ? null : result };
+        } catch (e) {
+          done = { rid: c.rid, ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+        await nothing("os_app_action_done", done).catch(() => undefined);
+      };
+      const take = () => {
+        chain = chain.then(() =>
+          call<ActionCall[]>("os_app_action_take", {}).then(
+            async (calls) => {
+              for (const c of calls) if (live) await run(c);
+            },
+            () => undefined,
+          ),
+        );
+      };
+      const off = transport.listen((m) => {
+        if (m.event === "os_app_action") take();
+      });
+      take();
       return () => {
         live = false;
         off();

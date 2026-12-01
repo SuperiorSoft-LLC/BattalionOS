@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CAL-AGENT-1 app actions agents call (os_app_action_take, os_app_action_done), the os_app_action event and app.json actions; the @battalionos/app-api TS types are generated from this file",
+  "$defs": {
+    "ActionCommand": { "enum": ["os_app_action_take", "os_app_action_done"] },
+    "ActionSpec": {
+      "type": "object",
+      "required": ["title"],
+      "properties": { "title": { "type": "string" }, "write": { "type": "boolean" }, "description": { "type": "string" } }
+    },
+    "ActionCall": { "type": "object", "required": ["rid", "action", "args"], "properties": { "rid": { "type": "string" }, "action": { "type": "string" }, "args": {} } },
+    "ActionDoneArgs": {
+      "type": "object",
+      "required": ["rid", "ok"],
+      "properties": { "rid": { "type": "string" }, "ok": { "type": "boolean" }, "result": {}, "error": { "type": "string" } }
+    },
+    "AppActionEvent": { "type": "object", "required": ["bos", "event"], "properties": { "bos": { "const": 1 }, "event": { "const": "os_app_action" } } }
+  }
+}

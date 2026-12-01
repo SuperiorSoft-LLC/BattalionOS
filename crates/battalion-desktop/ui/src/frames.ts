@@ -27,6 +27,9 @@ export type StoreCommand = (typeof STORE_COMMANDS)[number];
 export const OPEN_COMMANDS = ["os_open_with", "os_open_file_take"] as const;
 export type OpenCommand = (typeof OPEN_COMMANDS)[number];
 
+/** CAL-AGENT-1: the app's page takes the action calls agents asked it for, and answers each (no permission: only its own calls). */
+export const ACTION_COMMANDS = ["os_app_action_take", "os_app_action_done"] as const;
+
 /** BOS-ARMORY-APP-1: the Armory app's calls (`os_frame_armory`; the host checks that the frame's app holds `armory.manage` and is
  *  installed signed by the OS key). The same names as `armory_calls.rs` COMMANDS (test/frames.test.ts reads it). */
 export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armory_install", "os_armory_update", "os_armory_update_later", "os_armory_rollback", "os_armory_remove", "os_armory_set_channel", "os_armory_install_from_folder", "os_armory_local_repos", "os_armory_local_repo_add", "os_armory_local_repo_rename", "os_armory_local_repo_remove", "os_armory_local_repo_link", "os_armory_os_state", "os_armory_os_check", "os_armory_os_set_channel", "os_armory_os_install", "os_armory_open"] as const;
@@ -39,7 +42,7 @@ export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armor
 export const ARMORY_HOLDERS = new Set<string>();
 
 /** The app commands a page may call from a frame (the `app-*` capability of docs/commands.md), same names and results. */
-export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ARMORY_COMMANDS] as const;
+export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ACTION_COMMANDS, ...ARMORY_COMMANDS] as const;
 export type FrameCommand = (typeof FRAME_COMMANDS)[number];
 
 /** A frame the shell made: the app it shows, the origin its page has, and its window (null once the frame is gone). `wid` (WM-6):
@@ -75,6 +78,9 @@ export interface FrameBackend {
   openWith?(id: string, args: Record<string, unknown>): Promise<unknown>;
   /** OPEN-WITH-1: the files handed to app `id` (`os_open_file_take`). */
   openFileTake?(id: string): Promise<string[]>;
+  /** CAL-AGENT-1: the action calls handed to app `id` (`os_app_action_take`) and its answer to one (`os_app_action_done`). */
+  actionTake?(id: string): Promise<unknown[]>;
+  actionDone?(id: string, args: Record<string, unknown>): Promise<unknown>;
   /** AND-4: the reason a command outside the list is refused, when the device has its own (a phone: starting a program). */
   refusal?(id: string, cmd: string): Promise<string | undefined>;
   /** BOS-ARMORY-APP-1: an Armory call of app `id` (`os_frame_armory`; the host checks `armory.manage`). Absent = not on this device. */
@@ -182,6 +188,12 @@ export async function answer(frames: readonly FrameEntry[], ev: FrameEvent, be: 
         return reply({ ok: true, result: await be.openWith(frame.id, { path: args.path, ...(typeof args.appId === "string" ? { appId: args.appId } : {}) }) });
       case "os_open_file_take":
         return reply({ ok: true, result: be.openFileTake ? await be.openFileTake(frame.id) : [] });
+      case "os_app_action_take":
+        return reply({ ok: true, result: be.actionTake ? await be.actionTake(frame.id) : [] });
+      case "os_app_action_done":
+        if (!be.actionDone) return reply({ ok: false, error: "app actions are not available on this device yet" });
+        if (typeof args.rid !== "string" || typeof args.ok !== "boolean") return reply({ ok: false, error: "os_app_action_done needs rid and ok [bad_args]" });
+        return reply({ ok: true, result: (await be.actionDone(frame.id, args)) ?? null });
       default: {
         if (!(ARMORY_COMMANDS as readonly string[]).includes(d.cmd)) return reply({ ok: false, error: `'${d.cmd}' is not available to an app's page` });
         if (!be.armory) return reply({ ok: false, error: "the Armory calls are not available on this device yet" });
@@ -234,6 +246,14 @@ export function openFileEventFor(frames: readonly FrameEntry[], payload: unknown
   if (!p || typeof p !== "object" || typeof p.id !== "string" || typeof p.path !== "string") return null;
   const frame = frames.find((f) => f.id === p.id && f.window != null);
   return frame ? { to: frame.window, origin: frame.origin, message: { bos: 1, event: "os_open_file", path: p.path } } : null;
+}
+
+/** CAL-AGENT-1: the host's `os://app-action` event (`{id}`) for the frame of app `id` only: `{bos:1, event:"os_app_action"}`. */
+export function appActionEventFor(frames: readonly FrameEntry[], payload: unknown): { to: unknown; origin: string; message: Record<string, unknown> } | null {
+  const p = payload as Record<string, unknown> | null;
+  if (!p || typeof p !== "object" || typeof p.id !== "string") return null;
+  const frame = frames.find((f) => f.id === p.id && f.window != null);
+  return frame ? { to: frame.window, origin: frame.origin, message: { bos: 1, event: "os_app_action" } } : null;
 }
 
 /** WM-2: the host's `os://win` event (`{bos:1, event:"os_win", id, wid, change, ...}`) for the frame of app `id` only, without `id`. */

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it } from "vitest";
-import { answer, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
+import { answer, appActionEventFor, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
 
 const winA = { name: "frame-a" };
 const winB = { name: "frame-b" };
@@ -77,7 +77,7 @@ describe("identity: the app is the frame that sent the message", () => {
 
 describe("only today's app commands", () => {
   it("lists exactly the six app commands", () => {
-    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_cancel", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info", ...ARMORY_COMMANDS].sort());
+    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_action_done", "os_app_action_take", "os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_cancel", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info", ...ARMORY_COMMANDS].sort());
   });
   for (const cmd of ["os_frame_win_open", "os_win_exit", "os_list_apps", "os_start_app", "os_stop_app", "os_install_app", "os_remove_app", "os_update_app", "os_rollback_app", "os_open_app_window", "os_exit", "os_catalog", "os_open_login", "os_app_page", "os_frame_badge", "core:window:close", "__proto__", ""]) {
     it(`refuses ${JSON.stringify(cmd)}`, async () => {
@@ -336,6 +336,24 @@ describe("OPEN-WITH-1: open with", () => {
     be.openFileTake = async (id) => (id === "app-b" ? ["docs/a.md"] : []);
     const r = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_open_file_take")), be);
     expect(r?.message).toMatchObject({ ok: true, result: ["docs/a.md"] });
+  });
+  it("CAL-AGENT-1: os_app_action_take and os_app_action_done act for the frame's own app only", async () => {
+    const { be } = backend();
+    const seen: [string, unknown][] = [];
+    be.actionTake = async (id) => (id === "app-b" ? [{ rid: "r1", action: "items.add", args: {} }] : []);
+    be.actionDone = async (id, args) => void seen.push([id, args]);
+    const t = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_app_action_take")), be);
+    expect(t?.message).toMatchObject({ ok: true, result: [{ rid: "r1", action: "items.add" }] });
+    const d = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_app_action_done", { rid: "r1", ok: true, result: 3 })), be);
+    expect(d?.message).toMatchObject({ ok: true });
+    expect(seen).toEqual([["app-b", { rid: "r1", ok: true, result: 3 }]]);
+    const bad = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_app_action_done", { ok: true })), be);
+    expect(bad?.message).toMatchObject({ ok: false });
+  });
+  it("CAL-AGENT-1: the app-action event goes to that app's frame only", () => {
+    expect(appActionEventFor(frames, { id: "app-b" })).toEqual({ to: winB, origin: "http://127.0.0.1:5002", message: { bos: 1, event: "os_app_action" } });
+    expect(appActionEventFor(frames, { id: "app-z" })).toBeNull();
+    expect(appActionEventFor(frames, null)).toBeNull();
   });
   it("the open-file event goes to that app's frame only", () => {
     const r = openFileEventFor(frames, { id: "app-b", path: "docs/a.md" });
