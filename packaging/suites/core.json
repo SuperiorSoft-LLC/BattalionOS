@@ -1,0 +1,7 @@
+{
+  "id": "core",
+  "name": "BattalionOS",
+  "description": "The OS only: no app is installed at first start (the Armory and Files ship inside every installer).",
+  "sources": ["https://raw.githubusercontent.com/SuperiorSoft-LLC/battalionOS-apps/main/catalog.json"],
+  "apps": []
+}

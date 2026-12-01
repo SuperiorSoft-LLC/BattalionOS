@@ -1,0 +1,8 @@
+{
+  "id": "infantry",
+  "name": "BattalionOS with Infantry AI",
+  "description": "The OS plus Infantry AI, installed from the catalog at first start. The default suite: the in-app updater and latest.json point at its MSI.",
+  "default": true,
+  "sources": ["https://raw.githubusercontent.com/SuperiorSoft-LLC/battalionOS-apps/main/catalog.json"],
+  "apps": [{ "id": "infantry-ai", "channel": "stable" }]
+}

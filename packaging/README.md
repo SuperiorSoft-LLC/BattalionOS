@@ -61,3 +61,30 @@ swapped for the build only, then restored), and `bos-sandbox.wsb`. Double-click 
 with the kit mapped read-only, `start.ps1` copies it to `C:\BattalionOSKit` and opens the folder, and you run the MSI.
 `check\bos-sandbox-check.wsb` does the same, then installs silently and writes results to a second, writable folder
 (`check.ps1`). `test-msi.ps1` refuses to run outside Windows Sandbox unless `-AllowHost` is given.
+
+## Installer suites (SUITES-1)
+
+A suite is a ready-made download: the OS plus the apps it installs at first start. Suites are data, one file each in
+`suites/`:
+
+```json
+{ "id": "infantry", "name": "BattalionOS with Infantry AI", "description": "...", "default": true,
+  "sources": ["https://raw.githubusercontent.com/SuperiorSoft-LLC/battalionOS-apps/main/catalog.json"],
+  "apps": [{ "id": "infantry-ai", "channel": "stable" }] }
+```
+
+| Suite | Apps at first start |
+|---|---|
+| `core` | none (the OS; the Armory and Files ship in every MSI) |
+| `infantry` (default) | Infantry AI |
+
+**Add a suite:** add `suites/<id>.json` (the `id` equals the file name, `[a-z0-9-]+`; `name`, `description`, `apps`;
+`channel` is `stable` or `prerelease`; app ids must be in the catalog). Check it with `pwsh packaging/check-suites.ps1`
+and `pwsh packaging/tests/check-suites.test.ps1`. Nothing else changes: the next release builds its MSI.
+
+The release (`os-desktop-release.yml`, which runs `release-suites.ps1`) builds one signed MSI per suite,
+`BattalionOS_<ver>_<suite>_x64.msi` with its `.sig`, each carrying that suite's `first-run.json` (written by
+`check-suites.ps1 -Emit`); everything else is identical. Exactly one suite has `"default": true`: its MSI is also published
+under today's name `BattalionOS_<ver>_x64_en-US.msi`, which `latest.json` points at, so the in-app updater path does not
+change. A suite that fails the check fails the release before anything is built. `workflow_dispatch` with `dry_run`
+builds and signs every MSI, prints each one's `first-run.json` and keeps them as a workflow artifact, publishing nothing.
