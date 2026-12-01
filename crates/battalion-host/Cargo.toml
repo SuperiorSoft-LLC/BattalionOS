@@ -22,6 +22,10 @@ blake2 = "0.10"
 getrandom = "0.2"
 # CRUD-6: bos-pack bake reads the patterns of packages/crud/collection.schema.json.
 regex = "1"
+# PCREPO-1: "My apps" served to paired phones over TLS 1.3 with a pinned self-signed P-256 certificate (rustls on ring,
+# already in the tree through ureq; no aws-lc).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.

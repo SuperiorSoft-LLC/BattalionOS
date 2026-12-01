@@ -33,6 +33,8 @@ pub struct Host {
     pub first_run_notice: Mutex<Vec<String>>,
     /// OS-WINDOW-1 (WM-1): the window manager actor's handle (the window table and its persistence).
     pub windows: crate::windows::Windows,
+    /// PCREPO-1/2: "My apps" shared with paired phones (off by default; the desktop starts it, never Android).
+    pub pc_repo: std::sync::Arc<battalion_host::armory::pcrepo::PcRepo>,
 }
 
 impl Host {
@@ -46,7 +48,8 @@ impl Host {
         }
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
-        Host { windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()) }
+        let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
+        Host { pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()) }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
