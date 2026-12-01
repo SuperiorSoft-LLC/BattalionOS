@@ -37,6 +37,7 @@ pub mod personal;
 pub mod progress;
 pub mod recover;
 pub mod remove;
+pub mod submit;
 pub(crate) mod sig;
 pub mod trust;
 pub mod update;
