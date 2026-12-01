@@ -22,6 +22,11 @@ blake2 = "0.10"
 getrandom = "0.2"
 # CRUD-6: bos-pack bake reads the patterns of packages/crud/collection.schema.json.
 regex = "1"
+# PCREPO-1: "My apps" served to paired phones over TLS 1.3 with a pinned self-signed P-256 certificate (rustls on ring,
+# already in the tree through ureq; no aws-lc). PCREPO-4's "Your PC" source pins the PC's certificate with the same
+# rustls (TLS 1.3 only); `tls12` as PCREPO-4 had it.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.
@@ -36,6 +41,8 @@ tempfile = "3"
 # FS-REMOTE-2: the roots tests run a real file service in process (127.0.0.1:0), no Docker.
 bos-fs-service = { path = "../../tools/fs-service" }
 tiny_http = "0.12"
+# PCREPO-4: the mock PC server in the tests (a self-signed certificate, TLS on loopback).
+rcgen = "0.13"
 blake2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]

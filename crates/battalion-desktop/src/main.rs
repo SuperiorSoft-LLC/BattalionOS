@@ -74,6 +74,17 @@ fn main() {
             os_local_repo_remove,
             os_install_from_folder,
             os_local_repo_link,
+            os_pc_repo_status,
+            os_pc_repo_set,
+            os_pc_repo_pair,
+            os_pc_repo_pair_cancel,
+            os_pc_repo_devices,
+            os_pc_repo_revoke,
+            os_pc_repo_reset,
+            os_pc_sources,
+            os_pc_pair,
+            os_pc_unpair,
+            os_pc_auto_update,
             os_personal_requests,
             os_personal_answer,
             os_action_requests,
@@ -186,6 +197,13 @@ fn main() {
                 loop {
                     tauri::async_runtime::block_on(battalion_desktop::commands::process_inbox(&h5, &host));
                     std::thread::sleep(every);
+                }
+            });
+            // PCREPO-1: share "My apps" with paired phones when the person turned it on (off by default: nothing listens).
+            let pc = app.state::<Host>().pc_repo.clone();
+            std::thread::spawn(move || {
+                if let Some(e) = pc.start_if_enabled().error {
+                    eprintln!("pc repo: {e}");
                 }
             });
             // First open: install what the installer asked for (its checkbox), in the background, with progress events.

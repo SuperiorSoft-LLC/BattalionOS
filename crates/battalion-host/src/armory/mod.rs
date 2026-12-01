@@ -32,6 +32,8 @@ pub mod localrepo;
 pub(crate) mod net;
 pub mod osupdate;
 pub mod pack;
+pub mod pcrepo;
+pub mod pcsource;
 pub mod package;
 pub mod personal;
 pub mod actions;
@@ -49,6 +51,7 @@ pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing,
 pub use info::Offer;
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
 pub use actions::{ActionCall, ActionOffer, ACTION_OP};
+pub use pcsource::{parse_pair, PairPayload, PcListing, PcRepoSettings, PcSource, PcStatus};
 pub use personal::{InboxEvent, InboxRequest, InboxResult, PersonalApp, PersonalOffer};
 pub use install::{Installed, InstalledApp};
 pub use progress::{Progress, ProgressSink};
@@ -191,6 +194,8 @@ pub enum ArmoryError {
     PagesOnly(String),
     /// BOS-ARMORY-APP-1: the app asks for a privileged permission (`armory.manage`) and is not signed by the OS publisher.
     Privileged { id: String, permission: String },
+    /// PCREPO-4: pairing with a PC, or a paired PC, refused (the text says why and what to do).
+    PcSource(String),
     Io(String),
 }
 
@@ -237,6 +242,7 @@ impl std::fmt::Display for ArmoryError {
             SchemaBump { from, to } => write!(f, "state schema changes {from} -> {to}; the automatic rollback is refused"),
             NoPrevious => write!(f, "there is no previous version to go back to"),
             Init(m) => write!(f, "init failed: {m}"),
+            PcSource(m) => write!(f, "{m}"),
             Io(m) => write!(f, "{m}"),
         }
     }
@@ -322,6 +328,8 @@ pub struct Armory {
     /// BOS-ARMORY-APP-1: the OS publisher's key lines ([`trust`]): the only keys that may sign an app holding a privileged
     /// permission. Empty = no app may hold one.
     pub(crate) os_keys: std::sync::RwLock<Vec<String>>,
+    /// PCREPO-4: what the `pc://` transport last saw of each paired PC (shared with the fetcher).
+    pub(crate) pc_state: Arc<pcsource::PcState>,
 }
 
 impl Armory {
@@ -339,7 +347,10 @@ impl Armory {
     }
     pub fn with_parts(paths: Paths, sup: Supervisor, os_version: &str, settings: Settings, fetcher: Arc<dyn Fetcher>) -> Armory {
         let os_version = Version::parse(os_version).unwrap_or(Version { parts: [0, 0, 0], pre: None });
-        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None), os_keys: Default::default() }
+        // PCREPO-4: `pc://` urls (a paired PC) go through the pinned-TLS transport; every other url to `fetcher` as before.
+        let pc_state = Arc::new(pcsource::PcState::default());
+        let fetcher: Arc<dyn Fetcher> = Arc::new(pcsource::PcRouter { inner: fetcher, paths: paths.clone(), read_ms: settings.http_timeout_ms, state: pc_state.clone() });
+        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None), os_keys: Default::default(), pc_state }
     }
 
     pub fn settings(&self) -> &Settings {

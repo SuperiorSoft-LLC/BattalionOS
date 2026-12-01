@@ -47,10 +47,10 @@ export type FolderResult =
 export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean }
 /** UPDATE-LIVE-1: what `os_update_app` answers when the running app did not get ready in time (the new version stays staged). */
 export interface NotReady { notReady: true; version: string; reason: string; etaMs?: number | null }
-export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null }
+export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean }
 /** LOCAL-REPO-1: a private local app repo (`os_local_repos`). `registered` = listed in os.json, managed there. */
 export interface LocalRepo { name: string; path: string; registered: boolean; /** ARMORY-LOCAL-2: a folder kept elsewhere; removing it removes only the link. */ linked?: boolean }
-export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean }
+export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[] }
 /** AND-3b: where the page's files are, when the host serves them itself by request interception (Android; absent on the desktop). */
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
@@ -58,6 +58,8 @@ import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
 import type { ArmoryEvent } from "./frames";
+import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
+import type { PcListing, PcSourcesInfo } from "./yourPc";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
 export interface ArmoryProgress { id: string; op: ArmoryOp; stage: string; bytes?: number | null; total?: number | null; percent?: number | null; reason?: string | null; etaMs?: number | null }
@@ -95,6 +97,11 @@ export interface Os {
   linkLocalRepo?(name: string, path?: string): Promise<void>;
   /** ARMORY-LOCAL-2 "Install from folder…". */
   installFromFolder?(req: FolderRequest): Promise<FolderResult>;
+  /** PCREPO-4: "Your PC": the paired PCs, pairing from the QR text, unpair, and the autoUpdate run. Optional: a host without them shows no Your PC tab. */
+  pcSources?(): Promise<PcSourcesInfo>;
+  pcPair?(payload: string, deviceName: string): Promise<void>;
+  pcUnpair?(id: string): Promise<void>;
+  pcAutoUpdate?(): Promise<void>;
   /** PERSONAL-APPS-1: the personal apps waiting for the person's Install / Decline. Optional: a host without them shows no prompt. */
   personalRequests?(): Promise<PersonalOffer[]>;
   /** PERSONAL-APPS-1: the person's click. Only this installs a personal app. */
@@ -155,6 +162,8 @@ export interface Os {
   openWithPick?(path: string, appId: string, always: boolean): Promise<OpenWithResult>;
   /** OPEN-WITH-1: the default app per extension (`os_open_with_defaults`); `clear` forgets one first. */
   openWithDefaults?(clear?: string): Promise<Record<string, string>>;
+  /** PCREPO-3: share My apps with paired phones (os_pc_repo_*); desktop only. */
+  pcRepo?: PcRepoApi;
   /** OPEN-WITH-1: the files handed to app `id` since it last asked (`os_frame_open_file_take`). */
   frameOpenFileTake?(id: string): Promise<string[]>;
   /** OPEN-WITH-1: a file was handed to app `id` (`os://open-file`); returns the unsubscribe. */
@@ -274,6 +283,10 @@ export const hostOs: Os = {
   removeLocalRepo: async (name) => void (await call("os_local_repo_remove", { name })),
   linkLocalRepo: async (name, path) => void (await call("os_local_repo_link", { name, path })),
   installFromFolder: (req) => call<FolderResult>("os_install_from_folder", { ...req }),
+  pcSources: () => call<PcSourcesInfo>("os_pc_sources"),
+  pcPair: async (payload, deviceName) => void (await call("os_pc_pair", { payload, deviceName })),
+  pcUnpair: async (id) => void (await call("os_pc_unpair", { id })),
+  pcAutoUpdate: async () => void (await call("os_pc_auto_update")),
   personalRequests: () => call<PersonalOffer[]>("os_personal_requests"),
   personalAnswer: (rid, approve) => call<PersonalAnswer>("os_personal_answer", { rid, approve }),
   onPersonalRequest(cb) {
@@ -331,6 +344,15 @@ export const hostOs: Os = {
   frameOpenWith: (id, args) => call("os_frame_open_with", { id, args }),
   openWithPick: (path, appId, always) => call("os_open_with_pick", { path, appId, always }),
   openWithDefaults: (clear) => call("os_open_with_defaults", clear ? { clear } : {}),
+  pcRepo: {
+    status: () => call<PcRepoStatus>("os_pc_repo_status"),
+    set: (enabled, lan) => call<PcRepoStatus>("os_pc_repo_set", { enabled, lan }),
+    pair: () => call<PcRepoPairOffer>("os_pc_repo_pair"),
+    pairCancel: async () => void (await call("os_pc_repo_pair_cancel")),
+    devices: async () => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_devices")).devices,
+    revoke: async (deviceId) => (await call<{ removed: boolean }>("os_pc_repo_revoke", { deviceId })).removed,
+    reset: () => call<PcRepoStatus>("os_pc_repo_reset"),
+  },
   frameOpenFileTake: (id) => call("os_frame_open_file_take", { id }),
   frameActionTake: (id) => call("os_frame_action_take", { id }),
   frameActionDone: (id, args) => call("os_frame_action_done", { id, args }),

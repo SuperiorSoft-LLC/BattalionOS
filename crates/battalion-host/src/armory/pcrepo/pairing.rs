@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PCREPO-2: the one-time pair code and the paired devices. Formats copy Infantry's runner link: the code is 16 symbols
+//! of Crockford-style base32 (80 bits, shown `XXXX-XXXX-XXXX-XXXX`), a device secret is 32 lower-case symbols (160 bits),
+//! and only `sha256(secret)` is stored, so a copy of `devices.json` is not a credential.
+//!
+//! The code lives `pcRepo.pairCodeTtlMs` and is spent by the first attempt, right or wrong. Attempts are also limited per
+//! minute for all devices together (`pcRepo.pairAttemptsPerMinute`).
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const CODE_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_SIZE: usize = 16;
+const GROUP: usize = 4;
+const SECRET_ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
+const SECRET_SIZE: usize = 32;
+const ID_SIZE: usize = 12;
+const MINUTE_MS: u64 = 60_000;
+pub const DEVICES_FILE: &str = "devices.json";
+/// How stale `lastSeen` on disk may get before a request writes it again.
+const LAST_SEEN_WRITE_MS: u64 = 60_000;
+
+fn random_symbols(alphabet: &[u8], n: usize) -> String {
+    let mut b = vec![0u8; n];
+    getrandom::getrandom(&mut b).expect("OS random source");
+    b.iter().map(|x| alphabet[(x & 31) as usize] as char).collect()
+}
+
+pub(crate) fn sha256(s: &str) -> [u8; 32] {
+    Sha256::digest(s.as_bytes()).into()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Constant-time equality.
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairError {
+    NoLiveCode,
+    Expired,
+    Wrong,
+    TooMany,
+}
+
+impl PairError {
+    pub fn message(&self) -> &'static str {
+        match self {
+            PairError::NoLiveCode => "no pairing code is live on this PC: it was already used or has expired; open Pair a phone again",
+            PairError::Expired => "the pairing code expired; open Pair a phone again",
+            PairError::Wrong => "wrong pairing code; open Pair a phone again for a new one",
+            PairError::TooMany => "too many pairing attempts; wait a minute and open Pair a phone again",
+        }
+    }
+}
+
+pub struct PairCodes {
+    ttl_ms: u64,
+    per_minute: usize,
+    live: Option<([u8; 32], u64)>,
+    attempts: VecDeque<u64>,
+}
+
+impl PairCodes {
+    pub fn new(ttl_ms: u64, per_minute: usize) -> PairCodes {
+        PairCodes { ttl_ms, per_minute, live: None, attempts: VecDeque::new() }
+    }
+
+    /// A new code (replacing any live one) and its expiry time.
+    pub fn issue(&mut self, now: u64) -> (String, u64) {
+        let raw = random_symbols(CODE_ALPHABET, CODE_SIZE);
+        let expires = now + self.ttl_ms;
+        self.live = Some((sha256(&raw), expires));
+        (raw.as_bytes().chunks(GROUP).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join("-"), expires)
+    }
+
+    /// Drops the live code (the dialog closed, or sharing was turned off).
+    pub fn cancel(&mut self) {
+        self.live = None;
+    }
+
+    pub fn live_until(&self, now: u64) -> Option<u64> {
+        self.live.filter(|(_, e)| now < *e).map(|(_, e)| e)
+    }
+
+    /// `Ok` spends the code; every attempt spends it.
+    pub fn redeem(&mut self, code: &str, now: u64) -> Result<(), PairError> {
+        while self.attempts.front().is_some_and(|t| *t + MINUTE_MS <= now) {
+            self.attempts.pop_front();
+        }
+        if self.attempts.len() >= self.per_minute {
+            self.live = None;
+            return Err(PairError::TooMany);
+        }
+        self.attempts.push_back(now);
+        let Some((digest, expires)) = self.live.take() else { return Err(PairError::NoLiveCode) };
+        if now >= expires {
+            return Err(PairError::Expired);
+        }
+        let normal: String = code.to_ascii_uppercase().chars().filter(|c| c.is_ascii() && CODE_ALPHABET.contains(&(*c as u8))).collect();
+        if !same(&sha256(&normal), &digest) {
+            return Err(PairError::Wrong);
+        }
+        Ok(())
+    }
+}
+
+/// One paired device as stored (the hash only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub hash: String,
+    pub paired_at: u64,
+    #[serde(default)]
+    pub last_seen: Option<u64>,
+}
+
+/// What the device list shows (no hash).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub paired_at: u64,
+    pub last_seen: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct DevicesFile {
+    schema: u32,
+    devices: Vec<Device>,
+}
+
+/// `<dir>/devices.json`, kept in memory and written on every change.
+pub struct Devices {
+    path: PathBuf,
+    list: Vec<Device>,
+    /// `lastSeen` as last written, per device id.
+    written: std::collections::HashMap<String, u64>,
+}
+
+/// A device name: 1 to 64 characters, no control characters.
+pub fn clean_name(name: &str) -> String {
+    let n: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+    let n = n.trim().to_string();
+    if n.is_empty() { "Phone".into() } else { n }
+}
+
+impl Devices {
+    pub fn load(dir: &Path) -> Devices {
+        let path = dir.join(DEVICES_FILE);
+        let list = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<DevicesFile>(&b).ok()).map(|f| f.devices).unwrap_or_default();
+        let written = list.iter().map(|d| (d.id.clone(), d.last_seen.unwrap_or(0))).collect();
+        Devices { path, list, written }
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        let f = DevicesFile { schema: 1, devices: self.list.clone() };
+        crate::store::write_atomic(&self.path, (serde_json::to_string_pretty(&f).unwrap() + "\n").as_bytes())?;
+        self.written = self.list.iter().map(|d| (d.id.clone(), d.last_seen.unwrap_or(0))).collect();
+        Ok(())
+    }
+
+    /// A new device; returns `(deviceId, secret)`. The secret is not kept.
+    pub fn add(&mut self, name: &str, now: u64) -> io::Result<(String, String)> {
+        let mut id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
+        while self.list.iter().any(|d| d.id == id) {
+            id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
+        }
+        let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
+        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), paired_at: now, last_seen: None });
+        self.save()?;
+        Ok((id, secret))
+    }
+
+    /// The device a bearer (`<deviceId>.<secret>`) names, when the secret is right. Marks it seen.
+    pub fn authenticate(&mut self, bearer: &str, now: u64) -> Option<String> {
+        let (id, secret) = bearer.trim().split_once('.')?;
+        if secret.len() != SECRET_SIZE || !secret.bytes().all(|c| SECRET_ALPHABET.contains(&c)) {
+            return None;
+        }
+        let want = hex(&sha256(secret));
+        let d = self.list.iter_mut().find(|d| d.id == id)?;
+        if !same(want.as_bytes(), d.hash.as_bytes()) {
+            return None;
+        }
+        d.last_seen = Some(now);
+        let id = d.id.clone();
+        if now >= self.written.get(&id).copied().unwrap_or(0) + LAST_SEEN_WRITE_MS {
+            let _ = self.save();
+        }
+        Some(id)
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.list.iter().any(|d| d.id == id)
+    }
+
+    pub fn views(&self) -> Vec<DeviceView> {
+        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen }).collect()
+    }
+
+    /// `true` when the device was there.
+    pub fn remove(&mut self, id: &str) -> io::Result<bool> {
+        let before = self.list.len();
+        self.list.retain(|d| d.id != id);
+        if self.list.len() == before {
+            return Ok(false);
+        }
+        self.save()?;
+        Ok(true)
+    }
+
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.list.clear();
+        self.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_is_single_use_even_when_the_attempt_is_wrong() {
+        let mut c = PairCodes::new(60_000, 10);
+        let (code, exp) = c.issue(0);
+        assert_eq!((code.len(), exp), (19, 60_000));
+        assert_eq!(c.redeem(&code.to_lowercase().replace('-', " "), 1), Ok(()));
+        assert_eq!(c.redeem(&code, 2), Err(PairError::NoLiveCode));
+        let (code, _) = c.issue(3);
+        assert_eq!(c.redeem("WRONG-CODE", 4), Err(PairError::Wrong));
+        assert_eq!(c.redeem(&code, 5), Err(PairError::NoLiveCode));
+    }
+
+    #[test]
+    fn a_code_expires_and_attempts_are_limited_per_minute() {
+        let mut c = PairCodes::new(10, 2);
+        let (code, _) = c.issue(0);
+        assert_eq!(c.live_until(5), Some(10));
+        assert_eq!(c.redeem(&code, 10), Err(PairError::Expired));
+        let (code, _) = c.issue(20);
+        let _ = c.redeem("x", 21);
+        assert_eq!(c.redeem(&code, 22), Err(PairError::TooMany));
+        // A minute later the window has room again.
+        let (code, _) = c.issue(60_995);
+        assert_eq!(c.redeem(&code, 61_000), Ok(()));
+    }
+
+    #[test]
+    fn devices_keep_only_the_hash_and_revoke_refuses_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Devices::load(dir.path());
+        let (id, secret) = d.add("Pixel\n8", 1).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(DEVICES_FILE)).unwrap();
+        assert!(!text.contains(&secret) && text.contains(&hex(&sha256(&secret))));
+        assert_eq!(d.views()[0].name, "Pixel8");
+        assert_eq!(d.authenticate(&format!("{id}.{secret}"), 2).as_deref(), Some(id.as_str()));
+        assert!(d.authenticate(&format!("{id}.{}", "0".repeat(32)), 2).is_none());
+        assert!(d.authenticate(&secret, 2).is_none());
+        assert!(d.authenticate("", 2).is_none());
+        let mut again = Devices::load(dir.path());
+        assert!(again.authenticate(&format!("{id}.{secret}"), 3).is_some());
+        assert!(again.remove(&id).unwrap());
+        assert!(again.authenticate(&format!("{id}.{secret}"), 4).is_none());
+        assert!(!again.remove(&id).unwrap());
+    }
+}

@@ -87,3 +87,11 @@ today, with the package id `org.battalionos.os`.
 
 > Android: in progress. The Armory on the phone reading the real `https` catalog and feeds and installing, updating and
 > removing apps there is being finished (AND-2); this page describes what is in `battalion-os` today.
+
+## Trying "Your PC" on the emulator
+
+The emulator reaches the PC's loopback share (Settings > Your phone, LAN off) at its host alias, but the emulator's
+user-mode network loses single bytes on a large host-to-guest download (measured with plain TCP and no BattalionOS code;
+Android Emulator 36.3.10). Pairing and the list work; a package over about 60 KB then fails with "cannot decrypt peer's
+message", which is TLS refusing the damaged bytes. On the emulator, use `adb reverse tcp:18994 tcp:18994` and paste the
+QR text as the PC prints it (its `127.0.0.1` endpoint). A real phone on Wi-Fi or Tailscale is not affected.

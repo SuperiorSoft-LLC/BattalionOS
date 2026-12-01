@@ -493,14 +493,23 @@ impl Armory {
         let contract = manifest.get("contract").cloned().unwrap_or(serde_json::json!({"min": 1, "max": 1}));
         let cmax = contract.get("max").and_then(|v| v.as_u64()).unwrap_or(1);
         let feed_path = app_dir.join("stable.json");
+        // PCREPO-7: a pages-only app (no `process` part) is the same package on every platform, so it is listed for the
+        // default platforms too (what bos-pack packs), not only this PC's: a phone paired to this PC's "My apps" takes
+        // `android-aarch64`. An app with a native part stays on this PC's platform alone.
+        let pages_only = manifest.get("process").and_then(|p| p.as_object()).is_none_or(|p| p.is_empty());
+        let mut plats = vec![plat.clone()];
+        if pages_only {
+            plats.extend(super::pack::DEFAULT_PLATFORMS.iter().map(|p| p.to_string()).filter(|p| *p != plat));
+        }
+        let entry_of_plat = serde_json::json!({"url": file_url(&dest), "signature": sig, "sha256": offer.sha256, "size": data.len() as u64});
         let feed = serde_json::json!({"version": offer.version, "contract": cmax, "stateSchema": schema, "notes": format!("made by {}", offer.agent),
-            "platforms": {plat.clone(): {"url": file_url(&dest), "signature": sig, "sha256": offer.sha256, "size": data.len() as u64}}});
+            "platforms": plats.iter().map(|p| (p.clone(), entry_of_plat.clone())).collect::<serde_json::Map<String, serde_json::Value>>()});
         store::write_atomic(&feed_path, (serde_json::to_string_pretty(&feed).unwrap() + "\n").as_bytes())?;
         let cat_path = repo.dir.join("catalog.json");
         let mut catalog: serde_json::Value = std::fs::read_to_string(&cat_path).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(|c: &serde_json::Value| c.get("schema").and_then(|s| s.as_u64()) == Some(2)).unwrap_or(serde_json::json!({"schema": 2, "apps": []}));
         let mut apps: Vec<serde_json::Value> = catalog["apps"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| e.get("id").and_then(|i| i.as_str()) != Some(id)).collect();
         let mut entry = serde_json::json!({"id": id, "name": offer.name, "publisher": manifest.get("publisher").and_then(|p| p.as_str()).map(str::to_string).unwrap_or_else(|| format!("made by {}", offer.agent)),
-            "publicKey": key.public_line(), "contract": contract, "permissions": offer.permissions, "channels": {"stable": file_url(&feed_path)}, "platforms": [plat]});
+            "publicKey": key.public_line(), "contract": contract, "permissions": offer.permissions, "channels": {"stable": file_url(&feed_path)}, "platforms": plats});
         if let Some(s) = &offer.summary {
             entry["summary"] = s.clone().into();
         }

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // BOS-ARMORY-APP-1: the PHONE's built-in Armory panel (the desktop opens the Armory app instead; the phone moves to it later). The Armory window: Browse and Installed lists, an app page with Install, Update, Roll back and Remove (real progress, the error text
 // and Retry), and an offline notice. An install that succeeds puts the icon on the desktop by itself; the page then offers Open.
-import { ArrowLeft, Boxes, CloudOff, X } from "lucide-react";
+import { ArrowLeft, Boxes, CloudOff, Monitor, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
+import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
 
@@ -349,7 +350,7 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
   );
 }
 
-export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions }) {
+export function Armory({ m, a, osRow, repos, folder, pc }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions }) {
   const [page, setPage] = useState<string | null>(null);
   const off = offline(m);
   const browse = browseIds(m);
@@ -369,6 +370,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
         trailing={
           <span className="flex items-center gap-1">
             {m.catalog?.apps.find((c) => c.id === id)?.fromLocalRepo && <Chip tone="neutral">Local</Chip>}
+            {m.catalog?.apps.find((c) => c.id === id)?.fromPc && <Chip tone="neutral">Your PC</Chip>}
             <StateChip m={m} id={id} />
           </span>
         }
@@ -442,6 +444,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
               <TabsTrigger value="installed">Installed ({installedCount})</TabsTrigger>
               <TabsTrigger value="mine">My apps ({personalIds(m.installed).length})</TabsTrigger>
               {repos && <TabsTrigger value="local">Local repos</TabsTrigger>}
+              {pc && <TabsTrigger value="pc">Your PC</TabsTrigger>}
             </TabsList>
             <TabsContent value="browse" className="mt-3 flex flex-col gap-2">
               {m.catalogLoading && !m.catalog && <ProgressLine value={null} />}
@@ -460,6 +463,11 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
             <TabsContent value="mine" className="mt-3 flex flex-col gap-2">
               <MyApps m={m} a={a} details={setPage} />
             </TabsContent>
+            {pc && (
+              <TabsContent value="pc" className="mt-3 flex flex-col gap-2">
+                <YourPc m={m} a={a} pc={pc} details={setPage} />
+              </TabsContent>
+            )}
             {repos && (
               <TabsContent value="local" className="mt-3 flex flex-col gap-2">
                 <LocalRepos r={repos} />
@@ -469,6 +477,186 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
         )}
       </div>
     </section>
+  );
+}
+
+/** PCREPO-4: what the Your PC tab can do (the host's os_pc_* commands). */
+export interface PcActions {
+  list(): Promise<PcSourcesInfo>;
+  pair(payload: string, deviceName: string): Promise<void>;
+  unpair(id: string): Promise<void>;
+  /** pcRepo.autoUpdate on: the host updates the apps from the PC that have a newer version; off: it does nothing. */
+  autoUpdate(): Promise<void>;
+  /** A PC was paired or unpaired, or it is time to ask the PC again: the catalog is read again. */
+  changed(): void;
+}
+
+/** PCREPO-4: "Add your PC" (paste the text under the PC's QR code), each paired PC with its status and Unpair, and the apps it
+ *  offers. A new app always asks first; an update follows pcRepo.autoUpdate (off: the Update button). Offline: the last list. */
+export function YourPc({ m, a, pc, details }: { m: Model; a: ArmoryActions; pc: PcActions; details: (id: string) => void }) {
+  const [info, setInfo] = useState<PcSourcesInfo | null>(null);
+  const [text, setText] = useState("");
+  const [device, setDevice] = useState("My phone");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ask, setAsk] = useState<string | null>(null);
+  const [unpair, setUnpair] = useState<string | null>(null);
+  const load = () => pc.list().then(setInfo, (e) => setError(String(e)));
+  // The status is read again each time the catalog is (the catalog read is what asks the PC).
+  useEffect(() => void load(), [m.catalog]);
+  // While the tab is open: ask the PC again every pollMs, and run the autoUpdate (it does nothing while off).
+  const poll = info?.pollMs ?? 0;
+  const paired = info?.sources.length ?? 0;
+  useEffect(() => {
+    if (!poll || !paired) return;
+    void pc.autoUpdate().catch(() => {});
+    const t = setInterval(() => {
+      pc.changed();
+      void pc.autoUpdate().catch(() => {});
+    }, poll);
+    return () => clearInterval(t);
+  }, [poll, paired]);
+  const pair = () => {
+    setBusy(true);
+    pc.pair(text.trim(), device.trim() || "My phone").then(
+      () => {
+        setBusy(false);
+        setError(null);
+        setText("");
+        pc.changed();
+        return load();
+      },
+      (e) => {
+        setBusy(false);
+        setError(String(e));
+      },
+    );
+  };
+  // The live status from the catalog read wins over the one read before it.
+  const status = (p: PcListing): PcListing => m.catalog?.pc?.find((x) => x.id === p.id) ?? p;
+  const sources = (info?.sources ?? []).map(status);
+  return (
+    <div className="flex flex-col gap-2" data-your-pc>
+      <p className="text-xs text-muted-foreground">{PC_INTRO}</p>
+      {error && <RefusalBanner text={error} onDismiss={() => setError(null)} />}
+      <form
+        className="flex flex-col gap-2 rounded-lg border bg-card p-3"
+        aria-label="Add your PC"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (looksLikePair(text) && !busy) pair();
+        }}
+      >
+        <span className="text-sm font-medium">Add your PC</span>
+        <span className="text-xs text-muted-foreground">{PC_HOW}</span>
+        <Input aria-label="Pairing code from your PC" placeholder="battalion://pair?v=1&…" value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="flex gap-2">
+          <Input aria-label="This phone's name" placeholder="This phone's name" value={device} onChange={(e) => setDevice(e.target.value)} />
+          <Button type="submit" size="sm" disabled={!looksLikePair(text) || busy}>
+            {busy ? "Pairing…" : "Add your PC"}
+          </Button>
+        </div>
+        {busy && <ProgressLine value={null} />}
+      </form>
+      {info && sources.length === 0 && <EmptyState icon={<Monitor />} title="No PC paired yet" hint="Pair your PC above and its apps show here." />}
+      {sources.map((p) => {
+        const ids = pcAppIds(m.catalog, p.source);
+        const offline = !p.online && !p.unpaired && (!!p.stale || !!p.error);
+        return (
+          <div key={p.id} className="flex flex-col gap-2" data-pc-source={p.id}>
+            <ListRow
+              row={{ id: p.id, title: p.name, subtitle: pcStatusText(p) }}
+              icon={<Monitor className="size-5" />}
+              trailing={
+                <span className="flex items-center gap-1">
+                  <Chip tone={p.unpaired ? "red" : p.online ? "green" : "amber"}>{p.unpaired ? "Unpaired" : p.online ? "Online" : "Offline"}</Chip>
+                  <Button size="xs" variant="ghost" onClick={() => setUnpair(p.id)} aria-label={`Unpair ${p.name}`}>
+                    Unpair
+                  </Button>
+                </span>
+              }
+            />
+            {offline && (
+              <div role="status" className="flex items-center justify-between gap-2 rounded-lg border bg-warn/10 px-3 py-2 text-xs text-warn">
+                <span className="flex items-center gap-2">
+                  <CloudOff className="size-4" /> {PC_OFFLINE}. Installed apps keep working{ids.length ? "; this is the last list it sent" : ""}.
+                </span>
+                <Button size="xs" variant="outline" onClick={pc.changed}>
+                  Retry
+                </Button>
+              </div>
+            )}
+            {p.unpaired && p.error && <RefusalBanner text={p.error} onDismiss={() => {}} />}
+            {unpair === p.id && (
+              <ConfirmBlock
+                label={`Unpair ${p.name}`}
+                text={`Unpair ${p.name}? Apps installed from it stay on this phone but get no more updates until you pair again.`}
+                confirm="Unpair"
+                destructive
+                onConfirm={() => {
+                  setUnpair(null);
+                  pc.unpair(p.id).then(
+                    () => {
+                      pc.changed();
+                      return load();
+                    },
+                    (e) => setError(String(e)),
+                  );
+                }}
+                onCancel={() => setUnpair(null)}
+              />
+            )}
+            {!p.unpaired && ids.length === 0 && !offline && <EmptyState icon={<Boxes />} title={`Nothing in ${p.name}'s My apps yet`} hint="Apps you or an agent publish on the PC show here." />}
+            {ids.map((id) => {
+              const entry = m.catalog?.apps.find((c) => c.id === id);
+              const installed = appView(m, id).kind === "installed";
+              const working = m.ops[id]?.kind === "working" || appView(m, id).kind === "installing";
+              const newer = availableOf(m, id);
+              return (
+                <div key={id} className="flex flex-col gap-1 pl-2" data-pc-app={id}>
+                  <ListRow
+                    row={{ id, title: labelOf(m, id), subtitle: `${entry?.publisher ? `by ${entry.publisher} · ` : ""}${entry?.version ?? id}` }}
+                    icon={<AppIcon icon={iconOf(m, id)} className="size-5" />}
+                    trailing={
+                      <span className="flex items-center gap-1">
+                        <StateChip m={m} id={id} />
+                        {!installed && !working && entry?.compatible !== false && !entry?.unavailable && (
+                          <Button size="xs" disabled={offline} onClick={() => setAsk(id)} aria-label={`Install ${labelOf(m, id)}`}>
+                            Install
+                          </Button>
+                        )}
+                        {installed && !working && newer && (
+                          <Button size="xs" disabled={offline} onClick={() => a.update(id)} aria-label={`Update ${labelOf(m, id)}`}>
+                            Update
+                          </Button>
+                        )}
+                        <Button size="xs" variant="outline" onClick={() => details(id)} aria-label={`Open ${labelOf(m, id)} page`}>
+                          Details
+                        </Button>
+                      </span>
+                    }
+                  />
+                  {ask === id && (
+                    <ConfirmBlock
+                      label={`Install ${labelOf(m, id)}`}
+                      text={pcInstallText(labelOf(m, id), entry?.version, p.name)}
+                      confirm="Install"
+                      onConfirm={() => {
+                        setAsk(null);
+                        a.install(id);
+                      }}
+                      onCancel={() => setAsk(null)}
+                    />
+                  )}
+                  {working && <Progress m={m} id={id} fallback="Working" />}
+                  <OpError m={m} id={id} a={a} />
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
