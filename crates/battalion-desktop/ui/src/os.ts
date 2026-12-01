@@ -58,6 +58,7 @@ import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
 import type { ArmoryEvent } from "./frames";
+import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
 export interface ArmoryProgress { id: string; op: ArmoryOp; stage: string; bytes?: number | null; total?: number | null; percent?: number | null; reason?: string | null; etaMs?: number | null }
@@ -155,6 +156,8 @@ export interface Os {
   openWithPick?(path: string, appId: string, always: boolean): Promise<OpenWithResult>;
   /** OPEN-WITH-1: the default app per extension (`os_open_with_defaults`); `clear` forgets one first. */
   openWithDefaults?(clear?: string): Promise<Record<string, string>>;
+  /** PCREPO-3: share My apps with paired phones (os_pc_repo_*); desktop only. */
+  pcRepo?: PcRepoApi;
   /** OPEN-WITH-1: the files handed to app `id` since it last asked (`os_frame_open_file_take`). */
   frameOpenFileTake?(id: string): Promise<string[]>;
   /** OPEN-WITH-1: a file was handed to app `id` (`os://open-file`); returns the unsubscribe. */
@@ -331,6 +334,15 @@ export const hostOs: Os = {
   frameOpenWith: (id, args) => call("os_frame_open_with", { id, args }),
   openWithPick: (path, appId, always) => call("os_open_with_pick", { path, appId, always }),
   openWithDefaults: (clear) => call("os_open_with_defaults", clear ? { clear } : {}),
+  pcRepo: {
+    status: () => call<PcRepoStatus>("os_pc_repo_status"),
+    set: (enabled, lan) => call<PcRepoStatus>("os_pc_repo_set", { enabled, lan }),
+    pair: () => call<PcRepoPairOffer>("os_pc_repo_pair"),
+    pairCancel: async () => void (await call("os_pc_repo_pair_cancel")),
+    devices: async () => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_devices")).devices,
+    revoke: async (deviceId) => (await call<{ removed: boolean }>("os_pc_repo_revoke", { deviceId })).removed,
+    reset: () => call<PcRepoStatus>("os_pc_repo_reset"),
+  },
   frameOpenFileTake: (id) => call("os_frame_open_file_take", { id }),
   frameActionTake: (id) => call("os_frame_action_take", { id }),
   frameActionDone: (id, args) => call("os_frame_action_done", { id, args }),
