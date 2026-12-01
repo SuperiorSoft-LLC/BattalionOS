@@ -60,6 +60,15 @@
           "mime": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9.+_-]+/([a-z0-9.+_-]+|[*])$" } }
         }
       }
+    },
+    "actions": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["title"],
+        "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 80 }, "write": { "type": "boolean" }, "description": { "type": "string" } }
+      }
     }
   }
 }

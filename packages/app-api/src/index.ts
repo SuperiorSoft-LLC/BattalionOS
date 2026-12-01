@@ -18,6 +18,7 @@ export type * from "./fs.gen";
 export type * from "./store.gen";
 export type * from "./open.gen";
 export type * from "./window.gen";
+export type * from "./actions.gen";
 
 export interface ConnectOptions {
   /** `auto` (default): the OS when the page is in a frame, else `remote` when `remote` is given, else local. */

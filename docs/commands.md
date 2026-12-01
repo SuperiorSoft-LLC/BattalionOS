@@ -193,6 +193,8 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 | `os_install_from_folder` | `path`?, `file`?, `allowUnsigned`?, `replaceCatalog`? | main | ARMORY-LOCAL-2 "Install from folder…": installs the app in a folder (app.json, or a .bosapp in it or its dist/) or a .bosapp file. No `path`: the picker (a file with `file`). Same package, manifest and pages-only checks as a catalog install; a present signature must verify. `{ok, id, version, from, signing}`, `{cancelled}`, or `{confirm: "unsigned"\|"replacesCatalog", message, path}`: call again with that `path` and the flag once the person agreed. `os_list_apps` entries installed this way carry `local: {path, signing}` |
 | `os_personal_requests` | | main | PERSONAL-APPS-1: the personal apps waiting for the person, `[{rid, id, name, version, builtVersion, agent, permissions, kind: "new"\|"update", from?, previousAgent?, summary?, icon?, sha256}]` (an agent's request read from `<home>/inbox/`, snapshot staged). See [apps/personal-apps.md](apps/personal-apps.md) |
 | `os_personal_answer` | `rid`, `approve` | main | PERSONAL-APPS-1: the person's Install (`approve: true`) or Decline on that prompt. Install signs the snapshot with this device's key, publishes it into the local repo "My apps" and installs it (or updates it) from there like any catalog app; Decline installs nothing. `{schema, rid, state: "approved"\|"declined", id, version?, from?, message}`; the agent reads the same answer from `<home>/inbox/<rid>.result.json`. The only way a personal app is installed. `os_list_apps` entries of personal apps carry `personal: {agent, repo}` |
+| `os_action_requests` | | main | CAL-AGENT-1: the write actions agents asked apps for, waiting for the person, `[{rid, id, name, icon?, action, title, write, agent, args}]` (`args` exactly as the agent sent them). See [apps/app-actions.md](apps/app-actions.md) |
+| `os_action_answer` | `rid`, `approve` | main | CAL-AGENT-1: the person's Allow (`approve: true`) or Decline on that prompt. Allow hands the call to the app (its view opens, its page is told); Decline means the app is never asked. `{schema, rid, state: "waiting"\|"declined", id, message}`; the agent reads the final answer from `<home>/inbox/<rid>.result.json`. The only way a write action runs |
 | `os_install_app` | `id`, `channel?` (default `stable`) | main | `{ok}` |
 | `os_open_login` | | main | nothing |
 | `os_login_done` | | login | nothing; closes the login window, emits `os://login-changed` |
@@ -521,6 +523,28 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 | `os_open_with_defaults` | `clear?` (an extension) | main | `{ext: appId}`, the remembered defaults, after forgetting `clear` |
 | `os_frame_open_file_take` | `id` | main, `win-<id>-<n>` | the paths handed to app `id` (`os_open_file_take`) |
 
+### App actions agents call (CAL-AGENT-1)
+
+An app declares the actions it offers in `app.json` `actions` (`{"events.add": {"title": "Add events", "write": true}}`). An
+agent asks through the inbox (`bos-app action <app> <action> --args <json> --agent <name>`, or the Infantry tool
+`infantry_app_action`). A `write` action waits for the person's Allow / Decline (`os_action_requests`, `os_action_answer`),
+showing the exact arguments; a list in the arguments is still one request, so one approval. A read runs at once. The OS opens
+the app's view (`os://app-open`) and tells its frame (`{bos: 1, event: "os_app_action"}`); the page takes the calls and
+answers each one, so the app's own rules and store apply and its open window shows the change. Generic: the OS knows no action
+by name. Details: [apps/app-actions.md](apps/app-actions.md).
+
+| Page message `cmd` | Args | Permission | Result |
+|---|---|---|---|
+| `os_app_action_take` | | none | `[{rid, action, args}]`: the calls handed to this app and not answered yet, oldest first (given again until answered) |
+| `os_app_action_done` | `rid`, `ok`, `result?`, `error?` | none | `{state: "done"\|"failed"}`; only for a call handed to this app (`wrong_state` otherwise) |
+
+Schema: `crates/battalion-app-api/schemas/actions.schema.json`. Not on a phone yet.
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_frame_action_take` | `id` | main, `win-<id>-<n>` | the calls handed to app `id` (`os_app_action_take`) |
+| `os_frame_action_done` | `id`, `args: {rid, ok, result?, error?}` | main, `win-<id>-<n>` | app `id`'s answer (`os_app_action_done`) |
+
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
 The Armory is an app of its own (its repo: battalionos-armory), preinstalled with the OS. The OS keeps the engine (catalog,
@@ -586,6 +610,8 @@ be the OS key: the key is pinned at the first install).
 | `os://frame-login-url` | `{id, url}` (BOS-25) |
 | `os://frame-login-closed` | `{id}` (BOS-25) |
 | `os://badge` | `{id, badge}` when an app sets or clears its badge (`badge` is the text or null) |
+| `os://action-request` | `{rid, id}` (CAL-AGENT-1): an agent asked app `id` for a write action; the OS window comes forward and the shell shows the prompt (`os_action_requests`) |
+| `os://app-action` | `{id}` (CAL-AGENT-1): an action call waits for app `id`; the shell tells that app's frame only (`os_app_action`) |
 | `os://personal-request` | `{rid, id}` (PERSONAL-APPS-1): an agent asked to install a personal app; the OS window comes forward and the shell shows the prompt (`os_personal_requests`) |
 | `os://win` | `{bos: 1, event: "os_win", id, wid, change, ...}` (WM-2): to the owning app's windows only, not to all windows (see Window calls) |
 

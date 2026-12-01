@@ -2107,14 +2107,102 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
                     }
                 }
             }
+            InboxEvent::ActionAsked(req) => {
+                let ev = action_asked(host, req).await;
+                handle_action_event(app, ev);
+            }
+            ev @ (InboxEvent::ActionOffer(_) | InboxEvent::ActionRun(_)) => handle_action_event(app, ev),
             InboxEvent::Open { rid, id } => {
                 *host.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id.clone());
                 let _ = app.emit(crate::events::OPEN_REQUEST, ());
-                let r = battalion_host::armory::InboxResult { schema: 1, rid, state: "done".into(), id: Some(id.clone()), version: None, from: None, message: format!("asked the OS window to open {id}") };
+                let r = battalion_host::armory::InboxResult { schema: 1, rid, state: "done".into(), id: Some(id.clone()), version: None, from: None, message: format!("asked the OS window to open {id}"), result: None };
                 let _ = host.armory.inbox_finish(&r);
             }
         }
     }
+}
+
+// ---- CAL-AGENT-1: app actions agents call. A write waits for the person's Allow / Decline; the app's own page runs it ---------
+
+/// The installed manifest (and icon) of the app an action request names, then the host's decision.
+async fn action_asked(host: &Host, req: battalion_host::armory::InboxRequest) -> battalion_host::armory::InboxEvent {
+    let (a, paths) = (host.armory.clone(), host.paths.clone());
+    let rid = req.rid.clone();
+    blocking(move || {
+        let id = req.id.clone().unwrap_or_default();
+        let manifest = if crate::access::app_label(&id).is_ok() { crate::host::manifest_of(&paths, &id) } else { Err(format!("'{id}' is not an app id")) };
+        let icon = a.installed().ok().and_then(|l| l.into_iter().find(|x| x.id == id)).and_then(|x| x.icon);
+        a.action_request(&req, manifest, icon)
+    })
+    .await
+    .unwrap_or_else(|e| battalion_host::armory::InboxEvent::Answered(battalion_host::armory::InboxResult { schema: 1, rid, state: "failed".into(), id: None, version: None, from: None, message: e, result: None }))
+}
+
+fn handle_action_event(app: &AppHandle, ev: battalion_host::armory::InboxEvent) {
+    use battalion_host::armory::InboxEvent;
+    match ev {
+        InboxEvent::ActionOffer(o) => {
+            #[cfg(not(target_os = "android"))]
+            crate::front::bring_main_to_front(app);
+            let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": o.rid, "id": o.id}));
+        }
+        InboxEvent::ActionRun(o) => deliver_action(app, &o.id),
+        _ => {}
+    }
+}
+
+/// An action call waits for app `id`: open the app's view (it starts when stopped) and tell its frame. The call itself stays
+/// in the inbox record until the page answers it, so nothing is lost while the page loads.
+fn deliver_action(app: &AppHandle, id: &str) {
+    let _ = app.emit(crate::events::APP_OPEN, id);
+    let _ = app.emit(crate::events::APP_ACTION, json!({"id": id}));
+}
+
+/// The write actions waiting for the person: the app, the agent, the action's title and the exact arguments. Main only.
+#[tauri::command]
+pub async fn os_action_requests(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_action_requests").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    Ok(json!(blocking(move || a.action_pending()).await?))
+}
+
+/// The person's click on an action prompt: `approve` hands the call to the app, else the app is never asked. Only the shell
+/// window may call this; no request, agent or app can.
+#[tauri::command]
+pub async fn os_action_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_action_answer").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let (r, handed) = blocking(move || a.action_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
+    if let Some(o) = handed {
+        deliver_action(&app, &o.id);
+    }
+    Ok(json!(r))
+}
+
+/// The action calls handed to app `id` with no answer yet, oldest first (`os_app_action_take`): `[{rid, action, args}]`. A call
+/// is given again until it is answered (a page that reloads takes it again). Main, or a native window of app `id`.
+#[tauri::command]
+pub async fn os_frame_action_take(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    crate::access::authorize_frame(window.label(), "os_frame_action_take", &id).map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let calls: Vec<_> = blocking(move || a.action_handed(&id)).await?.iter().map(|o| o.call()).collect();
+    Ok(json!(calls))
+}
+
+/// App `id`'s page answers action call `rid` (`os_app_action_done {rid, ok, result?, error?}`); the agent reads it. Only the
+/// app the request named may answer, and only a call handed to it. Main, or a native window of app `id`.
+#[tauri::command]
+pub async fn os_frame_action_done(window: WebviewWindow, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
+    crate::access::authorize_frame(window.label(), "os_frame_action_done", &id).map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let args = args.unwrap_or(Value::Null);
+    let rid = args.get("rid").and_then(Value::as_str).ok_or("os_app_action_done needs rid [bad_args]")?.to_string();
+    let ok = args.get("ok").and_then(Value::as_bool).ok_or("os_app_action_done needs ok [bad_args]")?;
+    let outcome = if ok { Ok(args.get("result").cloned().unwrap_or(Value::Null)) } else { Err(args.get("error").and_then(Value::as_str).unwrap_or("the app reported a failure").to_string()) };
+    let a = host.armory.clone();
+    let r = blocking(move || a.action_done(&id, &rid, outcome)).await?.map_err(|e| format!("{e} [wrong_state]"))?;
+    Ok(json!({"state": r.state}))
 }
 
 /// The personal apps waiting for the person: what each prompt shows (name, version, the agent, the permissions, new or update).

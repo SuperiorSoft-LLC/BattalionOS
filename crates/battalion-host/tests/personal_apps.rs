@@ -246,7 +246,7 @@ fn dev_ops_install_update_rollback_uninstall_headless() {
     w.request("d4", serde_json::json!({"schema":1,"op":"open","id":"dev-me"}));
     assert!(matches!(a.process_inbox().into_iter().next(), Some(InboxEvent::Open { id, .. }) if id == "dev-me"));
     // The OS window opens it and answers (the desktop does this part).
-    a.inbox_finish(&battalion_host::armory::InboxResult { schema: 1, rid: "d4".into(), state: "done".into(), id: Some("dev-me".into()), version: None, from: None, message: "opened".into() }).unwrap();
+    a.inbox_finish(&battalion_host::armory::InboxResult { schema: 1, rid: "d4".into(), state: "done".into(), id: Some("dev-me".into()), version: None, from: None, message: "opened".into(), result: None }).unwrap();
     w.request("d5", serde_json::json!({"schema":1,"op":"uninstall","id":"dev-me"}));
     done(&a);
     assert_eq!(w.version("dev-me"), None);

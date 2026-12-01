@@ -31,6 +31,10 @@ export interface InstalledApp {
 }
 /** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
 export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
+/** CAL-AGENT-1: a write action an agent asked an app for, waiting for the person (`os_action_requests`): the exact arguments. */
+export interface ActionOffer { rid: string; id: string; name: string; icon?: string | null; action: string; title: string; write: boolean; agent: string; args: unknown }
+/** CAL-AGENT-1: the answer to an action prompt (`os_action_answer`): `waiting` = handed to the app, `declined` = never asked. */
+export interface ActionAnswer { rid: string; state: string; id?: string | null; message: string }
 /** PERSONAL-APPS-1: the answer to a prompt (`os_personal_answer`). */
 export interface PersonalAnswer { rid: string; state: "approved" | "declined" | "failed"; id?: string | null; version?: string | null; from?: string | null; message: string }
 /** ARMORY-LOCAL-2: how a folder package was signed. */
@@ -97,6 +101,11 @@ export interface Os {
   personalAnswer?(rid: string, approve: boolean): Promise<PersonalAnswer>;
   /** PERSONAL-APPS-1: an agent asked (`os://personal-request`); returns the unsubscribe. */
   onPersonalRequest?(cb: () => void): () => void;
+  /** CAL-AGENT-1: the write actions waiting for the person's Allow / Decline, and the click. Optional: no host, no prompt. */
+  actionRequests?(): Promise<ActionOffer[]>;
+  actionAnswer?(rid: string, approve: boolean): Promise<ActionAnswer>;
+  /** CAL-AGENT-1: an agent asked for a write action (`os://action-request`); returns the unsubscribe. */
+  onActionRequest?(cb: () => void): () => void;
   install(id: string, channel?: string): Promise<void>;
   /** Resolves with [NotReady] when the app did not get ready in time; `now` = "Update now". */
   update(id: string, now?: boolean): Promise<NotReady | void>;
@@ -150,6 +159,11 @@ export interface Os {
   frameOpenFileTake?(id: string): Promise<string[]>;
   /** OPEN-WITH-1: a file was handed to app `id` (`os://open-file`); returns the unsubscribe. */
   onOpenFile?(cb: (e: { id: string; path: string }) => void): () => void;
+  /** CAL-AGENT-1: the action calls handed to app `id` (`os_frame_action_take`) and its answer to one (`os_frame_action_done`). */
+  frameActionTake?(id: string): Promise<unknown[]>;
+  frameActionDone?(id: string, args: Record<string, unknown>): Promise<unknown>;
+  /** CAL-AGENT-1: an action call waits for app `id` (`os://app-action`); returns the unsubscribe. */
+  onAppAction?(cb: (e: { id: string }) => void): () => void;
   /** FS-API-1: the OS root folder (`os_fs_info`), shown in Settings. */
   fsInfo(): Promise<{ root: string }>;
   /** AND-4: a page's native call on a phone, checked by the host against the app's manifest: `{call, args}` for its slot. */
@@ -266,6 +280,12 @@ export const hostOs: Os = {
     const sub = tauri().event.listen("os://personal-request", () => cb());
     return () => void sub.then((off) => off());
   },
+  actionRequests: () => call<ActionOffer[]>("os_action_requests"),
+  actionAnswer: (rid, approve) => call<ActionAnswer>("os_action_answer", { rid, approve }),
+  onActionRequest(cb) {
+    const sub = tauri().event.listen("os://action-request", () => cb());
+    return () => void sub.then((off) => off());
+  },
   install: async (id, channel) => void (await call("os_install_app", { id, channel })),
   update: async (id, now) => {
     const r = await call<Record<string, unknown>>("os_update_app", { id, now: now ?? false });
@@ -312,6 +332,12 @@ export const hostOs: Os = {
   openWithPick: (path, appId, always) => call("os_open_with_pick", { path, appId, always }),
   openWithDefaults: (clear) => call("os_open_with_defaults", clear ? { clear } : {}),
   frameOpenFileTake: (id) => call("os_frame_open_file_take", { id }),
+  frameActionTake: (id) => call("os_frame_action_take", { id }),
+  frameActionDone: (id, args) => call("os_frame_action_done", { id, args }),
+  onAppAction(cb) {
+    const sub = tauri().event.listen("os://app-action", (e) => cb(e.payload as { id: string }));
+    return () => void sub.then((off) => off());
+  },
   onOpenFile(cb) {
     const sub = tauri().event.listen("os://open-file", (e) => cb(e.payload as { id: string; path: string }));
     return () => void sub.then((off) => off());

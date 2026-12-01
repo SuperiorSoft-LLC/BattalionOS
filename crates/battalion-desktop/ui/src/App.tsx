@@ -26,7 +26,8 @@ import { appAt, takeEarlyTap } from "./earlyTaps";
 import { ResizeEdges, TitleBar } from "./TitleBar";
 import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
 import { PersonalPrompt } from "./PersonalPrompt";
-import type { PersonalOffer } from "./os";
+import { ActionPrompt } from "./ActionPrompt";
+import type { ActionOffer, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
@@ -200,9 +201,38 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     const t = setInterval(() => void loadPersonal(), PERSONAL_RECHECK_MS);
     return () => clearInterval(t);
   }, [personal.length, loadPersonal]);
+  // CAL-AGENT-1: a write action an agent asked an app for waits for this person's Allow / Decline; the first waiting one is shown.
+  const [actions, setActions] = useState<ActionOffer[]>([]);
+  const loadActions = useCallback(async () => {
+    if (!os.actionRequests) return;
+    try {
+      setActions(await os.actionRequests());
+    } catch {
+      setActions([]);
+    }
+  }, [os]);
+  useEffect(() => {
+    void loadActions();
+    return os.onActionRequest?.(() => void loadActions());
+  }, [os, loadActions]);
+  useEffect(() => {
+    if (actions.length === 0) return;
+    const t = setInterval(() => void loadActions(), PERSONAL_RECHECK_MS);
+    return () => clearInterval(t);
+  }, [actions.length, loadActions]);
+  const answerAction = useCallback(
+    async (rid: string, approve: boolean) => {
+      const r = await os.actionAnswer!(rid, approve);
+      setNotice(r.message, "ok");
+      await loadActions();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [os, loadActions],
+  );
   // Closing a prompt (its X) is not an answer: it is hidden until the next request; the agent keeps waiting.
   const [hidden, setHidden] = useState<string[]>([]);
   const shown = personal.filter((o) => !hidden.includes(o.rid));
+  const actionsShown = actions.filter((o) => !hidden.includes(o.rid));
   const answerPersonal = useCallback(
     async (rid: string, approve: boolean) => {
       const r = await os.personalAnswer!(rid, approve);
@@ -437,6 +467,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
+      {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionPrompt key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
       {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>
   );

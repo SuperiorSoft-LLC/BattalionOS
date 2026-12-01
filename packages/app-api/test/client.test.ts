@@ -287,6 +287,40 @@ describe("OPEN-WITH-1: open with", () => {
   });
 });
 
+describe("CAL-AGENT-1: app actions", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  it("onAction runs each call taken, oldest first, and answers it once; an unknown action answers an error", async () => {
+    let waiting: unknown[] = [{ rid: "r1", action: "items.add", args: { n: 2 } }];
+    const done: unknown[] = [];
+    const s = fakeShell((cmd, args) => {
+      if (cmd === "os_app_action_take") return waiting.splice(0);
+      if (cmd === "os_app_action_done") done.push(args);
+      return null;
+    });
+    const bos = createBos(frameTransport(s.parent, s.self));
+    const off = bos.onAction({ "items.add": async (a) => ({ added: (a as { n: number }).n }), "items.fail": () => { throw new Error("no room"); } });
+    await tick();
+    await tick();
+    expect(done).toEqual([{ rid: "r1", ok: true, result: { added: 2 } }]);
+    waiting = [{ rid: "r2", action: "items.fail", args: null }, { rid: "r3", action: "nope", args: null }];
+    s.emit({ bos: 1, event: "os_app_action" });
+    for (let i = 0; i < 6; i++) await tick();
+    expect(done.slice(1)).toEqual([{ rid: "r2", ok: false, error: "no room" }, { rid: "r3", ok: false, error: "this app has no handler for 'nope'" }]);
+    off();
+    waiting = [{ rid: "r4", action: "items.add", args: { n: 1 } }];
+    s.emit({ bos: 1, event: "os_app_action" });
+    await tick();
+    expect(done).toHaveLength(3);
+  });
+  it("the local backend hands out the queued calls and reports each answer", async () => {
+    const answers: unknown[] = [];
+    const bos = createBos(localTransport({ actions: [{ rid: "a", action: "list", args: {} }], onActionDone: (d) => answers.push(d) }), "local");
+    bos.onAction({ list: () => [1, 2] });
+    for (let i = 0; i < 6; i++) await tick();
+    expect(answers).toEqual([{ rid: "a", ok: true, result: [1, 2] }]);
+  });
+});
+
 describe("FS-REMOTE-5: roots", () => {
   it("roots() lists the local root on the local backend; root(id) names the root on every call", async () => {
     const { createBos } = await import("../src/client");

@@ -28,6 +28,10 @@ pub const OPEN_FILE: &str = "os://open-file";
 pub const OPEN_REQUEST: &str = "os://open-request";
 /// (PERSONAL-APPS-1) `{rid, id}`: an agent asked to install a personal app; the shell reads `os_personal_requests` and shows the prompt.
 pub const PERSONAL_REQUEST: &str = "os://personal-request";
+/// (CAL-AGENT-1) `{rid, id}`: an agent asked an app for a write action; the shell reads `os_action_requests` and shows the prompt.
+pub const ACTION_REQUEST: &str = "os://action-request";
+/// (CAL-AGENT-1) `{id}`: an action call waits for app `id`; the shell tells that app's frame (`os_app_action`).
+pub const APP_ACTION: &str = "os://app-action";
 /// (BOS-30) `{current, available: {version, notes} | null}`: a check of the OS's own feed finished (the Armory shows it).
 pub const OS_UPDATE: &str = "os://os-update";
 

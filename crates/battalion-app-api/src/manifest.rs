@@ -43,6 +43,28 @@ pub struct Manifest {
     /// `/_bos/sdk/crud/1/...`), or `"own"` when the app ships its own copy. Empty = none declared (a page may still load one).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sdk: BTreeMap<String, String>,
+    /// CAL-AGENT-1: the actions an agent may ask the app to run (`{"events.add": {"title": "Add events", "write": true}}`).
+    /// The app's own page runs each one (`os_app_action_take` / `os_app_action_done`); a `write` action runs only after the
+    /// person approves the exact request. Empty = the app offers none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<String, ActionSpec>,
+}
+
+/// CAL-AGENT-1: one action an app offers to agents. `title` is what the person reads on the approval ("Add events");
+/// `write` = it changes something, so the OS asks the person first. A read (`write: false`) runs without asking.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActionSpec {
+    pub title: String,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// CAL-AGENT-1: an action name: 1 to 64 of `a-z`, `0-9`, `.`, `-`, `_`, starting with a letter (`events.add`).
+pub fn valid_action_name(n: &str) -> bool {
+    let mut c = n.chars();
+    matches!(c.next(), Some('a'..='z')) && n.len() <= 64 && n.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '.' | '-' | '_'))
 }
 
 /// OPEN-WITH-1: one kind of file an app opens: extensions (`"md"`, no dot) and/or MIME types (`"text/markdown"`, `"text/*"`),
@@ -259,6 +281,8 @@ pub enum ManifestError {
     UnknownPermission(String),
     /// OPEN-WITH-1: a `fileTypes` entry with no label, no extension and no MIME type, or a malformed one; the reason says which.
     BadFileType(String),
+    /// CAL-AGENT-1: an `actions` entry with a bad name or title; the reason says which.
+    BadAction(String),
     /// WINDOW-MODEL-1: `ui.window` asks for something the OS cannot do; the reason says which field.
     BadWindow(String),
     /// No process part for this platform and no UI part either: nothing to run or show.
@@ -284,6 +308,7 @@ impl std::fmt::Display for ManifestError {
             BadCliName(n) => write!(f, "cli name '{n}' is not allowed"),
             UnknownPermission(p) => write!(f, "permission '{p}' is not known"),
             BadFileType(r) => write!(f, "fileTypes: {r}"),
+            BadAction(r) => write!(f, "actions: {r}"),
             BadWindow(r) => write!(f, "ui.window: {r}"),
             NothingToRun => write!(f, "app has neither a process part for this platform nor a UI part"),
         }
@@ -439,6 +464,17 @@ impl Manifest {
             if let Some(m) = t.mime.iter().find(|m| !valid_mime(m)) {
                 return Err(BadFileType(format!("MIME type '{m}' is not type/subtype (lower case)")));
             }
+        }
+        for (name, a) in &self.actions {
+            if !valid_action_name(name) {
+                return Err(BadAction(format!("'{name}' is not an action name (a-z first, then a-z, 0-9, '.', '-', '_'; at most 64)")));
+            }
+            if a.title.trim().is_empty() || a.title.chars().count() > 80 || a.title.chars().any(char::is_control) {
+                return Err(BadAction(format!("the title of '{name}' must be 1 to 80 characters, no control characters")));
+            }
+        }
+        if !self.actions.is_empty() && self.ui.is_none() {
+            return Err(BadAction("an app with actions needs a page (`ui`): its page runs them".into()));
         }
         if !self.process.contains_key(platform) && self.ui.is_none() {
             return Err(NothingToRun);

@@ -6,6 +6,7 @@
 // It is a development aid, not the OS's rules: limits are small fixed defaults and there are no links.
 import { checkRel } from "./pathrule";
 import type { Transport } from "./transport";
+import type { ActionCall, ActionDoneArgs } from "./actions.gen";
 import { Refusal } from "./errors";
 import { fromBase64 as unb64, toBase64 as b64 } from "./client"; // REF-SMALL-1: the one base64 copy
 
@@ -26,6 +27,9 @@ export interface LocalOptions {
   appId?: string;
   /** Called for `os_notify` (default: nothing). */
   onNotify?: (title: string, text?: string) => void;
+  /** CAL-AGENT-1: the action calls `os_app_action_take` hands out (an agent's calls, for tests), and where answers go. */
+  actions?: ActionCall[];
+  onActionDone?: (done: ActionDoneArgs) => void;
 }
 
 const enc = new TextEncoder();
@@ -267,6 +271,12 @@ export function localTransport(opts: LocalOptions = {}): Transport {
       }
       case "os_open_file_take":
         return opened.splice(0);
+      case "os_app_action_take":
+        return (opts.actions ?? []).splice(0);
+      case "os_app_action_done":
+        if (typeof a.rid !== "string" || typeof a.ok !== "boolean") throw new Refusal("os_app_action_done needs rid and ok", "bad_args");
+        opts.onActionDone?.(a as unknown as ActionDoneArgs);
+        return null;
       default:
         throw new Refusal(`'${cmd}' is not available in the local backend (run the app under BattalionOS)`, "not_available");
     }
