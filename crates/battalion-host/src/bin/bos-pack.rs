@@ -6,7 +6,10 @@
 //! bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <https://.../>] [--platforms a,b] [--channel <name>]
 //! bos-pack --new-key <file>        make an unprotected minisign key (<file>, and its public half <file>.pub)
 //! bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]
+//! bos-pack submit <app-folder> [--release-dir <out>] [--feed <https url>] [--public-key <file>] [--dry-run] ...
 //! ```
+//! APPS-SUBMIT-1 `submit`: the catalog entry of a released app, checked like the catalog repository's PR check, and the
+//! pull request that adds it (with `gh`; without it, or with `--dry-run`, the steps are printed). See `submit/mod.rs`.
 //! CRUD-6 `bake`: a plain no-build app that mounts the core CRUD views (packages/crud) for one collection definition,
 //! checked with packages/crud/collection.schema.json. A re-bake keeps a file the user edited unless `--force`.
 //! CRUD-7: the baked page loads the crud library the OS serves (`/_bos/sdk/crud/1/`); `--embed` copies it into `lib/` instead.
@@ -21,10 +24,13 @@ use std::path::PathBuf;
 
 #[path = "bake/mod.rs"]
 mod bake;
+#[path = "submit/mod.rs"]
+mod submit;
 
 fn usage() -> ! {
     eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64] [--channel stable]\n       bos-pack --new-key <file>
-       bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]");
+       bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]
+       {}", submit::USAGE);
     std::process::exit(64)
 }
 
@@ -94,6 +100,10 @@ fn main() {
     if args.peek().map(String::as_str) == Some("bake") {
         args.next();
         return bake_cmd(args);
+    }
+    if args.peek().map(String::as_str) == Some("submit") {
+        args.next();
+        return submit::run(args, usage);
     }
     let (mut out, mut key, mut base, mut plats, mut channel, mut app) = (None, None, None, None, None, None::<String>);
     while let Some(a) = args.next() {

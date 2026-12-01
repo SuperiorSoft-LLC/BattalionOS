@@ -92,4 +92,23 @@ never for a real release. `--base-url` sets where the package will be served (de
 For a local test, a `file:` catalog and feed work: `packaging/make-sandbox-kit.ps1` builds a Windows Sandbox kit from
 such a package (see [packaging/README.md](../../packaging/README.md)).
 
+## Submitting to the public catalog
+
+Once the release is up (or before, from the folder `bos-pack` wrote), one command builds the catalog entry, checks it and
+opens the pull request on [SuperiorSoft-LLC/battalionOS-apps](https://github.com/SuperiorSoft-LLC/battalionOS-apps)
+(APPS-SUBMIT-1, `crates/battalion-host/src/armory/submit.rs`):
+
+```
+bos-pack submit <app-folder> --release-dir <bos-pack out> [--summary "..."] [--homepage https://...] [--dry-run]
+bos-pack submit <app-folder> --feed https://.../feed.json --public-key my.key.pub
+```
+
+It reads `app.json` (id, name, publisher, license, icon, contract, permissions), the feed and the public key; checks the
+entry with the catalog repository's rules (a privileged permission such as `armory.manage` is refused) and every
+package as the Armory would (size, sha256, minisign with the entry's key, `app.json` inside the package); writes
+`catalog-entry.json` and `pr.md`; and opens the pull request with `gh` (fork, branch, commit `catalog.json`, `gh pr
+create`). Without `gh`, or with `--dry-run`, it prints the entry and the exact `gh` steps instead. `--catalog
+<catalog.json>` also writes the merged catalog locally. It never reads the secret key. The catalog repository's
+CONTRIBUTING.md has the whole walkthrough and what its pull request check verifies.
+
 Next: [list it in a catalog](armory.md).
