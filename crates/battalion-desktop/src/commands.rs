@@ -1882,6 +1882,62 @@ pub(crate) async fn local_repo_remove(host: &Host, name: String) -> R<Value> {
     Ok(json!({"ok": true}))
 }
 
+// ---- PCREPO-1/2: share "My apps" with paired phones -------------------------------------------------------------
+// Shell-only commands (PCREPO-3 draws them in Settings > Your phone). Answers are the serialised pcrepo types (camelCase).
+
+#[tauri::command]
+pub async fn os_pc_repo_status(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_status").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    Ok(json!(blocking(move || pc.status()).await?))
+}
+
+/// Turns sharing on or off; `lan` is the LAN opt-in (ignored while `enabled` is false).
+#[tauri::command]
+pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool, lan: Option<bool>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_set").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    Ok(json!(blocking(move || pc.set_sharing(enabled, lan.unwrap_or(false))).await?.map_err(|e| e.to_string())?))
+}
+
+/// A new one-time code and the `battalion://pair?v=1` QR payload.
+#[tauri::command]
+pub async fn os_pc_repo_pair(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_pair").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    Ok(json!(blocking(move || pc.pair()).await?.map_err(|e| e.to_string())?))
+}
+
+/// The pairing dialog closed: the live code is dropped.
+#[tauri::command]
+pub async fn os_pc_repo_pair_cancel(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_pair_cancel").map_err(|e| e.to_string())?;
+    host.pc_repo.cancel_pair();
+    Ok(json!({"ok": true}))
+}
+
+#[tauri::command]
+pub async fn os_pc_repo_devices(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_devices").map_err(|e| e.to_string())?;
+    Ok(json!({"devices": host.pc_repo.devices()}))
+}
+
+#[tauri::command]
+pub async fn os_pc_repo_revoke(window: WebviewWindow, host: State<'_, Host>, device_id: String) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_revoke").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    let removed = blocking(move || pc.revoke(&device_id)).await?.map_err(|e| e.to_string())?;
+    Ok(json!({"removed": removed}))
+}
+
+/// "Reset phone sharing": every device is removed and the TLS certificate is re-made (phones must pair again).
+#[tauri::command]
+pub async fn os_pc_repo_reset(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_reset").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    Ok(json!(blocking(move || pc.reset()).await?.map_err(|e| e.to_string())?))
+}
+
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------
 
 /// `os_list_apps` `local`: where an app installed from a folder came from, and how it was signed.

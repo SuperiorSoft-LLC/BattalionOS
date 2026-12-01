@@ -32,6 +32,7 @@ pub mod localrepo;
 pub(crate) mod net;
 pub mod osupdate;
 pub mod pack;
+pub mod pcrepo;
 pub mod package;
 pub mod personal;
 pub mod actions;

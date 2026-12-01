@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PCREPO-1 and PCREPO-2: share this PC's "My apps" local repo with paired phones, read-only, over HTTPS
+//! (design: PCREPO-0 DESIGN.md).
+//!
+//! ```text
+//! <home>/pc-repo/share.json         {"enabled": false, "lan": false}   the share switch (off by default)
+//! <home>/pc-repo/tls-{cert,key}.der the self-signed P-256 identity; the phone pins sha256(cert DER)
+//! <home>/pc-repo/devices.json       paired devices: {id, name, hash, pairedAt, lastSeen}; sha256(secret) only
+//! os.json "pcRepo": {...}           port (18994), limits, peer ranges: [`Settings`]
+//! ```
+//!
+//! - Off: nothing listens. On: binds `127.0.0.1:<port>`. LAN opt-in: binds `0.0.0.0:<port>` and drops, before TLS, any
+//!   peer outside `pcRepo.allowPeers` (loopback, private, link-local, Tailscale). A port in use is reported, never
+//!   swapped for another (paired phones hold the endpoint).
+//! - Routes (contract v1): `POST /v1/pair` (the one-time code), then with `Authorization: Bearer <deviceId>.<secret>`:
+//!   `GET /v1/hello`, `/v1/catalog.json` (ETag), `/v1/apps/<id>/<channel>.json`, `/v1/apps/<id>/<file>.bosapp|.minisig|.sig`.
+//! - Pairing QR: `battalion://pair?v=1&name=..&ep=..(repeat)&cert=<pin>&pub=<publisher key>&code=<one-time code>`.
+//! - Revoke deletes the device and closes its connections at once; reset deletes every device and re-makes the
+//!   certificate. The publisher (device) key is never touched here.
+//!
+//! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
+
+pub mod pairing;
+pub mod peers;
+pub mod repo;
+pub mod server;
+pub mod tls;
+
+use crate::paths::Paths;
+use pairing::{DeviceView, Devices, PairCodes};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::net::{IpAddr, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub const DEFAULT_PORT: u16 = 18994;
+pub const QR_SCHEME: &str = "battalion://pair";
+
+/// `os.json` -> `"pcRepo": { ... }`. Missing keys take the default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// The listening port. 0 = any free port (tests).
+    pub port: u16,
+    /// The local repo served (only a repo under `<home>/local-repos/` or os.json's list; never a linked one).
+    pub repo: String,
+    /// How long a pairing code lives.
+    pub pair_code_ttl_ms: u64,
+    pub max_connections: usize,
+    /// Per paired device.
+    pub requests_per_minute: u32,
+    /// All devices together.
+    pub pair_attempts_per_minute: u32,
+    /// Peer address ranges accepted (CIDR). Applies in both modes; loopback must stay in for the loopback mode.
+    pub allow_peers: Vec<String>,
+    pub io_timeout_ms: u64,
+    pub max_header_bytes: usize,
+    /// The PC's name shown on the phone; empty = the computer name.
+    pub name: String,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            port: DEFAULT_PORT,
+            repo: crate::armory::DEFAULT_REPO.to_string(),
+            pair_code_ttl_ms: 10 * 60_000,
+            max_connections: 8,
+            requests_per_minute: 120,
+            pair_attempts_per_minute: 5,
+            allow_peers: peers::default_allow(),
+            io_timeout_ms: 30_000,
+            max_header_bytes: 16 << 10,
+            name: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(paths: &Paths) -> Settings {
+        battalion_app_api::settings::section(&paths.os_json(), "pcRepo")
+    }
+}
+
+/// The share switch, kept in `<home>/pc-repo/share.json`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Share {
+    pub enabled: bool,
+    pub lan: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub enabled: bool,
+    pub lan: bool,
+    pub port: u16,
+    /// The bound address while listening.
+    pub listening: Option<String>,
+    /// Why it is not listening although enabled (port in use, ...).
+    pub error: Option<String>,
+    pub cert_pin: Option<String>,
+    pub publisher_key: Option<String>,
+    pub devices: usize,
+    /// While a pairing code is live: its expiry (ms since the epoch).
+    pub pair_code_until: Option<u64>,
+}
+
+/// The answer of [`PcRepo::pair`]: the QR text and its parts.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairOffer {
+    pub payload: String,
+    pub code: String,
+    pub expires_at: u64,
+    pub endpoints: Vec<String>,
+    pub cert_pin: String,
+    pub publisher_key: String,
+    pub name: String,
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+struct Conn {
+    stream: TcpStream,
+    device: Option<String>,
+}
+
+/// State shared with the server threads.
+pub(crate) struct Shared {
+    paths: Paths,
+    settings: Settings,
+    devices: Mutex<Devices>,
+    codes: Mutex<PairCodes>,
+    tls: Mutex<Arc<rustls::ServerConfig>>,
+    conns: Mutex<HashMap<u64, Conn>>,
+    next_conn: AtomicU64,
+    active: AtomicUsize,
+    rate: Mutex<HashMap<String, VecDeque<u64>>>,
+}
+
+impl Shared {
+    fn register(&self, stream: TcpStream) -> u64 {
+        let id = self.next_conn.fetch_add(1, Ordering::SeqCst);
+        self.conns.lock().unwrap().insert(id, Conn { stream, device: None });
+        id
+    }
+
+    fn unregister(&self, id: u64) {
+        self.conns.lock().unwrap().remove(&id);
+    }
+
+    fn tag(&self, id: u64, device: &str) {
+        if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
+            c.device = Some(device.to_string());
+        }
+    }
+
+    /// Shuts the sockets of the connections `which` picks (by their device), so their threads end at once.
+    fn close_connections(&self, which: impl Fn(Option<&str>) -> bool) {
+        for c in self.conns.lock().unwrap().values() {
+            if which(c.device.as_deref()) {
+                let _ = c.stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+
+    fn allow_request(&self, device: &str, now: u64) -> bool {
+        let mut rate = self.rate.lock().unwrap();
+        server::window_allows(rate.entry(device.to_string()).or_default(), now, self.settings.requests_per_minute)
+    }
+
+    fn name(&self) -> String {
+        if !self.settings.name.trim().is_empty() {
+            return self.settings.name.trim().to_string();
+        }
+        std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "BattalionOS PC".into())
+    }
+}
+
+/// The share service. One per OS host; dropping it stops the server.
+pub struct PcRepo {
+    shared: Arc<Shared>,
+    running: Mutex<Option<server::Running>>,
+    error: Mutex<Option<String>>,
+}
+
+fn dir_of(paths: &Paths) -> PathBuf {
+    paths.root().join("pc-repo")
+}
+
+fn placeholder_tls() -> Arc<rustls::ServerConfig> {
+    // Replaced by the real identity before anything listens; never served.
+    Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(NoCert)),
+    )
+}
+
+#[derive(Debug)]
+struct NoCert;
+impl rustls::server::ResolvesServerCert for NoCert {
+    fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        None
+    }
+}
+
+impl PcRepo {
+    pub fn new(paths: Paths) -> PcRepo {
+        let settings = Settings::load(&paths);
+        Self::with_settings(paths, settings)
+    }
+
+    pub fn with_settings(paths: Paths, settings: Settings) -> PcRepo {
+        let devices = Devices::load(&dir_of(&paths));
+        let codes = PairCodes::new(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
+        PcRepo {
+            shared: Arc::new(Shared {
+                paths,
+                settings,
+                devices: Mutex::new(devices),
+                codes: Mutex::new(codes),
+                tls: Mutex::new(placeholder_tls()),
+                conns: Mutex::new(HashMap::new()),
+                next_conn: AtomicU64::new(1),
+                active: AtomicUsize::new(0),
+                rate: Mutex::new(HashMap::new()),
+            }),
+            running: Mutex::new(None),
+            error: Mutex::new(None),
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        dir_of(&self.shared.paths)
+    }
+
+    pub fn share(&self) -> Share {
+        std::fs::read(self.dir().join("share.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Starts the server when the share switch is on (the desktop host calls this once at start).
+    pub fn start_if_enabled(&self) -> Status {
+        let share = self.share();
+        if share.enabled {
+            self.restart(share);
+        }
+        self.status()
+    }
+
+    /// Turns sharing on or off (and the LAN opt-in), saves the switch, and starts or stops the server to match.
+    pub fn set_sharing(&self, enabled: bool, lan: bool) -> io::Result<Status> {
+        let share = Share { enabled, lan: enabled && lan };
+        std::fs::create_dir_all(self.dir())?;
+        crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
+        if enabled {
+            self.restart(share);
+        } else {
+            self.stop();
+            self.shared.codes.lock().unwrap().cancel();
+            *self.error.lock().unwrap() = None;
+        }
+        Ok(self.status())
+    }
+
+    fn restart(&self, share: Share) {
+        let Share { lan, .. } = share;
+        self.stop();
+        let r = tls::Identity::load_or_create(&self.dir()).and_then(|id| id.server_config()).and_then(|cfg| {
+            *self.shared.tls.lock().unwrap() = cfg;
+            server::start(self.shared.clone(), lan, self.shared.settings.port)
+        });
+        match r {
+            Ok(run) => {
+                *self.running.lock().unwrap() = Some(run);
+                *self.error.lock().unwrap() = None;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                *self.error.lock().unwrap() = Some(format!("port {} is in use by another program; free it or change pcRepo.port (paired phones keep the old port)", self.shared.settings.port));
+            }
+            Err(e) => *self.error.lock().unwrap() = Some(format!("cannot share My apps: {e}")),
+        }
+    }
+
+    /// Stops listening and closes every connection (the switch is not changed).
+    pub fn stop(&self) {
+        if let Some(run) = self.running.lock().unwrap().take() {
+            run.stop(&self.shared);
+        }
+    }
+
+    pub fn listening(&self) -> Option<std::net::SocketAddr> {
+        self.running.lock().unwrap().as_ref().map(|r| r.addr)
+    }
+
+    pub fn status(&self) -> Status {
+        let Share { enabled, lan } = self.share();
+        let pin = std::fs::read(self.dir().join(tls::CERT_FILE)).ok().map(|c| tls::pin_of(&c));
+        Status {
+            enabled,
+            lan,
+            port: self.listening().map(|a| a.port()).unwrap_or(self.shared.settings.port),
+            listening: self.listening().map(|a| a.to_string()),
+            error: self.error.lock().unwrap().clone(),
+            cert_pin: pin,
+            publisher_key: crate::armory::localrepo::device_key(&self.shared.paths),
+            devices: self.shared.devices.lock().unwrap().views().len(),
+            pair_code_until: self.shared.codes.lock().unwrap().live_until(now_ms()),
+        }
+    }
+
+    /// A new one-time code and the QR payload. Sharing must be on and listening. Makes the device key if there is none.
+    pub fn pair(&self) -> io::Result<PairOffer> {
+        let Some(addr) = self.listening() else {
+            return Err(io::Error::other("turn on Share My apps with my phone first"));
+        };
+        let key = crate::armory::devicekey::DeviceKey::load_or_create(&self.shared.paths).map_err(|e| io::Error::other(e.to_string()))?.public_line();
+        let pin = tls::pin_of(&std::fs::read(self.dir().join(tls::CERT_FILE))?);
+        let lan = self.share().lan;
+        let endpoints = if lan { rank(&route_sources(), addr.port()) } else { Vec::new() };
+        let endpoints = if endpoints.is_empty() { vec![format!("https://127.0.0.1:{}", addr.port())] } else { endpoints };
+        let (code, expires_at) = self.shared.codes.lock().unwrap().issue(now_ms());
+        let name = self.shared.name();
+        let payload = payload(&name, &endpoints, &pin, &key, &code);
+        Ok(PairOffer { payload, code, expires_at, endpoints, cert_pin: pin, publisher_key: key, name })
+    }
+
+    /// Drops the live pairing code (the dialog closed).
+    pub fn cancel_pair(&self) {
+        self.shared.codes.lock().unwrap().cancel();
+    }
+
+    pub fn devices(&self) -> Vec<DeviceView> {
+        self.shared.devices.lock().unwrap().views()
+    }
+
+    /// Deletes the device and closes its connections; its next request is refused. `false` = no such device.
+    pub fn revoke(&self, device_id: &str) -> io::Result<bool> {
+        let removed = self.shared.devices.lock().unwrap().remove(device_id)?;
+        self.shared.close_connections(|d| d == Some(device_id));
+        self.shared.rate.lock().unwrap().remove(device_id);
+        Ok(removed)
+    }
+
+    /// "Reset phone sharing": every device is deleted and the TLS certificate is re-made (old pins point at nothing).
+    pub fn reset(&self) -> io::Result<Status> {
+        self.shared.devices.lock().unwrap().clear()?;
+        self.shared.codes.lock().unwrap().cancel();
+        self.shared.close_connections(|_| true);
+        let was_running = self.listening().is_some();
+        self.stop();
+        tls::Identity::remake(&self.dir())?;
+        if was_running {
+            self.restart(self.share());
+        }
+        Ok(self.status())
+    }
+}
+
+impl Drop for PcRepo {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// `%XX` for everything but the unreserved characters.
+fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// The `battalion://pair?v=1` text (contract v1).
+pub fn payload(name: &str, endpoints: &[String], cert_pin: &str, publisher_key: &str, code: &str) -> String {
+    let mut s = format!("{QR_SCHEME}?v=1&name={}", enc(name));
+    for e in endpoints {
+        s.push_str(&format!("&ep={}", enc(e)));
+    }
+    s.push_str(&format!("&cert={}&pub={}&code={}", enc(cert_pin), enc(publisher_key), enc(code)));
+    s
+}
+
+/// The local addresses the PC would use toward the home network and toward Tailscale. A UDP `connect` only picks a
+/// route; nothing is sent.
+fn route_sources() -> Vec<IpAddr> {
+    ["8.8.8.8:53", "100.100.100.100:53"]
+        .iter()
+        .filter_map(|t| {
+            let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+            s.connect(t).ok()?;
+            Some(s.local_addr().ok()?.ip())
+        })
+        .collect()
+}
+
+/// Endpoints ranked home network (private, link-local) first, then Tailscale; anything else (public, loopback,
+/// unspecified) is left out.
+pub fn rank(ips: &[IpAddr], port: u16) -> Vec<String> {
+    let home = |ip: &IpAddr| match peers::normal(*ip) {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(_) => false,
+    };
+    let mut out: Vec<String> = Vec::new();
+    for ip in ips.iter().filter(|ip| home(ip)).chain(ips.iter().filter(|ip| peers::is_tailscale(**ip))) {
+        let e = format!("https://{}:{port}", peers::normal(*ip));
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_is_versioned_and_encoded() {
+        let home = std::net::Ipv4Addr::new(192, 168, 1, 20);
+        let p = payload("Ant's PC", &[format!("https://{home}:18994"), "https://100.101.102.103:18994".into()], &"a".repeat(64), "RWQ+x/y=", "ABCD-EFGH-JKMN-PQRS");
+        assert!(p.starts_with(&format!("battalion://pair?v=1&name=Ant%27s%20PC&ep=https%3A%2F%2F{home}%3A18994&ep=https%3A%2F%2F100.101.102.103%3A18994&cert=aaaa")));
+        assert!(p.ends_with("&pub=RWQ%2Bx%2Fy%3D&code=ABCD-EFGH-JKMN-PQRS"));
+    }
+
+    #[test]
+    fn endpoints_rank_home_then_tailscale_and_drop_public() {
+        let home = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
+        let ips: Vec<IpAddr> = vec!["100.101.102.103".parse().unwrap(), "8.8.8.8".parse().unwrap(), home, "127.0.0.1".parse().unwrap(), home];
+        assert_eq!(rank(&ips, 18994), vec![format!("https://{home}:18994"), "https://100.101.102.103:18994".to_string()]);
+    }
+
+    #[test]
+    fn defaults_are_off_and_the_design_port() {
+        let s = Settings::default();
+        assert_eq!((s.port, s.repo.as_str(), s.pair_code_ttl_ms, s.max_connections, s.requests_per_minute, s.pair_attempts_per_minute), (18994, "My apps", 600_000, 8, 120, 5));
+        assert_eq!(Share::default(), Share { enabled: false, lan: false });
+    }
+}
