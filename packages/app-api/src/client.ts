@@ -23,6 +23,10 @@ export interface Bos {
   windows: WindowsApi;
   /** A notice on the app's own channel (`notifications`). */
   notify(title: string, text?: string, opts?: { tag?: string; route?: string }): Promise<void>;
+  /** PHONE-1: ask the phone to call `number` (`phone.call`). The OS always shows its own confirm sheet ("<app> wants to call
+   *  <label> (<number>)"); `onBehalfOf` names who asked (e.g. an agent). `how`: `call` (placed), `dialer` (no call permission:
+   *  the phone's dialer opened with the number), `cancelled`. Not on a desktop: refused with `not_available`. */
+  phoneCall(number: string, opts?: { label?: string; onBehalfOf?: string }): Promise<PhoneCallResult>;
   /** The app's badge (a count, a short text, or neither to clear it). */
   badge(count?: number, text?: string): Promise<void>;
   /** The person chooses a folder / a file (`files.user`): the path, or null when cancelled. */
@@ -37,6 +41,12 @@ export interface Bos {
   /** OPEN-WITH-1: `fn` gets each file handed to this app (a path under the OS root): the ones handed before the page loaded,
    *  then each new one. Without `files.read` the app may read and stat that one file only. Returns the unsubscribe. */
   onOpenFile(fn: (path: string) => void): () => void;
+}
+
+/** PHONE-1: the answer of `os_phone_call`. */
+export interface PhoneCallResult {
+  placed: boolean;
+  how: "call" | "dialer" | "cancelled";
 }
 
 export interface FsApi {
@@ -271,6 +281,7 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
     windows,
     notify: (title, text, o = {}) => nothing("os_notify", opt({ title, text, tag: o.tag, route: o.route })),
     badge: (count, text) => nothing("os_badge", opt({ count, text })),
+    phoneCall: (number, o = {}) => call<PhoneCallResult>("os_phone_call", opt({ number, label: o.label, onBehalfOf: o.onBehalfOf })),
     pickFolder: (title) => call<string | null>("os_pick_folder", opt({ title })),
     pickFile: (title) => call<string | null>("os_pick_file", opt({ title })),
     openExternal: (url) => nothing("os_open_external", { url }),

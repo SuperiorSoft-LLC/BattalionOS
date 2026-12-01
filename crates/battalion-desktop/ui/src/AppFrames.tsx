@@ -154,6 +154,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     // BOS-NOTIFY-1: on the desktop the host shows a Windows toast for the app.
     notify: (id, title, text, extra) => (phone ? phone(id, "os_notify", { title, text }).then(() => undefined) : os.frameNotify(id, { title, ...(text !== undefined ? { text } : {}), ...extra })),
     scanCode: (id) => (phone ? (phone(id, "os_scan_code", {}) as Promise<string | null>) : notOnDesktop()),
+    // PHONE-1: a call is placed by the phone after its own confirm sheet; the desktop has no phoneCall ("calls are only on the phone").
+    phoneCall: phone ? (id, args) => phone(id, "os_phone_call", args) : undefined,
     // WM-2: the window calls are served by the desktop host's window manager (not on a phone yet).
     // WM-3: after a page's window call (open and set send no event) the shell reads that app's windows again for the taskbar.
     win: (id, cmd, args) => (phone ? notOnDesktop() : os.frameWin(id, cmd, args).then((r) => { if (cmd !== "os_win_list") winChanged?.(id); return r; })),

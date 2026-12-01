@@ -297,7 +297,8 @@ impl std::error::Error for ManifestError {}
 /// AND-4 adds `notifications` (an app posts notices on its own channel) and `scan.code` (the OS scans a QR code for the page).
 /// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
 /// ([`PRIVILEGED_PERMISSIONS`]).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE];
+/// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL];
 
 /// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
 /// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
@@ -314,6 +315,7 @@ pub const PERM_SCAN_CODE: &str = "scan.code";
 pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
+pub const PERM_PHONE_CALL: &str = "phone.call";
 
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();

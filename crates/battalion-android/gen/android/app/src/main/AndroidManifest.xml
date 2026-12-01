@@ -5,11 +5,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- BOS-AND-SELFUPDATE-1: BattalionOS installs its own update (Android asks the person once, OsUpdate.kt). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- PHONE-1: os_phone_call (permission `phone.call` in an app's app.json) places a call after the OS's own confirm sheet;
+         asked once at the first confirmed call. Without it the phone's dialer opens with the number filled in. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <!-- AND-4: os_open_external asks Android which app opens a link (package visibility, API 30+). -->
     <queries>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="http" /></intent>
         <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>
+        <!-- PHONE-1: the dialer fallback of os_phone_call. -->
+        <intent><action android:name="android.intent.action.DIAL" /><data android:scheme="tel" /></intent>
     </queries>
 
     <!-- AndroidTV support -->

@@ -730,7 +730,7 @@ pub async fn os_frame_store(window: WebviewWindow, host: State<'_, Host>, id: St
     .await?
 }
 
-/// AND-4: a native call of an app's page on a phone (`os_pick_folder`, `os_pick_file`, `os_open_external`, `os_notify`,
+/// AND-4: a native call of an app's page on a phone (`os_pick_folder`, `os_pick_file`, `os_open_external`, `os_notify`, `os_phone_call`,
 /// `os_scan_code`). The host checks the app's installed manifest and the arguments; the shell then hands `{call, args}` to the
 /// app's own slot, which runs it with Android (document picker, intent, notification channel, code scanner). Main only.
 #[tauri::command]

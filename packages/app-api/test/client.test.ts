@@ -55,6 +55,14 @@ describe("the frame bridge", () => {
       { cmd: "os_notify", args: { title: "Hi", text: "there", tag: "t" } },
     ]);
   });
+  it("PHONE-1: phoneCall sends os_phone_call with number, label and onBehalfOf; a desktop refusal is not_available", async () => {
+    const s = fakeShell((cmd) => (cmd === "os_phone_call" ? { placed: true, how: "call" } : null));
+    const bos = createBos(frameTransport(s.parent, s.self));
+    expect(await bos.phoneCall("555-0100", { label: "Cota" })).toEqual({ placed: true, how: "call" });
+    expect(s.seen).toEqual([{ cmd: "os_phone_call", args: { number: "555-0100", label: "Cota" } }]);
+    const local = createBos(localTransport());
+    await expect(local.phoneCall("5550100")).rejects.toMatchObject({ code: "not_available" });
+  });
   it("ignores messages from any window but the parent, and times out", async () => {
     const s = fakeShell(() => {
       throw new Error("never");
