@@ -63,6 +63,7 @@ export function Desktop({ ids, view, label, icon, badge, onOpen, tapOpens = fals
               if (to) root.current?.querySelector<HTMLElement>(`[data-app="${to}"]`)?.focus();
             }}
             data-app={id}
+            title={label(id)}
             onPointerDown={(e) => {
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
               press.current = { id, x: e.clientX, y: e.clientY, moved: false };
