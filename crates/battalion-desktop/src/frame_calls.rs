@@ -12,11 +12,17 @@ pub const LOGIN_WINDOW_CLOSE: &str = "os_login_window_close";
 /// AND-4: a notice on the app's own notification channel (`notifications`), and a QR code scanned by the OS (`scan.code`).
 pub const NOTIFY: &str = "os_notify";
 pub const SCAN_CODE: &str = "os_scan_code";
+/// PHONE-1: the page asks the phone to place a call (`phone.call`). The OS always shows its OWN confirm sheet first; the page
+/// never dials. Phone only: the desktop answers [`PHONE_ONLY`].
+pub const PHONE_CALL: &str = "os_phone_call";
+/// PHONE-1: the desktop's plain answer to `os_phone_call`.
+pub const PHONE_ONLY: &str = "calls are only on the phone [not_available]";
 
 /// The one manifest permission each call needs; `None` = not a native call (refused by the caller).
 pub fn permission_for(cmd: &str) -> Option<&'static str> {
-    use battalion_app_api::manifest::{PERM_FILES_USER, PERM_LOGIN_WINDOW, PERM_NETWORK, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_WINDOW};
+    use battalion_app_api::manifest::{PERM_FILES_USER, PERM_LOGIN_WINDOW, PERM_NETWORK, PERM_NOTIFICATIONS, PERM_PHONE_CALL, PERM_SCAN_CODE, PERM_WINDOW};
     match cmd {
+        PHONE_CALL => Some(PERM_PHONE_CALL),
         PICK_FOLDER | PICK_FILE => Some(PERM_FILES_USER),
         OPEN_EXTERNAL => Some(PERM_NETWORK),
         LOGIN_WINDOW_OPEN | LOGIN_WINDOW_CLOSE => Some(PERM_LOGIN_WINDOW),
@@ -108,6 +114,7 @@ pub fn phone_call_name(cmd: &str) -> Option<&'static str> {
         OPEN_EXTERNAL => Some("open_external"),
         NOTIFY => Some("notify"),
         SCAN_CODE => Some("scan_code"),
+        PHONE_CALL => Some("phone_call"),
         // AND-6: the sign-in window of an app is a sign-in view over the app's own slot.
         LOGIN_WINDOW_OPEN => Some("login_open"),
         LOGIN_WINDOW_CLOSE => Some("login_close"),
@@ -139,9 +146,66 @@ pub fn phone_call(id: &str, permissions: &[String], cmd: &str, args: &serde_json
             let n = notice(args)?;
             json!({"title": n.title, "text": n.text, "tag": n.tag, "route": n.route})
         }
+        // PHONE-1: a checked number and the words of the confirm sheet. Nothing here can skip the sheet: the slot shows it for
+        // every `phone_call`, and any other argument (`confirm: false`, ...) is dropped.
+        PHONE_CALL => {
+            let c = call_request(args)?;
+            json!({"number": c.number, "label": c.label, "onBehalfOf": c.on_behalf_of})
+        }
         _ => json!({}),
     };
     Ok(json!({"call": call, "args": args}))
+}
+
+/// PHONE-1: the digits a phone number may have (E.164 allows 15; at least 3, e.g. a short service number).
+pub const PHONE_DIGITS: std::ops::RangeInclusive<usize> = 3..=15;
+
+/// PHONE-1: a phone number made safe to dial: an optional leading `+`, then digits only. Spaces and `-` `.` `(` `)` `/` are
+/// dropped and a `tel:` prefix is allowed. Letters, `*`, `#`, `,`, `;` (codes, pauses, USSD) and anything else are refused, as
+/// are an empty number, a `+` not at the start, and a digit count outside [`PHONE_DIGITS`].
+pub fn phone_number(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    let t = match t.get(..4) {
+        Some(p) if p.eq_ignore_ascii_case("tel:") => &t[4..],
+        _ => t,
+    };
+    if t.is_empty() {
+        return Err("os_phone_call needs a number [bad_args]".into());
+    }
+    if t.len() > 64 {
+        return Err("that is not a phone number (too long) [bad_args]".into());
+    }
+    let mut out = String::new();
+    for (i, c) in t.chars().enumerate() {
+        match c {
+            '0'..='9' => out.push(c),
+            '+' if i == 0 => out.push('+'),
+            ' ' | '-' | '.' | '(' | ')' | '/' => {}
+            _ => return Err(format!("that is not a phone number ('{}' is not allowed; digits, spaces and a leading + only) [bad_args]", c.escape_default())),
+        }
+    }
+    let digits = out.trim_start_matches('+').len();
+    if !PHONE_DIGITS.contains(&digits) {
+        return Err(format!("that is not a phone number ({digits} digits; {} to {} expected) [bad_args]", PHONE_DIGITS.start(), PHONE_DIGITS.end()));
+    }
+    Ok(out)
+}
+
+/// PHONE-1: a checked call request: the number to dial, the name the confirm sheet shows (`label`, up to 60), and who the app
+/// asks for (`onBehalfOf`, up to 60, e.g. an agent). The sheet names the app itself from the OS's own record, never from these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallRequest {
+    pub number: String,
+    pub label: Option<String>,
+    pub on_behalf_of: Option<String>,
+}
+
+/// PHONE-1: the checked request of `os_phone_call` (`number`, `label?`, `onBehalfOf?`).
+pub fn call_request(args: &serde_json::Value) -> Result<CallRequest, String> {
+    let number = phone_number(args.get("number").and_then(|n| n.as_str()).unwrap_or(""))?;
+    let label = Some(short(args.get("label"), 60)).filter(|l| !l.is_empty());
+    let on_behalf_of = Some(short(args.get("onBehalfOf"), 60)).filter(|l| !l.is_empty());
+    Ok(CallRequest { number, label, on_behalf_of })
 }
 
 /// BOS-NOTIFY-1: the notices one app may show on the desktop in a minute; more are refused (a page cannot flood the person).
@@ -354,6 +418,67 @@ B", "body": "x".repeat(900), "tag": "ticket:7", "route": "board"})).unwrap();
         assert!(phone_call("aa", &[], LOGIN_WINDOW_OPEN, &json!({"url": "https://example.com"})).unwrap_err().contains("login.window"));
         assert_eq!(phone_call("aa", &perms(&["login.window"]), LOGIN_WINDOW_CLOSE, &json!({})).unwrap()["call"], "login_close");
         assert!(phone_call("aa", &all, "os_exit", &json!({})).is_err());
+    }
+    #[test]
+    fn phone_1_numbers_are_checked_and_normalised() {
+        assert_eq!(phone_number("555-0100").unwrap(), "5550100");
+        assert_eq!(phone_number(" +1 (555) 010-0100 ").unwrap(), "+15550100100");
+        assert_eq!(phone_number("tel:+44 20 7946 0958").unwrap(), "+442079460958");
+        assert_eq!(phone_number("911").unwrap(), "911");
+        assert_eq!(phone_number("555.010.0100").unwrap(), "5550100100");
+        for bad in [
+            "", "   ", "tel:", "abc", "555-CALL-NOW", "*#06#", "*21*5550100#", "5550100,1234", "5550100;ext=2", "1+5550100", "++1555", "12",
+            "1234567890123456", "+", "555\n0100", "555\u{0}0100", "javascript:alert(1)", "sms:5550100", "+1 555 0100 p 12", "５５５０１００",
+        ] {
+            assert!(phone_number(bad).is_err(), "{bad:?}");
+        }
+        assert!(phone_number(&"5".repeat(70)).unwrap_err().contains("too long"));
+    }
+    #[test]
+    fn phone_1_a_call_needs_phone_call_and_carries_the_confirm_words() {
+        use serde_json::json;
+        // An app without phone.call is refused, naming the permission, even with every other permission.
+        let others = perms(&["files.user", "network", "notifications", "scan.code", "window", "login.window"]);
+        let e = phone_call("aa", &others, PHONE_CALL, &json!({"number": "5550100"})).unwrap_err();
+        assert!(e.contains("phone.call") && e.contains("[permission]"), "{e}");
+        assert!(require("aa", &[], PHONE_CALL).is_err());
+        let ok = phone_call("aa", &perms(&["phone.call"]), PHONE_CALL, &json!({"number": "555-0100", "label": "Cota\nRides", "onBehalfOf": "Agent Devops"})).unwrap();
+        assert_eq!(ok, json!({"call": "phone_call", "args": {"number": "5550100", "label": "CotaRides", "onBehalfOf": "Agent Devops"}}));
+        let bare = phone_call("aa", &perms(&["phone.call"]), PHONE_CALL, &json!({"number": "+15550100"})).unwrap();
+        assert_eq!(bare["args"], json!({"number": "+15550100", "label": null, "onBehalfOf": null}));
+        let long = phone_call("aa", &perms(&["phone.call"]), PHONE_CALL, &json!({"number": "5550100", "label": "x".repeat(200)})).unwrap();
+        assert_eq!(long["args"]["label"].as_str().unwrap().len(), 60);
+        // Garbage is refused before anything reaches the slot.
+        for n in [json!({}), json!({"number": ""}), json!({"number": "*#06#"}), json!({"number": 5550100})] {
+            assert!(phone_call("aa", &perms(&["phone.call"]), PHONE_CALL, &n).is_err(), "{n}");
+        }
+    }
+    #[test]
+    fn phone_1_nothing_a_page_sends_skips_the_confirm_sheet() {
+        use serde_json::json;
+        // Only number, label and onBehalfOf reach the slot: a page's `confirm: false` (or any other key) is dropped.
+        let ok = phone_call("aa", &perms(&["phone.call"]), PHONE_CALL, &json!({"number": "5550100", "confirm": false, "skipConfirm": true, "action": "CALL"})).unwrap();
+        let keys: Vec<&String> = ok["args"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["label", "number", "onBehalfOf"]);
+        // The Android side: ACTION_CALL is started in one place only, `placeCall`, which is reached only from the confirm sheet's
+        // Call button and from the CALL_PHONE answer that the Call button asked for.
+        let kt = include_str!("../../battalion-android/gen/android/app/src/main/java/org/battalionos/os/NativeCalls.kt");
+        assert_eq!(kt.matches("Intent.ACTION_CALL,").count(), 1, "ACTION_CALL is started in one place");
+        let def = kt.find("private fun placeCall(").expect("placeCall");
+        assert!(kt[def..].find("Intent.ACTION_CALL,").is_some_and(|i| i < 1200), "ACTION_CALL sits inside placeCall");
+        let callers: Vec<usize> = kt.match_indices("placeCall(").map(|(i, _)| i).filter(|i| *i != def + "private fun ".len()).collect();
+        assert_eq!(callers.len(), 2, "placeCall has exactly two callers");
+        let sheet = kt.find("private fun confirmCall(").expect("confirmCall");
+        let ask = kt.find("private val askCall").expect("askCall");
+        for c in callers {
+            assert!((c > sheet && c < sheet + 2500) || (c > ask && c < ask + 600), "placeCall reached outside the confirm sheet at {c}");
+        }
+        assert!(kt.contains("\"phone_call\" -> confirmCall(args)"), "every phone_call goes through the sheet");
+    }
+    #[test]
+    fn phone_1_the_desktop_says_calls_are_phone_only() {
+        assert_eq!(permission_for(PHONE_CALL), Some("phone.call"));
+        assert!(PHONE_ONLY.starts_with("calls are only on the phone"));
     }
     /// REF-NOTE-0 (repro): an app that writes `os_notify({title, body})` must keep its text on a phone, as the desktop
     /// `notice()` does. Fails today: `phone_call` reads only `text`, so `body` is dropped. Fix: REF-NOTE-1.

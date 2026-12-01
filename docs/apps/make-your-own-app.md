@@ -30,6 +30,7 @@ and `version`. Ask only for the permissions you use:
 | `window` | `bos.windows.*` (more windows of your own) |
 | `files.user` | `bos.pickFolder/pickFile` |
 | `network` | `bos.openExternal` |
+| `phone.call` | `bos.phoneCall` (phone only; the OS asks the person to confirm each call) |
 | (none) | `bos.store.*`, your app's own key/value store; `bos.badge` |
 
 ## 2. Write the page

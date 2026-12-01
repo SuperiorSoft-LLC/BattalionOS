@@ -13,6 +13,7 @@ const PERMISSION_TEXT: Record<string, string> = {
   "scan.code": "scan codes with the camera",
   "files.read": "read files in the folders it is allowed",
   "files.write": "change files in the folders it is allowed",
+  "phone.call": "place phone calls (the phone asks you to confirm each one)",
   "armory.manage": "install, update and remove apps and BattalionOS itself (only the Armory, signed by BattalionOS, may have it)",
 };
 

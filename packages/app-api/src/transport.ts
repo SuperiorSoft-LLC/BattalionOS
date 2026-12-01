@@ -31,6 +31,10 @@ export interface FrameTransportOptions {
   forwardAll?: boolean;
 }
 
+/** PHONE-1: calls that wait for the person's answer on an OS sheet, so `timeoutMs` does not apply to them (a person may
+ *  take longer than any timeout to tap Call or Cancel). */
+export const WAITS_FOR_PERSON: ReadonlySet<string> = new Set(["os_phone_call"]);
+
 export function frameTransport(parent: MessageTarget, self: MessageSource, opts: FrameTransportOptions = {}): Transport {
   let n = 0;
   const prefix = opts.idPrefix ?? "app-api";
@@ -55,7 +59,7 @@ export function frameTransport(parent: MessageTarget, self: MessageSource, opts:
       const id = `${prefix}-${++n}`;
       return new Promise((ok, fail) => {
         pending.set(id, { ok, fail });
-        if (opts.timeoutMs)
+        if (opts.timeoutMs && !WAITS_FOR_PERSON.has(cmd))
           setTimeout(() => {
             if (pending.delete(id)) fail(new Error(`${cmd}: no answer from the OS [timeout]`));
           }, opts.timeoutMs);

@@ -35,6 +35,7 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.store.get(key)`, `set(key, value)`, `delete(key)`, `list(prefix?)` | `os_store_*` (the app's own store) | none |
 | `bos.notify(title, text?, {tag?, route?})` | `os_notify` | `notifications` |
 | `bos.badge(count?, text?)` | `os_badge` | none |
+| `bos.phoneCall(number, {label?, onBehalfOf?})` | `os_phone_call` (PHONE-1, phone only; the OS confirms every call) | `phone.call` |
 | `bos.windows.open/close/minimize/restore/maximize/focus/snap/set/list`, `onEvent` | `os_win_*`, `os_win` events | `window` |
 | `bos.pickFolder(title?)`, `bos.pickFile(title?)` | `os_pick_folder`, `os_pick_file` | `files.user` |
 | `bos.openExternal(url)` | `os_open_external` | `network` |

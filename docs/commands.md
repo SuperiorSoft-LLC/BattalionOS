@@ -271,6 +271,7 @@ the permission's name. Nothing else is added: files and the clipboard are the fr
 | `os_login_window_close` | | `login.window` | nothing; closes it (none open is not an error) |
 | `os_notify` | `title`, `text?` (or `body?`), `tag?`, `route?` | `notifications` | nothing; a notice for the app. Phone: on the app's own channel (AND-4). Desktop (BOS-NOTIFY-1): a Windows toast naming the app, shown without taking the focus; a repeat with the same `tag` replaces the shown one; at most 10 a minute per app. A click restores BattalionOS, brings the app forward and sends its frame `{bos: 1, event: "os_notify_click", tag, route}`. `title` up to 80 characters, `text` up to 400, `tag` up to 64 of `A-Za-z0-9_.:-`, `route` up to 512 |
 | `os_scan_code` | | `scan.code` | the text of the QR code the OS scanned, or null when cancelled (AND-4, phone only); the page never gets the camera |
+| `os_phone_call` | `number`, `label?`, `onBehalfOf?` | `phone.call` | `{placed, how: "call" \| "dialer" \| "cancelled"}` (PHONE-1, phone only). The OS shows its own confirm sheet first, always: "<app> (for <onBehalfOf>) wants to call <label> (<number>)", Call / Cancel. `number`: an optional leading `+` and 3 to 15 digits; spaces and `-.()/` and a `tel:` prefix are dropped; letters, `*`, `#`, `,`, `;` are refused (`bad_args`). `label` and `onBehalfOf` up to 60 characters; any other argument is dropped. Desktop: refused, "calls are only on the phone" (`not_available`) |
 
 The shell serves them with these commands (the app id is the frame's). WINDOW-MODEL-2: a native window `win-<id>-<n>` (a pop-out,
 or an app opened in its own window) serves its frame with the same commands for its own app `id` only (`access::authorize_frame`),
@@ -305,6 +306,7 @@ own slot, which runs it with Android and answers through the hub:
 | `os_open_external` | an intent (`ACTION_VIEW`; `mailto` = `ACTION_SENDTO`) | nothing; "No app on this phone opens that link" when none does |
 | `os_notify` | a notification channel per app (`bos-app-<id>`, named after the app); `POST_NOTIFICATIONS` is asked at the first notice | nothing; refused with a plain sentence when the person says no |
 | `os_scan_code` | the Google code scanner (QR only); BattalionOS asks for no camera permission and the page gets only the text | the text, or null |
+| `os_phone_call` | the OS's own confirm sheet (a Material dialog in the app's slot; the app's name comes from the hub, never the page). Call: `ACTION_CALL` with `CALL_PHONE`, asked once at the first confirmed call; when it is denied (now or before), `ACTION_DIAL` opens the phone's dialer with the number filled in. Cancel or Back: nothing | `{placed: true, how: "call"}`, `{placed: false, how: "dialer"}`, `{placed: false, how: "cancelled"}` |
 
 `process.spawn` is never granted on a phone, even when `app.json` declares it: any call that would start a program is refused
 ("starting a program is never allowed on a phone"). The sign-in window calls are not served on a phone yet.

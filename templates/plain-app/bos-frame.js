@@ -6,6 +6,9 @@
 // `{bos: 1, id, ok, result | error}`; events (`os_fs_changed`, `os_win`, `os_notify_click`, ...) come as `{bos: 1, event, ...}`
 // (docs/commands.md, "The page in a frame"). REF-BOS-T1: this is the one frame transport; the kit's window client (WM-5,
 // `ui/kit/lib/windows/os-backend.ts`) imports it with `idPrefix: "win"` and `forwardAll`.
+/** PHONE-1: calls that wait for the person's answer on an OS sheet, so `timeoutMs` does not apply to them (a person may
+ *  take longer than any timeout to tap Call or Cancel). */
+export const WAITS_FOR_PERSON = new Set(["os_phone_call"]);
 export function frameTransport(parent, self, opts = {}) {
     let n = 0;
     const prefix = opts.idPrefix ?? "app-api";
@@ -37,7 +40,7 @@ export function frameTransport(parent, self, opts = {}) {
             const id = `${prefix}-${++n}`;
             return new Promise((ok, fail) => {
                 pending.set(id, { ok, fail });
-                if (opts.timeoutMs)
+                if (opts.timeoutMs && !WAITS_FOR_PERSON.has(cmd))
                     setTimeout(() => {
                         if (pending.delete(id))
                             fail(new Error(`${cmd}: no answer from the OS [timeout]`));

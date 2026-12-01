@@ -39,7 +39,7 @@ export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armor
 export const ARMORY_HOLDERS = new Set<string>();
 
 /** The app commands a page may call from a frame (the `app-*` capability of docs/commands.md), same names and results. */
-export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ARMORY_COMMANDS] as const;
+export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", "os_phone_call", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ARMORY_COMMANDS] as const;
 export type FrameCommand = (typeof FRAME_COMMANDS)[number];
 
 /** A frame the shell made: the app it shows, the origin its page has, and its window (null once the frame is gone). `wid` (WM-6):
@@ -65,6 +65,9 @@ export interface FrameBackend {
   //  BOS-NOTIFY-1: on the desktop a Windows toast; `tag` (a repeat replaces it) and `route` (given back on a click, `os_notify_click`).
   notify(id: string, title: string, text: string | undefined, extra?: { tag?: string; route?: string }): Promise<void>;
   scanCode(id: string): Promise<string | null>;
+  /** PHONE-1: a phone call (`phone.call`): the OS's own confirm sheet, then the call. Absent = not on this device (the desktop:
+   *  "calls are only on the phone"). The answer is `{placed, how: "call" | "dialer" | "cancelled"}`. */
+  phoneCall?(id: string, args: { number: string; label?: string; onBehalfOf?: string }): Promise<unknown>;
   /** WM-2: a window call for the app of the frame (`os_frame_win_*`); `args` are the page's. */
   win(id: string, cmd: WinCommand, args: Record<string, unknown>): Promise<unknown>;
   /** FS-API-1: a file call for the app of the frame (`os_frame_fs`); `args` are the page's. Absent = not on this device. */
@@ -83,6 +86,9 @@ export interface FrameBackend {
 
 export interface FrameEvent { source: unknown; origin: string; data: unknown }
 export type FrameReply = { to: unknown; origin: string; message: { bos: 1; id: string; ok: true; result: unknown } | { bos: 1; id: string; ok: false; error: string } };
+
+/** PHONE-1: the plain answer to `os_phone_call` where there is no phone (the same words as frame_calls.rs PHONE_ONLY). */
+export const PHONE_ONLY = "calls are only on the phone [not_available]";
 
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const text = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
@@ -145,6 +151,17 @@ export async function answer(frames: readonly FrameEntry[], ev: FrameEvent, be: 
         return reply({ ok: true, result: null });
       case "os_scan_code":
         return reply({ ok: true, result: await be.scanCode(frame.id) });
+      case "os_phone_call":
+        if (!be.phoneCall) return reply({ ok: false, error: PHONE_ONLY });
+        if (typeof args.number !== "string") return reply({ ok: false, error: "os_phone_call needs a number [bad_args]" });
+        return reply({
+          ok: true,
+          result: await be.phoneCall(frame.id, {
+            number: args.number,
+            ...(typeof args.label === "string" ? { label: args.label } : {}),
+            ...(typeof args.onBehalfOf === "string" ? { onBehalfOf: args.onBehalfOf } : {}),
+          }),
+        });
       case "os_win_open":
       case "os_win_close":
       case "os_win_minimize":
