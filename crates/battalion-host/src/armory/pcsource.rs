@@ -711,14 +711,14 @@ mod tests {
     const PIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn payload() -> String {
-        format!("battalion://pair?v=1&name=Office%20PC&ep=https://office-pc.lan:18994&ep=https%3A%2F%2Foffice-pc.tailnet%3A18994%2F&cert={}&pub={}&code=abcd-efgh-jkmn-pqrs", PIN.to_uppercase(), KEY)
+        format!("battalion://pair?v=1&name=Office%20PC&ep=https://pc-a.example.com:18994&ep=https%3A%2F%2Fpc-b.example.com%3A18994%2F&cert={}&pub={}&code=abcd-efgh-jkmn-pqrs", PIN.to_uppercase(), KEY)
     }
 
     #[test]
     fn a_pair_payload_is_read_and_checked() {
         let p = parse_pair(&format!("  {}\n", payload())).unwrap();
         assert_eq!(p.name, "Office PC");
-        assert_eq!(p.endpoints, vec!["https://office-pc.lan:18994", "https://office-pc.tailnet:18994"]);
+        assert_eq!(p.endpoints, vec!["https://pc-a.example.com:18994", "https://pc-b.example.com:18994"]);
         assert_eq!(p.cert, PIN);
         assert_eq!(p.key, KEY);
         assert_eq!(p.code, "ABCD-EFGH-JKMN-PQRS");
