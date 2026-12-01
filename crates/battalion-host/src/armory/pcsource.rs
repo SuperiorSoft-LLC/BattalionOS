@@ -729,7 +729,7 @@ mod tests {
         let cases = [
             ("infantry://connect?url=ws://x", "battalion://pair"),
             (&payload().replace("v=1", "v=2"), "newer"),
-            (&payload().replace("ep=https://office", "ep=http://office"), "not https"),
+            (&payload().replace("ep=https://pc-a", "ep=http://pc-a"), "not https"),
             (&payload().replace(&PIN.to_uppercase(), "abc"), "64 hex"),
             (&payload().replace(KEY, "nope"), "minisign"),
             (&payload().replace("abcd-efgh-jkmn-pqrs", "abcd"), "16 symbols"),
