@@ -7,7 +7,7 @@
 //! cargo run -p battalion-host --example pc_repo_real -- --port 18996 --mb 3
 //! ```
 //! It prints the pairing code, the certificate pin and the package path, then serves until stopped. An emulator reaches
-//! the host loopback at its host alias (10.0.2.2).
+//! the host loopback at its host alias (see docs/apps/android.md); note its user-mode NAT loses bytes on large downloads.
 
 use battalion_host::armory::devicekey::DeviceKey;
 use battalion_host::armory::pcrepo::{PcRepo, Settings};
