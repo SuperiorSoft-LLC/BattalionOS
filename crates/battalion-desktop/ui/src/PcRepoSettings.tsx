@@ -33,7 +33,7 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
 
   if (!status) return <p className="text-sm text-muted-foreground" role="status">{error ?? "Reading…"}</p>;
   const line = statusLine(status);
-  const { lan } = status; // not `status.lan`: scripts/scan reads `x.lan` as a private host name
+  const { lan } = status; // destructured: scripts/scan reads a dotted "lan" as a host name
   return (
     <div className="flex flex-col gap-4" aria-label="Your phone">
       <Field id="pc-share" label="Share My apps with my phone" hint="A paired phone can install and update the apps in My apps from this PC. Off: nothing listens.">
