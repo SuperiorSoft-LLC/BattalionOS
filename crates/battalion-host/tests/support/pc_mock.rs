@@ -91,11 +91,20 @@ pub struct MockPc {
 
 impl MockPc {
     pub fn start(bind: &str, repo: PathBuf, name: &str, key_line: &str, code: &str) -> MockPc {
+        Self::start_with(bind, repo, name, key_line, code, false)
+    }
+
+    /// `chacha_only`: the server offers only TLS13_CHACHA20_POLY1305 (a proof run on an emulator whose AES-GCM fails).
+    pub fn start_with(bind: &str, repo: PathBuf, name: &str, key_line: &str, code: &str, chacha_only: bool) -> MockPc {
         let ck = rcgen::generate_simple_self_signed(vec!["battalion-pc".to_string()]).unwrap();
         let cert_der = ck.cert.der().clone();
         let cert_pin = sha256_hex(cert_der.as_ref());
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.key_pair.serialize_der().into());
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut provider = rustls::crypto::ring::default_provider();
+        if chacha_only {
+            provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256];
+        }
+        let provider = Arc::new(provider);
         let cfg = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()

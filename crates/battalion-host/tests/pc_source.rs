@@ -226,3 +226,27 @@ fn the_next_endpoint_is_tried_when_the_first_does_not_answer() {
     a.pc_pair(&pc.payload(&[dead_ep, pc.endpoint()]), "Pixel").unwrap();
     assert_eq!(a.catalog().unwrap().apps.len(), 1);
 }
+
+#[test]
+fn a_large_package_downloads_whole_over_the_pinned_tls() {
+    let w = World::new("large");
+    // ~1.5 MB that does not compress (stored), so the download spans many TLS records and read buffers.
+    let manifest = serde_json::json!({"manifest":1,"id":"big","name":"Big","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1}});
+    let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zw.start_file("app.json", o).unwrap();
+    zw.write_all(manifest.to_string().as_bytes()).unwrap();
+    zw.start_file("ui/index.html", o).unwrap();
+    zw.write_all(b"<h1>big</h1>").unwrap();
+    zw.start_file("ui/blob.bin", o).unwrap();
+    let mut x: u64 = 0x9e3779b97f4a7c15;
+    let blob: Vec<u8> = (0..1_500_000).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+    zw.write_all(&blob).unwrap();
+    let zip = zw.finish().unwrap().into_inner();
+    publish(&w.repo, "big", "Big", "1.0.0", &platform_key(), &zip, &w.pc_key, &w.pc_key);
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    a.install("big", "stable").unwrap();
+    assert_eq!(w.version("big").as_deref(), Some("1.0.0"));
+}
