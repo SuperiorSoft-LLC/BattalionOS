@@ -63,6 +63,16 @@ describe("the frame bridge", () => {
     const local = createBos(localTransport());
     await expect(local.phoneCall("5550100")).rejects.toMatchObject({ code: "not_available" });
   });
+  it("PHONE-1: os_phone_call waits for the person (no timeout); other calls still time out", async () => {
+    const parent = { postMessage: () => undefined };
+    const self = { addEventListener: () => undefined, removeEventListener: () => undefined };
+    const t = frameTransport(parent, self, { timeoutMs: 5 });
+    let settled = false;
+    void t.send("os_phone_call", { number: "5550100" }).then(() => (settled = true), () => (settled = true));
+    await expect(t.send("os_store_get", { key: "k" })).rejects.toThrow(/no answer from the OS/);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+  });
   it("ignores messages from any window but the parent, and times out", async () => {
     const s = fakeShell(() => {
       throw new Error("never");

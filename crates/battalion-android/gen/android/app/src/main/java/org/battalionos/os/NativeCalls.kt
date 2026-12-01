@@ -111,7 +111,9 @@ class NativeCalls(private val act: ComponentActivity, private val answer: (JSONO
   /** PHONE-1: the sheet's words. `name` is the app as the hub opened it; `label` and `onBehalfOf` were checked by the host. */
   private fun sheetText(name: String, number: String, label: String?, onBehalfOf: String?): Pair<String, String> {
     val who = if (onBehalfOf != null) "$name (for $onBehalfOf)" else name
-    val target = if (label != null) "$label ($number)" else number
+    // Shown the way the phone writes numbers in its region ((555) 010-0100); dialled as the plain digits.
+    val shown = android.telephony.PhoneNumberUtils.formatNumber(number, java.util.Locale.getDefault().country) ?: number
+    val target = if (label != null) "$label ($shown)" else shown
     return "Place a call?" to "$who wants to call $target."
   }
 
