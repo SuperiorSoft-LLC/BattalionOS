@@ -127,7 +127,7 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
       <Button variant={start ? "secondary" : "ghost"} size={phone ? "lg" : "sm"} className="shrink-0" aria-haspopup="menu" aria-expanded={start} onClick={() => { setList(null); setMenuFor(null); setStart(!start); }}>
         <LayoutGrid /> Start
       </Button>
-      <Separator orientation="vertical" className="mx-1 h-6" />
+      <Separator orientation="vertical" className="mx-1" />
       <div className={phone ? "flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" : "contents"}>
       {items.map((t) => {
         const title = t.wid ? t.windows[0]?.title || label(t.id) : label(t.id);
