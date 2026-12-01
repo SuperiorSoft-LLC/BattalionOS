@@ -51,7 +51,7 @@ export function Desktop({ ids, view, label, icon, badge, onOpen, tapOpens = fals
             key={id}
             type="button"
             style={{ ...pos, width: CELL_W - 8, height: CELL_H - 8 }}
-            className="absolute flex touch-none flex-col items-center gap-1 rounded-lg p-2 text-xs text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+            className="absolute flex touch-none flex-col items-center justify-center gap-1 rounded-lg p-2 text-xs text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={`${label(id)}${v.kind === "failed" ? " (failed)" : ""}${badge(id) ? ` (${badge(id)})` : ""}`}
             onDoubleClick={() => !tapOpens && onOpen(id)}
             onKeyDown={(e) => {
