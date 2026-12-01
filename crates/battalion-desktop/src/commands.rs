@@ -922,9 +922,11 @@ pub(crate) async fn catalog(host: &Host) -> R<Value> {
         "apps": l.apps.iter().zip(offered).map(|(e, v)| json!({
             "id": e.app.id, "name": e.app.name, "publisher": e.app.publisher, "summary": e.app.summary,
             "icon": catalog_icon(e.app.icon.as_deref()), "version": v.version, "unavailable": v.unavailable, "source": e.source, "compatible": e.compatible,
-            "fromLocalRepo": e.from_local_repo, "label": e.from_local_repo.then_some(battalion_host::armory::LOCAL_LABEL)
+            "fromLocalRepo": e.from_local_repo, "label": e.from_local_repo.then_some(battalion_host::armory::LOCAL_LABEL),
+            // PCREPO-4: from a paired PC ("Your PC").
+            "fromPc": e.source.starts_with(battalion_host::armory::pcsource::PC_SOURCE_PREFIX)
         })).collect::<Vec<_>>(),
-        "rejected": l.rejected, "sourceErrors": l.source_errors, "fromCache": l.from_cache
+        "rejected": l.rejected, "sourceErrors": l.source_errors, "fromCache": l.from_cache, "pc": l.pc
     }))
 }
 
@@ -1970,6 +1972,54 @@ pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> 
     let a = host.armory.clone();
     let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
     Ok(repo_json(&r))
+}
+
+// ---- PCREPO-4: "Your PC", the phone's paired PC as an Armory source ---------------------------------------------------------------
+
+fn pc_json(l: &battalion_host::armory::PcListing) -> Value {
+    json!(l)
+}
+
+/// The paired PCs, as last seen (no network), and the pcRepo settings the shell needs.
+#[tauri::command]
+pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_sources").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let (list, s) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()))).await?;
+    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMs": s.poll_ms}))
+}
+
+/// Pair with a PC from its `battalion://pair?v=1` text (the QR, pasted). Pinned TLS, then the one-time code.
+#[tauri::command]
+pub async fn os_pc_pair(window: WebviewWindow, host: State<'_, Host>, payload: String, device_name: Option<String>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_pair").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let src = blocking(move || a.pc_pair(&payload, device_name.as_deref().unwrap_or("Phone"))).await?.map_err(|e| e.to_string())?;
+    Ok(json!({"id": src.id, "name": src.name, "source": src.source()}))
+}
+
+/// Unpair: the source and its secret go; apps installed from it stay.
+#[tauri::command]
+pub async fn os_pc_unpair(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_unpair").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    blocking(move || a.pc_unpair(&id)).await?.map_err(|e| e.to_string())?;
+    Ok(json!({"ok": true}))
+}
+
+/// `pcRepo.autoUpdate` on: update each app from a paired PC that has a newer version there. Off (the default): nothing; the
+/// phone asks through the usual Update button.
+#[tauri::command]
+pub async fn os_pc_auto_update(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_auto_update").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let ids = blocking(move || a.pc_auto_updates()).await?;
+    let mut out = Vec::new();
+    for id in ids {
+        let r = update_app(&app, &host, id.clone(), None).await;
+        out.push(json!({"id": id, "ok": r.is_ok(), "error": r.err()}));
+    }
+    Ok(json!({"updated": out}))
 }
 
 // ---- BOS-ARMORY-APP-1: the Armory app's calls, and Repair ----------------------------------------------------------------
