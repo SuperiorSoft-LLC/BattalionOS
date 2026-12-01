@@ -137,7 +137,7 @@ impl MockPc {
         format!("https://{}", self.addr)
     }
 
-    /// The QR text, with `ep` as given (an emulator reaches the host's loopback as 10.0.2.2).
+    /// The QR text, with `ep` as given (an emulator reaches the host loopback through its host alias, or adb reverse).
     pub fn payload(&self, eps: &[String]) -> String {
         let s = self.state.lock().unwrap();
         let enc = |t: &str| t.replace('%', "%25").replace(' ', "%20").replace('&', "%26").replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");

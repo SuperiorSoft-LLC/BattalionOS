@@ -3,9 +3,9 @@
 //! one app folder, packed and signed with a throwaway test key. Never the owner's key or home.
 //!
 //! ```text
-//! cargo run -p battalion-host --example pc_repo_mock -- --bind 127.0.0.1:18995 --ep https://10.0.2.2:18995 --app <folder with app.json>
+//! cargo run -p battalion-host --example pc_repo_mock -- --bind 127.0.0.1:18995 --ep https://<emulator host alias>:18995 --app <folder with app.json>
 //! ```
-//! It prints the `battalion://pair?v=1` text to paste on the phone (an emulator reaches the host's loopback as 10.0.2.2), then
+//! It prints the `battalion://pair?v=1` text to paste on the phone (an emulator reaches the host loopback through its host alias, or through adb reverse at 127.0.0.1), then
 //! serves until it is stopped. `--platform` names the feed's package (default `android-aarch64`, what every Android takes).
 
 use ed25519_dalek::SigningKey;

@@ -711,14 +711,14 @@ mod tests {
     const PIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn payload() -> String {
-        format!("battalion://pair?v=1&name=Office%20PC&ep=https://192.168.1.20:18994&ep=https%3A%2F%2F100.101.102.103%3A18994%2F&cert={}&pub={}&code=abcd-efgh-jkmn-pqrs", PIN.to_uppercase(), KEY)
+        format!("battalion://pair?v=1&name=Office%20PC&ep=https://office-pc.lan:18994&ep=https%3A%2F%2Foffice-pc.tailnet%3A18994%2F&cert={}&pub={}&code=abcd-efgh-jkmn-pqrs", PIN.to_uppercase(), KEY)
     }
 
     #[test]
     fn a_pair_payload_is_read_and_checked() {
         let p = parse_pair(&format!("  {}\n", payload())).unwrap();
         assert_eq!(p.name, "Office PC");
-        assert_eq!(p.endpoints, vec!["https://192.168.1.20:18994", "https://100.101.102.103:18994"]);
+        assert_eq!(p.endpoints, vec!["https://office-pc.lan:18994", "https://office-pc.tailnet:18994"]);
         assert_eq!(p.cert, PIN);
         assert_eq!(p.key, KEY);
         assert_eq!(p.code, "ABCD-EFGH-JKMN-PQRS");
@@ -729,7 +729,7 @@ mod tests {
         let cases = [
             ("infantry://connect?url=ws://x", "battalion://pair"),
             (&payload().replace("v=1", "v=2"), "newer"),
-            (&payload().replace("ep=https://192", "ep=http://192"), "not https"),
+            (&payload().replace("ep=https://office", "ep=http://office"), "not https"),
             (&payload().replace(&PIN.to_uppercase(), "abc"), "64 hex"),
             (&payload().replace(KEY, "nope"), "minisign"),
             (&payload().replace("abcd-efgh-jkmn-pqrs", "abcd"), "16 symbols"),
