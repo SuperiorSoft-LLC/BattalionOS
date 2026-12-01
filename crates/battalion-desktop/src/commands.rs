@@ -1003,6 +1003,8 @@ fn change_of(id: &str, from: Option<&str>, version: Option<&str>) -> Change {
 /// Tell every window that app `id` changed: the shell reloads its list.
 async fn announce(app: &AppHandle, host: &Host, id: &str) {
     sync_shortcuts(host).await;
+    #[cfg(not(target_os = "android"))]
+    crate::front::refresh_tray_apps(app);
     // The app was stopped or replaced by this action: its badge goes; a running app sets it again.
     if host.badges.set(id, None) {
         paint_badge(app, id, None);
@@ -1183,6 +1185,8 @@ pub(crate) async fn on_removed(app: &AppHandle, host: &Host, id: &str) {
         eprintln!("close {id} after its removal: {e}");
     }
     let _ = host.windows.app_removed(id).await;
+    #[cfg(not(target_os = "android"))]
+    crate::front::refresh_tray_apps(app);
     announce(app, host, id).await;
 }
 
