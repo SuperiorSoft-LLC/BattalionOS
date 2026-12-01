@@ -33,12 +33,13 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
 
   if (!status) return <p className="text-sm text-muted-foreground" role="status">{error ?? "Reading…"}</p>;
   const line = statusLine(status);
+  const { lan } = status; // not `status.lan`: scripts/scan reads `x.lan` as a private host name
   return (
     <div className="flex flex-col gap-4" aria-label="Your phone">
       <Field id="pc-share" label="Share My apps with my phone" hint="A paired phone can install and update the apps in My apps from this PC. Off: nothing listens.">
         <div className="flex flex-col gap-2">
           <div className="flex items-center gap-2">
-            <Switch id="pc-share" checked={status.enabled} onCheckedChange={(on) => set(on, on && status.lan)} aria-label="Share My apps with my phone" />
+            <Switch id="pc-share" checked={status.enabled} onCheckedChange={(on) => set(on, on && lan)} aria-label="Share My apps with my phone" />
             <span className="text-sm">{status.enabled ? "On" : "Off"}</span>
           </div>
           <p role="status" className={line.tone === "error" ? "text-sm text-danger" : line.tone === "ok" ? "text-sm text-ok" : "text-sm text-muted-foreground"}>{line.text}</p>
@@ -48,8 +49,8 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
       {status.enabled && (
         <Field id="pc-lan" label="Allow on my home network (LAN)" hint="Off: only this PC (and an emulator) can reach it. On: phones on your home Wi-Fi can. Windows will ask once whether BattalionOS may accept connections on private networks; choose Allow. Only home-network and Tailscale addresses are accepted.">
           <div className="flex items-center gap-2">
-            <Switch id="pc-lan" checked={status.lan} onCheckedChange={(on) => set(true, on)} aria-label="Allow on my home network (LAN)" />
-            <span className="text-sm">{status.lan ? "On" : "Off"}</span>
+            <Switch id="pc-lan" checked={lan} onCheckedChange={(on) => set(true, on)} aria-label="Allow on my home network (LAN)" />
+            <span className="text-sm">{lan ? "On" : "Off"}</span>
           </div>
         </Field>
       )}

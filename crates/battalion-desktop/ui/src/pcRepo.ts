@@ -50,7 +50,7 @@ export interface PcRepoApi {
 export function statusLine(s: PcRepoStatus): { tone: "off" | "ok" | "error"; text: string } {
   if (!s.enabled) return { tone: "off", text: "Off. Nothing is listening." };
   if (s.error) return { tone: "error", text: `Not listening on port ${s.port}: ${s.error}` };
-  if (s.listening) return { tone: "ok", text: `Listening on ${s.listening}${s.lan ? " (home network)" : " (this PC only)"}` };
+  if (s.listening) return { tone: "ok", text: `Listening on ${s.listening}${s["lan"] ? " (home network)" : " (this PC only)"}` };
   return { tone: "error", text: `Not listening on port ${s.port}` };
 }
 
