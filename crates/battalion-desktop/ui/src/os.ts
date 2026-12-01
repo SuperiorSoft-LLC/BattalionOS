@@ -51,7 +51,7 @@ export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErro
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
 import type { FirstRunEvent } from "./firstRunNotice";
-import { androidInstall, updateChannel, type OsUpdateInfo } from "./osUpdate";
+import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
 import type { ArmoryEvent } from "./frames";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
@@ -352,20 +352,19 @@ export const hostOs: Os = {
   osUpdateInstall: async () => {
     // Desktop: the host hands over to the installer and ends. Android (BOS-AND-SELFUPDATE-1): it answers the checked APK, which
     // goes to Android's installer here; when that does not install it, the apps start again and the reason is the error.
-    const r = await call<{ apk?: string; sha256?: string; installWaitMs?: number } | null>("os_update_install");
-    const c = updateChannel();
-    if (!r?.apk || !c) return;
-    const res = await androidInstall(c, r.apk, r.sha256 ?? "", r.installWaitMs);
-    if (res.ok) return;
-    await call("os_update_abort").catch(() => {});
-    throw new Error(res.error ?? "Android did not install the update.");
+    await handAndroidApk(await call("os_update_install"), () => call("os_update_abort"));
   },
   onOsUpdate(cb) {
     const sub = tauri().event.listen("os://os-update", (e) => cb(e.payload as OsUpdateInfo));
     return () => void sub.then((off) => off());
   },
   takeFirstRunNotice: () => call("os_take_first_run_notice"),
-  frameArmory: (id, cmd, args) => call("os_frame_armory", { id, cmd, args }),
+  frameArmory: async (id, cmd, args) => {
+    const r = await call<unknown>("os_frame_armory", { id, cmd, args });
+    // AND-UPD-1: on Android the Armory app's OS install answers the checked APK (selfupdate.rs); it goes to Android's installer
+    // here, as for the shell's own update. Elsewhere the answer is passed on as it was.
+    return cmd === "os_armory_os_install" ? handAndroidApk(r, () => call("os_update_abort")) : r;
+  },
   onArmoryEvent(cb) {
     const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
     const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));

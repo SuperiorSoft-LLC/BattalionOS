@@ -101,6 +101,11 @@ pub async fn check(app: &AppHandle, host: &Host) {
 #[tauri::command]
 pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     shell_only(&window, "os_update_install")?;
+    install(&app, &host).await
+}
+
+/// The body of `os_update_install` (and of the Armory app's `os_armory_os_install`, AND-UPD-1).
+pub async fn install(app: &AppHandle, host: &Host) -> R<Value> {
     let (upd, cfg) = {
         let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
         if s.installing {
@@ -186,6 +191,16 @@ pub fn friendly(e: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// AND-UPD-1 repro: before this, the Armory app's OS calls had no way to reach this file (no updater seam), and
+    /// `os_armory_os_install` ran the desktop's installer, which on a phone answers "only done on Windows for now".
+    #[test]
+    fn the_phone_registers_its_updater_for_the_armory_os_calls() {
+        assert!(battalion_desktop::os_updater::get().is_none() || !super::register());
+        super::register();
+        assert!(battalion_desktop::os_updater::get().is_some(), "the Armory's OS calls must reach the phone's updater");
+        assert!(!super::register(), "registered once");
+    }
+
     use super::*;
 
     #[test]
@@ -220,4 +235,34 @@ mod tests {
         assert!(friendly("fetch https://x: Connection Failed: Connect error: dns").starts_with("No connection"));
         assert_eq!(friendly("an update is already running"), "an update is already running");
     }
+}
+
+/// AND-UPD-1: the phone's updater behind the Armory app's OS calls (`os_armory_os_*`), so they reach this file and not the
+/// desktop's Windows-only installer. The answers are this file's own commands' answers.
+pub struct PhoneUpdater;
+
+/// What the Armory app hears when it asks for another update channel: a phone has one feed.
+pub const NO_CHANNELS: &str = "BattalionOS on Android has one update channel";
+
+impl battalion_desktop::os_updater::OsUpdater for PhoneUpdater {
+    fn state<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> battalion_desktop::os_updater::Fut<'a> {
+        Box::pin(async move { Ok(state_json(app, host).await) })
+    }
+    fn check<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> battalion_desktop::os_updater::Fut<'a> {
+        Box::pin(async move {
+            check(app, host).await;
+            Ok(state_json(app, host).await)
+        })
+    }
+    fn set_channel<'a>(&'a self, _app: &'a AppHandle, _host: &'a Host, _channel: String) -> battalion_desktop::os_updater::Fut<'a> {
+        Box::pin(async move { Err(NO_CHANNELS.to_string()) })
+    }
+    fn install<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> battalion_desktop::os_updater::Fut<'a> {
+        Box::pin(install(app, host))
+    }
+}
+
+/// Register the phone's updater (once, at start).
+pub fn register() -> bool {
+    battalion_desktop::os_updater::register(Box::new(PhoneUpdater))
 }

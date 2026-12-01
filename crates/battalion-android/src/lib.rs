@@ -14,6 +14,8 @@ use tauri::{Manager, WebviewUrl};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // AND-UPD-1: the Armory app's OS update calls go to the phone's updater (selfupdate.rs), not the desktop's installer.
+    selfupdate::register();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             os_window_info,

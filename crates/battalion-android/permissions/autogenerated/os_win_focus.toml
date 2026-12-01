@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-win-focus"
+description = "Enables the os_win_focus command without any pre-configured scope."
+commands.allow = ["os_win_focus"]
+
+[[permission]]
+identifier = "deny-os-win-focus"
+description = "Denies the os_win_focus command without any pre-configured scope."
+commands.deny = ["os_win_focus"]

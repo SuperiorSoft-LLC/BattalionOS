@@ -2002,6 +2002,16 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
         c::LOCAL_REPO_RENAME => local_repo_rename(host, need(args, "name", cmd)?, need(args, "newName", cmd)?).await,
         c::LOCAL_REPO_REMOVE => local_repo_remove(host, need(args, "name", cmd)?).await,
         c::LOCAL_REPO_LINK => local_repo_link(host, need(args, "name", cmd)?, need(args, "path", cmd)?).await,
+        // AND-UPD-1: a host with its own OS updater (Android) answers the OS calls; the desktop has none and runs its own.
+        c::OS_STATE | c::OS_CHECK | c::OS_SET_CHANNEL | c::OS_INSTALL if crate::os_updater::get().is_some() => {
+            let u = crate::os_updater::get().ok_or("no OS updater")?;
+            match cmd {
+                c::OS_STATE => u.state(app, host).await,
+                c::OS_CHECK => u.check(app, host).await,
+                c::OS_SET_CHANNEL => u.set_channel(app, host, need(args, "channel", cmd)?).await,
+                _ => u.install(app, host).await,
+            }
+        }
         c::OS_STATE => Ok(os_update_json(app, host).await),
         c::OS_CHECK => {
             check_os_update(app, host).await;

@@ -92,3 +92,14 @@ export async function runOsUpdate(api: OsUpdateApi, set: (p: OsPhase) => void, e
     set({ kind: "failed", error: errText(e) });
   }
 }
+
+/** AND-UPD-1: an OS install answer that names a checked APK (Android) goes to Android's installer; when that does not install it,
+ *  `abort` starts the apps again and the reason is the error. Any other answer (desktop, or no installer channel) is returned. */
+export async function handAndroidApk(r: unknown, abort: () => Promise<unknown>, c: UpdateChannel | null = updateChannel()): Promise<unknown> {
+  const a = r as { apk?: string; sha256?: string; installWaitMs?: number } | null;
+  if (!a?.apk || !c) return r;
+  const res = await androidInstall(c, a.apk, a.sha256 ?? "", a.installWaitMs);
+  if (res.ok) return null;
+  await abort().catch(() => {});
+  throw new Error(res.error ?? "Android did not install the update.");
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-armory-repair"
+description = "Enables the os_armory_repair command without any pre-configured scope."
+commands.allow = ["os_armory_repair"]
+
+[[permission]]
+identifier = "deny-os-armory-repair"
+description = "Denies the os_armory_repair command without any pre-configured scope."
+commands.deny = ["os_armory_repair"]
