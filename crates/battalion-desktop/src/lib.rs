@@ -13,6 +13,7 @@ pub mod native_tauri;
 pub mod native;
 pub mod lowmem;
 pub mod osupdate;
+pub mod tray_apps;
 pub mod serve;
 #[cfg(feature = "gui")]
 pub mod shortcuts;

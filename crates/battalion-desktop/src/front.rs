@@ -4,13 +4,15 @@
 //! BOS-BG-1: "Run OS in background" destroys the desktop window and its WebView2 (its memory is released); the host, the apps and
 //! their own windows run on. Open (menu or left click) builds the desktop window again with `build_main`, the one builder of it.
 
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
 pub const TRAY_OPEN: &str = "bos-open";
 pub const TRAY_EXIT: &str = "bos-exit";
 pub const TRAY_BACKGROUND: &str = "bos-background";
+pub const TRAY_ID: &str = "bos-tray";
+pub const TRAY_APPS: &str = "bos-apps";
 
 /// In a new start, before the single-instance hand-off: any process may take the foreground from this one.
 /// Windows gives the foreground right to the process the user just started, not to the running OS it signals.
@@ -79,21 +81,93 @@ fn show_main<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-pub fn tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+/// TRAY-APPS-1: the installed apps, for the tray's Apps submenu (an unreadable list shows as empty).
+fn installed_entries(app: &AppHandle) -> Vec<crate::tray_apps::InstalledEntry> {
+    let Some(host) = app.try_state::<crate::host::Host>() else { return Vec::new() };
+    let list = host.armory.installed().unwrap_or_default();
+    list.into_iter()
+        .map(|a| {
+            let icon = crate::host::app_icon_path(&host.paths, &a.id);
+            crate::tray_apps::InstalledEntry { id: a.id, name: a.name, state: a.state, icon }
+        })
+        .collect()
+}
+
+/// The tray menu: Apps (TRAY-APPS-1), then the BOS-34 / BOS-BG-1 items unchanged.
+fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let mut kids: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::new();
+    for it in crate::tray_apps::items(&installed_entries(app)) {
+        let icon = it.icon.as_deref().and_then(|p| tauri::image::Image::from_path(p).ok());
+        kids.push(Box::new(IconMenuItem::with_id(app, &it.menu_id, &it.text, it.enabled, icon, None::<&str>)?));
+    }
+    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = kids.iter().map(|k| k.as_ref()).collect();
+    let apps = Submenu::with_id_and_items(app, TRAY_APPS, "Apps", true, &refs)?;
+    let sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, TRAY_OPEN, "Open BattalionOS", true, None::<&str>)?;
     let background = MenuItem::with_id(app, TRAY_BACKGROUND, "Run OS in background", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, TRAY_EXIT, "Exit BattalionOS", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &background, &exit])?;
-    let mut b = TrayIconBuilder::with_id("bos-tray")
+    Menu::with_items(app, &[&apps, &sep, &open, &background, &exit])
+}
+
+/// TRAY-APPS-1: rebuild the tray menu after an install, update or remove (no tray yet, or on failure: logged, nothing else).
+pub fn refresh_tray_apps(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    match tray_menu(app) {
+        Ok(m) => {
+            #[cfg(feature = "dev")]
+            dev_hook::dump(app, &m);
+            let _ = tray.set_menu(Some(m));
+        }
+        Err(e) => eprintln!("tray apps menu: {e}"),
+    }
+}
+
+/// TRAY-APPS-1: the windows a tray click may touch: the app's own `app-<id>` window only, never the desktop.
+struct TrayWindows<'a>(&'a AppHandle);
+
+impl crate::tray_apps::AppWindows for TrayWindows<'_> {
+    fn is_open(&self, id: &str) -> bool {
+        crate::access::app_label(id).ok().and_then(|l| self.0.get_webview_window(&l)).is_some()
+    }
+    fn focus(&self, id: &str) -> Result<(), String> {
+        let label = crate::access::app_label(id).map_err(|e| e.to_string())?;
+        let w = self.0.get_webview_window(&label).ok_or("window gone")?;
+        let _ = w.show();
+        if w.is_minimized().unwrap_or(false) {
+            let _ = w.unminimize();
+        }
+        w.set_focus().map_err(|e| e.to_string())
+    }
+    fn start(&self, id: &str) {
+        if let Some(host) = self.0.try_state::<crate::host::Host>() {
+            if host.sup.status(id).map(|s| s.state != "running").unwrap_or(false) {
+                let _ = host.sup.start(id);
+            }
+        }
+    }
+    fn open(&self, id: &str) -> Result<(), String> {
+        let host = self.0.try_state::<crate::host::Host>().ok_or("no host")?;
+        crate::host::open_app_window(self.0, &host, id)
+    }
+}
+
+/// TRAY-APPS-1: open app `id` in its own window, or focus it; off the event loop's thread (a window built there can block).
+pub fn open_app_from_tray(app: &AppHandle, id: &str) {
+    let (app, id) = (app.clone(), id.to_string());
+    std::thread::spawn(move || {
+        if let Err(e) = crate::tray_apps::open_or_focus(&TrayWindows(&app), &id) {
+            eprintln!("tray open {id}: {e}");
+        }
+    });
+}
+
+pub fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = tray_menu(app)?;
+    let mut b = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(if battalion_host::dev::ENABLED { "BattalionOS (dev)" } else { "BattalionOS" })
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, e| match e.id().as_ref() {
-            TRAY_OPEN => bring_main_to_front(app),
-            TRAY_BACKGROUND => run_in_background(app),
-            TRAY_EXIT => app.exit(0),
-            _ => {}
-        })
+        .on_menu_event(|app, e| on_tray_menu(app, e.id().as_ref()))
         .on_tray_icon_event(|t, e| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
                 bring_main_to_front(t.app_handle());
@@ -103,5 +177,63 @@ pub fn tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         b = b.icon(icon.clone());
     }
     b.build(app)?;
+    #[cfg(feature = "dev")]
+    dev_hook::start(app, &menu);
     Ok(())
+}
+
+/// A tray menu item chosen (by the user, or the dev hook with the same ids).
+fn on_tray_menu(app: &AppHandle, id: &str) {
+    match id {
+        TRAY_OPEN => bring_main_to_front(app),
+        TRAY_BACKGROUND => run_in_background(app),
+        TRAY_EXIT => app.exit(0),
+        other => {
+            if let Some(id) = crate::tray_apps::app_of_menu_id(other) {
+                open_app_from_tray(app, id);
+            }
+        }
+    }
+}
+
+/// TRAY-APPS-1, developer builds only (proof without desktop input): `<root>/tray-test/menu.json` is the live tray menu, written
+/// at start and at every rebuild; a file `<root>/tray-test/click` holding a menu id is taken (deleted) and handled as that item's click.
+#[cfg(feature = "dev")]
+pub(crate) mod dev_hook {
+    use super::*;
+    use tauri::menu::MenuItemKind;
+
+    fn dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+        Some(app.try_state::<crate::host::Host>()?.paths.root().join("tray-test"))
+    }
+
+    fn kind_json(k: &MenuItemKind<tauri::Wry>) -> serde_json::Value {
+        match k {
+            MenuItemKind::MenuItem(i) => serde_json::json!({"id": i.id().0, "text": i.text().unwrap_or_default(), "enabled": i.is_enabled().unwrap_or(false)}),
+            MenuItemKind::Icon(i) => serde_json::json!({"id": i.id().0, "text": i.text().unwrap_or_default(), "enabled": i.is_enabled().unwrap_or(false), "icon": true}),
+            MenuItemKind::Submenu(s) => serde_json::json!({"id": s.id().0, "text": s.text().unwrap_or_default(), "items": s.items().unwrap_or_default().iter().map(kind_json).collect::<Vec<_>>()}),
+            MenuItemKind::Predefined(_) => serde_json::json!({"separator": true}),
+            MenuItemKind::Check(i) => serde_json::json!({"id": i.id().0}),
+        }
+    }
+
+    pub fn dump(app: &AppHandle, menu: &Menu<tauri::Wry>) {
+        let Some(d) = dir(app) else { return };
+        let _ = std::fs::create_dir_all(&d);
+        let v: Vec<_> = menu.items().unwrap_or_default().iter().map(kind_json).collect();
+        let _ = std::fs::write(d.join("menu.json"), serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+
+    pub fn start(app: &AppHandle, menu: &Menu<tauri::Wry>) {
+        dump(app, menu);
+        let app = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let Some(f) = dir(&app).map(|d| d.join("click")) else { continue };
+            if let Ok(id) = std::fs::read_to_string(&f) {
+                let _ = std::fs::remove_file(&f);
+                on_tray_menu(&app, id.trim());
+            }
+        });
+    }
 }
