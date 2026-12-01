@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PCREPO-4: the "Your PC" source against a mock PC on 127.0.0.1 (port 0, TLS with a fresh self-signed certificate). Pair from
+//! the QR text -> list (only entries signed by the pinned PC key) -> install and update through the usual checks; a wrong pin,
+//! a tampered package, an offline PC and a revoked device each fail plainly.
+
+use battalion_host::armory::{Armory, ArmoryError, DefaultFetcher, Settings, UpdateOptions};
+use battalion_host::state::Current;
+use battalion_host::supervisor::{platform_key, Settings as SupSettings};
+use battalion_host::Paths;
+use ed25519_dalek::SigningKey;
+use std::io::{Cursor, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+mod common;
+#[path = "support/pc_mock.rs"]
+mod pc_mock;
+use pc_mock::{pub_b64, publish, MockPc};
+
+const CODE: &str = "ABCD-EFGH-JKMN-PQRS";
+
+struct World {
+    paths: Paths,
+    repo: PathBuf,
+    pc_key: SigningKey,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let root = std::env::temp_dir().join(format!("bos-pcsource-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(root.join("phone"));
+        paths.ensure().unwrap();
+        let repo = root.join("pc-my-apps");
+        std::fs::create_dir_all(&repo).unwrap();
+        World { paths, repo, pc_key: SigningKey::from_bytes(&[42; 32]) }
+    }
+
+    fn armory(&self) -> Armory {
+        let sup = common::sup(self.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
+        let st = Settings { http_timeout_ms: 5000, ..Settings::default() };
+        Armory::with_parts(self.paths.clone(), sup, "1.0.0", st, Arc::new(DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }))
+    }
+
+    fn pc(&self) -> MockPc {
+        MockPc::start("127.0.0.1:0", self.repo.clone(), "Office PC", &pub_b64(&self.pc_key), CODE)
+    }
+
+    fn zip(id: &str, version: &str) -> Vec<u8> {
+        let manifest = serde_json::json!({"manifest":1,"id":id,"name":"Hello","version":version,"contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1}});
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("app.json", o).unwrap();
+        w.write_all(manifest.to_string().as_bytes()).unwrap();
+        w.start_file("ui/index.html", o).unwrap();
+        w.write_all(format!("<h1>hello {version}</h1>").as_bytes()).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    fn publish(&self, id: &str, version: &str) {
+        publish(&self.repo, id, "Hello", version, &platform_key(), &Self::zip(id, version), &self.pc_key, &self.pc_key);
+    }
+
+    fn version(&self, id: &str) -> Option<String> {
+        Current::load(&self.paths.current_json(id).unwrap()).unwrap().map(|c| c.version)
+    }
+}
+
+#[test]
+fn pair_list_install_and_update_from_your_pc() {
+    let w = World::new("flow");
+    w.publish("hello", "1.0.0");
+    let pc = w.pc();
+    let a = w.armory();
+    let src = a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel test").unwrap();
+    assert_eq!(src.name, "Office PC");
+    // the secret is not in os.json
+    let os = std::fs::read_to_string(w.paths.os_json()).unwrap();
+    let secret = pc.state.lock().unwrap().devices.get(&src.id).cloned().unwrap();
+    assert!(os.contains("pcSources") && !os.contains(&secret), "{os}");
+
+    let l = a.catalog().unwrap();
+    let e = l.apps.iter().find(|e| e.app.id == "hello").expect("listed");
+    assert_eq!(e.source, format!("pc:{}", src.id));
+    assert!(e.app.channels["stable"].starts_with(&format!("pc://{}/v1/", src.id)));
+    assert!(l.pc[0].status.online && !l.pc[0].stale);
+    a.install("hello", "stable").unwrap();
+    assert_eq!(w.version("hello").as_deref(), Some("1.0.0"));
+
+    // autoUpdate is off by default: nothing updates by itself
+    w.publish("hello", "1.1.0");
+    assert!(a.pc_auto_updates().is_empty());
+    assert!(a.check_update("hello", None).unwrap().newer);
+    std::fs::write(w.paths.os_json(), {
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(w.paths.os_json()).unwrap()).unwrap();
+        v["pcRepo"] = serde_json::json!({"autoUpdate": true});
+        v.to_string()
+    })
+    .unwrap();
+    assert_eq!(a.pc_auto_updates(), vec!["hello".to_string()]);
+    a.update("hello", &UpdateOptions::default()).unwrap();
+    assert_eq!(w.version("hello").as_deref(), Some("1.1.0"));
+
+    // unpair: the source and secret go, the app stays
+    a.pc_unpair(&src.id).unwrap();
+    assert!(a.pc_sources().is_empty());
+    assert_eq!(w.version("hello").as_deref(), Some("1.1.0"));
+}
+
+#[test]
+fn a_wrong_certificate_pin_is_refused_before_anything_is_sent() {
+    let w = World::new("pin");
+    let pc = w.pc();
+    let wrong = pc.payload(&[pc.endpoint()]).replace(&pc.cert_pin, &"ab".repeat(32));
+    let err = w.armory().pc_pair(&wrong, "Pixel").unwrap_err();
+    assert!(matches!(err, ArmoryError::PcSource(ref m) if m.contains("nothing was sent")), "{err}");
+    assert_eq!(pc.requests.load(std::sync::atomic::Ordering::SeqCst), 0, "a request reached the server");
+    assert!(pc.state.lock().unwrap().code.is_some(), "the code was not spent");
+    assert!(w.armory().pc_sources().is_empty());
+}
+
+#[test]
+fn a_used_pair_code_is_refused() {
+    let w = World::new("code");
+    let pc = w.pc();
+    let text = pc.payload(&[pc.endpoint()]);
+    w.armory().pc_pair(&text, "Pixel").unwrap();
+    let err = w.armory().pc_pair(&text, "Pixel").unwrap_err().to_string();
+    assert!(err.contains("refused the pairing") && err.contains("works once"), "{err}");
+}
+
+#[test]
+fn an_entry_signed_by_another_key_is_hidden() {
+    let w = World::new("foreign");
+    let other = SigningKey::from_bytes(&[5; 32]);
+    publish(&w.repo, "stranger", "Stranger", "1.0.0", &platform_key(), &World::zip("stranger", "1.0.0"), &other, &other);
+    w.publish("hello", "1.0.0");
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    let l = a.catalog().unwrap();
+    let ids: Vec<&str> = l.apps.iter().map(|e| e.app.id.as_str()).collect();
+    assert_eq!(ids, vec!["hello"]);
+    assert!(l.rejected.iter().any(|(id, why)| id == "stranger" && why.contains("not signed by Office PC")), "{:?}", l.rejected);
+}
+
+#[test]
+fn a_tampered_package_is_refused() {
+    let w = World::new("tamper");
+    w.publish("hello", "1.0.0");
+    let pkg = w.repo.join("apps/hello").join(format!("hello-1.0.0-{}.bosapp", platform_key()));
+    let mut b = std::fs::read(&pkg).unwrap();
+    let n = b.len() / 2;
+    b[n] ^= 0xff;
+    std::fs::write(&pkg, &b).unwrap();
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    let err = a.install("hello", "stable").unwrap_err();
+    assert!(matches!(err, ArmoryError::ShaMismatch | ArmoryError::BadSignature(_)), "got {err:?}");
+    assert!(w.version("hello").is_none());
+}
+
+#[test]
+fn a_package_signed_by_another_key_is_refused_even_when_the_catalog_names_the_pc_key() {
+    let w = World::new("foreign-sig");
+    let other = SigningKey::from_bytes(&[5; 32]);
+    publish(&w.repo, "hello", "Hello", "1.0.0", &platform_key(), &World::zip("hello", "1.0.0"), &other, &w.pc_key);
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    let err = a.install("hello", "stable").unwrap_err();
+    assert!(matches!(err, ArmoryError::BadSignature(_)), "got {err:?}");
+}
+
+#[test]
+fn an_offline_pc_shows_the_last_list_and_installed_apps_stay() {
+    let w = World::new("offline");
+    w.publish("hello", "1.0.0");
+    w.publish("other", "1.0.0");
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    a.catalog().unwrap();
+    a.install("hello", "stable").unwrap();
+    pc.stop();
+    drop(pc);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let l = a.catalog().unwrap();
+    assert_eq!(l.apps.len(), 2, "the last list is shown");
+    assert!(l.pc[0].stale && !l.pc[0].status.online);
+    assert!(l.pc[0].status.error.as_deref().unwrap().contains("Your PC (Office PC) is offline"), "{:?}", l.pc);
+    assert!(l.pc[0].status.last_seen_ms.is_some());
+    // an install that has not downloaded fails cleanly
+    let err = a.install("other", "stable").unwrap_err().to_string();
+    assert!(err.contains("is offline"), "{err}");
+    assert!(w.version("other").is_none());
+    assert_eq!(w.version("hello").as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn a_revoked_phone_gets_a_clear_error_and_no_list() {
+    let w = World::new("revoked");
+    w.publish("hello", "1.0.0");
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    assert_eq!(a.catalog().unwrap().apps.len(), 1);
+    pc.revoke_all();
+    let l = a.catalog().unwrap();
+    assert!(l.apps.is_empty(), "a revoked phone lists nothing");
+    assert!(l.source_errors.iter().any(|(_, why)| why.contains("no longer paired with Office PC")), "{:?}", l.source_errors);
+    assert!(l.pc[0].status.unpaired);
+}
+
+#[test]
+fn the_next_endpoint_is_tried_when_the_first_does_not_answer() {
+    let w = World::new("fallback");
+    w.publish("hello", "1.0.0");
+    let pc = w.pc();
+    // a closed port first (nothing listens there), then the real one
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_ep = format!("https://{}", dead.local_addr().unwrap());
+    drop(dead);
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[dead_ep, pc.endpoint()]), "Pixel").unwrap();
+    assert_eq!(a.catalog().unwrap().apps.len(), 1);
+}
+
+#[test]
+fn a_large_package_downloads_whole_over_the_pinned_tls() {
+    let w = World::new("large");
+    // ~1.5 MB that does not compress (stored), so the download spans many TLS records and read buffers.
+    let manifest = serde_json::json!({"manifest":1,"id":"big","name":"Big","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1}});
+    let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zw.start_file("app.json", o).unwrap();
+    zw.write_all(manifest.to_string().as_bytes()).unwrap();
+    zw.start_file("ui/index.html", o).unwrap();
+    zw.write_all(b"<h1>big</h1>").unwrap();
+    zw.start_file("ui/blob.bin", o).unwrap();
+    let mut x: u64 = 0x9e3779b97f4a7c15;
+    let blob: Vec<u8> = (0..1_500_000).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+    zw.write_all(&blob).unwrap();
+    let zip = zw.finish().unwrap().into_inner();
+    publish(&w.repo, "big", "Big", "1.0.0", &platform_key(), &zip, &w.pc_key, &w.pc_key);
+    let pc = w.pc();
+    let a = w.armory();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    a.install("big", "stable").unwrap();
+    assert_eq!(w.version("big").as_deref(), Some("1.0.0"));
+}

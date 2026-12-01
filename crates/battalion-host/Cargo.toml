@@ -15,6 +15,8 @@ base64 = "0.22"
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ureq = "2"
+# PCREPO-4: the "Your PC" source pins the PC's certificate (the same rustls as ureq, on ring, TLS 1.3 only).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 libloading = "0.7"
 # PERSONAL-APPS-1: the OS signs a personal app with this device's local key (minisign format, prehashed ED).
 ed25519-dalek = "2"
@@ -40,6 +42,8 @@ tempfile = "3"
 # FS-REMOTE-2: the roots tests run a real file service in process (127.0.0.1:0), no Docker.
 bos-fs-service = { path = "../../tools/fs-service" }
 tiny_http = "0.12"
+# PCREPO-4: the mock PC server in the tests (a self-signed certificate, TLS on loopback).
+rcgen = "0.13"
 blake2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]

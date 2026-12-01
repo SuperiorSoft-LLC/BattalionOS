@@ -26,6 +26,8 @@ pub struct Listing {
     pub source_errors: Vec<(String, String)>,
     /// Sources served from the cache (stale: the network or the file did not answer).
     pub from_cache: Vec<String>,
+    /// PCREPO-4: each paired PC ("Your PC"): online or offline, and whether its list is the last saved one.
+    pub pc: Vec<super::PcListing>,
 }
 
 fn cache_name(key: &str) -> String {
@@ -33,7 +35,7 @@ fn cache_name(key: &str) -> String {
 }
 
 impl Armory {
-    fn catalog_cache(&self, source: &str) -> PathBuf {
+    pub(crate) fn catalog_cache_path(&self, source: &str) -> PathBuf {
         self.paths.catalog_dir().join(format!("{}.json", cache_name(source)))
     }
     pub(crate) fn feed_cache(&self, id: &str, channel: &str) -> PathBuf {
@@ -47,7 +49,7 @@ impl Armory {
         let mut seen = std::collections::BTreeSet::new();
         let mut any = false;
         for src in &self.settings.sources {
-            let cache = self.catalog_cache(src);
+            let cache = self.catalog_cache_path(src);
             let fresh = self
                 .fetch_small(src, self.settings.max_catalog_bytes, "catalog")
                 .and_then(|b| String::from_utf8(b).map_err(|e| ArmoryError::Catalog(e.to_string())))
@@ -71,6 +73,11 @@ impl Armory {
             any = true;
             out.rejected.extend(bad.into_iter().map(|(id, e)| (id, e.to_string())));
             for app in apps {
+                // PCREPO-4: a `pc://` url belongs to a paired PC's own source only.
+                if let Some(u) = app.channels.values().find(|u| u.starts_with(super::pcsource::PC_SCHEME)) {
+                    out.rejected.push((app.id.clone(), format!("{src}: channel {u} names a paired PC; only that PC's source may")));
+                    continue;
+                }
                 if !seen.insert(app.id.clone()) {
                     out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {src})")));
                     continue;
@@ -79,8 +86,10 @@ impl Armory {
                 out.apps.push(CatalogEntry { app, source: src.clone(), compatible, from_local_repo: false });
             }
         }
-        // LOCAL-REPO-1: local repos after the remote sources (a remote id wins), read from disk, never cached.
+        // PCREPO-4: then each paired PC ("Your PC"), after the remote sources (a remote id wins).
         let before = out.apps.len();
+        self.pc_catalog(&mut out, &mut seen);
+        // LOCAL-REPO-1: local repos after the remote sources (a remote id wins), read from disk, never cached.
         self.local_catalog(&mut out, &mut seen);
         if !self.settings.sources.is_empty() && !any && out.apps.len() == before {
             let why = out.source_errors.first().map(|(_, e)| e.clone()).unwrap_or_default();
@@ -94,7 +103,7 @@ impl Armory {
     pub fn cached_channels(&self) -> std::collections::BTreeMap<String, Vec<String>> {
         let mut out = std::collections::BTreeMap::new();
         for src in &self.settings.sources {
-            let Some((apps, _)) = std::fs::read_to_string(self.catalog_cache(src)).ok().and_then(|t| Catalog::parse_lenient(&t).ok()) else { continue };
+            let Some((apps, _)) = std::fs::read_to_string(self.catalog_cache_path(src)).ok().and_then(|t| Catalog::parse_lenient(&t).ok()) else { continue };
             for app in apps {
                 out.entry(app.id.clone()).or_insert_with(|| app.channels.keys().cloned().collect());
             }
@@ -120,6 +129,8 @@ impl Armory {
                 Some(dir) => super::localrepo::resolve_relative(&t, dir, &["platforms", "*", "url"]),
                 None => t,
             })
+            // PCREPO-4: a paired PC's feed names its packages relative to itself, and never another host.
+            .and_then(|t| if url.starts_with(super::pcsource::PC_SCHEME) { super::pcsource::resolve_feed(&t, url) } else { super::pcsource::no_pc_urls(t) })
             .and_then(|t| Feed::parse(&t).map(|f| (t, f)).map_err(|e| ArmoryError::Feed(e.to_string())));
         match fresh {
             Ok((text, feed)) => {

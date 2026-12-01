@@ -118,7 +118,9 @@ impl std::error::Error for FeedError {}
 
 fn url_ok(u: &str) -> bool {
     // A loopback http url is well formed here; the Armory fetches it only with its developer setting (AND-2).
-    u.starts_with("https://") || u.starts_with("file:") || is_loopback_http(u)
+    // PCREPO-4: `pc://<deviceId>/v1/...` is a paired PC's file, fetched only over TLS pinned at pairing; the Armory accepts it
+    // only from that PC's own source.
+    u.starts_with("https://") || u.starts_with("file:") || is_loopback_http(u) || u.starts_with("pc://")
 }
 
 impl Catalog {

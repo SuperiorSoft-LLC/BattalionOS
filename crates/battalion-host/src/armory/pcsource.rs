@@ -1,0 +1,756 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PCREPO-4: the "Your PC" Armory source (`pc:<deviceId>`), the phone half of serving the PC's "My apps" (design:
+//! PCREPO-0 DESIGN.md, sections 3 and 5).
+//!
+//! ```text
+//! pair     battalion://pair?v=1&name&ep..&cert&pub&code -> TLS (leaf sha256 == cert, else nothing is sent)
+//!          -> POST /v1/pair {code, deviceName} -> {deviceId, secret}
+//!          os.json armory.pcSources += {id, name, endpoints, cert, pub}; the secret -> <home>/keys/pc-sources/<id>.secret
+//! fetch    pc://<id>/v1/<path> -> each endpoint in turn (the last one that answered first), pinned TLS 1.3,
+//!          Authorization: Bearer <id>.<secret>
+//! list     /v1/catalog.json, channel urls relative to /v1/; an entry is listed only when its publicKey is the pinned pub
+//! install  the usual path: feed (package urls relative to the feed, never another host), size, sha256, minisign
+//!          against the pinned key, manifest, pages_only
+//! offline  the last good list (the catalog cache), the PC shown "offline"; a 401 shows "no longer paired" and lists nothing
+//! ```
+//!
+//! The pairing, pin and bearer formats follow the runner link (PCREPO-0 section 2): the certificate pin is the lower-case
+//! hex SHA-256 of the leaf certificate DER, with no CA and no host name check. Numbers are settings in `os.json`
+//! `"pcRepo"` ([`PcRepoSettings`]).
+
+use super::*;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// The url scheme the Armory uses inside for a paired PC: `pc://<deviceId>/v1/...`.
+pub const PC_SCHEME: &str = "pc://";
+/// The source name of a paired PC in a listing: `pc:<deviceId>`.
+pub const PC_SOURCE_PREFIX: &str = "pc:";
+
+/// `os.json` -> `"pcRepo": { ... }` (the phone's part).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PcRepoSettings {
+    /// A newer version of an app installed from Your PC is installed without asking. Off: the phone asks (the Update button).
+    pub auto_update: bool,
+    /// Per endpoint: how long to wait for the PC to answer the connection.
+    pub connect_timeout_ms: u64,
+    /// How often the shell asks the PC for its list while the Armory is open.
+    pub poll_ms: u64,
+}
+
+impl Default for PcRepoSettings {
+    fn default() -> Self {
+        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_ms: 60_000 }
+    }
+}
+
+impl PcRepoSettings {
+    pub fn load(paths: &Paths) -> PcRepoSettings {
+        battalion_app_api::settings::section(&paths.os_json(), "pcRepo")
+    }
+}
+
+/// A `battalion://pair?v=1` payload, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairPayload {
+    pub name: String,
+    /// `https://host:port`, in the PC's order (LAN first, then Tailscale).
+    pub endpoints: Vec<String>,
+    /// Lower-case hex SHA-256 of the PC's certificate (DER).
+    pub cert: String,
+    /// The PC publisher key (minisign base64 line): the only key whose apps this source lists.
+    pub key: String,
+    /// The one-time pair code, upper case, dashes kept as given.
+    pub code: String,
+}
+
+/// One paired PC (`os.json` `armory.pcSources[]`). The secret is never here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcSource {
+    pub id: String,
+    pub name: String,
+    pub endpoints: Vec<String>,
+    pub cert: String,
+    #[serde(rename = "pub")]
+    pub key: String,
+    #[serde(default)]
+    pub paired_at: u64,
+}
+
+impl PcSource {
+    pub fn source(&self) -> String {
+        format!("{PC_SOURCE_PREFIX}{}", self.id)
+    }
+    fn base(&self) -> String {
+        format!("{PC_SCHEME}{}/v1/", self.id)
+    }
+}
+
+/// What the phone last saw of a paired PC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcStatus {
+    pub online: bool,
+    /// The PC said this phone is no longer paired (401).
+    pub unpaired: bool,
+    /// Milliseconds since 1970 of the last answer.
+    pub last_seen_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// One paired PC in a listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcListing {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    #[serde(flatten)]
+    pub status: PcStatus,
+    /// The list shown is the last saved one (the PC did not answer).
+    pub stale: bool,
+}
+
+fn bad(m: impl Into<String>) -> ArmoryError {
+    ArmoryError::PcSource(m.into())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// `%XX` decoded; `+` stays `+` (a base64 key carries it).
+fn pct_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `https://host:port` (a trailing `/` dropped), or why not.
+fn check_endpoint(ep: &str) -> std::result::Result<String, String> {
+    let e = ep.trim().trim_end_matches('/');
+    let rest = e.strip_prefix("https://").ok_or_else(|| format!("endpoint {e} is not https"))?;
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ']) {
+        return Err(format!("endpoint {e} is not https://host:port"));
+    }
+    Ok(e.to_string())
+}
+
+/// A device id the PC returns: used in urls and file names.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// Parse and check a `battalion://pair?v=1&...` payload (the QR text, or the same text pasted).
+pub fn parse_pair(text: &str) -> Result<PairPayload> {
+    let t = text.trim();
+    let query = t.strip_prefix("battalion://pair?").ok_or_else(|| bad("this is not a BattalionOS pairing code (it starts with battalion://pair?)"))?;
+    let (mut v, mut name, mut eps, mut cert, mut key, mut code) = (None, None, Vec::new(), None, None, None);
+    for part in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, val) = part.split_once('=').unwrap_or((part, ""));
+        let val = pct_decode(val).ok_or_else(|| bad(format!("'{k}' is not readable")))?;
+        match k {
+            "v" => v = Some(val),
+            "name" => name = Some(val),
+            "ep" => eps.push(val),
+            "cert" => cert = Some(val),
+            "pub" => key = Some(val),
+            "code" => code = Some(val),
+            _ => {} // a later minor field: ignored
+        }
+    }
+    match v.as_deref() {
+        Some("1") => {}
+        Some(other) => return Err(bad(format!("pairing version {other} is newer than this phone understands (v=1); update BattalionOS"))),
+        None => return Err(bad("the pairing code has no version (v=1)")),
+    }
+    let endpoints = eps.iter().map(|e| check_endpoint(e)).collect::<std::result::Result<Vec<_>, _>>().map_err(bad)?;
+    if endpoints.is_empty() {
+        return Err(bad("the pairing code names no address of the PC (ep)"));
+    }
+    let cert = cert.unwrap_or_default().trim().to_ascii_lowercase();
+    if cert.len() != 64 || !cert.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad("the certificate pin (cert) is not 64 hex characters"));
+    }
+    let key = key.unwrap_or_default().trim().to_string();
+    if minisign_verify::PublicKey::from_base64(&key).is_err() {
+        return Err(bad("the PC's publisher key (pub) is not a minisign public key"));
+    }
+    let code = code.unwrap_or_default().trim().to_ascii_uppercase();
+    let symbols = code.chars().filter(|c| *c != '-').count();
+    if symbols != 16 || !code.chars().all(|c| c == '-' || "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)) {
+        return Err(bad("the one-time code is not 16 symbols (XXXX-XXXX-XXXX-XXXX)"));
+    }
+    let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n.len() <= 64 && !n.chars().any(char::is_control)).unwrap_or_else(|| "Your PC".into());
+    Ok(PairPayload { name, endpoints, cert, key, code })
+}
+
+// ---- the paired PCs: os.json and the secret --------------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ArmoryPc {
+    pc_sources: Vec<PcSource>,
+}
+
+/// Every paired PC, read from `os.json` now (pairing writes it while the Armory runs).
+pub fn pc_sources(paths: &Paths) -> Vec<PcSource> {
+    let s: ArmoryPc = battalion_app_api::settings::section(&paths.os_json(), "armory");
+    s.pc_sources.into_iter().filter(|p| safe_id(&p.id)).collect()
+}
+
+fn secret_path(paths: &Paths, id: &str) -> PathBuf {
+    paths.root().join("keys").join("pc-sources").join(format!("{id}.secret"))
+}
+
+fn read_secret(paths: &Paths, id: &str) -> Option<String> {
+    std::fs::read_to_string(secret_path(paths, id)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The secret lives in the OS's private storage (on Android the app's own data folder), never in `os.json`.
+fn write_secret(paths: &Paths, id: &str, secret: &str) -> io::Result<()> {
+    let p = secret_path(paths, id);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    store::write_atomic(&p, secret.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Read-modify-write `os.json` `armory.pcSources`. A corrupt os.json is the person's file: refused, never overwritten.
+fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<()> {
+    let mut os: serde_json::Value = match store::read_json(&paths.os_json()) {
+        Ok(v) => v.unwrap_or_else(|| serde_json::json!({})),
+        Err(e) => return Err(bad(format!("os.json is unreadable, left as it was: {e}"))),
+    };
+    let obj = os.as_object_mut().ok_or_else(|| bad("os.json is not an object"))?;
+    let armory = obj.entry("armory").or_insert_with(|| serde_json::json!({}));
+    let armory = armory.as_object_mut().ok_or_else(|| bad("os.json armory is not an object"))?;
+    let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
+    if !list.is_array() {
+        *list = serde_json::json!([]);
+    }
+    f(list.as_array_mut().expect("array"));
+    paths.ensure()?;
+    store::write_json(&paths.os_json(), &os)?;
+    Ok(())
+}
+
+// ---- pinned TLS --------------------------------------------------------------------------------------------------------------
+
+/// The text a refused pin carries, so a caller can tell it from "not reachable".
+const PIN_REFUSED: &str = "certificate does not match the pin";
+
+/// Accepts exactly the leaf whose SHA-256 is the pin. No CA, no host name; the handshake signature is still checked.
+#[derive(Debug)]
+struct PinVerifier {
+    pin: String,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if sha256_hex(end_entity.as_ref()) == self.pin {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(PIN_REFUSED.into()))
+        }
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// A ureq agent that speaks TLS 1.3 to the PC whose certificate has `pin`, and to nothing else.
+fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Agent> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = PinVerifier { pin: pin.to_ascii_lowercase(), provider: provider.clone() };
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| io::Error::other(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(ureq::AgentBuilder::new()
+        .tls_config(Arc::new(cfg))
+        .timeout_connect(std::time::Duration::from_millis(connect_ms))
+        .timeout_read(std::time::Duration::from_millis(read_ms))
+        .timeout_write(std::time::Duration::from_millis(read_ms))
+        .build())
+}
+
+fn is_pin_refusal(e: &ureq::Error) -> bool {
+    let mut s = e.to_string();
+    if let ureq::Error::Transport(t) = e {
+        if let Some(src) = std::error::Error::source(t) {
+            s.push_str(&src.to_string());
+        }
+    }
+    s.contains(PIN_REFUSED)
+}
+
+// ---- the transport: pc:// urls -----------------------------------------------------------------------------------------------
+
+/// What the transport remembers between requests (shared with the [`Armory`] that shows it).
+#[derive(Default)]
+pub(crate) struct PcState {
+    last_ok: Mutex<HashMap<String, usize>>,
+    status: Mutex<HashMap<String, PcStatus>>,
+}
+
+impl PcState {
+    fn set(&self, id: &str, f: impl FnOnce(&mut PcStatus)) {
+        let mut m = self.status.lock().unwrap_or_else(|p| p.into_inner());
+        f(m.entry(id.to_string()).or_default());
+    }
+    pub(crate) fn get(&self, id: &str) -> Option<PcStatus> {
+        self.status.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned()
+    }
+}
+
+pub(crate) fn offline_text(name: &str) -> String {
+    format!("Your PC ({name}) is offline. Open BattalionOS on the PC (same Wi-Fi, or Tailscale)")
+}
+pub(crate) fn unpaired_text(name: &str) -> String {
+    format!("this phone is no longer paired with {name}; pair it again from the PC (Settings > Your phone)")
+}
+
+/// Fetches `pc://` urls with the pinned TLS and the device bearer; any other url goes to `inner`.
+pub(crate) struct PcRouter {
+    pub(crate) inner: Arc<dyn Fetcher>,
+    pub(crate) paths: Paths,
+    pub(crate) read_ms: u64,
+    pub(crate) state: Arc<PcState>,
+}
+
+impl Fetcher for PcRouter {
+    fn open(&self, url: &str) -> io::Result<Box<dyn Read + Send>> {
+        self.open_sized(url).map(|(r, _)| r)
+    }
+    fn open_sized(&self, url: &str) -> io::Result<(Box<dyn Read + Send>, u64)> {
+        match url.strip_prefix(PC_SCHEME) {
+            Some(rest) => self.get(rest),
+            None => self.inner.open_sized(url),
+        }
+    }
+}
+
+impl PcRouter {
+    fn get(&self, rest: &str) -> io::Result<(Box<dyn Read + Send>, u64)> {
+        let refused = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
+        let (id, path) = rest.split_once('/').ok_or_else(|| refused(format!("pc://{rest} names no file")))?;
+        if !path.starts_with("v1/") || path.split('/').any(|s| s.is_empty() || s == "." || s == "..") || path.contains(['?', '#', '\\', '%']) {
+            return Err(refused(format!("pc://{rest} is not a file of the PC's repo")));
+        }
+        let src = pc_sources(&self.paths).into_iter().find(|s| s.id == id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no paired PC '{id}' (it was unpaired)")))?;
+        let secret = read_secret(&self.paths, id).ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, unpaired_text(&src.name)))?;
+        let settings = PcRepoSettings::load(&self.paths);
+        let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, self.read_ms)?;
+        let n = src.endpoints.len();
+        let first = self.state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied().filter(|i| *i < n).unwrap_or(0);
+        let mut pin_refused = false;
+        let mut last = String::new();
+        for i in (0..n).map(|k| (first + k) % n) {
+            let ep = &src.endpoints[i];
+            match agent.get(&format!("{ep}/{path}")).set("Authorization", &format!("Bearer {id}.{secret}")).call() {
+                Ok(resp) => {
+                    self.state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), i);
+                    self.state.set(id, |s| *s = PcStatus { online: true, unpaired: false, last_seen_ms: Some(now_ms()), error: None });
+                    let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+                    return Ok((Box::new(resp.into_reader()), len));
+                }
+                Err(ureq::Error::Status(401, _)) => {
+                    let m = unpaired_text(&src.name);
+                    self.state.set(id, |s| {
+                        s.online = true;
+                        s.unpaired = true;
+                        s.last_seen_ms = Some(now_ms());
+                        s.error = Some(m.clone());
+                    });
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, m));
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    self.state.set(id, |s| {
+                        s.online = true;
+                        s.last_seen_ms = Some(now_ms());
+                    });
+                    return Err(io::Error::other(format!("{} answered {code} for {path}", src.name)));
+                }
+                Err(e) if is_pin_refusal(&e) => {
+                    pin_refused = true;
+                    last = format!("{ep}: {PIN_REFUSED} from pairing; refused");
+                }
+                Err(e) => last = format!("{ep}: {e}"),
+            }
+        }
+        if pin_refused {
+            let m = format!("the computer answering as {} has another certificate than the one paired ({last}); nothing was sent", src.name);
+            self.state.set(id, |s| {
+                s.online = false;
+                s.error = Some(m.clone());
+            });
+            return Err(io::Error::new(io::ErrorKind::InvalidData, m));
+        }
+        let m = offline_text(&src.name);
+        self.state.set(id, |s| {
+            s.online = false;
+            s.error = Some(m.clone());
+        });
+        Err(io::Error::new(io::ErrorKind::NotConnected, format!("{m} ({last})")))
+    }
+}
+
+// ---- relative urls -----------------------------------------------------------------------------------------------------------
+
+/// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
+fn plain_relative(s: &str) -> bool {
+    !s.is_empty() && !s.contains([':', '\\', '?', '#', '%']) && !s.starts_with('/') && !s.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+}
+
+/// Every string at `at` (a json path; `*` = every element or value) that is a plain relative url becomes `base` + it.
+fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
+    let Some((first, rest)) = at.split_first() else {
+        if let Some(s) = v.as_str().filter(|s| plain_relative(s)) {
+            *v = format!("{base}{s}").into();
+        }
+        return;
+    };
+    match (*first, v) {
+        ("*", serde_json::Value::Array(a)) => a.iter_mut().for_each(|x| resolve_at(x, rest, base)),
+        ("*", serde_json::Value::Object(o)) => o.values_mut().for_each(|x| resolve_at(x, rest, base)),
+        (k, serde_json::Value::Object(o)) => {
+            if let Some(x) = o.get_mut(k) {
+                resolve_at(x, rest, base)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A feed read from `url` (a `pc://` url): its package urls resolved against the feed's own folder, and every one must
+/// then be a file of the same PC (an absolute url, or one pointing to another host, is refused).
+pub(crate) fn resolve_feed(text: &str, url: &str) -> Result<String> {
+    let Some(cut) = url.rfind('/') else { return Err(ArmoryError::Feed(format!("{url} is not a feed url"))) };
+    let base = &url[..=cut];
+    let host = url.strip_prefix(PC_SCHEME).and_then(|r| r.split('/').next()).unwrap_or_default();
+    let mut v: serde_json::Value = serde_json::from_str(text).map_err(|e| ArmoryError::Feed(e.to_string()))?;
+    resolve_at(&mut v, &["platforms", "*", "url"], base);
+    let own = format!("{PC_SCHEME}{host}/v1/");
+    if let Some(p) = v.get("platforms").and_then(|p| p.as_object()) {
+        for (plat, x) in p {
+            let u = x.get("url").and_then(|u| u.as_str()).unwrap_or_default();
+            if !u.starts_with(&own) || u[own.len()..].split('/').any(|s| s.is_empty() || s == "..") {
+                return Err(ArmoryError::Feed(format!("the {plat} package url {u} is not a file on your PC; refused")));
+            }
+        }
+    }
+    Ok(v.to_string())
+}
+
+/// A feed that is not a paired PC's: it may not name a `pc://` package (only the PC's own feed may).
+pub(crate) fn no_pc_urls(text: String) -> Result<String> {
+    let v: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return Ok(text), // the feed parser says what is wrong
+    };
+    if let Some(p) = v.get("platforms").and_then(|p| p.as_object()) {
+        if let Some((plat, _)) = p.iter().find(|(_, x)| x.get("url").and_then(|u| u.as_str()).is_some_and(|u| u.starts_with(PC_SCHEME))) {
+            return Err(ArmoryError::Feed(format!("the {plat} package url names a paired PC; only that PC's own feed may")));
+        }
+    }
+    Ok(text)
+}
+
+// ---- the Armory side ---------------------------------------------------------------------------------------------------------
+
+impl Armory {
+    /// Every paired PC.
+    pub fn pc_sources(&self) -> Vec<PcSource> {
+        pc_sources(&self.paths)
+    }
+
+    /// What the phone last saw of each paired PC (no network).
+    pub fn pc_status(&self) -> Vec<PcListing> {
+        self.pc_sources()
+            .into_iter()
+            .map(|s| {
+                let mut status = self.pc_state.get(&s.id).unwrap_or_default();
+                if status.last_seen_ms.is_none() {
+                    status.last_seen_ms = std::fs::metadata(self.catalog_cache_path(&s.source())).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+                }
+                PcListing { source: s.source(), id: s.id, name: s.name, status, stale: false }
+            })
+            .collect()
+    }
+
+    /// Pair with the PC of a `battalion://pair?v=1` payload: pinned TLS to the first endpoint that answers, then the one-time
+    /// code. The code is spent by the first PC that answers, so a refusal stops here. A PC paired before with the same
+    /// publisher key is replaced.
+    pub fn pc_pair(&self, payload: &str, device_name: &str) -> Result<PcSource> {
+        let p = parse_pair(payload)?;
+        let settings = PcRepoSettings::load(&self.paths);
+        let agent = pinned_agent(&p.cert, settings.connect_timeout_ms, self.settings.http_timeout_ms)?;
+        let device = device_name.trim();
+        let device = if device.is_empty() { "Phone" } else { device };
+        let body = serde_json::json!({"code": p.code, "deviceName": device}).to_string();
+        let mut pin_refused = false;
+        let mut last = String::new();
+        for ep in &p.endpoints {
+            match agent.post(&format!("{ep}/v1/pair")).set("Content-Type", "application/json").send_string(&body) {
+                Ok(resp) => {
+                    let v: serde_json::Value = resp.into_string().map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())).map_err(|e| bad(format!("{} answered the pairing with something unreadable: {e}", p.name)))?;
+                    let id = v.get("deviceId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    let secret = v.get("secret").and_then(|x| x.as_str()).unwrap_or_default().trim().to_string();
+                    if !safe_id(&id) || secret.is_empty() || secret.contains(char::is_whitespace) {
+                        return Err(bad(format!("{} answered the pairing without a usable device id and secret", p.name)));
+                    }
+                    let src = PcSource { id: id.clone(), name: p.name.clone(), endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: p.key.clone(), paired_at: now_ms() };
+                    write_secret(&self.paths, &id, &secret)?;
+                    let old: Vec<String> = self.pc_sources().into_iter().filter(|s| s.key.trim() == p.key.trim() && s.id != id).map(|s| s.id).collect();
+                    let entry = serde_json::to_value(&src).map_err(|e| bad(e.to_string()))?;
+                    edit_sources(&self.paths, |list| {
+                        list.retain(|x| x.get("id").and_then(|i| i.as_str()).map_or(true, |i| i != id && !old.iter().any(|o| o == i)));
+                        list.push(entry);
+                    })?;
+                    for o in old {
+                        self.forget_pc(&o);
+                    }
+                    self.pc_state.set(&id, |s| *s = PcStatus { online: true, unpaired: false, last_seen_ms: Some(now_ms()), error: None });
+                    return Ok(src);
+                }
+                Err(ureq::Error::Status(code, resp)) => {
+                    let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                    return Err(bad(format!(
+                        "{} refused the pairing ({code}{}). A code works once and for 10 minutes: show a new one on the PC and try again",
+                        p.name,
+                        why.map(|w| format!(": {w}")).unwrap_or_default()
+                    )));
+                }
+                Err(e) if is_pin_refusal(&e) => {
+                    pin_refused = true;
+                    last = format!("{ep}: {PIN_REFUSED}");
+                }
+                Err(e) => last = format!("{ep}: {e}"),
+            }
+        }
+        if pin_refused {
+            return Err(bad(format!("the computer at that address is not {} ({last}); nothing was sent. Scan the code shown on your PC again", p.name)));
+        }
+        Err(bad(format!(
+            "can't reach {} ({last}). Open BattalionOS on the PC with sharing on, on the same Wi-Fi (or Tailscale); if Windows asked about the firewall, allow Private networks",
+            p.name
+        )))
+    }
+
+    /// Unpair: the source and its secret go; apps installed from it stay (pinned to the PC key) and get no more updates.
+    pub fn pc_unpair(&self, id: &str) -> Result<()> {
+        if !self.pc_sources().iter().any(|s| s.id == id) {
+            return Err(bad(format!("no paired PC '{id}'")));
+        }
+        edit_sources(&self.paths, |list| list.retain(|x| x.get("id").and_then(|i| i.as_str()) != Some(id)))?;
+        self.forget_pc(id);
+        Ok(())
+    }
+
+    fn forget_pc(&self, id: &str) {
+        if safe_id(id) {
+            let _ = std::fs::remove_file(secret_path(&self.paths, id));
+            let _ = std::fs::remove_file(self.catalog_cache_path(&format!("{PC_SOURCE_PREFIX}{id}")));
+        }
+        self.pc_state.status.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+        self.pc_state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    }
+
+    /// The entries of every paired PC, checked (module doc). Offline: the last good list, the PC marked offline and stale.
+    /// No longer paired, or a wrong certificate: nothing listed, the reason in `source_errors`.
+    pub(crate) fn pc_catalog(&self, out: &mut Listing, seen: &mut std::collections::BTreeSet<String>) {
+        for src in self.pc_sources() {
+            let source = src.source();
+            let cache = self.catalog_cache_path(&source);
+            let url = format!("{}catalog.json", src.base());
+            let fresh = self
+                .fetch_small(&url, self.settings.max_catalog_bytes, "catalog")
+                .and_then(|b| String::from_utf8(b).map_err(|e| ArmoryError::Catalog(e.to_string())))
+                .and_then(|t| Catalog::parse_lenient(&t).map(|_| t).map_err(|e| ArmoryError::Catalog(e.to_string())));
+            let offline = |e: &ArmoryError| matches!(e, ArmoryError::Fetch { reason, .. } if reason.starts_with(&offline_text(&src.name)));
+            let (text, stale) = match fresh {
+                Ok(t) => {
+                    let _ = store::write_atomic(&cache, t.as_bytes());
+                    (t, false)
+                }
+                Err(e) if offline(&e) => match std::fs::read_to_string(&cache) {
+                    Ok(t) => (t, true),
+                    Err(_) => {
+                        out.source_errors.push((source.clone(), offline_text(&src.name)));
+                        out.pc.push(self.pc_listing(&src, true));
+                        continue;
+                    }
+                },
+                Err(e) => {
+                    let why = match &e {
+                        ArmoryError::Fetch { reason, .. } => reason.clone(),
+                        other => other.to_string(),
+                    };
+                    out.source_errors.push((source.clone(), why));
+                    out.pc.push(self.pc_listing(&src, false));
+                    continue;
+                }
+            };
+            out.pc.push(self.pc_listing(&src, stale));
+            let mut v: serde_json::Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    out.source_errors.push((source.clone(), e.to_string()));
+                    continue;
+                }
+            };
+            resolve_at(&mut v, &["apps", "*", "channels", "*"], &src.base());
+            let (apps, bad_entries) = match Catalog::parse_lenient(&v.to_string()) {
+                Ok(p) => p,
+                Err(e) => {
+                    out.source_errors.push((source.clone(), e.to_string()));
+                    continue;
+                }
+            };
+            out.rejected.extend(bad_entries.into_iter().map(|(id, e)| (id, e.to_string())));
+            let own = src.base();
+            for app in apps {
+                if app.public_key.trim() != src.key.trim() {
+                    out.rejected.push((app.id.clone(), format!("{source}: not signed by {}", src.name)));
+                    continue;
+                }
+                if let Some(u) = app.channels.values().find(|u| !u.starts_with(&own)) {
+                    out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file on {}", src.name)));
+                    continue;
+                }
+                if !seen.insert(app.id.clone()) {
+                    out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
+                    continue;
+                }
+                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
+                out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
+            }
+        }
+    }
+
+    fn pc_listing(&self, src: &PcSource, stale: bool) -> PcListing {
+        let mut status = self.pc_state.get(&src.id).unwrap_or_default();
+        if stale && status.last_seen_ms.is_none() {
+            status.last_seen_ms = std::fs::metadata(self.catalog_cache_path(&src.source())).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+        }
+        PcListing { id: src.id.clone(), name: src.name.clone(), source: src.source(), status, stale }
+    }
+
+    /// `pcRepo.autoUpdate` on: the installed apps that came from a paired PC and have a newer version there. Off: none (the
+    /// phone asks, through the usual Update button).
+    pub fn pc_auto_updates(&self) -> Vec<String> {
+        if !PcRepoSettings::load(&self.paths).auto_update {
+            return Vec::new();
+        }
+        let Ok(listing) = self.catalog() else { return Vec::new() };
+        let Ok(installed) = self.installed() else { return Vec::new() };
+        listing
+            .apps
+            .iter()
+            .filter(|e| e.source.starts_with(PC_SOURCE_PREFIX))
+            .filter(|e| installed.iter().any(|i| i.id == e.app.id))
+            .filter(|e| self.check_update(&e.app.id, None).is_ok_and(|a| a.newer))
+            .map(|e| e.app.id.clone())
+            .collect()
+    }
+}
+
+use battalion_app_api::{Catalog, CONTRACT};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const PIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn payload() -> String {
+        format!("battalion://pair?v=1&name=Office%20PC&ep=https://pc-a.example.com:18994&ep=https%3A%2F%2Fpc-b.example.com%3A18994%2F&cert={}&pub={}&code=abcd-efgh-jkmn-pqrs", PIN.to_uppercase(), KEY)
+    }
+
+    #[test]
+    fn a_pair_payload_is_read_and_checked() {
+        let p = parse_pair(&format!("  {}\n", payload())).unwrap();
+        assert_eq!(p.name, "Office PC");
+        assert_eq!(p.endpoints, vec!["https://pc-a.example.com:18994", "https://pc-b.example.com:18994"]);
+        assert_eq!(p.cert, PIN);
+        assert_eq!(p.key, KEY);
+        assert_eq!(p.code, "ABCD-EFGH-JKMN-PQRS");
+    }
+
+    #[test]
+    fn a_bad_pair_payload_says_why() {
+        let cases = [
+            ("infantry://connect?url=ws://x", "battalion://pair"),
+            (&payload().replace("v=1", "v=2"), "newer"),
+            (&payload().replace("ep=https://pc-a", "ep=http://pc-a"), "not https"),
+            (&payload().replace(&PIN.to_uppercase(), "abc"), "64 hex"),
+            (&payload().replace(KEY, "nope"), "minisign"),
+            (&payload().replace("abcd-efgh-jkmn-pqrs", "abcd"), "16 symbols"),
+            (&payload().replace("abcd-efgh-jkmn-pqrs", "abcd-efgh-jkmn-pqru"), "16 symbols"),
+        ];
+        for (text, want) in cases {
+            let e = parse_pair(text).unwrap_err().to_string();
+            assert!(e.contains(want), "{text}: {e}");
+        }
+        let no_ep: String = payload().split('&').filter(|p| !p.starts_with("ep=")).collect::<Vec<_>>().join("&");
+        assert!(parse_pair(&no_ep).unwrap_err().to_string().contains("no address"));
+    }
+
+    #[test]
+    fn feed_package_urls_must_stay_on_the_pc() {
+        let feed = |u: &str| serde_json::json!({"version":"1.0.0","contract":1,"platforms":{"android-aarch64":{"url":u,"signature":"s","sha256":"x","size":1}}}).to_string();
+        let url = "pc://dev1/v1/apps/hello/stable.json";
+        let ok = resolve_feed(&feed("hello-1.0.0.bosapp"), url).unwrap();
+        assert!(ok.contains("pc://dev1/v1/apps/hello/hello-1.0.0.bosapp"), "{ok}");
+        for u in ["https://evil.example/x.bosapp", "pc://dev2/v1/apps/hello/x.bosapp", "../../x.bosapp", "/v1/x.bosapp", "file:///c:/x.bosapp"] {
+            assert!(resolve_feed(&feed(u), url).is_err(), "{u} accepted");
+        }
+    }
+}
