@@ -34,6 +34,11 @@ on:
         type: boolean
         required: false
         default: false
+      dry_run:
+        description: 'SUITES-1: build and sign every suite MSI, upload them as a workflow artifact, publish NOTHING (no release, no tag)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -51,6 +56,7 @@ jobs:
       IN_VERSION: ${{ inputs.version }}
       IN_NOTES: ${{ inputs.notes }}
       IN_PRERELEASE: ${{ inputs.prerelease }}
+      IN_DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
       - name: Version and notes from the tag or the inputs
@@ -63,10 +69,16 @@ jobs:
             $notes = (git tag -l --format='%(contents)' $env:GITHUB_REF_NAME | Out-String).Trim()
           } else { $v = $env:IN_VERSION; $notes = $env:IN_NOTES }
           if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "version '$v' is not <major>.<minor>.<patch>" }
-          if (gh release view "v$v" --json tagName 2>$null) { throw "release v$v already exists" }
+          if ($env:IN_DRY_RUN -ne 'true' -and (gh release view "v$v" --json tagName 2>$null)) { throw "release v$v already exists" }
           "version=$v" >> $env:GITHUB_OUTPUT
           Set-Content -Path (Join-Path $env:RUNNER_TEMP 'notes.txt') -Value $notes -Encoding utf8
           exit 0
+      # SUITES-1: the installer suites (packaging/suites/*.json) are checked before any build; a bad suite fails the run.
+      - name: Check the installer suites (packaging/check-suites.ps1 and its test)
+        shell: pwsh
+        run: |
+          & ./packaging/tests/check-suites.test.ps1; if ($LASTEXITCODE) { throw 'check-suites test failed' }
+          & pwsh -NoProfile -File ./packaging/check-suites.ps1; if ($LASTEXITCODE) { throw 'a suite in packaging/suites is invalid' }
       - uses: pnpm/action-setup@v4
         with: { version: 10 }
       - uses: actions/setup-node@v4
@@ -83,7 +95,7 @@ jobs:
           BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
           & ./packaging/fetch-bundled.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled')
-      - name: Build, sign and write latest.json (packaging/release-os.ps1)
+      - name: Build and sign one MSI per suite, write latest.json (packaging/release-suites.ps1)
         shell: pwsh
         env:
           BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
@@ -95,14 +107,35 @@ jobs:
           $env:BATTALION_UPDATER_KEY_FILE = $key
           try {
             $notes = ([string](Get-Content (Join-Path $env:RUNNER_TEMP 'notes.txt') -Raw)).Trim()
-            & ./packaging/release-os.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes -Bundled (Join-Path $env:RUNNER_TEMP 'bundled')
+            & ./packaging/release-suites.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes -Bundled (Join-Path $env:RUNNER_TEMP 'bundled')
           } finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+      # SUITES-1 dry run: show the first-run.json inside each MSI (admin extract), keep the MSIs as a workflow artifact.
+      - name: Show each MSI's first-run.json
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          foreach ($m in Get-ChildItem $out -Filter '*.msi') {
+            $x = Join-Path $env:RUNNER_TEMP "extract-$($m.BaseName)"
+            Start-Process msiexec -ArgumentList '/a', "`"$($m.FullName)`"", '/qn', "TARGETDIR=`"$x`"" -Wait
+            $fr = Get-ChildItem $x -Recurse -Filter 'first-run.json' | Select-Object -First 1
+            "== $($m.Name) ($($m.Length) bytes, sig: $(Test-Path "$($m.FullName).sig")) =="
+            if ($fr) { Get-Content $fr.FullName -Raw } else { throw "$($m.Name) carries no first-run.json" }
+          }
+      - name: Keep the suite MSIs (dry run)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-msis-${{ steps.ver.outputs.version }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 3
       - name: Publish release v<version> (latest)
+        if: ${{ !inputs.dry_run }}
         shell: pwsh
         run: |
           $v = '${{ steps.ver.outputs.version }}'
           $out = Join-Path $env:RUNNER_TEMP 'out'
-          $files = @("$out\BattalionOS_${v}_x64_en-US.msi", "$out\BattalionOS_${v}_x64_en-US.msi.sig", "$out\latest.json")
+          # SUITES-1: every suite MSI and its .sig, plus the default suite under today's name and latest.json (the updater feed).
+          $files = @(Get-ChildItem $out -File | Where-Object { $_.Name -like '*.msi' -or $_.Name -like '*.msi.sig' -or $_.Name -eq 'latest.json' } | ForEach-Object FullName)
           # BOS-NIGHTLY-CHANNEL-1: a pre-release keeps the tag v<version> and the asset name latest.json (the prerelease channel
           # finds it in the release list) and is never latest, so the stable feed above is untouched.
           $mark = @(if ($env:IN_PRERELEASE -eq 'true') { '--prerelease'; '--latest=false' } else { '--latest' })

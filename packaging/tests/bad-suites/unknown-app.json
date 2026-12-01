@@ -1,0 +1,6 @@
+{
+  "id": "unknown-app",
+  "name": "Bad suite",
+  "description": "Names an app the catalog does not have: check-suites must fail.",
+  "apps": [{ "id": "no-such-app", "channel": "stable" }]
+}
