@@ -227,3 +227,13 @@ An agent building an app for a person uses two paths ([personal-apps.md](persona
   (relative paths; list, install, update, rollback).
 - `crates/battalion-host/tests/appstore.rs`: two apps never see each other's store.
 - `crates/battalion-host/tests/personal_apps.rs`: personal apps and the headless dev ops ([personal-apps.md](personal-apps.md#what-is-checked-here)).
+
+## Scrollbars
+
+The OS gives every app page a default scrollbar: thin, no arrow buttons, a rounded thumb on a transparent track. The
+thumb is mixed from the page's own text colour, so it suits a light or a dark app with no setup. The page server puts it
+first in the page's `<head>` as `<style data-bos="scrollbars">`, inside the cascade layer `bos-default` and `:where()`.
+
+- **Your own style wins.** Any scrollbar CSS the app writes (`scrollbar-color`, `scrollbar-width`, `::-webkit-scrollbar`)
+  overrides it, whatever its specificity.
+- **Opt out** with `<html data-bos-scrollbars="native">`: the page gets the browser's own scrollbar.
