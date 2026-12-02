@@ -27,6 +27,10 @@ regex = "1"
 # rustls (TLS 1.3 only); `tls12` as PCREPO-4 had it.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+# CM-K1: the OS key vault (CM-A6) opened at <home>/keystore/, and the services message format it signs.
+battalion-keystore = { path = "../battalion-keystore" }
+battalion-services-api = { path = "../battalion-services-api" }
+zeroize = "1"
 
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.

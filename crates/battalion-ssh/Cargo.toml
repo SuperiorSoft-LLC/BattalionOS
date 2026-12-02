@@ -8,6 +8,8 @@ description = "CM-B1: the in-process SSH client (russh): key or OpenSSH-certific
 [features]
 # A signer that holds a private key in memory. For tests only: the real signer is the vault (battalion-keystore, CM-A6).
 test-signer = []
+# CM-K1: `VaultSshSigner`, the SSH identity in the BattalionOS vault.
+keystore = ["dep:battalion-keystore"]
 
 [dependencies]
 # ring, not the default aws-lc-rs: aws-lc-sys needs cmake + nasm to build on Windows.
@@ -17,7 +19,9 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 getrandom = "0.4"
+battalion-keystore = { path = "../battalion-keystore", optional = true }
 
 [dev-dependencies]
-battalion-ssh = { path = ".", features = ["test-signer"] }
+battalion-ssh = { path = ".", features = ["test-signer", "keystore"] }
+battalion-keystore = { path = "../battalion-keystore" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }

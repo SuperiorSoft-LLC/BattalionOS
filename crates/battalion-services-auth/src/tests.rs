@@ -629,3 +629,53 @@ fn refusals_are_audited_without_echoing_hostile_text() {
     assert_eq!((last.actor.as_str(), last.subject.as_str(), last.outcome.as_str()), ("unknown", "", REFUSED));
     assert_eq!(audit::verify(r.dir.path()), Ok(r.audit().len() as u64));
 }
+
+// ------------------------------------------------------------------ CM-K1: the vault signs, DeviceSigned verifies
+
+fn k1_vault(dir: &std::path::Path) -> battalion_host::keyvault::KeyVault {
+    use battalion_host::keyvault::{KeyVault, VaultSettings};
+    // A sandboxed BattalionOS folder; a cheap KDF (these tests prove the wiring, not the cost).
+    let s = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
+    let v = KeyVault::open_with(&battalion_host::Paths::new(dir), &s);
+    v.create("k1-test-passphrase").unwrap();
+    v
+}
+
+#[test]
+fn k1_a_vault_signed_command_and_session_pass_device_signed() {
+    let r = Rig::unpaired();
+    let home = tempfile::tempdir().unwrap();
+    let vault = k1_vault(home.path());
+    let signer = vault.services_signer();
+    r.auth.pin_admin(&signer.public_line().unwrap(), "Vault PC", Some("pc")).unwrap();
+
+    let plan = plan_hash("install starbase");
+    let f = SignedFields { instance_id: INSTANCE.into(), device_id: "pc".into(), rid: "rid-k1".into(), op: Op::Install, subject: "starbase".into(), plan_sha256: plan.clone(), at: r.now(), nonce: r.nonce() };
+    let sig = signer.sign_command(&f).unwrap();
+    let proof = Proof::Signed { device_id: "pc".into(), rid: f.rid.clone(), at: f.at, nonce: f.nonce.clone(), signature: sig };
+    let req = CommandRequest { op: Op::Install.name().into(), subject: "starbase".into(), args: Value::Null, plan_sha256: Some(plan.clone()), proof: proof.clone() };
+    assert_eq!(r.auth.authorize(&req, &proof, Some(&plan)).unwrap(), Principal::Device { id: "pc".into(), role: Role::Admin });
+
+    // A session challenge signed by the vault opens a session.
+    let (at, nonce) = (r.now(), r.nonce());
+    let sig = signer.sign_session(INSTANCE, "pc", at, &nonce).unwrap();
+    assert!(r.auth.session(&SessionArgs { device_id: "pc".into(), at, nonce, signature: sig }).is_ok());
+
+    // The same vault signing for another manager is refused there (wrong-manager is part of the message).
+    let other = SignedFields { instance_id: "mgr-2222".into(), nonce: r.nonce(), ..f };
+    let sig = signer.sign_command(&other).unwrap();
+    let proof = Proof::Signed { device_id: "pc".into(), rid: other.rid.clone(), at: other.at, nonce: other.nonce.clone(), signature: sig };
+    let req = CommandRequest { proof: proof.clone(), ..req };
+    assert!(r.auth.authorize(&req, &proof, Some(&plan)).is_err());
+}
+
+#[test]
+fn k1_a_locked_vault_signs_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = k1_vault(home.path());
+    vault.lock();
+    let f = SignedFields { instance_id: INSTANCE.into(), device_id: "pc".into(), rid: "rid-k1".into(), op: Op::Install, subject: "starbase".into(), plan_sha256: plan_hash("x"), at: T0, nonce: "nonce-0000000000000001".into() };
+    let e = vault.services_signer().sign_command(&f).unwrap_err();
+    assert_eq!(e, battalion_host::keyvault::VaultError::Locked);
+    assert!(e.to_string().starts_with("locked"));
+}
