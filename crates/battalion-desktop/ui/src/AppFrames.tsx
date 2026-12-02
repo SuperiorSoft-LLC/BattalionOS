@@ -11,7 +11,7 @@ import { winTokens } from "../kit/lib/win-tokens";
 import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
-import { areaOf, labelOf, mainOf, type Model } from "./store";
+import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
 import { NativeCalls, openOp, parseSlotEvent, send, slotChannel, slotLimit, SlotWindows, type SlotChannel } from "./slots";
 
 /** The query the shell adds to a page's url so the page knows it is shown inside the OS window (the frame is what the OS trusts, not this). */
@@ -378,8 +378,26 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     [os, slots],
   );
 
+  // OS-WINDOWS-1: the fill area is drawn at its main window's z, in the one stacking context it shares with the floats (App's
+  // window-stack), so a fill app raised last is in front of Blog and the other floats. A press on its own chrome raises it here; a
+  // click into its frame is seen by App (frameFocus.ts).
+  const fill = !slots ? activeFill(m) : undefined;
+  const covered = fill?.kind === "fill" && topDrawn(m) !== fill.wid;
+  const areaRef = useRef<HTMLDivElement>(null);
+  const raise = (e: { target: EventTarget | null }) => {
+    // A windowed view is portaled into its float: its events bubble here through React, but it is not the fill area.
+    if (!covered || !fill || !(e.target instanceof Node) || !areaRef.current?.contains(e.target)) return;
+    const call = os.shellWin ? os.shellWin(fill.app, "os_win_focus", { wid: fill.wid }) : os.frameWin(fill.app, "os_win_focus", { wid: fill.wid });
+    void call.then(() => winChanged?.(fill.app), () => {});
+  };
   return (
-    <div className={`absolute inset-0 z-[5] ${m.active ? "" : "pointer-events-none"}`} data-testid="app-area">
+    <div
+      ref={areaRef}
+      className={`absolute inset-0 ${m.active ? "pointer-events-auto" : "pointer-events-none"}`}
+      style={{ zIndex: fill?.z ?? 0 }}
+      onPointerDownCapture={raise}
+      data-testid="app-area"
+    >
       {m.views.map((id) => {
         const area = areaOf(m, id);
         const active = m.active === id;

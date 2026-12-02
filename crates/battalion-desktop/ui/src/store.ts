@@ -60,6 +60,18 @@ export function projectViews(m: Model): Model {
   return { ...m, views, active: top?.app ?? null };
 }
 
+/** OS-WINDOWS-1: the active fill main window (the one the fill area shows), if any. */
+export const activeFill = (m: Model): Win | undefined => (m.active ? mainOf(m, m.active) : undefined);
+/** OS-WINDOWS-1: the fill area and the floats share one z-order (the WM's `z`); this is the wid of the window drawn on top of the desktop:
+ *  the highest z among the shown floats and the active fill main window. */
+export function topDrawn(m: Model): string | undefined {
+  const fill = activeFill(m);
+  const cands = Object.values(m.wins ?? {}).flat().filter((w) => w.kind === "float" && w.state !== "minimized");
+  if (fill?.kind === "fill" && fill.state !== "minimized") cands.push(fill);
+  // On a tie the float wins: it is drawn after the fill area.
+  return cands.sort((a, b) => (a.z ?? 0) - (b.z ?? 0) || (a.kind === "fill" ? -1 : b.kind === "fill" ? 1 : 0)).at(-1)?.wid;
+}
+
 export const initial: Model = { loaded: false, installed: [], listError: null, catalog: null, catalogError: null, catalogLoading: false, installs: {}, ops: {}, progress: {}, firstRunDismissed: false, views: [], active: null, ended: [] };
 
 export type Action =
@@ -256,8 +268,9 @@ export const barItems = (m: Model): BarItem[] => {
   const windowed = Object.entries(m.wins ?? {}).filter(([, ws]) => ws.some((w) => w.taskbar !== false)).map(([id]) => id);
   const extra = [...m.views, ...(m.ended ?? []), ...windowed].filter((id, i, all) => all.indexOf(id) === i && !live.some((t) => t.id === id)).map((id) => ({ id, running: false, badge: false, mark: m.installed.find((a) => a.id === id)?.badge ?? null }));
   const group = m.groupWindows !== false;
-  // The float on top of the float layer (the one a click on its button minimizes, as on Windows). A windowed main window is one too.
-  const topFloat = Object.values(m.wins ?? {}).flat().filter((w) => w.kind === "float" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1)?.wid;
+  // The window on top of the desktop (the one a click on its button minimizes, as on Windows): a float (a windowed main window is one
+  // too) or the active fill main window, in one z-order (OS-WINDOWS-1). A covered window's button brings it forward instead.
+  const topFloat = topDrawn(m);
   return [...live, ...extra].flatMap((t): BarItem[] => {
     const ended = (m.ended ?? []).includes(t.id) && !m.views.includes(t.id);
     const all = ended ? [] : [...(m.wins?.[t.id] ?? [])].filter((w) => w.taskbar !== false).sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
@@ -274,7 +287,7 @@ export const barItems = (m: Model): BarItem[] => {
     // A main window that asked for no entry: the app's button goes unless something else keeps it (its process, its other windows).
     if (hiddenMain && wins.length === 0 && !live.some((x) => x.id === t.id)) return floats;
     const sum = winCountSum(wins);
-    const mainUp = main !== undefined && main.state !== "minimized" && (main.kind === "fill" ? m.active === t.id : main.wid === topFloat || main.kind === "native");
+    const mainUp = main !== undefined && main.state !== "minimized" && (main.kind === "fill" ? m.active === t.id && main.wid === topFloat : main.wid === topFloat || main.kind === "native");
     const open = m.views.includes(t.id) || main !== undefined;
     const base = { ...t, running: ended ? false : t.running, open, background: !ended && t.running && !open && all.length === 0, active: m.wm && main ? mainUp : m.active === t.id, ended, ...(main ? { main: { wid: main.wid, minimized: main.state === "minimized", kind: main.kind ?? "fill" } } : {}) };
     if (group || wins.length === 0) {
