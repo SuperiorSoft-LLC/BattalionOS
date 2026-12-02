@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BattalionOS Cloud Manager command request and result (POST /v1/cmd)",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": ["op"],
+      "properties": {
+        "op": {
+          "enum": ["hello", "pair", "session", "status", "services.list", "service.get", "catalog.list", "adoptable.list", "logs", "audit.list",
+                   "devices.list", "plan", "start", "stop", "restart", "credentials.get", "install", "update", "rollback", "remove", "configure",
+                   "backup.run", "backup.restore", "adopt", "release", "devices.add", "devices.remove", "devices.role", "devices.rotate",
+                   "pairing.open", "settings.set", "manager.update", "api.stop", "api.suspend", "api.resume", "api.destroy"]
+        },
+        "subject": { "type": "string" },
+        "args": {},
+        "planSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "proof": {
+          "oneOf": [
+            { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "none" } } },
+            { "type": "object", "required": ["kind", "token"], "properties": { "kind": { "const": "session" }, "token": { "type": "string" } } },
+            {
+              "type": "object",
+              "required": ["kind", "deviceId", "rid", "at", "nonce", "signature"],
+              "properties": {
+                "kind": { "const": "signed" },
+                "deviceId": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+                "rid": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+                "at": { "type": "integer", "minimum": 0 },
+                "nonce": { "type": "string", "pattern": "^[A-Za-z0-9_-]{16,64}$" },
+                "signature": { "type": "string" }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "rid", "at", "nonce", "signature"],
+              "properties": {
+                "kind": { "const": "api" },
+                "rid": { "type": "string" },
+                "at": { "type": "integer", "minimum": 0 },
+                "nonce": { "type": "string", "pattern": "^[A-Za-z0-9_-]{16,64}$" },
+                "signature": { "type": "string" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "rid": { "type": "string" },
+        "state": {},
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "oneOf": [ { "$ref": "#/$defs/request" }, { "$ref": "#/$defs/result" } ]
+}

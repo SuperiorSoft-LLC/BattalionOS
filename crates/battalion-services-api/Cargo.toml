@@ -1,0 +1,12 @@
+[package]
+name = "battalion-services-api"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "Cloud Manager contract v1: service.json, catalog, commands, refusals, canonical plan hash, signed messages, engine traits"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+battalion-app-api.workspace = true

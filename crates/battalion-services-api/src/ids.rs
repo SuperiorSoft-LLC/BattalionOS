@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The small text rules shared by the manifest, the messages and the commands.
+
+/// A service id: `a-z0-9-`, 2 to 63 characters, first a letter or digit (the Armory id rule, reused).
+pub fn valid_service_id(id: &str) -> bool {
+    battalion_app_api::manifest::valid_id(id)
+}
+
+/// A name inside a manifest (port, secret, alias, capability, output key): `^[a-z][a-z0-9_]{0,62}$`.
+pub fn valid_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=63).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// A volume name: `a-z0-9-`, 1 to 63, first a letter or digit (it becomes `bos-<id>-<name>`).
+pub fn valid_volume_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=63).contains(&b.len()) && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// A dependency `params` value, checked before it reaches a template: `^[a-z][a-z0-9_]{0,62}$`.
+pub fn valid_param(s: &str) -> bool {
+    valid_name(s)
+}
+
+/// An environment variable name: `^[A-Za-z_][A-Za-z0-9_]*$`, at most 255.
+pub fn valid_env_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=255).contains(&b.len()) && (b[0].is_ascii_alphabetic() || b[0] == b'_') && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// A nonce: 16 to 64 of `[A-Za-z0-9_-]` (the REMOTE-APPROVE-1 rule).
+pub fn valid_nonce(n: &str) -> bool {
+    (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Lower-case hex sha256: 64 of `[0-9a-f]`.
+pub fn valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// An image digest: `sha256:` + lower-case hex sha256.
+pub fn valid_digest(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(valid_sha256_hex)
+}
+
+/// A request id or device id: 1 to 64 of `[A-Za-z0-9_.:-]`. Never empty, never a newline.
+pub fn valid_token(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// A subject (service id, container id, device id): 1 to 128 of `[A-Za-z0-9_.:-]`.
+pub fn valid_subject(s: &str) -> bool {
+    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// An absolute container path with no `..`, no NUL, no empty segment, not `/` itself.
+pub fn valid_container_path(p: &str) -> bool {
+    p.len() > 1 && p.starts_with('/') && !p.contains('\0') && !p.contains('\\') && !p[1..].split('/').any(|s| s.is_empty() || s == "..")
+}
