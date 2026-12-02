@@ -417,6 +417,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "battalion-services"
+version = "0.1.0"
+dependencies = [
+ "battalion-host",
+ "battalion-services-api",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "battalion-services-api"
 version = "0.1.0"
 dependencies = [

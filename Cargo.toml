@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/battalion-app-api", "crates/battalion-services-api", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app", "tools/fs-service", "crates/battalion-keystore", "crates/battalion-ssh"]
+members = ["crates/battalion-app-api", "crates/battalion-services-api", "crates/battalion-services", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app", "tools/fs-service", "crates/battalion-keystore", "crates/battalion-ssh"]
 
 [workspace.package]
 version = "0.1.0"
