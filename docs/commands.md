@@ -614,6 +614,32 @@ broken (failed, its files gone or unreadable) or older than the bundled copy; a 
 It is installed on the `stable` channel, so it updates from its own catalog entry like any app (that entry's `publicKey` must
 be the OS key: the key is pinned at the first install).
 
+### The key vault (CM-K1)
+
+The OS key vault (`battalion-keystore`, CLOUD-MANAGER 4.6) lives at `<root>/keystore/` (`vault.json`, `vault.bin`). It holds the
+services device key and the device's SSH identity; nothing goes to Windows Credential Manager, DPAPI, `~/.ssh` or an ssh-agent.
+It is locked when BattalionOS starts and locks itself after `services.lockAfterMs` without a signature (os.json
+`{"services": {"lockAfterMs": 1800000}}`, default 30 minutes), on `os_keystore_lock`, and at exit. (Locking when Windows locks
+needs a session-change hook BattalionOS does not have yet.) Signers are made from it in the host: SSH logins
+(`battalion_ssh::VaultSshSigner`, `KeyRef::SshDevice`) and Cloud Manager messages (`keyvault::ServicesSigner`,
+`KeyRef::ServicesDevice`). A signature asked for while it is locked fails with an error whose text starts with `locked`
+(SSH: `SshError::Locked`); a UI turns that into an unlock prompt and tries again.
+
+Errors are strings that start with a code: `locked`, `no-vault`, `already-exists`, `wrong-passphrase`, `weak-passphrase`,
+`failed`. The passphrase is never logged or stored; only the Argon2id wrap of the vault key is written.
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_keystore_status` | | main | `{exists, unlocked, lockAfterMs, servicesPublic, sshPublic}`: the public keys (minisign line, `ssh-ed25519 ...` line) once a vault exists, else null. Never a secret |
+| `os_keystore_create` | `passphrase` | main | status. First use: a new vault with fresh keys, sealed by `passphrase` (at least `services.minPassphraseChars`, default 8), left unlocked. Refused (`already-exists`) when a vault exists: it is never overwritten. The shell asks for the passphrase twice before calling it |
+| `os_keystore_unlock` | `passphrase` | main | status. About 0.5 s (Argon2id, see below) |
+| `os_keystore_lock` | | main | nothing. "Lock now": the keys leave memory |
+
+Argon2id cost for a new vault or passphrase (os.json `services`): `kdfMemoryKib` 262144 (256 MiB), `kdfIterations` 3,
+`kdfParallelism` 1, tuned to 0.524 s per unlock on the reference PC (release build, `cargo run --release -p battalion-keystore
+--example kdf_tune`). An existing vault keeps the values in its `vault.json`; one asking for more than `kdfMaxMemoryKib`
+(1 GiB) is refused.
+
 ## Events (emitted to all windows)
 
 | Event | Payload |

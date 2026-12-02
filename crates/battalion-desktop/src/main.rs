@@ -109,6 +109,10 @@ fn main() {
             os_take_first_run_notice,
             os_app_page,
             os_frame_badge,
+            os_keystore_status,
+            os_keystore_create,
+            os_keystore_unlock,
+            os_keystore_lock,
             os_frame_pick_folder,
             os_frame_pick_file,
             os_frame_phone_call,
@@ -237,6 +241,8 @@ fn main() {
         // Exit: every app is stopped cleanly (its stop, the timeout, then its job); then the OS goes.
         tauri::RunEvent::Exit => {
             if let Some(h) = handle.try_state::<Host>() {
+                // CM-K1: the vault's keys leave memory before the apps stop.
+                h.vault.lock();
                 for (id, e) in h.armory.exit_os() {
                     eprintln!("stop {id} at exit: {e}");
                 }

@@ -410,6 +410,8 @@ dependencies = [
  "battalion-app-api",
  "battalion-fs",
  "battalion-host",
+ "battalion-keystore",
+ "battalion-services-api",
  "blake2 0.10.6",
  "bos-fs-service",
  "ed25519-dalek 2.2.0",
@@ -426,6 +428,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
 ]
 
@@ -472,6 +475,7 @@ dependencies = [
 name = "battalion-ssh"
 version = "0.1.0"
 dependencies = [
+ "battalion-keystore",
  "battalion-ssh",
  "getrandom 0.4.3",
  "http-body-util",

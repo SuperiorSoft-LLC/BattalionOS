@@ -11,7 +11,9 @@ pub enum SshError {
     HostKeyRejected { host: String, port: u16, fingerprint: String },
     /// The server refused the login (key not in `authorized_keys`, certificate not trusted, wrong principal, expired).
     AuthRejected { user: String, method: &'static str },
-    /// The signer would not sign (locked vault, unsupported key).
+    /// The vault is locked: unlock it and try again (CM-K1). Never retried by the pool.
+    Locked,
+    /// The signer would not sign (unsupported key, damaged vault).
     Sign(String),
     /// A key, certificate or fingerprint string could not be parsed.
     BadKey(String),
@@ -39,6 +41,7 @@ impl fmt::Display for SshError {
                 write!(f, "the host key {fingerprint} of {host}:{port} was not accepted")
             }
             SshError::AuthRejected { user, method } => write!(f, "the server refused {method} login for {user}"),
+            SshError::Locked => write!(f, "locked: unlock the keystore first"),
             SshError::Sign(e) => write!(f, "signing failed: {e}"),
             SshError::BadKey(e) => write!(f, "bad key: {e}"),
             SshError::Channel(e) => write!(f, "channel refused: {e}"),

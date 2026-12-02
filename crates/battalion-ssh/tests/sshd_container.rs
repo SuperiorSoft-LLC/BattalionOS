@@ -42,11 +42,20 @@ struct Sshd {
 
 impl Sshd {
     fn start() -> Sshd {
+        Self::start_named("bos-test-sshd")
+    }
+
+    /// A container named `<prefix>-<random>` (CM-K1 uses `bos-test-k1`).
+    fn start_named(prefix: &str) -> Sshd {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("sshd");
-        if docker(&["images", "-q", IMAGE]).is_empty() {
-            docker(&["build", "-q", "-t", IMAGE, dir.to_str().unwrap()]);
-        }
-        let name = format!("bos-test-sshd-{}", rand_hex());
+        // Once per run: parallel tests building the same tag at the same time fail with "already exists".
+        static BUILT: std::sync::Once = std::sync::Once::new();
+        BUILT.call_once(|| {
+            if docker(&["images", "-q", IMAGE]).is_empty() {
+                docker(&["build", "-q", "-t", IMAGE, dir.to_str().unwrap()]);
+            }
+        });
+        let name = format!("{prefix}-{}", rand_hex());
         docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::22", IMAGE]);
         let mapped = docker(&["port", &name, "22/tcp"]);
         let port: u16 = mapped.lines().next().unwrap().rsplit(':').next().unwrap().parse().unwrap();
@@ -338,4 +347,57 @@ async fn tunnel_pool_reuses_closes_idle_and_reconnects() {
     assert!(pool.connection("nope").await.is_err());
     pool.remove_target("srv").await;
     assert!(pool.connection("srv").await.is_err());
+}
+
+// ------------------------------------------------------------------ CM-K1: login through the BattalionOS vault
+
+/// A sandboxed BattalionOS folder with a fresh vault (cheap KDF: these tests prove the wiring, not the cost).
+fn temp_vault() -> (PathBuf, Arc<battalion_keystore::Keystore>) {
+    let home = std::env::temp_dir().join(format!("bos-test-k1-{}", rand_hex()));
+    let opts = battalion_keystore::Options {
+        kdf: battalion_keystore::KdfParams { memory_kib: 8 * 1024, iterations: 1, parallelism: 1 },
+        reap_every: None,
+        ..Default::default()
+    };
+    let ks = Arc::new(battalion_keystore::Keystore::open(&home, opts));
+    ks.create("k1-test-passphrase").unwrap();
+    (home, ks)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn k1_vault_signer_logs_in_and_a_locked_vault_says_locked() {
+    opt_in!();
+    let sshd = Sshd::start_named("bos-test-k1");
+    let (home, vault) = temp_vault();
+    let signer = Arc::new(VaultSshSigner::new(vault.clone()).expect("vault signer"));
+    let public = signer.public_key_openssh();
+    assert!(public.starts_with("ssh-ed25519 "), "{public}");
+    sshd.authorize(&public);
+    let ssh_dir = home.join("ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    let auth = SshAuth::Key(signer.clone());
+    let opts = ConnectOptions::default();
+
+    // Unlocked: the vault signs the userauth blob and real OpenSSH accepts it.
+    let yes = answer(true);
+    let conn = SshConnection::connect(&sshd.target(), &auth, tofu(&ssh_dir, &yes), &opts).await.expect("vault key login");
+    let r = conn.http("127.0.0.1", 18995, HttpRequest::get("/hello.txt")).await.expect("http over the vault login");
+    assert_eq!(r.text().trim(), "hello from bos-test");
+    conn.disconnect().await;
+
+    // Locked: the login stops with Locked (the UI's unlock prompt), not a generic failure, and nothing is retried.
+    vault.lock();
+    match SshConnection::connect(&sshd.target(), &auth, tofu(&ssh_dir, &yes), &opts).await {
+        Err(SshError::Locked) => {}
+        Err(e) => panic!("expected Locked, got {e}"),
+        Ok(_) => panic!("a locked vault logged in"),
+    }
+    assert!(SshError::Locked.to_string().starts_with("locked"));
+
+    // Unlocked again with the passphrase: it works again.
+    vault.unlock("k1-test-passphrase").unwrap();
+    let conn = SshConnection::connect(&sshd.target(), &auth, tofu(&ssh_dir, &yes), &opts).await.expect("login after unlock");
+    conn.disconnect().await;
+    assert_eq!(yes.asked.load(Ordering::SeqCst), 1, "the host key was learned once");
+    let _ = std::fs::remove_dir_all(&home);
 }

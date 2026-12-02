@@ -5,7 +5,8 @@
 //! writes lives under a folder the caller gives (by convention `<home>/ssh/`).
 //!
 //! - [`SshSigner`]: login signs through this trait, never with key bytes in this crate. The vault
-//!   (`battalion-keystore`, CM-A6) implements it later; tests use `MemorySigner` (feature `test-signer`).
+//!   (`battalion-keystore`, CM-A6) implements it as `VaultSshSigner` (feature `keystore`, CM-K1); tests may also use
+//!   `MemorySigner` (feature `test-signer`).
 //! - [`KnownHosts`] and [`HostKeyPolicy`]: `known_hosts` under the given folder, a TOFU confirm callback
 //!   ([`HostKeyConfirm`]) or a pin handed in by the caller (droplets). A changed key is a hard stop.
 //! - [`SshConnection::connect`]: key login ([`SshAuth::Key`]) or OpenSSH user-certificate login
@@ -30,6 +31,8 @@ pub use pool::{AuthSource, PoolSettings, PoolTarget, TunnelPool};
 #[cfg(feature = "test-signer")]
 pub use signer::MemorySigner;
 pub use signer::{SignError, SshSigner};
+#[cfg(feature = "keystore")]
+pub use signer::VaultSshSigner;
 
 /// The stream a `direct-tcpip` channel turns into (`AsyncRead + AsyncWrite`).
 pub type ChannelStream = russh::ChannelStream<russh::client::Msg>;
