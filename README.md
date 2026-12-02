@@ -1,5 +1,9 @@
 # BattalionOS
 
+<p align="center"><img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha"></p>
+
+> **BattalionOS is in alpha.** Expect breaking changes, rough edges and missing features. Please [report issues](https://github.com/SuperiorSoft-LLC/BattalionOS/issues).
+
 The core and shell that Infantry AI runs on: an OS that installs, runs, updates and removes **apps**, on Windows and as
 an Android app. Work happens on the `battalion-os` branch.
 
