@@ -818,7 +818,7 @@ mod tests {
 
     /// PCREPO-8: the short form the PC now makes (`pcrepo::payload`).
     fn short() -> String {
-        crate::armory::pcrepo::payload(&["https://192.168.1.20:18994".into(), "https://100.101.102.103:18995".into()], PIN, "ABCD-EFGH-JKMN-PQRS")
+        crate::armory::pcrepo::payload(&["https://pc-a.example.com:18994".into(), "https://pc-b.example.com:18995".into()], PIN, "ABCD-EFGH-JKMN-PQRS")
     }
 
     #[test]
@@ -826,7 +826,7 @@ mod tests {
         let t = short();
         assert!(t.len() <= 150, "{} chars: {t}", t.len());
         let p = parse_pair(&t).unwrap();
-        assert_eq!(p.endpoints, vec!["https://192.168.1.20:18994", "https://100.101.102.103:18995"]);
+        assert_eq!(p.endpoints, vec!["https://pc-a.example.com:18994", "https://pc-b.example.com:18995"]);
         assert_eq!((p.cert.as_str(), p.key.as_deref(), p.code.as_str(), p.name.as_str()), (PIN, None, "ABCD-EFGH-JKMN-PQRS", "Your PC"));
         // The long v=1 form still reads, key and name included.
         let old = parse_pair(&payload()).unwrap();
@@ -841,8 +841,8 @@ mod tests {
             (t.replace(&c, &c[..20]), "43 base64url"),
             (t.replace(&c, &"!".repeat(43)), "43 base64url"),
             (t.replace("&k=ABCDEFGHJKMNPQRS", "&k=ABCD"), "16 symbols"),
-            (t.replace("e=192.168.1.20,100.101.102.103:18995", "e="), "no address of the PC (e)"),
-            (t.replace("e=192.168.1.20", "e=192.168.1.20/x"), "not https://host:port"),
+            (t.replace("e=pc-a.example.com,pc-b.example.com:18995", "e="), "no address of the PC (e)"),
+            (t.replace("e=pc-a.example.com", "e=pc-a.example.com/x"), "not https://host:port"),
         ];
         for (text, want) in cases {
             let e = parse_pair(&text).unwrap_err().to_string();
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn short_endpoints_take_the_default_port_and_keep_v6() {
-        assert_eq!(long_endpoint("192.168.1.20"), "https://192.168.1.20:18994");
+        assert_eq!(long_endpoint("pc-a.example.com"), "https://pc-a.example.com:18994");
         assert_eq!(long_endpoint("pc.example.com:443"), "https://pc.example.com:443");
         assert_eq!(long_endpoint("[fd00::1]:18995"), "https://[fd00::1]:18995");
         assert_eq!(long_endpoint("[fd00::1]"), "https://[fd00::1]:18994");
