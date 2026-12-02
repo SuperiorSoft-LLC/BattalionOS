@@ -18,7 +18,7 @@ function fake() {
 describe("the Services api over the OS frame", () => {
   it("names every call os_services_*", async () => {
     const f = fake();
-    const api = servicesOver(f.t, async () => "C:\\Users\\me\\catalog.json");
+    const api = servicesOver(f.t, async () => "D:\\Catalogs\\catalog.json");
     await api.targets();
     await api.list("this-pc");
     await api.catalog("this-pc");
@@ -30,11 +30,11 @@ describe("the Services api over the OS frame", () => {
     await api.restart("this-pc", "starbase");
     await api.start("this-pc", "starbase");
     await api.stop("this-pc", "starbase");
-    expect(await api.addCatalogFile()).toBe("C:\\Users\\me\\catalog.json");
+    expect(await api.addCatalogFile()).toBe("D:\\Catalogs\\catalog.json");
     expect(f.sent.map(([c]) => c)).toEqual([CMD.targets, CMD.list, CMD.catalog, CMD.logs, CMD.backups, CMD.backupRun, CMD.plan, CMD.apply, CMD.restart, CMD.start, CMD.stop, CMD.catalogAdd]);
     expect(f.sent.every(([c]) => c.startsWith("os_services_"))).toBe(true);
     expect(f.sent[7]![1]).toEqual({ op: "update", target: "this-pc", service: "starbase", planSha256: "abc" });
-    expect(f.sent[11]![1]).toEqual({ url: "file:///C:/Users/me/catalog.json" });
+    expect(f.sent[11]![1]).toEqual({ url: "file:///D:/Catalogs/catalog.json" });
   });
 
   it("a cancelled picker sends nothing", async () => {
@@ -62,7 +62,7 @@ describe("the Services api over the OS frame", () => {
   });
 
   it("file urls", () => {
-    expect(fileUrl("/home/me/c.json")).toBe("file:///home/me/c.json");
+    expect(fileUrl("/srv/catalogs/c.json")).toBe("file:///srv/catalogs/c.json");
     expect(fileUrl("D:\\My Files\\c.json")).toBe("file:///D:/My%20Files/c.json");
   });
 });
