@@ -472,6 +472,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "battalion-services-discovery"
+version = "0.1.0"
+dependencies = [
+ "battalion-app-api",
+ "battalion-services-api",
+ "serde",
+ "serde_json",
+ "tiny_http",
+ "ureq",
+]
+
+[[package]]
 name = "battalion-ssh"
 version = "0.1.0"
 dependencies = [

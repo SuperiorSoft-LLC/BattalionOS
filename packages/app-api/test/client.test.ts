@@ -63,6 +63,20 @@ describe("the frame bridge", () => {
     const local = createBos(localTransport());
     await expect(local.phoneCall("5550100")).rejects.toMatchObject({ code: "not_available" });
   });
+  it("CM-A9: services.resolve and services.fetch send os_services_* with the name and path, never a key", async () => {
+    const s = fakeShell((cmd) =>
+      cmd === "os_services_resolve" ? { target: "this-pc", url: "https://starbase.example", kind: "http", healthy: true } : { status: 200, headers: {}, body: "[]" },
+    );
+    const bos = createBos(frameTransport(s.parent, s.self));
+    expect((await bos.services.resolve("starbase")).target).toBe("this-pc");
+    expect(await bos.services.fetch("starbase", "/api/posts", { method: "POST", body: "{}" })).toEqual({ status: 200, headers: {}, body: "[]" });
+    await bos.services.fetch("starbase", "/api/posts");
+    expect(s.seen).toEqual([
+      { cmd: "os_services_resolve", args: { name: "starbase" } },
+      { cmd: "os_services_fetch", args: { name: "starbase", path: "/api/posts", method: "POST", body: "{}" } },
+      { cmd: "os_services_fetch", args: { name: "starbase", path: "/api/posts" } },
+    ]);
+  });
   it("PHONE-1: os_phone_call waits for the person (no timeout); other calls still time out", async () => {
     const parent = { postMessage: () => undefined };
     const self = { addEventListener: () => undefined, removeEventListener: () => undefined };

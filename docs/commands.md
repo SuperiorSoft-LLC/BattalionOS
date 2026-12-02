@@ -563,6 +563,21 @@ Schema: `crates/battalion-app-api/schemas/actions.schema.json`. Not on a phone y
 | `os_frame_action_take` | `id` | main, `win-<id>-<n>` | the calls handed to app `id` (`os_app_action_take`) |
 | `os_frame_action_done` | `id`, `args: {rid, ok, result?, error?}` | main, `win-<id>-<n>` | app `id`'s answer (`os_app_action_done`) |
 
+### Services by name (CM-A9)
+
+Design: `docs/plans/CLOUD-MANAGER.md` 8.3. The rules live in `crates/battalion-services-discovery` (`Discovery::page_call`);
+the desktop shell routes these calls to it once the embedded engine (A2) is in. The app is the frame that asked, never an
+argument. `<name>` is the service's `discover.name`.
+
+| Command | Args | Permission | Returns |
+|---|---|---|---|
+| `os_services_resolve` | `name` | `services.connect:<name>` | `{target, url, kind?, healthy}`: the person's pick for this app, else This PC, else the only target that has it, else `choose_target`. `url` is the public address; no credential, no internal address |
+| `os_services_fetch` | `name`, `path`, `method?`, `headers?`, `body?` | `services.connect:<name>` | `{status, headers, body}`. The OS adds the credential (the first of `discover.credentials`, as `Authorization: Bearer`) and calls the service itself: loopback for This PC, the tunnel for a server. `path` starts with one `/` (no host, no `..`); `method` GET, HEAD, POST, PUT, PATCH or DELETE. Credential, cookie, host, framing and forwarding headers the page sets are dropped; `Set-Cookie` is not returned; a reply that echoes the credential has it replaced by `[redacted]`. Bounds: `services.fetchMaxPath`, `fetchMaxBodyBytes`, `fetchMaxReplyBytes`, `fetchMaxHeaders`, `fetchTimeoutMs` |
+| `os_services_credentials` | `name` | `services.credentials:<name>`, process part only | `{target, url, credentials: {<secret>: <value>}}` to the app's process. From a page: always refused (`permission`) |
+
+Codes: `permission`, `not_found`, `choose_target`, `bad_args`, `not_available` (a server's service before the tunnel is
+wired), `upstream`.
+
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
 The Armory is an app of its own (its repo: battalionos-armory), preinstalled with the OS. The OS keeps the engine (catalog,
