@@ -345,7 +345,7 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
     ];
     if (opts.auditBroken) home.audit[4] = { ...home.audit[4]!, subjectName: "Old laptop (edited)" };
     relink(home);
-    const lab = addServer(LAB, "lab-box", { host: "10.0.0.42", port: 2222, user: "admin", hostKeyFingerprint: sshFingerprint("10.0.0.42"), managerVersion: "0.1.0", pairing: "paired", role: "member", lastSeen: ago(60 * 30) }, { ...engine, memoryMb: 1987, os: "Debian 12" }, false);
+    const lab = addServer(LAB, "lab-box", { host: "192.0.2.42", port: 2222, user: "admin", hostKeyFingerprint: sshFingerprint("192.0.2.42"), managerVersion: "0.1.0", pairing: "paired", role: "member", lastSeen: ago(60 * 30) }, { ...engine, memoryMb: 1987, os: "Debian 12" }, false);
     lab.devices = [
       { id: "dev-lab-admin", name: "Lab workstation", kind: "pc", role: "admin", fingerprint: deviceFingerprint("lab"), addedAt: ago(60 * 24 * 30), addedBy: "pinned at install" },
       { id: ME.id, name: ME.name, kind: "pc", role: "member", fingerprint: ME.fingerprint, addedAt: ago(60 * 24 * 20), addedBy: "Lab workstation" },

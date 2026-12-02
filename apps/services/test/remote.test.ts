@@ -28,7 +28,7 @@ describe("server targets", () => {
     const lab = ts.find((t) => t.id === LAB)!;
     expect(stateOf(home)).toEqual({ text: "Online · admin", dot: "done" });
     expect(stateOf(lab)).toEqual({ text: "Offline", dot: "error" });
-    expect(lab.reason).toMatch(/^No answer from 10\.0\.0\.42:2222/);
+    expect(lab.reason).toMatch(/^No answer from 192.0.2.42:2222/);
     expect(home.server).toMatchObject({ host: "home.example.net", user: "deploy", pairing: "paired", role: "admin" });
   });
   it("an offline server refuses its calls with the reason", async () => {

@@ -46,7 +46,7 @@ describe("render smoke", () => {
   it("an offline server shows why", async () => {
     let m = reduce(initial, { type: "targets", load: { status: "ready", data: await targets() } });
     m = reduce(m, { type: "select-target", id: "lab-box" });
-    expect(renderToStaticMarkup(<Shell m={m} a={a} api={api} />)).toContain("No answer from 10.0.0.42:2222");
+    expect(renderToStaticMarkup(<Shell m={m} a={a} api={api} />)).toContain("No answer from 192.0.2.42:2222");
   });
 
   it("Add server: each step renders", async () => {
