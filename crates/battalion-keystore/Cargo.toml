@@ -1,0 +1,20 @@
+[package]
+name = "battalion-keystore"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "CM-A6: the OS-owned key vault under <home>/keystore/ (Argon2id + XChaCha20-Poly1305); sign, ssh_sign and public only, never key bytes"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2", features = ["zeroize"] }
+blake2 = "0.10"
+getrandom = "0.2"
+zeroize = "1"
+
+[dev-dependencies]
+minisign-verify = "0.3"
