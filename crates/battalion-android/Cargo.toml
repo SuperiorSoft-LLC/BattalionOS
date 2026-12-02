@@ -17,6 +17,10 @@ battalion-host = { path = "../battalion-host" }
 tauri = { version = "2.12.6", features = [] }
 serde_json.workspace = true
 
+# PUSH-1: the background notice job (PcNotices.kt) calls the OS's own fetch over JNI (notices_jni.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [features]
 # BOS-AND-SELFUPDATE-1 proof builds only: read the OS feed named at build time by BOS_ANDROID_TEST_FEED (loopback http).
 test-update = []

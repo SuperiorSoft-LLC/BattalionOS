@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { AppDialog, Button, ConfirmBlock, EmptyState, Field, ListRow, Switch } from "../kit";
-import { countdown, dateText, qrPath, statusLine, type PcRepoApi, type PcRepoDevice, type PcRepoPairOffer, type PcRepoStatus } from "./pcRepo";
+import { countdown, dateText, qrPath, statusLine, testSentText, type PcRepoApi, type PcRepoDevice, type PcRepoPairOffer, type PcRepoStatus } from "./pcRepo";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -16,6 +16,7 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
   const [offer, setOffer] = useState<PcRepoPairOffer | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [sent, setSent] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     api.status().then(setStatus, (e) => setError(errText(e)));
@@ -58,6 +59,25 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
       {status.enabled && (
         <Field id="pc-pair" label="Pair a phone" hint="Shows a code for your phone to scan in the Armory. The code works once, for 10 minutes.">
           <div><Button id="pc-pair" size="sm" onClick={pair} disabled={!status.listening}>Pair a phone</Button></div>
+        </Field>
+      )}
+
+      {status.enabled && (
+        <Field id="pc-notices" label="Send notifications to my phone" hint="Notices from your apps, and new apps in My apps, reach your paired phones even while BattalionOS is closed there. They go only to your own phones, straight from this PC.">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <Switch id="pc-notices" checked={status.notices} onCheckedChange={(on) => (setSent(null), run(api.notices(on)))} aria-label="Send notifications to my phone" />
+              <span className="text-sm">{status.notices ? "On" : "Off"}</span>
+            </div>
+            {status.notices && (
+              <div>
+                <Button size="sm" variant="outline" disabled={!devices?.length} onClick={() => api.testNotice().then((n) => (setError(null), setSent(testSentText(n)), refresh()), (e) => (setSent(null), setError(errText(e))))}>
+                  Send a test to your phone
+                </Button>
+              </div>
+            )}
+            {sent && <p role="status" className="text-sm text-ok">{sent}</p>}
+          </div>
         </Field>
       )}
 

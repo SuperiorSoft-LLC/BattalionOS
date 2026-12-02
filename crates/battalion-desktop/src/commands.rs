@@ -321,6 +321,9 @@ pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<
         let app_id = if tauri::is_dev() { crate::toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
         let (handle, click) = (app.clone(), json!({"id": id, "tag": n.tag, "route": n.route}));
         let group = format!("app-{id}");
+        // PUSH-1: the same notice is queued for the paired phones ("Send notifications to my phone"; nothing when off).
+        let (pc, phone) = (host.pc_repo.clone(), phone_notice(&id, &name, &n));
+        let _ = blocking(move || pc.notify(&phone)).await;
         blocking(move || {
             crate::toast::show(&app_id, &group, &name, &n.title, &n.text, n.tag.as_deref(), move || {
                 crate::front::bring_main_to_front(&handle);
@@ -329,6 +332,21 @@ pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<
             })
         })
         .await?
+    }
+}
+
+/// PUSH-1: an app's desktop notice as the phone gets it: the app's name before the title, a tap opens the app (`app:<id>`,
+/// with the app's own tag and route after it), and a repeat with the app's tag replaces the pending one.
+pub fn phone_notice(id: &str, name: &str, n: &crate::frame_calls::Notice) -> battalion_host::armory::pcrepo::notices::NewNotice {
+    battalion_host::armory::pcrepo::notices::NewNotice {
+        kind: battalion_host::armory::pcrepo::notices::KIND_APP.into(),
+        title: if name.trim().is_empty() { n.title.clone() } else { format!("{name}: {}", n.title) },
+        text: n.text.clone(),
+        tag: n.tag.as_ref().map(|t| format!("app-{id}-{t}")),
+        route: Some(match &n.route {
+            Some(r) => format!("app:{id}#{r}"),
+            None => format!("app:{id}"),
+        }),
     }
 }
 
@@ -1938,6 +1956,24 @@ pub async fn os_pc_repo_reset(window: WebviewWindow, host: State<'_, Host>) -> R
     authorize_shell(window.label(), "os_pc_repo_reset").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
     Ok(json!(blocking(move || pc.reset()).await?.map_err(|e| e.to_string())?))
+}
+
+/// PUSH-1: "Send notifications to my phone" on or off (sharing itself is not changed). Answers the status.
+#[tauri::command]
+pub async fn os_pc_repo_notices(window: WebviewWindow, host: State<'_, Host>, enabled: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_notices").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    Ok(json!(blocking(move || pc.set_notices(enabled)).await?.map_err(|e| e.to_string())?))
+}
+
+/// PUSH-1: "Send a test to your phone": queues a test notice for every paired phone; `{phones}` is how many will get it.
+/// Refused in a plain sentence when sharing or the notices switch is off, or no phone is paired.
+#[tauri::command]
+pub async fn os_pc_repo_test_notice(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_test_notice").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    let phones = blocking(move || pc.send_test()).await?.map_err(|e| e.to_string())?;
+    Ok(json!({"phones": phones}))
 }
 
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------

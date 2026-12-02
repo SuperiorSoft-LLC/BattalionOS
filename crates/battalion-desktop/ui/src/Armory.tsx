@@ -3,7 +3,8 @@
 // and Retry), and an offline notice. An install that succeeds puts the icon on the desktop by itself; the page then offers Open.
 import { ArrowLeft, Boxes, CloudOff, Monitor, QrCode, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
+import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
+import { noticesText, type NoticesState } from "./phoneNotices";
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
@@ -517,6 +518,8 @@ export interface PcActions {
   autoUpdate(): Promise<void>;
   /** A PC was paired or unpaired, or it is time to ask the PC again: the catalog is read again. */
   changed(): void;
+  /** PUSH-1 (Android): notices from the PC while BattalionOS is closed. Absent: no notices section. */
+  notices?: { state: NoticesState | null; fast(on: boolean): void; permission(): void };
 }
 
 /** PCREPO-4: "Add your PC" (paste the text under the PC's QR code), each paired PC with its status and Unpair, and the apps it
@@ -562,6 +565,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
         setText("");
         setConfirm(null);
         pc.changed();
+        pc.notices?.permission();
         return load();
       },
       (e) => {
@@ -620,6 +624,20 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
         </div>
         {busy && <ProgressLine value={null} />}
       </form>
+      {pc.notices?.state && sources.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border bg-card p-3" aria-label="Notifications from your PC">
+          <span className="flex items-center justify-between gap-2">
+            <label htmlFor="pc-fast" className="text-sm font-medium">Check every minute</label>
+            <Switch id="pc-fast" checked={pc.notices.state.fast} onCheckedChange={(on) => pc.notices!.fast(on)} aria-label="Check every minute" />
+          </span>
+          <span className="text-xs text-muted-foreground" role="status">{noticesText(pc.notices.state)}</span>
+          {!pc.notices.state.permitted && (
+            <div>
+              <Button size="sm" variant="outline" onClick={() => pc.notices!.permission()}>Allow notifications</Button>
+            </div>
+          )}
+        </div>
+      )}
       {info && sources.length === 0 && <EmptyState icon={<Monitor />} title="No PC paired yet" hint="Pair your PC above and its apps show here." />}
       {sources.map((p) => {
         const ids = pcAppIds(m.catalog, p.source);
