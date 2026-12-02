@@ -1902,7 +1902,7 @@ pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enable
     Ok(json!(blocking(move || pc.set_sharing(enabled, lan.unwrap_or(false))).await?.map_err(|e| e.to_string())?))
 }
 
-/// A new one-time code and the `battalion://pair?v=1` QR payload.
+/// A new one-time code and the short `battalion://pair?v=2` QR payload (PCREPO-8).
 #[tauri::command]
 pub async fn os_pc_repo_pair(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_pair").map_err(|e| e.to_string())?;
@@ -2042,10 +2042,10 @@ pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Va
     authorize_shell(window.label(), "os_pc_sources").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
     let (list, s) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()))).await?;
-    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMs": s.poll_ms}))
+    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes}))
 }
 
-/// PCREPO-5: check a `battalion://pair?v=1` text (a deep link or a scanned QR: untrusted) with the same checks as `os_pc_pair`,
+/// PCREPO-5: check a `battalion://pair` text (v=2 short, v=1 long) (a deep link or a scanned QR: untrusted) with the same checks as `os_pc_pair`,
 /// without contacting the PC or pairing: `{name, endpoints}` for the confirm ("Pair with <name>?"). Nothing pairs here.
 #[tauri::command]
 pub async fn os_pc_pair_check(window: WebviewWindow, payload: String) -> R<Value> {
@@ -2054,7 +2054,7 @@ pub async fn os_pc_pair_check(window: WebviewWindow, payload: String) -> R<Value
     Ok(json!({"name": p.name, "endpoints": p.endpoints}))
 }
 
-/// Pair with a PC from its `battalion://pair?v=1` text (the QR, pasted). Pinned TLS, then the one-time code.
+/// Pair with a PC from its `battalion://pair` text (the QR, pasted). Pinned TLS, then the one-time code (v=2: then /v1/hello for name and key).
 #[tauri::command]
 pub async fn os_pc_pair(window: WebviewWindow, host: State<'_, Host>, payload: String, device_name: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_pair").map_err(|e| e.to_string())?;

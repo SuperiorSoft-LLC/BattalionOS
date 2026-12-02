@@ -18,7 +18,8 @@ export interface PcListing {
 export interface PcSourcesInfo {
   sources: PcListing[];
   autoUpdate: boolean;
-  pollMs: number;
+  /** pcRepo.pollMinutes: how often the foreground shell asks each PC (15 by default). */
+  pollMinutes: number;
 }
 
 export const PC_OFFLINE = "Your PC is offline";

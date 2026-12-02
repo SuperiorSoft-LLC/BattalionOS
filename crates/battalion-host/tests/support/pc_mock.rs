@@ -149,6 +149,18 @@ impl MockPc {
         q
     }
 
+    /// PCREPO-8: the short QR text the PC makes now (`v=2`, no name, no key: the phone reads both from /v1/hello). `eps` are
+    /// `host:port` (or `https://host:port`).
+    #[allow(dead_code)]
+    pub fn short_payload(&self, eps: &[String]) -> String {
+        use base64::Engine;
+        let s = self.state.lock().unwrap();
+        let pin: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&self.cert_pin[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let eps: Vec<&str> = eps.iter().map(|e| e.trim_start_matches("https://")).collect();
+        let code: String = s.code.clone().unwrap_or_default().chars().filter(|c| *c != '-').collect();
+        format!("battalion://pair?v=2&e={}&c={}&k={code}", eps.join(","), base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pin))
+    }
+
     /// Revoke every paired device (their next request gets 401).
     pub fn revoke_all(&self) {
         self.state.lock().unwrap().devices.clear();

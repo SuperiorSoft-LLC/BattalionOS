@@ -14,7 +14,10 @@
 //!   swapped for another (paired phones hold the endpoint).
 //! - Routes (contract v1): `POST /v1/pair` (the one-time code), then with `Authorization: Bearer <deviceId>.<secret>`:
 //!   `GET /v1/hello`, `/v1/catalog.json` (ETag), `/v1/apps/<id>/<channel>.json`, `/v1/apps/<id>/<file>.bosapp|.minisig|.sig`.
-//! - Pairing QR: `battalion://pair?v=1&name=..&ep=..(repeat)&cert=<pin>&pub=<publisher key>&code=<one-time code>`.
+//! - Pairing QR (PCREPO-8, short): `battalion://pair?v=2&e=<host[:port]>,..&c=<pin, base64url>&k=<code, no dashes>`. The port
+//!   is left out when it is [`DEFAULT_PORT`]. No name and no publisher key: the phone pins the certificate from the QR, then
+//!   reads both from `GET /v1/hello` over that pinned TLS. Phones still read the long v1 form
+//!   (`?v=1&name=..&ep=..&cert=<hex pin>&pub=<key>&code=..`), which this PC no longer makes.
 //! - Revoke deletes the device and closes its connections at once; reset deletes every device and re-makes the
 //!   certificate. The publisher (device) key is never touched here.
 //!
@@ -330,7 +333,7 @@ impl PcRepo {
         let endpoints = if endpoints.is_empty() { vec![format!("https://127.0.0.1:{}", addr.port())] } else { endpoints };
         let (code, expires_at) = self.shared.codes.lock().unwrap().issue(now_ms());
         let name = self.shared.name();
-        let payload = payload(&name, &endpoints, &pin, &key, &code);
+        let payload = payload(&endpoints, &pin, &code);
         Ok(PairOffer { payload, code, expires_at, endpoints, cert_pin: pin, publisher_key: key, name })
     }
 
@@ -377,14 +380,25 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// The `battalion://pair?v=1` text (contract v1).
-pub fn payload(name: &str, endpoints: &[String], cert_pin: &str, publisher_key: &str, code: &str) -> String {
-    let mut s = format!("{QR_SCHEME}?v=1&name={}", enc(name));
-    for e in endpoints {
-        s.push_str(&format!("&ep={}", enc(e)));
-    }
-    s.push_str(&format!("&cert={}&pub={}&code={}", enc(cert_pin), enc(publisher_key), enc(code)));
-    s
+/// The short `battalion://pair?v=2` text (PCREPO-8; module doc). `cert_pin` is the hex pin; the QR carries it as base64url.
+pub fn payload(endpoints: &[String], cert_pin: &str, code: &str) -> String {
+    // `:` and `[ ]` stay as they are (a host:port, or a bracketed IPv6 address); anything else is %-encoded.
+    let eps: Vec<String> = endpoints.iter().map(|e| enc(&short_endpoint(e)).replace("%3A", ":").replace("%5B", "[").replace("%5D", "]")).collect();
+    let code: String = code.chars().filter(|c| *c != '-').collect();
+    format!("{QR_SCHEME}?v=2&e={}&c={}&k={}", eps.join(","), pin_b64url(cert_pin), enc(&code))
+}
+
+/// `https://host:18994` -> `host`; another port is kept (`host:port`).
+fn short_endpoint(e: &str) -> String {
+    let rest = e.trim().trim_end_matches('/').trim_start_matches("https://");
+    rest.strip_suffix(&format!(":{DEFAULT_PORT}")).unwrap_or(rest).to_string()
+}
+
+/// The hex SHA-256 pin as unpadded base64url (43 characters).
+fn pin_b64url(hex: &str) -> String {
+    use base64::Engine;
+    let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// The local addresses the PC would use toward the home network and toward Tailscale. A UDP `connect` only picks a
@@ -422,11 +436,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn payload_is_versioned_and_encoded() {
+    fn payload_is_short_versioned_and_carries_no_name_or_key() {
         let home = std::net::Ipv4Addr::new(192, 168, 1, 20);
-        let p = payload("Ant's PC", &[format!("https://{home}:18994"), "https://100.101.102.103:18994".into()], &"a".repeat(64), "RWQ+x/y=", "ABCD-EFGH-JKMN-PQRS");
-        assert!(p.starts_with(&format!("battalion://pair?v=1&name=Ant%27s%20PC&ep=https%3A%2F%2F{home}%3A18994&ep=https%3A%2F%2F100.101.102.103%3A18994&cert=aaaa")));
-        assert!(p.ends_with("&pub=RWQ%2Bx%2Fy%3D&code=ABCD-EFGH-JKMN-PQRS"));
+        let p = payload(&[format!("https://{home}:18994"), "https://100.101.102.103:18995".into()], &"ff".repeat(32), "ABCD-EFGH-JKMN-PQRS");
+        assert_eq!(p, format!("battalion://pair?v=2&e={home},100.101.102.103:18995&c=__________________________________________8&k=ABCDEFGHJKMNPQRS"));
+        assert!(p.len() <= 150, "{} chars: {p}", p.len());
     }
 
     #[test]
