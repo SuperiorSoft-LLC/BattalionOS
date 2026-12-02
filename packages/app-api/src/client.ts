@@ -22,6 +22,9 @@ export interface Bos {
   fs: FsApi;
   store: StoreApi;
   windows: WindowsApi;
+  /** CM-A9: services this app reaches by name through the OS (`services.connect:<name>`). The OS adds the credential and
+   *  makes the call; the page never holds the key or the server's address. */
+  services: ServicesApi;
   /** A notice on the app's own channel (`notifications`). */
   notify(title: string, text?: string, opts?: { tag?: string; route?: string }): Promise<void>;
   /** PHONE-1: ask the phone to call `number` (`phone.call`). The OS always shows its own confirm sheet ("<app> wants to call
@@ -46,6 +49,38 @@ export interface Bos {
    *  arguments; what it returns (or throws) is the agent's answer. The OS has already asked the person for a `write` action,
    *  and opens the app when it is not open. Calls run one at a time, oldest first. Returns the unsubscribe. */
   onAction(handlers: ActionHandlers): () => void;
+}
+
+/** CM-A9: where `bos.services.resolve` found a service. No credential, no internal address. */
+export interface ServiceInfo {
+  /** The target the call goes to (`this-pc`, a server's id). */
+  target: string;
+  /** The service's public address (to show or link; calls go through {@link ServicesApi.fetch}). */
+  url: string;
+  kind?: string;
+  healthy: boolean;
+}
+
+/** CM-A9: one call through the OS proxy. Credential, cookie, host and framing headers the page sets are dropped. */
+export interface ServiceRequest {
+  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+  headers?: Record<string, string>;
+  body?: string;
+}
+
+/** CM-A9: the service's answer: status, headers (no Set-Cookie) and the body as text. */
+export interface ServiceResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/** CM-A9 (CLOUD-MANAGER 8.3): `bos.services`. Each call needs `services.connect:<name>` in app.json. A service on more than
+ *  one target with none picked fails with `choose_target`. */
+export interface ServicesApi {
+  resolve(name: string): Promise<ServiceInfo>;
+  /** `path` is a path on the service (`/api/posts?limit=5`), never a host. */
+  fetch(name: string, path: string, req?: ServiceRequest): Promise<ServiceResponse>;
 }
 
 /** PHONE-1: the answer of `os_phone_call`. */
@@ -280,6 +315,11 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
       }),
   };
 
+  const services: ServicesApi = {
+    resolve: (name) => call<ServiceInfo>("os_services_resolve", { name }),
+    fetch: (name, path, r = {}) => call<ServiceResponse>("os_services_fetch", opt({ name, path, method: r.method, headers: r.headers, body: r.body })),
+  };
+
   return {
     backend,
     call,
@@ -287,6 +327,7 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
     fs,
     store,
     windows,
+    services,
     notify: (title, text, o = {}) => nothing("os_notify", opt({ title, text, tag: o.tag, route: o.route })),
     badge: (count, text) => nothing("os_badge", opt({ count, text })),
     phoneCall: (number, o = {}) => call<PhoneCallResult>("os_phone_call", opt({ number, label: o.label, onBehalfOf: o.onBehalfOf })),
