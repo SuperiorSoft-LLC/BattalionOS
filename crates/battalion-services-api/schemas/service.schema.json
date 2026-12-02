@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BattalionOS service manifest, schema 1 (service.json)",
+  "description": "Unknown fields are ignored. Refused anywhere: privileged, host network/PID/IPC, devices, the Docker socket, host bind mounts, capabilities outside the allow-list. The Rust checks in battalion-services-api are the authority.",
+  "type": "object",
+  "required": ["schema", "id", "name", "version", "image", "health"],
+  "not": {
+    "anyOf": [
+      { "required": ["privileged"] }, { "required": ["devices"] }, { "required": ["binds"] }, { "required": ["mounts"] },
+      { "required": ["hostNetwork"] }, { "required": ["hostPid"] }, { "required": ["hostIpc"] },
+      { "properties": { "networkMode": { "const": "host" } }, "required": ["networkMode"] },
+      { "properties": { "pid": { "const": "host" } }, "required": ["pid"] },
+      { "properties": { "ipc": { "const": "host" } }, "required": ["ipc"] }
+    ]
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+    "serviceId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+    "portRef": { "oneOf": [ { "$ref": "#/$defs/name" }, { "type": "integer", "minimum": 1, "maximum": 65535 } ] },
+    "argv": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "containerPath": { "type": "string", "pattern": "^/[^\\\\]+$" }
+  },
+  "properties": {
+    "schema": { "const": 1 },
+    "id": { "$ref": "#/$defs/serviceId" },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" },
+    "publisher": { "type": "string" },
+    "license": { "type": "string" },
+    "summary": { "type": "string" },
+    "icon": { "type": "string" },
+    "homepage": { "type": "string" },
+    "image": {
+      "type": "object",
+      "required": ["ref", "digest", "platforms"],
+      "properties": {
+        "ref": { "type": "string", "pattern": "^[^@\\s]+$" },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "platforms": { "type": "array", "minItems": 1, "items": { "enum": ["linux/amd64", "linux/arm64"] } }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "properties": { "cosign": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string", "pattern": "^\\s*-----BEGIN PUBLIC KEY-----" } } } }
+    },
+    "stateSchema": { "type": "integer", "minimum": 1, "default": 1 },
+    "ports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "container"],
+        "properties": {
+          "name": { "$ref": "#/$defs/name" },
+          "container": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "protocol": { "enum": ["tcp", "udp"], "default": "tcp" },
+          "expose": { "enum": ["internal", "proxy", "loopback", "host"], "default": "internal", "description": "host: only role edge, on 80/443" }
+        }
+      }
+    },
+    "volumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "mount"],
+        "not": { "anyOf": [ { "required": ["source"] }, { "required": ["hostPath"] }, { "properties": { "type": { "const": "bind" } }, "required": ["type"] } ] },
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+          "mount": { "$ref": "#/$defs/containerPath" },
+          "backup": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    "env": { "type": "object", "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }, "additionalProperties": { "type": "string" } },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "as"],
+        "oneOf": [ { "required": ["generate"] }, { "required": ["ask"] } ],
+        "properties": {
+          "name": { "$ref": "#/$defs/name" },
+          "generate": { "type": "object", "required": ["bytes"], "properties": { "bytes": { "type": "integer", "minimum": 16, "maximum": 1024 } } },
+          "ask": { "type": "object", "required": ["label"], "properties": { "label": { "type": "string", "minLength": 1 } } },
+          "as": { "type": "string", "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:/run/secrets/[^/]+)$" }
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "oneOf": [ { "required": ["http"] }, { "required": ["tcp"] }, { "required": ["exec"] } ],
+      "properties": {
+        "http": { "type": "object", "required": ["port", "path"], "properties": { "port": { "$ref": "#/$defs/portRef" }, "path": { "type": "string", "pattern": "^/" }, "expect": { "type": "integer", "minimum": 100, "maximum": 599, "default": 200 } } },
+        "tcp": { "type": "object", "required": ["port"], "properties": { "port": { "$ref": "#/$defs/portRef" } } },
+        "exec": { "$ref": "#/$defs/argv" },
+        "intervalMs": { "type": "integer", "minimum": 1, "default": 5000 },
+        "timeoutMs": { "type": "integer", "minimum": 1, "default": 3000 },
+        "retries": { "type": "integer", "minimum": 0, "default": 3 },
+        "startPeriodMs": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "depends": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["alias", "service", "version", "needs"],
+        "properties": {
+          "alias": { "$ref": "#/$defs/name" },
+          "service": { "$ref": "#/$defs/serviceId" },
+          "version": { "type": "string", "description": "space-separated comparators: >=16 <18" },
+          "needs": { "$ref": "#/$defs/name" },
+          "params": { "type": "object", "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,62}$" }, "additionalProperties": { "$ref": "#/$defs/name" } },
+          "shared": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "provides": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "provision": { "type": "array", "items": { "$ref": "#/$defs/argv" } },
+          "deprovision": { "type": "array", "items": { "$ref": "#/$defs/argv" } },
+          "outputs": { "type": "object", "additionalProperties": { "type": "string" } }
+        }
+      }
+    },
+    "web": { "type": "object", "required": ["port"], "properties": { "port": { "$ref": "#/$defs/portRef" }, "path": { "type": "string", "pattern": "^/", "default": "/" }, "domain": { "type": "string", "default": "auto" } } },
+    "discover": { "type": "object", "required": ["name", "url"], "properties": { "name": { "$ref": "#/$defs/serviceId" }, "url": { "type": "string" }, "credentials": { "type": "array", "items": { "$ref": "#/$defs/name" } }, "kind": { "type": "string" } } },
+    "resources": { "type": "object", "properties": { "memoryMb": { "type": "integer", "minimum": 1 }, "memoryMinMb": { "type": "integer", "minimum": 1 }, "cpus": { "type": "number", "exclusiveMinimum": 0 } } },
+    "run": {
+      "type": "object",
+      "properties": {
+        "user": { "type": "string", "minLength": 1 },
+        "command": { "$ref": "#/$defs/argv" },
+        "entrypoint": { "$ref": "#/$defs/argv" },
+        "readOnlyRoot": { "type": "boolean", "default": false },
+        "tmpfs": { "type": "array", "items": { "$ref": "#/$defs/containerPath" } },
+        "capAdd": { "type": "array", "items": { "enum": ["NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"] } },
+        "stopTimeoutMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "update": { "type": "object", "properties": { "strategy": { "enum": ["recreate", "parallel"], "default": "recreate" }, "backup": { "type": "boolean" }, "settleMs": { "type": "integer", "minimum": 0, "default": 120000 } } },
+    "role": { "const": "edge" }
+  }
+}
