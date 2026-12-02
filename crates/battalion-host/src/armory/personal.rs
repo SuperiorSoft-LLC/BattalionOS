@@ -106,6 +106,17 @@ pub struct PersonalOffer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub sha256: String,
+    /// REMOTE-APPROVE-1: an update: the installed version's permissions (the phone is shown only the difference).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_permissions: Option<Vec<String>>,
+}
+
+impl PersonalOffer {
+    /// REMOTE-APPROVE-1: what a paired phone's approval sheet shows for this prompt.
+    pub fn approval_request(&self, now: u64) -> super::pcrepo::approvals::ApprovalRequest {
+        let before = if self.kind == "update" { Some(self.previous_permissions.clone().unwrap_or_default()) } else { None };
+        super::pcrepo::approvals::ApprovalRequest::of(&self.rid, &self.id, &self.name, &self.agent, &self.version, self.from.as_deref(), &self.permissions, before.as_deref(), &self.sha256, now)
+    }
 }
 
 /// `apps/<id>/personal.json`.
@@ -416,6 +427,10 @@ impl Armory {
         let sha = sha256_hex(&std::fs::read(&pkg)?);
         let previous_agent = self.personal_app(&id).map(|p| p.agent).filter(|a| a != agent);
         let icon = m.icon.as_deref().and_then(|i| info::icon_data_url(&app, i));
+        let previous_permissions = match &cur {
+            Some(c) => self.paths.content_dir(&id, &c.version).ok().and_then(|d| std::fs::read_to_string(d.join("app.json")).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| v.get("permissions").and_then(|p| serde_json::from_value::<Vec<String>>(p.clone()).ok()).unwrap_or_default()),
+            None => None,
+        };
         let offer = PersonalOffer {
             rid: req.rid.clone(),
             id: id.clone(),
@@ -430,6 +445,7 @@ impl Armory {
             summary: raw.get("summary").and_then(|s| s.as_str()).map(str::to_string),
             icon,
             sha256: sha,
+            previous_permissions,
         };
         store::write_json(&staged.join("offer.json"), &offer)?;
         let what = if offer.kind == "update" { "update" } else { "install" };

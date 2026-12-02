@@ -122,6 +122,12 @@ pub struct Device {
     pub paired_at: u64,
     #[serde(default)]
     pub last_seen: Option<u64>,
+    /// REMOTE-APPROVE-1: "Approve installs from this phone" (off by default).
+    #[serde(default)]
+    pub approve_installs: bool,
+    /// REMOTE-APPROVE-1: the phone's own OS device key (minisign public line), registered once per pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_key: Option<String>,
 }
 
 /// What the device list shows (no hash).
@@ -132,6 +138,19 @@ pub struct DeviceView {
     pub name: String,
     pub paired_at: u64,
     pub last_seen: Option<u64>,
+    /// REMOTE-APPROVE-1: "Approve installs from this phone".
+    pub approve_installs: bool,
+    /// REMOTE-APPROVE-1: the phone registered its key (it can sign answers).
+    pub has_key: bool,
+}
+
+/// REMOTE-APPROVE-1: a key registration the PC refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyError {
+    NoDevice,
+    Invalid,
+    /// Another key is registered for this pairing (pair again to change it).
+    Different,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -177,7 +196,7 @@ impl Devices {
             id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
         }
         let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
-        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), paired_at: now, last_seen: None });
+        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), paired_at: now, last_seen: None, approve_installs: false, approve_key: None });
         self.save()?;
         Ok((id, secret))
     }
@@ -206,7 +225,39 @@ impl Devices {
     }
 
     pub fn views(&self) -> Vec<DeviceView> {
-        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen }).collect()
+        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen, approve_installs: d.approve_installs, has_key: d.approve_key.is_some() }).collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Device> {
+        self.list.iter().find(|d| d.id == id)
+    }
+
+    /// REMOTE-APPROVE-1: the switch of one device; `false` = no such device.
+    pub fn set_approve(&mut self, id: &str, on: bool) -> io::Result<bool> {
+        let Some(d) = self.list.iter_mut().find(|d| d.id == id) else { return Ok(false) };
+        d.approve_installs = on;
+        self.save()?;
+        Ok(true)
+    }
+
+    /// REMOTE-APPROVE-1: registers the phone's key. The same key again is fine; another key is refused (pair again).
+    pub fn set_key(&mut self, id: &str, key: &str) -> Result<(), KeyError> {
+        let key = key.trim();
+        if !super::approvals::valid_key(key) {
+            return Err(KeyError::Invalid);
+        }
+        let d = self.list.iter_mut().find(|d| d.id == id).ok_or(KeyError::NoDevice)?;
+        match &d.approve_key {
+            Some(k) if k == key => return Ok(()),
+            Some(_) => return Err(KeyError::Different),
+            None => d.approve_key = Some(key.to_string()),
+        }
+        self.save().map_err(|_| KeyError::NoDevice)
+    }
+
+    /// REMOTE-APPROVE-1: the devices whose switch is on.
+    pub fn approvers(&self) -> Vec<String> {
+        self.list.iter().filter(|d| d.approve_installs).map(|d| d.id.clone()).collect()
     }
 
     /// `true` when the device was there.

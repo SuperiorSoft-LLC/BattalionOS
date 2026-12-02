@@ -1976,6 +1976,53 @@ pub async fn os_pc_repo_test_notice(window: WebviewWindow, host: State<'_, Host>
     Ok(json!({"phones": phones}))
 }
 
+// ---- REMOTE-APPROVE-1: approve installs from the paired phone ----------------------------------------------------------------
+
+/// REMOTE-APPROVE-1: "Approve installs from this phone" for paired device `deviceId` (off by default). Off also rejects the
+/// answers it sent that were not acted on yet. Answers the device list.
+#[tauri::command]
+pub async fn os_pc_repo_device_approve(window: WebviewWindow, host: State<'_, Host>, device_id: String, enabled: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_device_approve").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    let found = blocking(move || pc.set_device_approve(&device_id, enabled)).await?.map_err(|e| e.to_string())?;
+    if !found {
+        return Err("no such paired phone [not_found]".into());
+    }
+    Ok(json!({"devices": host.pc_repo.devices()}))
+}
+
+/// REMOTE-APPROVE-1: the requests waiting for a phone's answer and the newest audit lines (who approved what, and when).
+#[tauri::command]
+pub async fn os_pc_repo_approvals(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_repo_approvals").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    let (pending, audit) = blocking(move || (pc.pending_approvals(), pc.approvals_audit(50))).await?;
+    Ok(json!({"pending": pending, "audit": audit}))
+}
+
+/// REMOTE-APPROVE-1 (phone): the install requests every paired PC holds for this phone (`{enabled: [pcId], requests: [..]}`).
+#[tauri::command]
+pub async fn os_pc_approvals(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_approvals").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    Ok(json!(blocking(move || battalion_host::armory::pcsource::fetch_pc_approvals(&paths)).await?))
+}
+
+/// REMOTE-APPROVE-1 (phone): the person's Approve / Decline on request `rid` of PC `pc`. The request is read again from the
+/// PC (the phone signs exactly what the PC holds), then the decision is signed with this phone's own device key and sent.
+#[tauri::command]
+pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>, pc: String, rid: String, approve: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_approval_answer").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    blocking(move || {
+        use battalion_host::armory::pcsource::{answer_pc_approval, fetch_pc_approvals};
+        let req = fetch_pc_approvals(&paths).requests.into_iter().find(|r| r.pc == pc && r.request.rid == rid).ok_or_else(|| "this request was already answered, on the PC or another phone".to_string())?;
+        answer_pc_approval(&paths, &pc, &req.request, approve).map_err(|e| e.to_string())?;
+        Ok::<Value, String>(json!({"state": "sent", "approve": approve, "name": req.request.name, "pcName": req.pc_name}))
+    })
+    .await?
+}
+
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------
 
 /// `os_list_apps` `local`: where an app installed from a folder came from, and how it was signed.
@@ -2234,6 +2281,7 @@ pub async fn ensure_bundled(app: &AppHandle, host: &Host) {
 /// a dev op that finished refreshes the lists; `open` (dev builds) opens the app like `--open`. Run on a timer from setup.
 pub async fn process_inbox(app: &AppHandle, host: &Host) {
     use battalion_host::armory::InboxEvent;
+    remote_answers(app, host).await;
     let a = host.armory.clone();
     let Ok(events) = blocking(move || a.process_inbox()).await else { return };
     for ev in events {
@@ -2242,6 +2290,9 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
                 #[cfg(not(target_os = "android"))]
                 crate::front::bring_main_to_front(app);
                 let _ = app.emit(crate::events::PERSONAL_REQUEST, json!({"rid": o.rid, "id": o.id}));
+                // REMOTE-APPROVE-1: the same prompt goes to each paired phone whose "Approve installs from this phone" is on.
+                let (pc, req) = (host.pc_repo.clone(), o.approval_request(now_ms()));
+                let _ = blocking(move || pc.offer_approval(req)).await;
             }
             InboxEvent::Answered(r) => {
                 if let Some(id) = &r.id {
@@ -2268,6 +2319,29 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
                 let _ = app.emit(crate::events::OPEN_REQUEST, ());
                 let r = battalion_host::armory::InboxResult { schema: 1, rid, state: "done".into(), id: Some(id.clone()), version: None, from: None, message: format!("asked the OS window to open {id}"), result: None };
                 let _ = host.armory.inbox_finish(&r);
+            }
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// REMOTE-APPROVE-1: the paired phones' verified answers, acted on as the PC's own Install / Decline (the PC signs with its own
+/// key). The shell's prompt closes with "Approved from <phone>" (`os://personal-answered`); an install reopens the app's window.
+async fn remote_answers(app: &AppHandle, host: &Host) {
+    let (pc, a) = (host.pc_repo.clone(), host.armory.clone());
+    let Ok(done) = blocking(move || pc.apply_remote_answers(&a)).await else { return };
+    for (ans, r) in done {
+        let (state, message) = match &r {
+            Ok(x) => (x.state.clone(), x.message.clone()),
+            Err(e) => ("failed".to_string(), e.clone()),
+        };
+        let _ = app.emit(crate::events::PERSONAL_ANSWERED, json!({"rid": ans.rid, "id": ans.app_id, "state": state, "by": ans.device_name, "message": message}));
+        if let Ok(x) = &r {
+            if let (Some(id), "approved") = (&x.id, x.state.as_str()) {
+                after_change(app, host, change_of(id, x.from.as_deref(), x.version.as_deref())).await;
             }
         }
     }
@@ -2371,7 +2445,13 @@ pub async fn os_personal_requests(window: WebviewWindow, host: State<'_, Host>) 
 pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
     authorize_shell(window.label(), "os_personal_answer").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
-    let r = blocking(move || a.personal_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
+    let rid2 = rid.clone();
+    let r = blocking(move || a.personal_answer(&rid, approve)).await?;
+    // REMOTE-APPROVE-1: answered on the PC: audited, and the phones' requests closed (first come).
+    let (pc, outcome) = (host.pc_repo.clone(), match &r { Ok(x) if x.state == "approved" => "installed".to_string(), Ok(x) => x.state.clone(), Err(_) => "failed".to_string() });
+    let app_id = r.as_ref().ok().and_then(|x| x.id.clone()).unwrap_or_default();
+    let _ = blocking(move || pc.answered_on_pc(&rid2, &app_id, approve, &outcome)).await;
+    let r = r.map_err(|e| e.to_string())?;
     if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
         // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
         after_change(&app, &host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;

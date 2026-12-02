@@ -25,6 +25,11 @@
 //!   paired device, held in `<home>/pc-repo/notices.json`. [`PcRepo::notify`] queues one (the share switch `notices` must be
 //!   on); while sharing is on, a watcher queues "New from your PC" when "My apps" gains an app or a version.
 //!
+//! - REMOTE-APPROVE-1 approvals (`approvals.rs`): a personal app prompt is also offered to each paired phone whose "Approve
+//!   installs from this phone" switch is on; the phone answers with a decision signed by its own device key, which the PC
+//!   verifies before it installs exactly as its own Install does. Routes: `GET /v1/approvals`, `POST /v1/approvals/key`,
+//!   `POST /v1/approvals/answer`.
+//!
 //! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
 
 pub mod pairing;
@@ -33,6 +38,7 @@ pub mod repo;
 pub mod server;
 pub mod tls;
 pub mod notices;
+pub mod approvals;
 
 use crate::paths::Paths;
 use pairing::{DeviceView, Devices, PairCodes};
@@ -74,6 +80,8 @@ pub struct Settings {
     pub notice_ttl_ms: u64,
     /// PUSH-1: how often, while sharing is on, "My apps" is looked at for a new app or version.
     pub notice_scan_ms: u64,
+    /// REMOTE-APPROVE-1: how far a phone's signed answer may be from the PC's clock (and how long its nonce is kept).
+    pub approval_window_ms: u64,
 }
 
 impl Default for Settings {
@@ -92,6 +100,7 @@ impl Default for Settings {
             notices_per_device: 100,
             notice_ttl_ms: 7 * 24 * 60 * 60_000,
             notice_scan_ms: 60_000,
+            approval_window_ms: 60 * 60_000,
         }
     }
 }
@@ -173,6 +182,7 @@ pub(crate) struct Shared {
     active: AtomicUsize,
     rate: Mutex<HashMap<String, VecDeque<u64>>>,
     notices: Mutex<notices::Queue>,
+    approvals: Mutex<approvals::Approvals>,
 }
 
 impl Shared {
@@ -256,6 +266,7 @@ impl PcRepo {
         let devices = Devices::load(&dir_of(&paths));
         let codes = PairCodes::new(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
         let queue = notices::Queue::load(&dir_of(&paths));
+        let approvals = approvals::Approvals::load(&dir_of(&paths));
         PcRepo {
             shared: Arc::new(Shared {
                 paths,
@@ -268,6 +279,7 @@ impl PcRepo {
                 active: AtomicUsize::new(0),
                 rate: Mutex::new(HashMap::new()),
                 notices: Mutex::new(queue),
+                approvals: Mutex::new(approvals),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
@@ -391,6 +403,7 @@ impl PcRepo {
         self.shared.close_connections(|d| d == Some(device_id));
         self.shared.rate.lock().unwrap().remove(device_id);
         self.shared.notices.lock().unwrap().drop_device(device_id)?;
+        self.shared.approvals.lock().unwrap().drop_device(device_id, "revoked", now_ms());
         Ok(removed)
     }
 
@@ -398,6 +411,7 @@ impl PcRepo {
     pub fn reset(&self) -> io::Result<Status> {
         self.shared.devices.lock().unwrap().clear()?;
         self.shared.notices.lock().unwrap().clear()?;
+        self.shared.approvals.lock().unwrap().clear()?;
         self.shared.codes.lock().unwrap().cancel();
         self.shared.close_connections(|_| true);
         let was_running = self.listening().is_some();
@@ -526,6 +540,151 @@ impl PcRepo {
     }
 }
 
+// ---- REMOTE-APPROVE-1: approve or decline personal apps from a paired phone ---------------------------------------------------
+
+impl Shared {
+    /// The device's switch, its name and its registered key (`None` when it is not paired).
+    pub(crate) fn approver(&self, device: &str) -> Option<(bool, String, Option<String>)> {
+        self.devices.lock().unwrap().get(device).map(|d| (d.approve_installs, d.name.clone(), d.approve_key.clone()))
+    }
+
+    /// What `GET /v1/approvals` answers `device`: nothing unless its switch is on.
+    pub(crate) fn approvals_for(&self, device: &str) -> (bool, Vec<approvals::ApprovalRequest>) {
+        match self.approver(device) {
+            Some((true, _, _)) => (true, self.approvals.lock().unwrap().list()),
+            _ => (false, Vec::new()),
+        }
+    }
+
+    pub(crate) fn register_key(&self, device: &str, key: &str) -> Result<(), pairing::KeyError> {
+        self.devices.lock().unwrap().set_key(device, key)
+    }
+
+    /// `POST /v1/approvals/answer`: the checks of [`approvals::verify`], then the answer is queued for the host.
+    pub(crate) fn remote_answer(&self, device: &str, a: &approvals::SignedAnswer) -> Result<approvals::RemoteAnswer, approvals::Refusal> {
+        let (allowed, name, key) = self.approver(device).unwrap_or((false, String::new(), None));
+        let r = self.approvals.lock().unwrap().answer(device, &name, allowed, key.as_deref(), a, now_ms(), self.settings.approval_window_ms);
+        if let Ok(ans) = &r {
+            // First come: every other phone's shown notice is dismissed (the answering phone closes its own sheet).
+            let others: Vec<String> = self.devices.lock().unwrap().approvers().into_iter().filter(|d| d != device).collect();
+            let _ = self.push_closed(&others, &ans.rid, &format!("Answered on {name}"));
+        }
+        r
+    }
+
+    fn push_closed(&self, devices: &[String], rid: &str, text: &str) -> io::Result<usize> {
+        let s = &self.settings;
+        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL_CLOSED.into(), title: "Install request answered".into(), text: text.into(), tag: Some(format!("approve-{rid}")), route: None };
+        self.notices.lock().unwrap().push(devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+    }
+}
+
+impl PcRepo {
+    /// REMOTE-APPROVE-1: "Approve installs from this phone" for one paired device (off by default). Off rejects the answers
+    /// it sent that were not acted on yet. `false` = no such device.
+    pub fn set_device_approve(&self, device_id: &str, on: bool) -> io::Result<bool> {
+        let found = self.shared.devices.lock().unwrap().set_approve(device_id, on)?;
+        if found && !on {
+            self.shared.approvals.lock().unwrap().drop_device(device_id, "switch-off", now_ms());
+        }
+        Ok(found)
+    }
+
+    /// REMOTE-APPROVE-1: offer a PC prompt to every paired phone whose switch is on, with a notice that opens the approval
+    /// sheet. Needs sharing on (the phone answers over it); returns how many phones got it.
+    pub fn offer_approval(&self, request: approvals::ApprovalRequest) -> io::Result<usize> {
+        if !self.share().enabled {
+            return Ok(0);
+        }
+        let devices = self.shared.devices.lock().unwrap().approvers();
+        if devices.is_empty() {
+            return Ok(0);
+        }
+        let what = if request.kind == "update" { "update" } else { "install" };
+        let text = match request.kind.as_str() {
+            "update" if !request.added_permissions.is_empty() => format!("{} {} asks for new permissions: {}. Tap to approve or decline.", request.name, request.version, request.added_permissions.join(", ")),
+            "update" => format!("{} {} from {}. Tap to approve or decline.", request.name, request.version, request.agent),
+            _ => format!("{} by {} wants to install. Tap to approve or decline.", request.name, request.agent),
+        };
+        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL.into(), title: format!("Approve {what}: {}", request.name), text, tag: Some(format!("approve-{}", request.rid)), route: Some(format!("approve:{}", request.rid)) };
+        {
+            let mut a = self.shared.approvals.lock().unwrap();
+            a.audit(&approvals::AuditEntry { at: now_ms(), rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), by: "pc".into(), outcome: "offered".into(), detail: format!("{} phone(s)", devices.len()), ..Default::default() });
+            a.offer(request, devices.clone())?;
+        }
+        let s = &self.shared.settings;
+        self.shared.notices.lock().unwrap().push(&devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+    }
+
+    /// REMOTE-APPROVE-1: the request was answered on the PC (or failed there): it leaves the pending list and the phones'
+    /// shown notices are dismissed. `true` when it was pending.
+    pub fn close_approval(&self, rid: &str, text: &str) -> io::Result<bool> {
+        let closed = self.shared.approvals.lock().unwrap().close(rid)?;
+        let Some(p) = closed else { return Ok(false) };
+        self.shared.push_closed(&p.devices, rid, text)?;
+        Ok(true)
+    }
+
+    /// REMOTE-APPROVE-1: the verified answers the host has not acted on. Each is checked once more (the phone may have been
+    /// revoked or its switch turned off since): those are dropped and audited.
+    pub fn take_remote_answers(&self) -> Vec<approvals::RemoteAnswer> {
+        let all = self.shared.approvals.lock().unwrap().take_answers();
+        let mut out = Vec::new();
+        for a in all {
+            match self.shared.approver(&a.device_id) {
+                Some((true, _, _)) => out.push(a),
+                other => {
+                    let why = if other.is_none() { "revoked" } else { "switch-off" };
+                    let decision = if a.approve { approvals::APPROVE } else { approvals::DECLINE };
+                    self.audit(&approvals::AuditEntry { at: now_ms(), rid: a.rid, app_id: a.app_id, version: a.version, decision: decision.into(), by: "phone".into(), device_id: a.device_id, device_name: a.device_name, outcome: format!("dropped:{why}"), detail: String::new() });
+                }
+            }
+        }
+        out
+    }
+
+    /// REMOTE-APPROVE-1: acts on the phones' verified answers exactly as the PC's own Install / Decline buttons do
+    /// ([`crate::armory::Armory::personal_answer`]: on approve the PC signs with its own device key and installs). An answer
+    /// that lost the race to the PC's own click is refused there ("answered already"). Every outcome is audited.
+    pub fn apply_remote_answers(&self, armory: &crate::armory::Armory) -> Vec<(approvals::RemoteAnswer, Result<crate::armory::InboxResult, String>)> {
+        let mut out = Vec::new();
+        for a in self.take_remote_answers() {
+            let r = armory.personal_answer(&a.rid, a.approve).map_err(|e| e.to_string());
+            let outcome = match &r {
+                Ok(x) if x.state == "approved" => "installed".to_string(),
+                Ok(x) => x.state.clone(),
+                Err(_) => "failed".to_string(),
+            };
+            let decision = if a.approve { approvals::APPROVE } else { approvals::DECLINE };
+            self.audit(&approvals::AuditEntry { at: now_ms(), rid: a.rid.clone(), app_id: a.app_id.clone(), version: a.version.clone(), decision: decision.into(), by: "phone".into(), device_id: a.device_id.clone(), device_name: a.device_name.clone(), outcome, detail: r.as_ref().err().cloned().unwrap_or_default() });
+            out.push((a, r));
+        }
+        out
+    }
+
+    /// REMOTE-APPROVE-1: the PC's own Install / Decline click on request `rid`: audited, and the phones' requests closed.
+    pub fn answered_on_pc(&self, rid: &str, app_id: &str, approve: bool, outcome: &str) {
+        let decision = if approve { approvals::APPROVE } else { approvals::DECLINE };
+        self.audit(&approvals::AuditEntry { at: now_ms(), rid: rid.into(), app_id: app_id.into(), decision: decision.into(), by: "pc".into(), outcome: outcome.into(), ..Default::default() });
+        let _ = self.close_approval(rid, if approve { "Approved on your PC" } else { "Declined on your PC" });
+    }
+
+    /// REMOTE-APPROVE-1: one line in the audit log (what the host did with an answer, or the PC's own click).
+    pub fn audit(&self, e: &approvals::AuditEntry) {
+        self.shared.approvals.lock().unwrap().audit(e);
+    }
+
+    /// REMOTE-APPROVE-1: the newest audit lines, newest first.
+    pub fn approvals_audit(&self, limit: usize) -> Vec<approvals::AuditEntry> {
+        self.shared.approvals.lock().unwrap().audit_log(limit)
+    }
+
+    /// REMOTE-APPROVE-1: the requests still waiting for an answer.
+    pub fn pending_approvals(&self) -> Vec<approvals::ApprovalRequest> {
+        self.shared.approvals.lock().unwrap().list()
+    }
+}
+
 impl Drop for PcRepo {
     fn drop(&mut self) {
         self.stop();
@@ -613,5 +772,6 @@ mod tests {
         assert_eq!((s.port, s.repo.as_str(), s.pair_code_ttl_ms, s.max_connections, s.requests_per_minute, s.pair_attempts_per_minute), (18994, "My apps", 600_000, 8, 120, 5));
         assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true });
         assert_eq!((s.notices_per_device, s.notice_ttl_ms, s.notice_scan_ms), (100, 604_800_000, 60_000));
+        assert_eq!(s.approval_window_ms, 3_600_000);
     }
 }

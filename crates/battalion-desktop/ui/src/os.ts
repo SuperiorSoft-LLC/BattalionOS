@@ -59,6 +59,7 @@ import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
 import type { ArmoryEvent } from "./frames";
 import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
+import type { ApprovalAudit, PcApprovals, RemoteAnswered } from "./remoteApprove";
 import type { PcListing, PcSourcesInfo } from "./yourPc";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
@@ -110,6 +111,11 @@ export interface Os {
   personalAnswer?(rid: string, approve: boolean): Promise<PersonalAnswer>;
   /** PERSONAL-APPS-1: an agent asked (`os://personal-request`); returns the unsubscribe. */
   onPersonalRequest?(cb: () => void): () => void;
+  /** REMOTE-APPROVE-1: a paired phone answered a prompt (`os://personal-answered`); returns the unsubscribe. */
+  onPersonalAnswered?(cb: (e: RemoteAnswered) => void): () => void;
+  /** REMOTE-APPROVE-1 (phone): the install requests of the paired PCs, and the signed Approve / Decline. */
+  pcApprovals?(): Promise<PcApprovals>;
+  pcApprovalAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean; name: string; pcName: string }>;
   /** CAL-AGENT-1: the write actions waiting for the person's Allow / Decline, and the click. Optional: no host, no prompt. */
   actionRequests?(): Promise<ActionOffer[]>;
   actionAnswer?(rid: string, approve: boolean): Promise<ActionAnswer>;
@@ -357,6 +363,14 @@ export const hostOs: Os = {
     reset: () => call<PcRepoStatus>("os_pc_repo_reset"),
     notices: (enabled) => call<PcRepoStatus>("os_pc_repo_notices", { enabled }),
     testNotice: async () => (await call<{ phones: number }>("os_pc_repo_test_notice")).phones,
+    deviceApprove: async (deviceId, enabled) => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_device_approve", { deviceId, enabled })).devices,
+    approvals: () => call<{ pending: unknown[]; audit: ApprovalAudit[] }>("os_pc_repo_approvals"),
+  },
+  pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
+  pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),
+  onPersonalAnswered(cb) {
+    const sub = tauri().event.listen("os://personal-answered", (e) => cb(e.payload as RemoteAnswered));
+    return () => void sub.then((off) => off());
   },
   frameOpenFileTake: (id) => call("os_frame_open_file_take", { id }),
   frameActionTake: (id) => call("os_frame_action_take", { id }),

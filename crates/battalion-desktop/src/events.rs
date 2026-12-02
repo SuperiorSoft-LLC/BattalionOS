@@ -28,6 +28,8 @@ pub const OPEN_FILE: &str = "os://open-file";
 pub const OPEN_REQUEST: &str = "os://open-request";
 /// (PERSONAL-APPS-1) `{rid, id}`: an agent asked to install a personal app; the shell reads `os_personal_requests` and shows the prompt.
 pub const PERSONAL_REQUEST: &str = "os://personal-request";
+/// (REMOTE-APPROVE-1) `{rid, id, state, by, message}`: a paired phone answered a personal app prompt; the shell closes it.
+pub const PERSONAL_ANSWERED: &str = "os://personal-answered";
 /// (CAL-AGENT-1) `{rid, id}`: an agent asked an app for a write action; the shell reads `os_action_requests` and shows the prompt.
 pub const ACTION_REQUEST: &str = "os://action-request";
 /// (CAL-AGENT-1) `{id}`: an action call waits for app `id`; the shell tells that app's frame (`os_app_action`).
