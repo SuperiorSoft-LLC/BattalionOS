@@ -3,6 +3,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "../vendor/kit/styles.css";
 import { App } from "./App";
+import { connect } from "@battalionos/app-api";
+import { serviceActions } from "./actions";
 import { osServices, servicesOver, type ServicesApi } from "./api";
 import { mockEngine } from "./mock/engine";
 
@@ -34,10 +36,12 @@ async function pick(): Promise<{ api: ServicesApi; preview: boolean }> {
   return { api: servicesOver(mockFrom(location.search), async () => "preview-catalog.json"), preview: true };
 }
 
-void pick().then(({ api, preview }) =>
-  createRoot(document.getElementById("root")!).render(
+void pick().then(({ api, preview }) => {
+  // CAL-AGENT-1: under the OS, agents' app actions (app.json `actions`) are answered by this page.
+  if (window.parent !== window) connect({ backend: "os" }).onAction(serviceActions(api));
+  return createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <App api={api} preview={preview} />
     </StrictMode>,
-  ),
-);
+  );
+});

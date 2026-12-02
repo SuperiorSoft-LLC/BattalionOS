@@ -38,3 +38,10 @@ sides together.
 - `src/ui/`: lists, targets, the service page and its panels (Overview, Logs, Updates, Backups, Settings), the plan sheet.
 - `src/theme.ts`: light/dark from the OS `os_theme` event.
 - `vendor/kit`: the BattalionOS UI kit subset, copied unchanged (see `vendor/kit/VENDORED.md`).
+
+## Agent actions (A10)
+
+`app.json` `actions` declares the twelve `services_*` tools of CLOUD-MANAGER.md 8.2; `src/actions.ts` holds their handlers, run
+by the page through `bos.onAction` (CAL-AGENT-1). The OS asks the person to Allow a `write` action before it hands the call
+over; the handler then plans, applies with the plan's hash, and answers the plan and the result. `services_resolve` answers a
+url and a target, never a credential. `test/actions.test.ts` runs it against the mock engine, with the Allow modelled.
