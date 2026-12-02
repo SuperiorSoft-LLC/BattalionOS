@@ -333,6 +333,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "battalion-services-auth"
+version = "0.1.0"
+dependencies = [
+ "battalion-host",
+ "battalion-services-api",
+ "getrandom 0.2.17",
+ "minisign-verify",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
