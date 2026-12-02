@@ -61,7 +61,7 @@ fn offer(target: &str, this_pc: bool, internal: &str) -> Offer {
     let m = ServiceManifest::parse(schemas::fixtures::STARBASE).unwrap();
     let mut discover = m.discover.unwrap();
     discover.url = format!("https://starbase.{target}.example");
-    Offer { target: target.into(), this_pc, service: m.id, discover, internal: internal.into(), healthy: true }
+    Offer { target: target.into(), this_pc, service: m.id, discover, address: internal.into(), healthy: true }
 }
 
 /// A real app.json: a page-only test app asking for `services.connect:starbase` (and nothing that reads the key).

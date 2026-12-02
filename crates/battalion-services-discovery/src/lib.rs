@@ -67,7 +67,7 @@ pub struct Offer {
     /// The manifest's `discover`, placeholders filled: `url` is the public address apps may show.
     pub discover: Discover,
     /// The base address the OS calls: loopback for This PC, the service's internal address for a server. Never given to a page.
-    pub internal: String,
+    pub address: String,
     pub healthy: bool,
 }
 
@@ -213,16 +213,16 @@ impl std::error::Error for DiscoveryError {}
 pub struct Discovery {
     dir: Box<dyn Directory>,
     choices: Box<dyn AppChoices>,
-    local: Box<dyn Transport>,
+    pc: Box<dyn Transport>,
     remote: Option<Box<dyn Transport>>,
     limits: Limits,
 }
 
 impl Discovery {
-    /// `local` reaches This PC; `remote` reaches servers (the tunnel; `None` until B4, then a server's service is
+    /// `pc` reaches This PC; `remote` reaches servers (the tunnel; `None` until B4, then a server's service is
     /// [`DiscoveryError::Unavailable`]).
-    pub fn new(dir: Box<dyn Directory>, choices: Box<dyn AppChoices>, local: Box<dyn Transport>, remote: Option<Box<dyn Transport>>, limits: Limits) -> Self {
-        Discovery { dir, choices, local, remote, limits }
+    pub fn new(dir: Box<dyn Directory>, choices: Box<dyn AppChoices>, pc: Box<dyn Transport>, remote: Option<Box<dyn Transport>>, limits: Limits) -> Self {
+        Discovery { dir, choices, pc, remote, limits }
     }
 
     fn need(app: &str, permissions: &[String], family: &str, name: &str) -> Result<(), DiscoveryError> {
@@ -297,13 +297,13 @@ impl Discovery {
             headers.push(("authorization".into(), format!("Bearer {c}")));
         }
         let transport: &dyn Transport = if o.this_pc {
-            self.local.as_ref()
+            self.pc.as_ref()
         } else {
             self.remote
                 .as_deref()
                 .ok_or_else(|| DiscoveryError::Unavailable(format!("'{name}' is on {}, and this OS cannot reach a server's services yet", o.target)))?
         };
-        let out = Outbound { method, url: format!("{}{}", o.internal.trim_end_matches('/'), path), headers, body };
+        let out = Outbound { method, url: format!("{}{}", o.address.trim_end_matches('/'), path), headers, body };
         let reply = transport.send(&out, l).map_err(|e| DiscoveryError::Upstream(redact_text(&e, cred.as_deref())))?;
         let mut hs = BTreeMap::new();
         for (k, v) in reply.headers {
@@ -332,7 +332,7 @@ impl Discovery {
             let v = self.dir.secret(&o.target, &o.service, s).ok_or_else(|| DiscoveryError::Unavailable(format!("the credential '{s}' of '{name}' on {} is not set", o.target)))?;
             credentials.insert(s.clone(), v);
         }
-        Ok(Binding { target: o.target, url: o.internal, credentials })
+        Ok(Binding { target: o.target, url: o.address, credentials })
     }
 
     /// A page's call by name (`os_services_resolve {name}`, `os_services_fetch {name, path, method?, headers?, body?}`). The
