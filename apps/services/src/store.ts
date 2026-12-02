@@ -1,11 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // The one owner of the Services app's state: targets, the selected target's installed list and catalog, what is running,
-// the last outcome per service, where the person is (tab, service page) and the plan sheet. Views read it through the
+// the last outcome per service, where the person is (tab, service page), the plan sheet and the "Add server" flow. Views read it through the
 // selectors below and change it only through `reduce`. Pure: no I/O, so every rule here is unit tested.
-import type { Catalog, CatalogEntry, InstalledService, OpDone, PlannedOp, PlanRequest, Progress, Target } from "./types";
+import type { Catalog, CatalogEntry, InstalledService, OpDone, PlannedOp, PlanRequest, Progress, ServerAdded, ServerAddress, ServerCheck, ServerProbe, Target } from "./types";
 
 export type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string };
-export type MainTab = "installed" | "catalog";
+export type MainTab = "installed" | "catalog" | "adopt" | "activity" | "devices";
+
+/**
+ * "Add server" (CLOUD-MANAGER.md 5.3 / 4.2): address -> the host key to confirm (nothing is trusted before) -> the check,
+ * then install the manager pinned to this device, or pair with the code from its log -> done (the pinned admin shown).
+ */
+export type AddServerStep = "address" | "hostkey" | "check" | "done";
+export interface AddServer {
+  step: AddServerStep;
+  address: ServerAddress;
+  /** The name the target gets; empty = the host's first label. */
+  name: string;
+  /** The manager's one-time pairing code, when one already runs there. */
+  code: string;
+  probe?: ServerProbe;
+  check?: ServerCheck;
+  added?: ServerAdded;
+  /** A call is running (the buttons wait). */
+  busy: boolean;
+  error?: string;
+}
+
+export const NEW_SERVER: AddServer = { step: "address", address: { host: "", port: 22, user: "root" }, name: "", code: "", busy: false };
 export type ServiceTab = "overview" | "logs" | "updates" | "backups" | "settings";
 
 export type Sheet =
@@ -28,6 +50,9 @@ export interface Model {
   service: string | null;
   serviceTab: ServiceTab;
   sheet: Sheet | null;
+  /** Bumped when the selected target changed (engine event or one of this page's writes): panels read again. */
+  rev: number;
+  addServer: AddServer | null;
 }
 
 export const initial: Model = {
@@ -41,6 +66,8 @@ export const initial: Model = {
   service: null,
   serviceTab: "overview",
   sheet: null,
+  rev: 0,
+  addServer: null,
 };
 
 export type Action =
@@ -60,7 +87,17 @@ export type Action =
   | { type: "sheet-ready"; planned: PlannedOp }
   | { type: "sheet-applying" }
   | { type: "sheet-error"; error: string }
-  | { type: "sheet-close" };
+  | { type: "sheet-close" }
+  | { type: "changed"; target: string }
+  | { type: "add-server-open" }
+  | { type: "add-server-edit"; patch: Partial<Pick<AddServer, "name" | "code">> & { address?: Partial<ServerAddress> } }
+  | { type: "add-server-busy" }
+  | { type: "add-server-error"; error: string }
+  | { type: "add-server-probed"; probe: ServerProbe }
+  | { type: "add-server-checked"; check: ServerCheck }
+  | { type: "add-server-added"; added: ServerAdded }
+  | { type: "add-server-back" }
+  | { type: "add-server-close" };
 
 /** The first target this build can drive and reach, else the first it can drive. */
 export function defaultTarget(ts: Target[]): string | null {
@@ -76,7 +113,9 @@ export function reduce(m: Model, a: Action): Model {
     case "select-target": {
       const t = m.targets.status === "ready" ? m.targets.data.find((x) => x.id === a.id) : undefined;
       if (!t || t.comingSoon || a.id === m.target) return m;
-      return { ...m, target: a.id, installed: { status: "loading" }, catalog: { status: "loading" }, service: null, serviceTab: "overview", sheet: null };
+      // A tab the new target does not have (Devices on This PC) falls back to Installed.
+      const tab = tabsOf(t).includes(m.tab) ? m.tab : "installed";
+      return { ...m, target: a.id, tab, installed: { status: "loading" }, catalog: { status: "loading" }, running: {}, outcome: {}, service: null, serviceTab: "overview", sheet: null };
     }
     case "installed": {
       if (a.target !== m.target) return m;
@@ -123,7 +162,72 @@ export function reduce(m: Model, a: Action): Model {
       return m.sheet ? { ...m, sheet: { status: "error", req: m.sheet.req, error: a.error, ...("planned" in m.sheet && m.sheet.planned ? { planned: m.sheet.planned } : {}) } } : m;
     case "sheet-close":
       return { ...m, sheet: null };
+    case "changed":
+      return !a.target || a.target === m.target ? { ...m, rev: m.rev + 1 } : m;
+    case "add-server-open":
+      return { ...m, addServer: { ...NEW_SERVER, address: { ...NEW_SERVER.address } } };
+    case "add-server-edit": {
+      const w = m.addServer;
+      if (!w || w.busy) return m;
+      const { address, ...rest } = a.patch;
+      // Changing where to connect forgets the host key seen for the old address.
+      if (address) return withServer(m, { ...w, ...rest, address: { ...w.address, ...address }, step: "address", probe: undefined, check: undefined, error: undefined });
+      return withServer(m, { ...w, ...rest, error: undefined });
+    }
+    case "add-server-busy":
+      return m.addServer ? withServer(m, { ...m.addServer, busy: true, error: undefined }) : m;
+    case "add-server-error":
+      return m.addServer ? withServer(m, { ...m.addServer, busy: false, error: a.error }) : m;
+    case "add-server-probed":
+      return m.addServer ? withServer(m, { ...m.addServer, busy: false, step: "hostkey", probe: a.probe, check: undefined }) : m;
+    case "add-server-checked":
+      return m.addServer?.probe ? withServer(m, { ...m.addServer, busy: false, step: "check", check: a.check }) : m;
+    case "add-server-added":
+      return m.addServer ? withServer(m, { ...m.addServer, busy: false, step: "done", added: a.added }) : m;
+    case "add-server-back": {
+      const w = m.addServer;
+      if (!w || w.busy) return m;
+      return withServer(m, w.step === "check" ? { ...w, step: "hostkey", check: undefined, error: undefined } : { ...w, step: "address", probe: undefined, check: undefined, error: undefined });
+    }
+    case "add-server-close":
+      return m.addServer?.busy ? m : { ...m, addServer: null };
   }
+}
+
+const withServer = (m: Model, w: AddServer): Model => ({ ...m, addServer: w });
+
+/** The tabs a target has: servers add Devices (the device set is a manager's, section 4.4). */
+export function tabsOf(t: Target | undefined): MainTab[] {
+  return t?.kind === "ssh" ? ["installed", "catalog", "adopt", "activity", "devices"] : ["installed", "catalog", "adopt", "activity"];
+}
+
+export const TAB_LABEL: Record<MainTab, string> = { installed: "Installed", catalog: "Catalog", adopt: "Adopt", activity: "Activity", devices: "Devices" };
+
+/** What the "Add server" form needs before Connect is offered. */
+export function addressProblem(a: ServerAddress): string | null {
+  if (!a.host.trim()) return "Type the server's name or IP address.";
+  if (!Number.isInteger(a.port) || a.port < 1 || a.port > 65535) return "The port is a number from 1 to 65535.";
+  if (!a.user.trim()) return "Type the user to log in as.";
+  return null;
+}
+
+/** PCREPO-2's pairing code: 16 symbols of Crockford base32, `XXXX-XXXX-XXXX-XXXX` (CLOUD-MANAGER.md 4.2). */
+export const PAIR_CODE = /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/;
+/** A device's short key code, typed by an admin when this PC does not know the device: `XXXX-XXXX-XXXX` (4.4). */
+export const DEVICE_CODE = /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){2}$/;
+
+/** A pairing code as typed, cleaned: upper case, Crockford's look-alikes mapped (O->0, I/L->1), dashes every 4. */
+export function formatPairCode(raw: string, symbols = 16): string {
+  const clean = raw.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-HJKMNP-TV-Z]/g, "").slice(0, symbols);
+  return clean.replace(/(.{4})(?=.)/g, "$1-");
+}
+
+/** Whether the check lets the manager be installed, and the first thing in the way. */
+export function installBlocker(c: ServerCheck): string | null {
+  if (!c.docker) return "Docker is not installed on that server. Install Docker Engine there, then check again.";
+  if (!c.dockerAccess) return "The login user may not use Docker. Add it to the docker group, then check again.";
+  if (!c.forwarding) return "TCP forwarding is off in the server's sshd_config (AllowTcpForwarding). Turn it on, then check again.";
+  return null;
 }
 
 // ---- selectors ---------------------------------------------------------------------------------------------------------
@@ -134,6 +238,7 @@ export const installedOf = (m: Model, id: string): InstalledService | undefined 
 export const catalogOf = (m: Model, id: string): CatalogEntry | undefined => (m.catalog.status === "ready" ? m.catalog.data.entries.find((e) => e.id === id) : undefined);
 export const nameOf = (m: Model, id: string): string => installedOf(m, id)?.name ?? catalogOf(m, id)?.name ?? id;
 export const updatesCount = (m: Model): number => installedList(m).filter((s) => s.available).length;
+export const isServer = (t: Target | undefined): boolean => t?.kind === "ssh";
 
 /** Memory the installed services use now, against the target's total. */
 export function memoryUse(m: Model): { usedMb: number; totalMb: number | null } {
@@ -163,6 +268,16 @@ export function allowLabel(req: PlanRequest): { text: string; destructive: boole
       return { text: "Allow and save", destructive: false };
     case "backup.restore":
       return { text: "Allow and restore", destructive: true };
+    case "adopt":
+      return { text: req.mode === "manage" ? "Sign and manage" : "Sign and watch", destructive: false };
+    case "release":
+      return { text: "Sign and release", destructive: false };
+    case "devices.add":
+      return { text: "Sign and add", destructive: false };
+    case "devices.remove":
+      return { text: "Sign and revoke", destructive: true };
+    case "devices.role":
+      return { text: "Sign and change role", destructive: false };
   }
 }
 
@@ -173,6 +288,28 @@ export const OP_TITLE: Record<PlanRequest["op"], string> = {
   remove: "Remove",
   configure: "Change settings of",
   "backup.restore": "Restore a backup of",
+  adopt: "Adopt",
+  release: "Release",
+  "devices.add": "Add device",
+  "devices.remove": "Revoke",
+  "devices.role": "Change the role of",
+};
+
+/** An audit line's op in words. */
+export const AUDIT_OP: Record<string, string> = {
+  ...OP_TITLE,
+  "devices.add": "Added device",
+  "devices.remove": "Revoked",
+  "devices.role": "Changed the role of",
+  "devices.rotate": "Rotated the key of",
+  "configure": "Changed settings of",
+  "backup.restore": "Restored a backup of",
+  "rollback": "Rolled back",
+  "pair": "Paired",
+  "recover": "Recovered the device set",
+  "pairing.open": "Opened pairing",
+  "settings.set": "Changed manager settings",
+  "manager.update": "Updated the manager",
 };
 
 /** "plan-changed: Something changed…" -> the sentence; the engine's code stays out of the person's way. */

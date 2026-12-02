@@ -23,8 +23,26 @@ export interface Target {
   /** Why it cannot be reached, one fixed sentence (for example "Docker Desktop is not running."). */
   reason?: string;
   runtime?: RuntimeInfo;
-  /** A target kind this build cannot drive yet (servers: phase B). Listed, never selectable. */
+  /** A target kind this build cannot drive yet (droplets: phase D). Listed, never selectable. */
   comingSoon?: boolean;
+  /** A server (kind `ssh`): where it is and what runs there (section 8.1, Targets list). */
+  server?: ServerInfo;
+}
+
+export interface ServerInfo {
+  host: string;
+  port: number;
+  user: string;
+  /** The SSH host key pinned at the first connect (TOFU), `SHA256:...`. */
+  hostKeyFingerprint: string;
+  /** The cloud manager's version, when it answered. */
+  managerVersion?: string;
+  /** `paired`: this device is in the manager's device set. */
+  pairing: "paired" | "unpaired";
+  /** This device's role on that manager (section 4.3). */
+  role?: DeviceRole;
+  /** When the manager last answered (ISO). */
+  lastSeen?: string;
 }
 
 export type ServiceState = "running" | "stopped" | "starting" | "updating" | "failed";
@@ -106,7 +124,12 @@ export interface Catalog {
 }
 
 /** Writes that go through plan, then apply (section 3.1). restart / start / stop are session-level and run at once. */
-export type PlanOp = "install" | "update" | "rollback" | "remove" | "configure" | "backup.restore";
+export type ServiceOp = "install" | "update" | "rollback" | "remove" | "configure" | "backup.restore";
+/** Signed commands that change no service: adoption (section 6) and the device set (section 4.4). */
+export type TrustOp = "adopt" | "release" | "devices.add" | "devices.remove" | "devices.role";
+export type PlanOp = ServiceOp | TrustOp;
+export const TRUST_OPS: readonly TrustOp[] = ["adopt", "release", "devices.add", "devices.remove", "devices.role"];
+export const isTrustOp = (op: PlanOp): op is TrustOp => (TRUST_OPS as readonly string[]).includes(op);
 
 export interface PlanRequest {
   op: PlanOp;
@@ -119,9 +142,17 @@ export interface PlanRequest {
   settings?: Record<string, string>;
   /** `backup.restore`: which snapshot. */
   backup?: string;
+  /** `adopt` / `release`: the containers (one, or every container of a compose project). `service` names the subject. */
+  containers?: string[];
+  /** `adopt`: watch (status, logs, start/stop) or manage (the manager may recreate it). */
+  mode?: AdoptMode;
+  /** `devices.add`: the device to add. `service` is its id. */
+  device?: NewDevice;
+  /** `devices.role`: the new role. */
+  role?: DeviceRole;
 }
 
-export type ChangeKind = "pull" | "create" | "replace" | "remove" | "volume" | "network" | "secret" | "route" | "backup" | "dependency" | "restore" | "config";
+export type ChangeKind = "device" | "adopt" | "pull" | "create" | "replace" | "remove" | "volume" | "network" | "secret" | "route" | "backup" | "dependency" | "restore" | "config";
 
 export interface PlanChange {
   kind: ChangeKind;
@@ -174,7 +205,7 @@ export interface Backup {
 export interface Progress {
   target: string;
   service: string;
-  op: PlanOp | "restart" | "backup.run";
+  op: ServiceOp | "restart" | "backup.run";
   step: string;
   text: string;
   /** 0..100 while known; null for steps without a size. */
@@ -189,4 +220,157 @@ export interface OpDone {
   ok: boolean;
   error?: string;
   rolledBack?: boolean;
+}
+
+// ---- servers (CLOUD-MANAGER.md 5.3 and 4.2) ----------------------------------------------------------------------------
+
+export interface ServerAddress {
+  host: string;
+  port: number;
+  user: string;
+}
+
+/** The first connect: the server's host key, to confirm before anything is sent (TOFU), and this device's SSH line. */
+export interface ServerProbe extends ServerAddress {
+  probeId: string;
+  hostKey: { alg: string; fingerprint: string };
+  /** This device's SSH public line, for the server's `authorized_keys`. */
+  deviceSshKey: string;
+}
+
+/** What the check found once the host key is pinned and the login worked (section 5.3 step 1). */
+export interface ServerCheck {
+  os: string;
+  arch: string;
+  memoryMb: number;
+  diskFreeGb: number;
+  /** `docker version`, null when Docker is missing. */
+  docker: string | null;
+  /** The login user may use Docker (in the `docker` group or sudo). */
+  dockerAccess: boolean;
+  /** TCP forwarding works (the tunnel needs it). */
+  forwarding: boolean;
+  /** `none`: no manager yet (install it, pinned to this device). `unpaired`: one runs, waiting for its pairing code. */
+  manager: "none" | "unpaired";
+}
+
+/** The server was added: its target, and the admin the manager pinned (this device). */
+export interface ServerAdded {
+  target: Target;
+  admin: { deviceId: string; name: string; fingerprint: string };
+  setVersion: number;
+  /** How it was paired: pinned at install (no code) or with the one-time code. */
+  via: "install" | "code";
+}
+
+// ---- adoption (section 6) ----------------------------------------------------------------------------------------------
+
+export type AdoptMode = "watch" | "manage";
+
+export interface Mount {
+  source: string;
+  target: string;
+  /** A bind mount (a host folder): kept as is and flagged. */
+  bind: boolean;
+}
+
+export interface AdoptableContainer {
+  id: string;
+  name: string;
+  /** `digest` null: no registry digest, so the container can only be watched. */
+  image: { ref: string; digest: string | null };
+  state: "running" | "exited" | "restarting" | "paused" | "created";
+  health: Health;
+  ports: string[];
+  mounts: Mount[];
+  networks: string[];
+  created: string;
+  compose?: { project: string; service: string };
+  /** Env names only; values are never listed. */
+  envNames: string[];
+  /** Why only watch is possible (privileged, Docker socket, host network, no digest). */
+  watchOnly?: string;
+  /** Already adopted: how and since when. */
+  adopted?: { mode: AdoptMode; at: string };
+}
+
+// ---- activity (section 4.8) --------------------------------------------------------------------------------------------
+
+/** `target`: the manager's own log of a target. `device`: what this device signed, on every target. */
+export type AuditSide = "target" | "device";
+
+export interface AuditEntry {
+  seq: number;
+  at: string;
+  /** Device id, or "api" | "engine" | "host-shell". */
+  actor: string;
+  /** The device's name when the actor is a device. */
+  actorName: string;
+  actorFingerprint?: string;
+  /** What kind of device signed (absent for the manager, the API or a host shell). */
+  actorKind?: DeviceKind;
+  op: string;
+  subject: string;
+  /** The subject's display name. */
+  subjectName?: string;
+  rid: string;
+  planSha256?: string;
+  outcome: "accepted" | "refused";
+  /** `code: sentence` when refused. */
+  refusal?: string;
+  /** The target the line belongs to (the device-side log spans targets). */
+  target: string;
+  prevHash: string;
+  hash: string;
+}
+
+export interface AuditLog {
+  entries: AuditEntry[];
+  /** The hash-chain check: every line links to the one before. `brokenAt` = the seq of the first line that does not. */
+  chain: { ok: boolean; brokenAt?: number };
+}
+
+// ---- devices (section 4.4) ---------------------------------------------------------------------------------------------
+
+export type DeviceRole = "admin" | "member";
+export type DeviceKind = "pc" | "phone" | "laptop";
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  role: DeviceRole;
+  /** The services device key's fingerprint. */
+  fingerprint: string;
+  addedAt: string;
+  /** The admin's device name that signed the add ("pinned at install" for the first admin). */
+  addedBy: string;
+  lastSeen?: string;
+}
+
+export interface DeviceSet {
+  devices: Device[];
+  version: number;
+  setHash: string;
+  /** This device's id in the set. */
+  me: string;
+}
+
+/** A device this PC already knows (PCREPO pairing): offered by name, nothing to type. */
+export interface KnownDevice {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  fingerprint: string;
+  key: string;
+}
+
+export interface NewDevice {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  role: DeviceRole;
+  /** The public key, when known (a paired phone); `code` instead when the admin typed the device's short code. */
+  key?: string;
+  code?: string;
 }

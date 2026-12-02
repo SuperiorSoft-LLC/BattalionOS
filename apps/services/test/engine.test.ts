@@ -37,11 +37,14 @@ describe("the catalog file", () => {
 });
 
 describe("targets", () => {
-  it("lists This PC and servers as coming soon", async () => {
+  // CM-B7 made servers real targets (was: one "Your servers" entry, coming soon). Droplets stay coming soon (phase D).
+  it("lists This PC, the servers (online and offline) and droplets as coming soon", async () => {
     const ts = await setup().api.targets();
     expect(ts.map((t) => [t.id, t.reachable, Boolean(t.comingSoon)])).toEqual([
       [LOCAL, true, false],
-      ["servers", false, true],
+      ["home-server", true, false],
+      ["lab-box", false, false],
+      ["droplets", false, true],
     ]);
   });
   it("Docker Desktop off: This PC is listed with the reason, and its calls are refused", async () => {

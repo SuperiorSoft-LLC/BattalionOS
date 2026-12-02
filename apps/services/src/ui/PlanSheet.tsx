@@ -2,14 +2,16 @@
 // The plan sheet (CLOUD-MANAGER.md 8.1): every write shows exactly what will change before anything runs: the steps, the
 // images (reference, digest, who signed it), whether it fits in memory, and the warnings. Allow applies that plan and only
 // that plan (its hash); a plan the engine refuses offers no Allow. Drawn in the one modal, AppDialog.
-import { Archive, ArrowRightLeft, CircleAlert, Download, FileCog, Globe, HardDrive, Info, KeyRound, Link2, Network, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Archive, ArrowRightLeft, CircleAlert, Download, Eye, FileCog, Globe, HardDrive, Info, KeyRound, Link2, Network, Play, RotateCcw, ShieldAlert, ShieldCheck, Smartphone, Trash2, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { AppDialog, Button, cn, MeterBar, ProgressLine, RefusalBanner } from "../../vendor/kit";
 import { allowLabel, currentTarget, megabytes, nameOf, OP_TITLE, type Model } from "../store";
-import type { ChangeKind, PlanWarning } from "../types";
+import { isTrustOp, type ChangeKind, type PlanWarning } from "../types";
 import type { Actions } from "../useServices";
 
 const KIND_ICON: Record<ChangeKind, ReactNode> = {
+  device: <Smartphone />,
+  adopt: <Eye />,
   pull: <Download />,
   create: <Play />,
   replace: <ArrowRightLeft />,
@@ -35,8 +37,9 @@ const shortDigest = (d: string) => (d.length > 20 ? `${d.slice(0, 19)}…${d.sli
 export function sheetTitle(m: Model): string {
   const s = m.sheet;
   if (!s) return "";
-  const name = nameOf(m, s.req.service);
   const p = "planned" in s ? s.planned?.plan : undefined;
+  // Adopt, release and device changes name their subject from the plan (a container, a compose project, a device).
+  const name = isTrustOp(s.req.op) ? (p?.serviceName ?? s.req.device?.name ?? "") : nameOf(m, s.req.service);
   const to = p?.toVersion && (s.req.op === "install" || s.req.op === "update" || s.req.op === "rollback") ? ` ${p.toVersion}` : "";
   return `${OP_TITLE[s.req.op]} ${name}${to}`;
 }
@@ -54,7 +57,7 @@ export function PlanSheet({ m, a }: { m: Model; a: Actions }) {
       open={Boolean(s)}
       onOpenChange={(o) => !o && !applying && a.closeSheet()}
       title={sheetTitle(m)}
-      description={`On ${t?.label ?? "this target"}. Nothing runs until you allow it.`}
+      description={s && isTrustOp(s.req.op) ? `On ${t?.label ?? "this target"}. This device signs the command; nothing changes until you do.` : `On ${t?.label ?? "this target"}. Nothing runs until you allow it.`}
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
           {planned && <span className="mr-auto hidden font-mono text-[10px] text-muted-foreground sm:inline">plan {planned.planSha256.slice(0, 12)}</span>}

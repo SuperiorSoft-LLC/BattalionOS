@@ -2,10 +2,12 @@
 // The controller: owns the model (store.ts), loads targets, the selected target's list and catalog, keeps them fresh from the
 // engine's events, and runs every action. Writes that change images, data or trust go through the plan sheet (plan, the
 // person allows, apply with the plan's hash); restart / start / stop and "Back up now" are session-level and run at once.
+// Signed commands that change no service (adopt, release, the device set) use the same sheet and end with a notice.
+// The "Add server" flow runs here too: connect, confirm the host key, then install the manager or pair with its code.
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { errText, type ServicesApi } from "./api";
-import { initial, reduce, refusalText, type MainTab, type Model, type ServiceTab } from "./store";
-import type { PlanRequest, Progress } from "./types";
+import { formatPairCode, initial, reduce, refusalText, type AddServer, type MainTab, type Model, type ServiceTab } from "./store";
+import { isTrustOp, type PlanRequest, type Progress, type ServerAddress } from "./types";
 
 export interface Actions {
   selectTarget(id: string): void;
@@ -26,6 +28,23 @@ export interface Actions {
   addCatalogFile(): void;
   dismissOutcome(id: string): void;
   dismissNotice(): void;
+  /** "Add server". */
+  addServer: {
+    open(): void;
+    edit(patch: Partial<Pick<AddServer, "name" | "code">> & { address?: Partial<ServerAddress> }): void;
+    /** Step 1: connect and fetch the host key. */
+    connect(): void;
+    /** Step 2: the person compared the fingerprint and trusts it. */
+    trust(): void;
+    /** Step 3a: install the manager, this device pinned as admin. */
+    install(): void;
+    /** Step 3b: a manager already runs: pair with its code. */
+    pair(): void;
+    back(): void;
+    close(): void;
+    /** Done: close and open the new server. */
+    finish(): void;
+  };
 }
 
 export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: string | null; api: ServicesApi } {
@@ -68,6 +87,7 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
   useEffect(
     () =>
       api.onChanged((t) => {
+        dispatch({ type: "changed", target: t });
         if (!t || t === m.target) void (m.target && loadTarget(m.target));
       }),
     [api, m.target, loadTarget],
@@ -75,6 +95,7 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
 
   const target = m.target;
   const sheet = m.sheet;
+  const wizard = m.addServer;
   const a = useMemo<Actions>(() => {
     const placeholder = (service: string, op: Progress["op"], text: string): Progress => ({ target: target ?? "", service, op, step: "queued", text, percent: null });
     const session = (id: string, op: Progress["op"], text: string, run: () => Promise<void>) => {
@@ -104,7 +125,12 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
         dispatch({ type: "sheet-applying" });
         api.apply(req, planned.planSha256).then(
           () => {
-            dispatch({ type: "started", p: placeholder(req.service, req.op, "Starting…") });
+            if (isTrustOp(req.op)) {
+              // Adopt, release and device changes are done when the manager answers: say so, read again.
+              setNotice(`Signed and done: ${OP_DONE[req.op]} ${planned.plan.serviceName}.`);
+              dispatch({ type: "changed", target: req.target });
+              void loadTargets();
+            } else dispatch({ type: "started", p: placeholder(req.service, req.op, "Starting…") });
             dispatch({ type: "sheet-close" });
           },
           (e) => {
@@ -145,8 +171,60 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
         ),
       dismissOutcome: (id) => dispatch({ type: "dismiss-outcome", id }),
       dismissNotice: () => setNotice(null),
+      addServer: {
+        open: () => dispatch({ type: "add-server-open" }),
+        edit: (patch) => dispatch({ type: "add-server-edit", patch: patch.code != null ? { ...patch, code: formatPairCode(patch.code) } : patch }),
+        connect: () => {
+          if (!wizard || wizard.busy) return;
+          dispatch({ type: "add-server-busy" });
+          api.serverProbe({ ...wizard.address, host: wizard.address.host.trim(), user: wizard.address.user.trim() }).then(
+            (probe) => dispatch({ type: "add-server-probed", probe }),
+            (e) => dispatch({ type: "add-server-error", error: refusalText(errText(e)) }),
+          );
+        },
+        trust: () => {
+          if (!wizard?.probe || wizard.busy) return;
+          dispatch({ type: "add-server-busy" });
+          api.serverTrust(wizard.probe.probeId, wizard.probe.hostKey.fingerprint).then(
+            (check) => dispatch({ type: "add-server-checked", check }),
+            (e) => dispatch({ type: "add-server-error", error: refusalText(errText(e)) }),
+          );
+        },
+        install: () => {
+          if (!wizard?.probe || wizard.busy) return;
+          dispatch({ type: "add-server-busy" });
+          api.serverInstall(wizard.probe.probeId, wizard.name.trim()).then(
+            (added) => (dispatch({ type: "add-server-added", added }), void loadTargets()),
+            (e) => dispatch({ type: "add-server-error", error: refusalText(errText(e)) }),
+          );
+        },
+        pair: () => {
+          if (!wizard?.probe || wizard.busy) return;
+          dispatch({ type: "add-server-busy" });
+          api.serverPair(wizard.probe.probeId, wizard.name.trim(), wizard.code).then(
+            (added) => (dispatch({ type: "add-server-added", added }), void loadTargets()),
+            (e) => dispatch({ type: "add-server-error", error: refusalText(errText(e)) }),
+          );
+        },
+        back: () => dispatch({ type: "add-server-back" }),
+        close: () => dispatch({ type: "add-server-close" }),
+        finish: () => {
+          const id = wizard?.added?.target.id;
+          dispatch({ type: "add-server-close" });
+          void loadTargets().then(() => id && dispatch({ type: "select-target", id }));
+        },
+      },
     };
-  }, [api, target, sheet, loadTargets, loadTarget]);
+  }, [api, target, sheet, wizard, loadTargets, loadTarget]);
 
   return { m, a, notice, api };
 }
+
+/** The notice after a signed trust command: "Signed and done: <verb> <subject>." */
+const OP_DONE: Record<string, string> = {
+  adopt: "adopted",
+  release: "released",
+  "devices.add": "added",
+  "devices.remove": "revoked",
+  "devices.role": "changed the role of",
+};
