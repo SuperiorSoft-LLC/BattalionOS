@@ -1,0 +1,17 @@
+{
+  "manifest": 1,
+  "id": "services",
+  "name": "Services",
+  "version": "0.1.0",
+  "publisher": "SuperiorSoft LLC",
+  "license": "Apache-2.0",
+  "icon": "icon.svg",
+  "contract": { "min": 1, "max": 1 },
+  "minOs": "0.1.0",
+  "ui": {
+    "entry": "ui/index.html",
+    "window": { "mode": "windowed", "width": 1040, "height": 700, "minWidth": 360, "minHeight": 480 }
+  },
+  "state": { "schema": 1 },
+  "permissions": ["services.manage", "files.user"]
+}
