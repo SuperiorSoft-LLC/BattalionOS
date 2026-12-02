@@ -82,6 +82,7 @@ fn main() {
             os_pc_repo_revoke,
             os_pc_repo_reset,
             os_pc_sources,
+            os_pc_pair_check,
             os_pc_pair,
             os_pc_unpair,
             os_pc_auto_update,

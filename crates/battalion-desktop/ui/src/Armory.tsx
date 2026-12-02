@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 // BOS-ARMORY-APP-1: the PHONE's built-in Armory panel (the desktop opens the Armory app instead; the phone moves to it later). The Armory window: Browse and Installed lists, an app page with Install, Update, Roll back and Remove (real progress, the error text
 // and Retry), and an offline notice. An install that succeeds puts the icon on the desktop by itself; the page then offers Open.
-import { ArrowLeft, Boxes, CloudOff, Monitor, X } from "lucide-react";
+import { ArrowLeft, Boxes, CloudOff, Monitor, QrCode, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
-import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
+import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
+import { offerOf, pairConfirmText } from "./pairLink";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
 
@@ -350,8 +351,22 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
   );
 }
 
-export function Armory({ m, a, osRow, repos, folder, pc }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions }) {
+/** PCREPO-5: a pairing text that reached the phone by a deep link; `n` grows with each, so the same link twice asks twice. */
+export interface PairOfferIn {
+  text: string;
+  n: number;
+}
+
+export function Armory({ m, a, osRow, repos, folder, pc, pairOffer }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null }) {
   const [page, setPage] = useState<string | null>(null);
+  // PCREPO-5: a deep link opens the Your PC tab (and leaves an app page) so its confirm is in view.
+  const [tab, setTab] = useState(pc && pairOffer ? "pc" : "browse");
+  useEffect(() => {
+    if (pc && pairOffer) {
+      setPage(null);
+      setTab("pc");
+    }
+  }, [pairOffer?.n]);
   const off = offline(m);
   const browse = browseIds(m);
   const installed = desktopIds(m);
@@ -438,7 +453,7 @@ export function Armory({ m, a, osRow, repos, folder, pc }: { m: Model; a: Armory
         {page ? (
           <AppPage m={m} id={page} a={a} back={() => setPage(null)} folder={folder} />
         ) : (
-          <Tabs defaultValue="browse" className="p-4">
+          <Tabs value={tab} onValueChange={setTab} className="p-4">
             <TabsList>
               <TabsTrigger value="browse">Browse</TabsTrigger>
               <TabsTrigger value="installed">Installed ({installedCount})</TabsTrigger>
@@ -465,7 +480,7 @@ export function Armory({ m, a, osRow, repos, folder, pc }: { m: Model; a: Armory
             </TabsContent>
             {pc && (
               <TabsContent value="pc" className="mt-3 flex flex-col gap-2">
-                <YourPc m={m} a={a} pc={pc} details={setPage} />
+                <YourPc m={m} a={a} pc={pc} details={setPage} offer={pairOffer} />
               </TabsContent>
             )}
             {repos && (
@@ -484,6 +499,10 @@ export function Armory({ m, a, osRow, repos, folder, pc }: { m: Model; a: Armory
 export interface PcActions {
   list(): Promise<PcSourcesInfo>;
   pair(payload: string, deviceName: string): Promise<void>;
+  /** PCREPO-5: the host's checks on an untrusted pairing text (deep link, scan): the PC's name for the confirm. Never pairs. */
+  check(payload: string): Promise<{ name: string }>;
+  /** PCREPO-5: open the code scanner (Android); the text, or null when cancelled. Absent: no Scan QR button. */
+  scan?(): Promise<string | null>;
   unpair(id: string): Promise<void>;
   /** pcRepo.autoUpdate on: the host updates the apps from the PC that have a newer version; off: it does nothing. */
   autoUpdate(): Promise<void>;
@@ -493,7 +512,7 @@ export interface PcActions {
 
 /** PCREPO-4: "Add your PC" (paste the text under the PC's QR code), each paired PC with its status and Unpair, and the apps it
  *  offers. A new app always asks first; an update follows pcRepo.autoUpdate (off: the Update button). Offline: the last list. */
-export function YourPc({ m, a, pc, details }: { m: Model; a: ArmoryActions; pc: PcActions; details: (id: string) => void }) {
+export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryActions; pc: PcActions; details: (id: string) => void; offer?: PairOfferIn | null }) {
   const [info, setInfo] = useState<PcSourcesInfo | null>(null);
   const [text, setText] = useState("");
   const [device, setDevice] = useState("My phone");
@@ -501,7 +520,23 @@ export function YourPc({ m, a, pc, details }: { m: Model; a: ArmoryActions; pc: 
   const [error, setError] = useState<string | null>(null);
   const [ask, setAsk] = useState<string | null>(null);
   const [unpair, setUnpair] = useState<string | null>(null);
+  // PCREPO-5: a deep link or a scan, checked by the host; nothing pairs until the person taps Pair here.
+  const [confirm, setConfirm] = useState<{ text: string; name: string } | null>(null);
   const load = () => pc.list().then(setInfo, (e) => setError(String(e)));
+  const take = (t: string | null) =>
+    offerOf(t, (p) => pc.check(p)).then((o) => {
+      if (o.kind === "confirm") {
+        setError(null);
+        setConfirm({ text: o.text, name: o.name });
+      } else if (o.kind === "refused") {
+        setConfirm(null);
+        setError(o.error);
+      }
+    });
+  useEffect(() => {
+    if (offer) void take(offer.text);
+  }, [offer?.n]);
+  const scan = () => void pc.scan?.().then(take, (e) => setError(e instanceof Error ? e.message : String(e)));
   // The status is read again each time the catalog is (the catalog read is what asks the PC).
   useEffect(() => void load(), [m.catalog]);
   // While the tab is open: ask the PC again every pollMs, and run the autoUpdate (it does nothing while off).
@@ -516,13 +551,14 @@ export function YourPc({ m, a, pc, details }: { m: Model; a: ArmoryActions; pc: 
     }, poll);
     return () => clearInterval(t);
   }, [poll, paired]);
-  const pair = () => {
+  const pair = (payload: string) => {
     setBusy(true);
-    pc.pair(text.trim(), device.trim() || "My phone").then(
+    pc.pair(payload, device.trim() || "My phone").then(
       () => {
         setBusy(false);
         setError(null);
         setText("");
+        setConfirm(null);
         pc.changed();
         return load();
       },
@@ -539,16 +575,40 @@ export function YourPc({ m, a, pc, details }: { m: Model; a: ArmoryActions; pc: 
     <div className="flex flex-col gap-2" data-your-pc>
       <p className="text-xs text-muted-foreground">{PC_INTRO}</p>
       {error && <RefusalBanner text={error} onDismiss={() => setError(null)} />}
+      {confirm && (
+        <ConfirmBlock
+          label={`Pair with ${confirm.name}`}
+          text={
+            <span className="flex flex-col gap-2">
+              {pairConfirmText(confirm.name)}
+              <Input aria-label="Name for this phone" placeholder="This phone's name" value={device} onChange={(e) => setDevice(e.target.value)} />
+              {busy && <ProgressLine value={null} />}
+            </span>
+          }
+          confirm={busy ? "Pairing…" : "Pair"}
+          onConfirm={() => {
+            if (!busy) pair(confirm.text);
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
       <form
         className="flex flex-col gap-2 rounded-lg border bg-card p-3"
         aria-label="Add your PC"
         onSubmit={(e) => {
           e.preventDefault();
-          if (looksLikePair(text) && !busy) pair();
+          if (looksLikePair(text) && !busy) pair(text.trim());
         }}
       >
-        <span className="text-sm font-medium">Add your PC</span>
-        <span className="text-xs text-muted-foreground">{PC_HOW}</span>
+        <span className="flex items-center justify-between gap-2">
+          <span className="text-sm font-medium">Add your PC</span>
+          {pc.scan && (
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={scan}>
+              <QrCode /> Scan QR
+            </Button>
+          )}
+        </span>
+        <span className="text-xs text-muted-foreground">{pc.scan ? PC_HOW_SCAN : PC_HOW}</span>
         <Input aria-label="Pairing code from your PC" placeholder="battalion://pair?v=1&…" value={text} onChange={(e) => setText(e.target.value)} />
         <div className="flex gap-2">
           <Input aria-label="This phone's name" placeholder="This phone's name" value={device} onChange={(e) => setDevice(e.target.value)} />

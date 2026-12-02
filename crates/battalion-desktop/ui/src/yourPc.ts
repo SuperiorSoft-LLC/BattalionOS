@@ -24,6 +24,8 @@ export interface PcSourcesInfo {
 export const PC_OFFLINE = "Your PC is offline";
 export const PC_INTRO = "Apps from your own PC (its My apps), sent straight to this phone over your Wi-Fi or Tailscale. Only apps signed by your PC are shown, and every install is checked before it runs.";
 export const PC_HOW = "On the PC: Settings > Your phone > Pair a phone. Paste the text under its QR code here.";
+/** PCREPO-5: the same, where the phone can scan (Android). */
+export const PC_HOW_SCAN = "On the PC: Settings > Your phone > Pair a phone. Scan its QR code (here or with the camera app), or paste the text under it.";
 
 /** A pasted text that can be a pairing code (the host checks it fully). */
 export const looksLikePair = (t: string): boolean => t.trim().startsWith("battalion://pair?");

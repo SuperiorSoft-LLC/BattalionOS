@@ -8,7 +8,8 @@ import { Button, NoticeCard, RefusalBanner, type BannerTone } from "../kit";
 type Notice = { text: string; tone: BannerTone };
 import { closeAsks, closeNoticeSeen, CLOSE_NOTICE_TEXT } from "./closeNotice";
 import { firstRunInstalled, firstRunNoticeText } from "./firstRunNotice";
-import { Armory } from "./Armory";
+import { Armory, type PairOfferIn } from "./Armory";
+import { pairChannel, PairBridge } from "./pairLink";
 import { AppFrames } from "./AppFrames";
 import { Desktop } from "./Desktop";
 import { PhoneSettings } from "./PhoneSettings";
@@ -381,6 +382,16 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   }, [phone, manager, open, loadCatalog, os]);
   const openArmoryRef = useRef(openArmory);
   openArmoryRef.current = openArmory;
+  // PCREPO-5: a `battalion://pair` deep link (the camera read the PC's QR) and the Scan QR button, over the Android host's
+  // `bosPair` channel. The link opens Armory > Your PC with the host-checked confirm; nothing pairs until the person taps Pair.
+  const [pairOffer, setPairOffer] = useState<PairOfferIn | null>(null);
+  const pairBridge = useMemo(() => {
+    const c = pairChannel();
+    return c ? new PairBridge(c, (text) => setPairOffer((o) => ({ text, n: (o?.n ?? 0) + 1 }))) : null;
+  }, []);
+  useEffect(() => {
+    if (pairOffer && phone) openArmoryRef.current();
+  }, [pairOffer?.n, phone]);
   // BOS-ARMORY-APP-1: "Repair Armory": the OS puts its own copy back (no Armory needed for this, nor for the OS update).
   const repairArmory = useCallback(() => {
     setArmoryMissing(false);
@@ -462,7 +473,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
         {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
-        {phone && armory && <Armory m={m} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), changed: () => void loadCatalog() } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
+        {phone && armory && <Armory m={m} pairOffer={pairOffer} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), changed: () => void loadCatalog() } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} />}

@@ -60,6 +60,7 @@ pub fn run() {
             os_frame_open_file_take,
             // PCREPO-4: "Your PC", the paired PC as an Armory source.
             os_pc_sources,
+            os_pc_pair_check,
             os_pc_pair,
             os_pc_unpair,
             os_pc_auto_update,
