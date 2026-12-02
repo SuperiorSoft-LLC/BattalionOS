@@ -7,6 +7,7 @@
 //! ```
 //! It prints the `battalion://pair?v=1` text to paste on the phone (an emulator reaches the host loopback through its host alias, or through adb reverse at 127.0.0.1), then
 //! serves until it is stopped. `--platform` names the feed's package (default `android-aarch64`, what every Android takes).
+//! `--short` prints the short `battalion://pair?v=2` text the PC makes since PCREPO-8 (the phone reads name and key from /v1/hello).
 
 use ed25519_dalek::SigningKey;
 
@@ -41,7 +42,7 @@ fn main() {
     let code = "ABCD-EFGH-JKMN-PQRS";
     let pc = pc_mock::MockPc::start_with(&bind, repo, &name, &pc_mock::pub_b64(&key), code, args.iter().any(|a| a == "--chacha"));
     println!("serving {id} {version} at https://{} (repo {})", pc.addr, root.display());
-    println!("{}", pc.payload(&[ep]));
+    println!("{}", if args.iter().any(|a| a == "--short") { pc.short_payload(&[ep]) } else { pc.payload(&[ep]) });
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }

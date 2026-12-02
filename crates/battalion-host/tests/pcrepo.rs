@@ -163,8 +163,11 @@ fn sharing_binds_loopback_only_without_the_lan_opt_in() {
     assert!(r.listening().unwrap().ip().is_loopback());
     let offer = r.pair().unwrap();
     assert_eq!(offer.endpoints, vec![format!("https://127.0.0.1:{}", r.listening().unwrap().port())]);
-    assert!(offer.payload.starts_with("battalion://pair?v=1&name="));
-    assert!(offer.payload.contains(&format!("&cert={}", offer.cert_pin)) && offer.payload.contains("&code="));
+    // PCREPO-8: the short form (no name, no key; the pin as base64url; the code without dashes).
+    let port = r.listening().unwrap().port();
+    assert!(offer.payload.starts_with(&format!("battalion://pair?v=2&e=127.0.0.1:{port}&c=")), "{}", offer.payload);
+    assert!(offer.payload.ends_with(&format!("&k={}", offer.code.replace('-', ""))) && offer.payload.len() <= 150, "{}", offer.payload);
+    assert_eq!(battalion_host::armory::parse_pair(&offer.payload).unwrap().cert, offer.cert_pin);
     assert_eq!(Some(offer.publisher_key.clone()), r.status().publisher_key);
     // The switch survives a restart of the host.
     drop(r);

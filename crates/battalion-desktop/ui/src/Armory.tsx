@@ -611,7 +611,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
           )}
         </span>
         <span className="text-xs text-muted-foreground">{pc.scan ? PC_HOW_SCAN : PC_HOW}</span>
-        <Input aria-label="Pairing code from your PC" placeholder="battalion://pair?v=1&…" value={text} onChange={(e) => setText(e.target.value)} />
+        <Input aria-label="Pairing code from your PC" placeholder="battalion://pair?v=2&…" value={text} onChange={(e) => setText(e.target.value)} />
         <div className="flex gap-2">
           <Input aria-label="This phone's name" placeholder="This phone's name" value={device} onChange={(e) => setDevice(e.target.value)} />
           <Button type="submit" size="sm" disabled={!looksLikePair(text) || busy}>

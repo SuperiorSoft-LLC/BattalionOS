@@ -3,7 +3,7 @@
 //! the QR text -> list (only entries signed by the pinned PC key) -> install and update through the usual checks; a wrong pin,
 //! a tampered package, an offline PC and a revoked device each fail plainly.
 
-use battalion_host::armory::{Armory, ArmoryError, DefaultFetcher, Settings, UpdateOptions};
+use battalion_host::armory::{Armory, ArmoryError, DefaultFetcher, Settings, UpdateOptions, PAIR_CODE_EXPIRED, PAIR_UNREACHABLE, PAIR_WRONG_PC};
 use battalion_host::state::Current;
 use battalion_host::supervisor::{platform_key, Settings as SupSettings};
 use battalion_host::Paths;
@@ -113,7 +113,7 @@ fn a_wrong_certificate_pin_is_refused_before_anything_is_sent() {
     let pc = w.pc();
     let wrong = pc.payload(&[pc.endpoint()]).replace(&pc.cert_pin, &"ab".repeat(32));
     let err = w.armory().pc_pair(&wrong, "Pixel").unwrap_err();
-    assert!(matches!(err, ArmoryError::PcSource(ref m) if m.contains("nothing was sent")), "{err}");
+    assert!(matches!(err, ArmoryError::PcSource(ref m) if m == PAIR_WRONG_PC), "{err}");
     assert_eq!(pc.requests.load(std::sync::atomic::Ordering::SeqCst), 0, "a request reached the server");
     assert!(pc.state.lock().unwrap().code.is_some(), "the code was not spent");
     assert!(w.armory().pc_sources().is_empty());
@@ -125,8 +125,45 @@ fn a_used_pair_code_is_refused() {
     let pc = w.pc();
     let text = pc.payload(&[pc.endpoint()]);
     w.armory().pc_pair(&text, "Pixel").unwrap();
-    let err = w.armory().pc_pair(&text, "Pixel").unwrap_err().to_string();
-    assert!(err.contains("refused the pairing") && err.contains("works once"), "{err}");
+    let err = w.armory().pc_pair(&text, "Pixel").unwrap_err();
+    // PCREPO-8: one plain sentence (was "refused the pairing ... works once").
+    assert!(matches!(err, ArmoryError::PcSource(ref m) if m == PAIR_CODE_EXPIRED), "{err}");
+}
+
+#[test]
+fn an_unreachable_pc_says_how_to_reach_it() {
+    let w = World::new("unreachable");
+    let pc = w.pc();
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_ep = format!("https://{}", dead.local_addr().unwrap());
+    drop(dead);
+    let err = w.armory().pc_pair(&pc.payload(&[dead_ep]), "Pixel").unwrap_err();
+    assert!(matches!(err, ArmoryError::PcSource(ref m) if m == PAIR_UNREACHABLE), "{err}");
+    assert!(pc.state.lock().unwrap().code.is_some(), "the code was not spent");
+}
+
+#[test]
+fn a_short_payload_pairs_and_pins_the_key_from_hello() {
+    let w = World::new("short");
+    w.publish("hello", "1.0.0");
+    let pc = w.pc();
+    let text = pc.short_payload(&[pc.addr.to_string()]);
+    assert!(text.len() <= 150 && !text.contains("pub=") && !text.contains("name="), "{text}");
+    let a = w.armory();
+    let src = a.pc_pair(&text, "Pixel").unwrap();
+    assert_eq!((src.name.as_str(), src.key.as_str()), ("Office PC", pub_b64(&w.pc_key).as_str()));
+    assert_eq!(a.catalog().unwrap().apps.iter().filter(|e| e.app.id == "hello").count(), 1);
+    // A short payload over the wrong certificate is refused before anything is sent.
+    let other = w.pc();
+    // The other PC's address and code, with this PC's pin: the other PC's certificate does not match.
+    let err = a.pc_pair(&other.short_payload(&[other.addr.to_string()]).replace(&other_pin(&other), &other_pin(&pc)), "Pixel").unwrap_err();
+    assert!(matches!(err, ArmoryError::PcSource(ref m) if m == PAIR_WRONG_PC), "{err}");
+    assert_eq!(other.requests.load(std::sync::atomic::Ordering::SeqCst), 0, "a request reached the other PC");
+}
+
+/// The `c=` of a mock's short payload.
+fn other_pin(pc: &MockPc) -> String {
+    pc.short_payload(&[]).split("&c=").nth(1).unwrap().split('&').next().unwrap().to_string()
 }
 
 #[test]

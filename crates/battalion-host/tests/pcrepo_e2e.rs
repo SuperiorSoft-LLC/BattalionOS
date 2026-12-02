@@ -80,9 +80,23 @@ fn a_multi_mb_personal_app_goes_from_the_pc_to_the_phone_over_the_real_server() 
     assert!(st.error.is_none() && st.listening.as_deref().is_some_and(|a| a.starts_with("127.0.0.1:")), "{st:?}");
     let offer = share.pair().unwrap();
 
+    // PCREPO-8: the QR is the short form; the old long form of the same offer is printed for comparison.
+    let enc = |t: &str| t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let long = format!("battalion://pair?v=1&name={}{}&cert={}&pub={}&code={}", enc(&offer.name), offer.endpoints.iter().map(|e| format!("&ep={}", enc(e))).collect::<String>(), offer.cert_pin, enc(&offer.publisher_key), offer.code);
+    eprintln!("pair payload: long v1 {} chars, short v2 {} chars: {}", long.len(), offer.payload.len(), offer.payload);
+    assert!(offer.payload.len() <= 150 && offer.payload.starts_with("battalion://pair?v=2&"), "{}", offer.payload);
+    assert!(!offer.payload.contains(&offer.publisher_key) && !offer.payload.contains("name="), "{}", offer.payload);
+
     let a = phone.armory();
+    // A short payload whose pin is not this PC's certificate: refused, the code not spent, nothing paired.
+    let c = offer.payload.split("&c=").nth(1).unwrap().split('&').next().unwrap();
+    let err = a.pc_pair(&offer.payload.replace(c, &"A".repeat(43)), "Pixel test").unwrap_err().to_string();
+    assert!(err.contains(battalion_host::armory::PAIR_WRONG_PC), "{err}");
+    assert!(share.devices().is_empty() && a.pc_sources().is_empty());
     let src = a.pc_pair(&offer.payload, "Pixel test").unwrap();
     assert_eq!(share.devices().len(), 1);
+    // The publisher key and the name came from /v1/hello over the pinned TLS.
+    assert_eq!((src.key.as_str(), src.name.as_str()), (offer.publisher_key.as_str(), offer.name.as_str()));
     let listed = a.catalog().unwrap();
     let e = listed.apps.iter().find(|e| e.app.id == "big").expect("listed from the PC");
     assert_eq!(e.source, format!("pc:{}", src.id));

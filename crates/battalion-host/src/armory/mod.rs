@@ -51,7 +51,7 @@ pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing,
 pub use info::Offer;
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
 pub use actions::{ActionCall, ActionOffer, ACTION_OP};
-pub use pcsource::{parse_pair, PairPayload, PcListing, PcRepoSettings, PcSource, PcStatus};
+pub use pcsource::{parse_pair, PairPayload, PAIR_CODE_EXPIRED, PAIR_UNREACHABLE, PAIR_WRONG_PC, PcListing, PcRepoSettings, PcSource, PcStatus};
 pub use personal::{InboxEvent, InboxRequest, InboxResult, PersonalApp, PersonalOffer};
 pub use install::{Installed, InstalledApp};
 pub use progress::{Progress, ProgressSink};

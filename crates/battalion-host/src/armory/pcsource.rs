@@ -3,8 +3,9 @@
 //! PCREPO-0 DESIGN.md, sections 3 and 5).
 //!
 //! ```text
-//! pair     battalion://pair?v=1&name&ep..&cert&pub&code -> TLS (leaf sha256 == cert, else nothing is sent)
-//!          -> POST /v1/pair {code, deviceName} -> {deviceId, secret}
+//! pair     battalion://pair?v=2&e=host[:port],..&c=<pin b64url>&k=<code>   (PCREPO-8, short; the long v=1 form still reads)
+//!          -> TLS (leaf sha256 == cert, else nothing is sent) -> POST /v1/pair {code, deviceName} -> {deviceId, secret}
+//!          -> v=2: GET /v1/hello over the same pinned TLS -> {name, pub}: the pub is pinned from here (the cert authenticates the PC)
 //!          os.json armory.pcSources += {id, name, endpoints, cert, pub}; the secret -> <home>/keys/pc-sources/<id>.secret
 //! fetch    pc://<id>/v1/<path> -> each endpoint in turn (the last one that answered first), pinned TLS 1.3,
 //!          Authorization: Bearer <id>.<secret>
@@ -51,17 +52,19 @@ impl PcRepoSettings {
     }
 }
 
-/// A `battalion://pair?v=1` payload, checked.
+/// A `battalion://pair` payload (v=1 long, v=2 short), checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairPayload {
+    /// The PC's name; the short form carries none ("Your PC" until `/v1/hello` names it).
     pub name: String,
     /// `https://host:port`, in the PC's order (LAN first, then Tailscale).
     pub endpoints: Vec<String>,
     /// Lower-case hex SHA-256 of the PC's certificate (DER).
     pub cert: String,
-    /// The PC publisher key (minisign base64 line): the only key whose apps this source lists.
-    pub key: String,
-    /// The one-time pair code, upper case, dashes kept as given.
+    /// The PC publisher key (minisign base64 line): the only key whose apps this source lists. `None` in the short form: it
+    /// is read from `/v1/hello` over the pinned TLS while pairing.
+    pub key: Option<String>,
+    /// The one-time pair code, upper case, as `XXXX-XXXX-XXXX-XXXX`.
     pub code: String,
 }
 
@@ -154,48 +157,85 @@ fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-/// Parse and check a `battalion://pair?v=1&...` payload (the QR text, or the same text pasted).
+/// The port a short-form endpoint without one uses (the PC's default `pcRepo.port`).
+const SHORT_DEFAULT_PORT: u16 = 18994;
+const CODE_SYMBOLS: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Parse and check a `battalion://pair?...` payload (the QR text, or the same text pasted): the short v=2 form
+/// (`e`, `c`, `k`) or the long v=1 form (`name`, `ep`, `cert`, `pub`, `code`).
 pub fn parse_pair(text: &str) -> Result<PairPayload> {
     let t = text.trim();
     let query = t.strip_prefix("battalion://pair?").ok_or_else(|| bad("this is not a BattalionOS pairing code (it starts with battalion://pair?)"))?;
-    let (mut v, mut name, mut eps, mut cert, mut key, mut code) = (None, None, Vec::new(), None, None, None);
+    let mut f: HashMap<&str, Vec<String>> = HashMap::new();
     for part in query.split('&').filter(|p| !p.is_empty()) {
         let (k, val) = part.split_once('=').unwrap_or((part, ""));
         let val = pct_decode(val).ok_or_else(|| bad(format!("'{k}' is not readable")))?;
-        match k {
-            "v" => v = Some(val),
-            "name" => name = Some(val),
-            "ep" => eps.push(val),
-            "cert" => cert = Some(val),
-            "pub" => key = Some(val),
-            "code" => code = Some(val),
-            _ => {} // a later minor field: ignored
-        }
+        f.entry(k).or_default().push(val); // a later minor field: kept, unused
     }
-    match v.as_deref() {
-        Some("1") => {}
-        Some(other) => return Err(bad(format!("pairing version {other} is newer than this phone understands (v=1); update BattalionOS"))),
-        None => return Err(bad("the pairing code has no version (v=1)")),
-    }
+    let one = |k: &str| f.get(k).and_then(|v| v.first()).cloned();
+    let short = match one("v").as_deref() {
+        Some("1") => false,
+        Some("2") => true,
+        Some(other) => return Err(bad(format!("pairing version {other} is newer than this phone understands (v=1, v=2); update BattalionOS"))),
+        None => return Err(bad("the pairing code has no version (v=1 or v=2)")),
+    };
+    let eps: Vec<String> = if short {
+        one("e").unwrap_or_default().split(',').map(str::trim).filter(|e| !e.is_empty()).map(long_endpoint).collect()
+    } else {
+        f.get("ep").cloned().unwrap_or_default()
+    };
     let endpoints = eps.iter().map(|e| check_endpoint(e)).collect::<std::result::Result<Vec<_>, _>>().map_err(bad)?;
     if endpoints.is_empty() {
-        return Err(bad("the pairing code names no address of the PC (ep)"));
+        return Err(bad(format!("the pairing code names no address of the PC ({})", if short { "e" } else { "ep" })));
     }
-    let cert = cert.unwrap_or_default().trim().to_ascii_lowercase();
-    if cert.len() != 64 || !cert.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(bad("the certificate pin (cert) is not 64 hex characters"));
-    }
-    let key = key.unwrap_or_default().trim().to_string();
-    if minisign_verify::PublicKey::from_base64(&key).is_err() {
-        return Err(bad("the PC's publisher key (pub) is not a minisign public key"));
-    }
-    let code = code.unwrap_or_default().trim().to_ascii_uppercase();
+    let cert = if short {
+        pin_hex_of_b64url(one("c").unwrap_or_default().trim()).ok_or_else(|| bad("the certificate pin (c) is not 43 base64url characters"))?
+    } else {
+        let cert = one("cert").unwrap_or_default().trim().to_ascii_lowercase();
+        if cert.len() != 64 || !cert.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(bad("the certificate pin (cert) is not 64 hex characters"));
+        }
+        cert
+    };
+    let key = if short {
+        None
+    } else {
+        let key = one("pub").unwrap_or_default().trim().to_string();
+        if minisign_verify::PublicKey::from_base64(&key).is_err() {
+            return Err(bad("the PC's publisher key (pub) is not a minisign public key"));
+        }
+        Some(key)
+    };
+    let code = one(if short { "k" } else { "code" }).unwrap_or_default().trim().to_ascii_uppercase();
     let symbols = code.chars().filter(|c| *c != '-').count();
-    if symbols != 16 || !code.chars().all(|c| c == '-' || "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)) {
+    if symbols != 16 || !code.chars().all(|c| c == '-' || CODE_SYMBOLS.contains(c)) {
         return Err(bad("the one-time code is not 16 symbols (XXXX-XXXX-XXXX-XXXX)"));
     }
-    let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n.len() <= 64 && !n.chars().any(char::is_control)).unwrap_or_else(|| "Your PC".into());
+    // Sent as the PC shows it (XXXX-XXXX-XXXX-XXXX); the short form carries it without dashes.
+    let bare: Vec<char> = code.chars().filter(|c| *c != '-').collect();
+    let code = bare.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-");
+    let name = clean_pc_name(one("name").as_deref()).unwrap_or_else(|| "Your PC".into());
     Ok(PairPayload { name, endpoints, cert, key, code })
+}
+
+fn clean_pc_name(n: Option<&str>) -> Option<String> {
+    n.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n.len() <= 64 && !n.chars().any(char::is_control))
+}
+
+/// A short-form endpoint (`host`, `host:port`, `[v6]:port`) as `https://host:port`.
+fn long_endpoint(e: &str) -> String {
+    let has_port = match e.rfind(']') {
+        Some(b) => e[b..].contains(':'),
+        None => e.contains(':'),
+    };
+    if has_port { format!("https://{e}") } else { format!("https://{e}:{SHORT_DEFAULT_PORT}") }
+}
+
+/// A base64url (unpadded) SHA-256 pin as lower-case hex, or `None` when it is not 32 bytes.
+fn pin_hex_of_b64url(s: &str) -> Option<String> {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok()?;
+    (b.len() == 32).then(|| b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 // ---- the paired PCs: os.json and the secret --------------------------------------------------------------------------------
@@ -328,6 +368,42 @@ fn is_pin_refusal(e: &ureq::Error) -> bool {
         }
     }
     s.contains(PIN_REFUSED)
+}
+
+// ---- pairing errors (PCREPO-8: one plain sentence per case) -------------------------------------------------------------
+
+/// The PC refused the one-time code: it was used, it expired, or another code is live.
+pub const PAIR_CODE_EXPIRED: &str = "Code expired: click Pair a phone again on your PC";
+/// No endpoint answered.
+pub const PAIR_UNREACHABLE: &str = "Can't reach your PC. On the PC, turn on Allow on my home network; on the go, check Tailscale is on";
+/// An endpoint answered with another certificate than the QR's pin. Nothing was sent to it.
+pub const PAIR_WRONG_PC: &str = "This isn't the PC that made the code";
+const PAIR_TOO_MANY: &str = "Too many tries: wait a minute, then click Pair a phone again on your PC";
+
+/// The words for a refused `POST /v1/pair` (the HTTP status, and the PC's own reason when it gave one).
+fn refused_text(status: u16, name: &str, why: Option<&str>) -> String {
+    match status {
+        401 | 403 | 410 => PAIR_CODE_EXPIRED.to_string(),
+        429 => PAIR_TOO_MANY.to_string(),
+        _ => format!("{name} refused the pairing ({status}{}); click Pair a phone again on your PC", why.map(|w| format!(": {w}")).unwrap_or_default()),
+    }
+}
+
+/// The short form: after pairing, `GET /v1/hello` over the same pinned agent; returns the PC's `(name, pub)`. The pub is
+/// pinned from here on (the certificate pin is what authenticates the PC).
+fn pair_hello(agent: &ureq::Agent, ep: &str, id: &str, secret: &str) -> Result<(String, String)> {
+    let resp = match agent.get(&format!("{ep}/v1/hello")).set("Authorization", &format!("Bearer {id}.{secret}")).call() {
+        Ok(r) => r,
+        Err(e) if is_pin_refusal(&e) => return Err(bad(PAIR_WRONG_PC)),
+        Err(e) => return Err(bad(format!("your PC paired but did not say who it is ({e}); click Pair a phone again on your PC"))),
+    };
+    let v: serde_json::Value = resp.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let key = v.get("pub").and_then(|k| k.as_str()).unwrap_or_default().trim().to_string();
+    if minisign_verify::PublicKey::from_base64(&key).is_err() {
+        return Err(bad("your PC did not give a usable publisher key; click Pair a phone again on your PC"));
+    }
+    let name = clean_pc_name(v.get("name").and_then(|n| n.as_str())).unwrap_or_else(|| "Your PC".into());
+    Ok((name, key))
 }
 
 // ---- the transport: pc:// urls -----------------------------------------------------------------------------------------------
@@ -524,9 +600,9 @@ impl Armory {
             .collect()
     }
 
-    /// Pair with the PC of a `battalion://pair?v=1` payload: pinned TLS to the first endpoint that answers, then the one-time
-    /// code. The code is spent by the first PC that answers, so a refusal stops here. A PC paired before with the same
-    /// publisher key is replaced.
+    /// Pair with the PC of a `battalion://pair` payload: pinned TLS to the first endpoint that answers, then the one-time code;
+    /// for the short form, then `/v1/hello` over the same pinned TLS for the PC's name and publisher key. The code is spent by
+    /// the first PC that answers, so a refusal stops here. A PC paired before with the same publisher key is replaced.
     pub fn pc_pair(&self, payload: &str, device_name: &str) -> Result<PcSource> {
         let p = parse_pair(payload)?;
         let settings = PcRepoSettings::load(&self.paths);
@@ -535,7 +611,6 @@ impl Armory {
         let device = if device.is_empty() { "Phone" } else { device };
         let body = serde_json::json!({"code": p.code, "deviceName": device}).to_string();
         let mut pin_refused = false;
-        let mut last = String::new();
         for ep in &p.endpoints {
             match agent.post(&format!("{ep}/v1/pair")).set("Content-Type", "application/json").send_string(&body) {
                 Ok(resp) => {
@@ -545,9 +620,13 @@ impl Armory {
                     if !safe_id(&id) || secret.is_empty() || secret.contains(char::is_whitespace) {
                         return Err(bad(format!("{} answered the pairing without a usable device id and secret", p.name)));
                     }
-                    let src = PcSource { id: id.clone(), name: p.name.clone(), endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: p.key.clone(), paired_at: now_ms() };
+                    let (name, key) = match &p.key {
+                        Some(k) => (p.name.clone(), k.clone()),
+                        None => pair_hello(&agent, ep, &id, &secret)?,
+                    };
+                    let src = PcSource { id: id.clone(), name, endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: key.clone(), paired_at: now_ms() };
                     write_secret(&self.paths, &id, &secret)?;
-                    let old: Vec<String> = self.pc_sources().into_iter().filter(|s| s.key.trim() == p.key.trim() && s.id != id).map(|s| s.id).collect();
+                    let old: Vec<String> = self.pc_sources().into_iter().filter(|s| s.key.trim() == key.trim() && s.id != id).map(|s| s.id).collect();
                     let entry = serde_json::to_value(&src).map_err(|e| bad(e.to_string()))?;
                     edit_sources(&self.paths, |list| {
                         list.retain(|x| x.get("id").and_then(|i| i.as_str()).map_or(true, |i| i != id && !old.iter().any(|o| o == i)));
@@ -561,26 +640,13 @@ impl Armory {
                 }
                 Err(ureq::Error::Status(code, resp)) => {
                     let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
-                    return Err(bad(format!(
-                        "{} refused the pairing ({code}{}). A code works once and for 10 minutes: show a new one on the PC and try again",
-                        p.name,
-                        why.map(|w| format!(": {w}")).unwrap_or_default()
-                    )));
+                    return Err(bad(refused_text(code, &p.name, why.as_deref())));
                 }
-                Err(e) if is_pin_refusal(&e) => {
-                    pin_refused = true;
-                    last = format!("{ep}: {PIN_REFUSED}");
-                }
-                Err(e) => last = format!("{ep}: {e}"),
+                Err(e) if is_pin_refusal(&e) => pin_refused = true,
+                Err(_) => {}
             }
         }
-        if pin_refused {
-            return Err(bad(format!("the computer at that address is not {} ({last}); nothing was sent. Scan the code shown on your PC again", p.name)));
-        }
-        Err(bad(format!(
-            "can't reach {} ({last}). Open BattalionOS on the PC with sharing on, on the same Wi-Fi (or Tailscale); if Windows asked about the firewall, allow Private networks",
-            p.name
-        )))
+        Err(bad(if pin_refused { PAIR_WRONG_PC } else { PAIR_UNREACHABLE }))
     }
 
     /// Unpair: the source and its secret go; apps installed from it stay (pinned to the PC key) and get no more updates.
@@ -727,7 +793,7 @@ mod tests {
         assert_eq!(p.name, "Office PC");
         assert_eq!(p.endpoints, vec!["https://pc-a.example.com:18994", "https://pc-b.example.com:18994"]);
         assert_eq!(p.cert, PIN);
-        assert_eq!(p.key, KEY);
+        assert_eq!(p.key.as_deref(), Some(KEY));
         assert_eq!(p.code, "ABCD-EFGH-JKMN-PQRS");
     }
 
@@ -735,7 +801,7 @@ mod tests {
     fn a_bad_pair_payload_says_why() {
         let cases = [
             ("infantry://connect?url=ws://x", "battalion://pair"),
-            (&payload().replace("v=1", "v=2"), "newer"),
+            (&payload().replace("v=1", "v=3"), "newer"),
             (&payload().replace("ep=https://pc-a", "ep=http://pc-a"), "not https"),
             (&payload().replace(&PIN.to_uppercase(), "abc"), "64 hex"),
             (&payload().replace(KEY, "nope"), "minisign"),
@@ -748,6 +814,63 @@ mod tests {
         }
         let no_ep: String = payload().split('&').filter(|p| !p.starts_with("ep=")).collect::<Vec<_>>().join("&");
         assert!(parse_pair(&no_ep).unwrap_err().to_string().contains("no address"));
+    }
+
+    /// PCREPO-8: the short form the PC now makes (`pcrepo::payload`).
+    fn short() -> String {
+        crate::armory::pcrepo::payload(&["https://192.168.1.20:18994".into(), "https://100.101.102.103:18995".into()], PIN, "ABCD-EFGH-JKMN-PQRS")
+    }
+
+    #[test]
+    fn the_short_pair_payload_is_read_with_no_key_until_hello() {
+        let t = short();
+        assert!(t.len() <= 150, "{} chars: {t}", t.len());
+        let p = parse_pair(&t).unwrap();
+        assert_eq!(p.endpoints, vec!["https://192.168.1.20:18994", "https://100.101.102.103:18995"]);
+        assert_eq!((p.cert.as_str(), p.key.as_deref(), p.code.as_str(), p.name.as_str()), (PIN, None, "ABCD-EFGH-JKMN-PQRS", "Your PC"));
+        // The long v=1 form still reads, key and name included.
+        let old = parse_pair(&payload()).unwrap();
+        assert_eq!((old.key.as_deref(), old.name.as_str()), (Some(KEY), "Office PC"));
+    }
+
+    #[test]
+    fn a_bad_short_pair_payload_says_why() {
+        let t = short();
+        let c = t.split("&c=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        let cases = [
+            (t.replace(&c, &c[..20]), "43 base64url"),
+            (t.replace(&c, &"!".repeat(43)), "43 base64url"),
+            (t.replace("&k=ABCDEFGHJKMNPQRS", "&k=ABCD"), "16 symbols"),
+            (t.replace("e=192.168.1.20,100.101.102.103:18995", "e="), "no address of the PC (e)"),
+            (t.replace("e=192.168.1.20", "e=192.168.1.20/x"), "not https://host:port"),
+        ];
+        for (text, want) in cases {
+            let e = parse_pair(&text).unwrap_err().to_string();
+            assert!(e.contains(want), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn short_endpoints_take_the_default_port_and_keep_v6() {
+        assert_eq!(long_endpoint("192.168.1.20"), "https://192.168.1.20:18994");
+        assert_eq!(long_endpoint("pc.example.com:443"), "https://pc.example.com:443");
+        assert_eq!(long_endpoint("[fd00::1]:18995"), "https://[fd00::1]:18995");
+        assert_eq!(long_endpoint("[fd00::1]"), "https://[fd00::1]:18994");
+    }
+
+    #[test]
+    fn an_expired_or_used_code_reads_code_expired() {
+        for status in [401, 403, 410] {
+            assert_eq!(refused_text(status, "Office PC", Some("no pairing code is live on this PC")), PAIR_CODE_EXPIRED);
+        }
+        assert_eq!(PAIR_CODE_EXPIRED, "Code expired: click Pair a phone again on your PC");
+        assert!(refused_text(500, "Office PC", Some("disk full")).contains("Office PC refused the pairing (500: disk full)"));
+    }
+
+    #[test]
+    fn the_pc_unreachable_and_wrong_pc_words_are_plain() {
+        assert_eq!(PAIR_UNREACHABLE, "Can't reach your PC. On the PC, turn on Allow on my home network; on the go, check Tailscale is on");
+        assert_eq!(PAIR_WRONG_PC, "This isn't the PC that made the code");
     }
 
     #[test]
