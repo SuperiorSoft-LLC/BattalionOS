@@ -2045,6 +2045,15 @@ pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Va
     Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMs": s.poll_ms}))
 }
 
+/// PCREPO-5: check a `battalion://pair?v=1` text (a deep link or a scanned QR: untrusted) with the same checks as `os_pc_pair`,
+/// without contacting the PC or pairing: `{name, endpoints}` for the confirm ("Pair with <name>?"). Nothing pairs here.
+#[tauri::command]
+pub async fn os_pc_pair_check(window: WebviewWindow, payload: String) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_pair_check").map_err(|e| e.to_string())?;
+    let p = battalion_host::armory::parse_pair(&payload).map_err(|e| e.to_string())?;
+    Ok(json!({"name": p.name, "endpoints": p.endpoints}))
+}
+
 /// Pair with a PC from its `battalion://pair?v=1` text (the QR, pasted). Pinned TLS, then the one-time code.
 #[tauri::command]
 pub async fn os_pc_pair(window: WebviewWindow, host: State<'_, Host>, payload: String, device_name: Option<String>) -> R<Value> {

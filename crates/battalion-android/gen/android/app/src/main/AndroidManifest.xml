@@ -41,6 +41,14 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- PCREPO-5: the PC's pairing QR (`battalion://pair?v=1&...`) read by the camera app opens BattalionOS: the link goes to
+                 Armory > Your PC as an untrusted payload (the host's checks, then the person's confirm; MainActivity.kt `bosPair`). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="battalion" android:host="pair" />
+            </intent-filter>
         </activity>
 
 

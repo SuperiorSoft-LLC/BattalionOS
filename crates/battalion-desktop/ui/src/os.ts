@@ -99,6 +99,8 @@ export interface Os {
   installFromFolder?(req: FolderRequest): Promise<FolderResult>;
   /** PCREPO-4: "Your PC": the paired PCs, pairing from the QR text, unpair, and the autoUpdate run. Optional: a host without them shows no Your PC tab. */
   pcSources?(): Promise<PcSourcesInfo>;
+  /** PCREPO-5: the host's checks on an untrusted pairing text (deep link, scan), without pairing. */
+  pcPairCheck?(payload: string): Promise<{ name: string; endpoints: string[] }>;
   pcPair?(payload: string, deviceName: string): Promise<void>;
   pcUnpair?(id: string): Promise<void>;
   pcAutoUpdate?(): Promise<void>;
@@ -284,6 +286,7 @@ export const hostOs: Os = {
   linkLocalRepo: async (name, path) => void (await call("os_local_repo_link", { name, path })),
   installFromFolder: (req) => call<FolderResult>("os_install_from_folder", { ...req }),
   pcSources: () => call<PcSourcesInfo>("os_pc_sources"),
+  pcPairCheck: (payload) => call<{ name: string; endpoints: string[] }>("os_pc_pair_check", { payload }),
   pcPair: async (payload, deviceName) => void (await call("os_pc_pair", { payload, deviceName })),
   pcUnpair: async (id) => void (await call("os_pc_unpair", { id })),
   pcAutoUpdate: async () => void (await call("os_pc_auto_update")),

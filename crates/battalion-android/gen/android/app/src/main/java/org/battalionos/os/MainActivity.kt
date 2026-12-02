@@ -13,6 +13,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  companion object {
+    /** PCREPO-5: the longest pairing link taken (a real one is well under 2 KB); the shell's MAX_PAIR_TEXT. */
+    const val MAX_PAIR_TEXT = 4096
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // The shell is dark: light status and navigation bar icons.
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
@@ -38,6 +43,24 @@ class MainActivity : TauriActivity() {
 
   private fun statusOf(i: android.content.Intent?) {
     if (i?.action == OsUpdate.ACTION_STATUS) OsUpdate.status(this, i)
+    pairLinkOf(i)?.let { link ->
+      // PCREPO-5: kept until the shell takes it (op "hello"), or handed over now when the shell is already listening.
+      val send = pairToShell
+      if (send != null) send(JSONObject().put("ev", "pairLink").put("text", link)) else pendingPair = link
+    }
+  }
+
+  // PCREPO-5: a `battalion://pair` link (the PC's QR read by the camera app). Only the text goes on: it is untrusted, so the shell
+  // has the host check it (os_pc_pair_check) and the person confirm before anything pairs. Nothing here acts on it.
+  @Volatile private var pendingPair: String? = null
+  @Volatile private var pairToShell: ((JSONObject) -> Unit)? = null
+
+  private fun pairLinkOf(i: android.content.Intent?): String? {
+    if (i?.action != android.content.Intent.ACTION_VIEW) return null
+    val d = i.data ?: return null
+    if (d.scheme != "battalion" || d.host != "pair") return null
+    val text = i.dataString ?: return null
+    return if (text.length <= MAX_PAIR_TEXT) text else null
   }
 
   // AND-6 (f4f965ad): taps before the shell has drawn (the native splash, the still blank WebView) are recorded here in CSS px of
@@ -82,6 +105,24 @@ class MainActivity : TauriActivity() {
       if (m.optString("op") == "osInstall") {
         val ctx = applicationContext
         Thread { OsUpdate.install(ctx, m.optString("apk"), m.optString("sha256")) }.start()
+      }
+    }
+    // PCREPO-5: the shell's channel for pairing with a PC: op "hello" takes the link that opened BattalionOS (later links are
+    // sent as they come), op "scan" opens Google's code scanner (QR only, no camera permission for BattalionOS; as os_scan_code).
+    WebViewCompat.addWebMessageListener(webView, "bosPair", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
+      if (!isMainFrame) return@addWebMessageListener
+      val send: (JSONObject) -> Unit = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
+      pairToShell = send
+      val m = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (_: Exception) { return@addWebMessageListener }
+      when (m.optString("op")) {
+        "hello" -> {
+          val link = pendingPair
+          pendingPair = null
+          if (link != null) send(JSONObject().put("ev", "pairLink").put("text", link))
+        }
+        "scan" -> NativeCalls.scan(this) { ok, v ->
+          send(JSONObject().put("ev", "scan").put("ok", ok).apply { if (ok) put("text", v ?: JSONObject.NULL) else put("error", v) })
+        }
       }
     }
     WebViewCompat.addWebMessageListener(webView, "bosSlots", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
