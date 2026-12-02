@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "../vendor/kit/styles.css";
+import { App } from "./App";
+import { osServices, servicesOver, type ServicesApi } from "./api";
+import { mockEngine } from "./mock/engine";
+
+/** The mock's options from the address (`?mock=docker-off`, `?mock=empty`, `?mock=slow`), so every state can be looked at. */
+function mockFrom(search: string) {
+  const mock = new URLSearchParams(search).get("mock") ?? "";
+  const flags = new Set(mock.split(","));
+  return mockEngine({
+    dockerOff: flags.has("docker-off"),
+    empty: flags.has("empty"),
+    latencyMs: flags.has("slow") ? 1200 : 120,
+    pickCatalogText: () =>
+      new Promise((resolve) => {
+        const input = Object.assign(document.createElement("input"), { type: "file", accept: ".json,application/json" });
+        input.onchange = () => void (input.files?.[0]?.text().then(resolve, () => resolve(null)) ?? resolve(null));
+        input.oncancel = () => resolve(null);
+        input.click();
+      }),
+  });
+}
+
+/** Under BattalionOS: the OS's engine when it serves `os_services_targets`; until slice A7 it does not, so the mock. */
+async function pick(): Promise<{ api: ServicesApi; preview: boolean }> {
+  const os = osServices();
+  if (os && !new URLSearchParams(location.search).has("mock")) {
+    const answered = await Promise.race([os.targets().then(() => true, () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1500))]);
+    if (answered) return { api: os, preview: false };
+  }
+  return { api: servicesOver(mockFrom(location.search), async () => "preview-catalog.json"), preview: true };
+}
+
+void pick().then(({ api, preview }) =>
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App api={api} preview={preview} />
+    </StrictMode>,
+  ),
+);
