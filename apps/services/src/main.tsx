@@ -6,13 +6,19 @@ import { App } from "./App";
 import { osServices, servicesOver, type ServicesApi } from "./api";
 import { mockEngine } from "./mock/engine";
 
-/** The mock's options from the address (`?mock=docker-off`, `?mock=empty`, `?mock=slow`), so every state can be looked at. */
+/**
+ * The mock's options from the address, so every state can be looked at: `?mock=docker-off`, `empty`, `slow`, `no-servers`,
+ * `server-down` (home-server offline), `audit-broken` (one edited audit line on home-server).
+ */
 function mockFrom(search: string) {
   const mock = new URLSearchParams(search).get("mock") ?? "";
   const flags = new Set(mock.split(","));
   return mockEngine({
     dockerOff: flags.has("docker-off"),
     empty: flags.has("empty"),
+    servers: !flags.has("no-servers"),
+    serverDown: flags.has("server-down"),
+    auditBroken: flags.has("audit-broken"),
     latencyMs: flags.has("slow") ? 1200 : 120,
     pickCatalogText: () =>
       new Promise((resolve) => {

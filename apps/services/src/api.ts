@@ -5,7 +5,26 @@
 // the OS serves these calls, the page runs on the mock engine (src/mock/engine.ts), which answers the very same calls over
 // the same Transport. Swapping is choosing the transport; nothing above this file changes.
 import { connect, frameTransport, type Transport } from "@battalionos/app-api";
-import type { Backup, Catalog, InstalledService, LogLine, OpDone, PlannedOp, PlanRequest, Progress, Target } from "./types";
+import type {
+  AdoptableContainer,
+  AuditLog,
+  AuditSide,
+  Backup,
+  Catalog,
+  DeviceSet,
+  InstalledService,
+  KnownDevice,
+  LogLine,
+  OpDone,
+  PlannedOp,
+  PlanRequest,
+  Progress,
+  ServerAddress,
+  ServerAdded,
+  ServerCheck,
+  ServerProbe,
+  Target,
+} from "./types";
 
 /** The `os_services_*` names, one place. The engine command each maps to is in the comment (section 3.1). */
 export const CMD = {
@@ -21,6 +40,14 @@ export const CMD = {
   restart: "os_services_restart", //              restart (session level)
   start: "os_services_start",
   stop: "os_services_stop",
+  serverProbe: "os_services_server_probe", //     SSH first connect: the host key to confirm (section 5.3)
+  serverTrust: "os_services_server_trust", //     pin the host key, log in, run the check
+  serverInstall: "os_services_server_install", // install the manager with this device as pinned admin (4.2 A)
+  serverPair: "os_services_server_pair", //       pair with the manager's one-time code (4.2 B)
+  adoptable: "os_services_adoptable", //          adoptable.list (read-only)
+  audit: "os_services_audit", //                  the target's audit.jsonl, or this device's own
+  devices: "os_services_devices", //              devices.json of a server
+  devicesKnown: "os_services_devices_known", //   devices this PC knows (PCREPO pairing), offered for devices.add
 } as const;
 
 export const EVENT = {
@@ -44,6 +71,18 @@ export interface ServicesApi {
   restart(target: string, service: string): Promise<void>;
   start(target: string, service: string): Promise<void>;
   stop(target: string, service: string): Promise<void>;
+  /** "Add server", step 1: connect and answer the host key. Nothing is trusted yet. */
+  serverProbe(address: ServerAddress): Promise<ServerProbe>;
+  /** Step 2: the person confirmed this fingerprint: pin it, log in, check the server. */
+  serverTrust(probeId: string, fingerprint: string): Promise<ServerCheck>;
+  /** Step 3a: install the manager with this device pinned as its first admin. */
+  serverInstall(probeId: string, name: string): Promise<ServerAdded>;
+  /** Step 3b: a manager already runs: pair with the code from its log. */
+  serverPair(probeId: string, name: string, code: string): Promise<ServerAdded>;
+  adoptable(target: string): Promise<AdoptableContainer[]>;
+  audit(target: string, side: AuditSide): Promise<AuditLog>;
+  devices(target: string): Promise<DeviceSet>;
+  devicesKnown(): Promise<KnownDevice[]>;
   onProgress(cb: (p: Progress) => void): () => void;
   onDone(cb: (d: OpDone) => void): () => void;
   /** Something changed on a target (this page, an agent, a health event): read its list again. */
@@ -78,6 +117,14 @@ export function servicesOver(t: Transport, pickFile: (title: string) => Promise<
     restart: async (target, service) => void (await call(CMD.restart, { target, service })),
     start: async (target, service) => void (await call(CMD.start, { target, service })),
     stop: async (target, service) => void (await call(CMD.stop, { target, service })),
+    serverProbe: (address) => call(CMD.serverProbe, { ...address }),
+    serverTrust: (probeId, fingerprint) => call(CMD.serverTrust, { probeId, fingerprint }),
+    serverInstall: (probeId, name) => call(CMD.serverInstall, { probeId, name }),
+    serverPair: (probeId, name, code) => call(CMD.serverPair, { probeId, name, code }),
+    adoptable: (target) => call(CMD.adoptable, { target }),
+    audit: (target, side) => call(CMD.audit, { target, side }),
+    devices: (target) => call(CMD.devices, { target }),
+    devicesKnown: () => call(CMD.devicesKnown),
     onProgress: (cb) => on(EVENT.progress, (m) => cb(strip(m) as unknown as Progress)),
     onDone: (cb) => on(EVENT.done, (m) => cb(strip(m) as unknown as OpDone)),
     onChanged: (cb) => on(EVENT.changed, (m) => cb(String(m.target ?? ""))),

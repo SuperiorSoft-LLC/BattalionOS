@@ -1,6 +1,7 @@
 # Services (battalionos-services)
 
-The BattalionOS app that installs, updates and runs services (Docker containers): CLOUD-MANAGER.md section 8.1, slice A8.
+The BattalionOS app that installs, updates and runs services (Docker containers): CLOUD-MANAGER.md section 8.1, slices A8
+(This PC) and B7 (servers: "Add server", Adopt, Activity, Devices).
 A preinstalled privileged app like the Armory (`docs/plans/ARMORY-APP.md`): permission `services.manage`, page-only.
 
 It lives here, in `apps/services/`, until its own repository exists (the design names `battalionos-services`; creating
@@ -18,12 +19,21 @@ pnpm build        # dist-app/ = app.json + icon.svg + ui/
 ```
 
 Address options in `pnpm dev`: `?theme=light|dark`, `?platform=phone|desktop`, `?mock=docker-off`, `?mock=empty`,
-`?mock=slow` (combine with commas: `?mock=empty,slow`).
+`?mock=slow`, `?mock=no-servers`, `?mock=server-down` (home-server offline), `?mock=audit-broken` (an edited audit line)
+(combine with commas: `?mock=empty,slow`).
+
+The mock's sample servers: `home-server` (online, this device is admin), `lab-box` (offline, this device is a member).
+In "Add server", a host containing `manual` already runs a manager (pair with any well-formed code; one starting `0000`
+is refused as wrong), `nodocker` has no Docker, `offline` / `.invalid` does not answer, and user `nobody` is refused.
 
 ## The engine seam
 
 Every call is an `os_services_*` frame call (`src/api.ts`, `CMD`), with events `os_services_progress`, `os_services_done`
-and `os_services_changed`. Writes go plan -> plan sheet -> apply with the plan's hash (section 3.1).
+and `os_services_changed`. Writes go plan -> plan sheet -> apply with the plan's hash (section 3.1). The signed commands
+that change no service (`adopt`, `release`, `devices.add`, `devices.remove`, `devices.role`) use the same sheet. "Add
+server" is `os_services_server_probe` (host key) -> `_trust` (pin it, check) -> `_install` (manager pinned to this device)
+or `_pair` (one-time code). Reads: `os_services_adoptable`, `os_services_audit` (`side`: target or device),
+`os_services_devices`, `os_services_devices_known`.
 
 The engine is slice A7 and not merged yet. Until the OS answers `os_services_targets`, the page runs on the mock engine
 (`src/mock/engine.ts`): a `Transport` that answers the same calls with the same shapes, from the catalog file
@@ -35,6 +45,7 @@ sides together.
 
 - `src/store.ts`: the one model (reducer + selectors). `src/useServices.ts`: the controller (loads, events, actions).
 - `src/Shell.tsx` (desktop) and `src/Shell.phone.tsx` (phone): the platform views rule; `src/platform.ts` picks one.
-- `src/ui/`: lists, targets, the service page and its panels (Overview, Logs, Updates, Backups, Settings), the plan sheet.
+- `src/ui/`: lists, targets, the service page and its panels (Overview, Logs, Updates, Backups, Settings), the plan sheet,
+  "Add server" (`AddServer.tsx`), `Adopt.tsx`, `Activity.tsx` / `Activity.phone.tsx`, `Devices.tsx` / `Devices.phone.tsx`.
 - `src/theme.ts`: light/dark from the OS `os_theme` event.
 - `vendor/kit`: the BattalionOS UI kit subset, copied unchanged (see `vendor/kit/VENDORED.md`).

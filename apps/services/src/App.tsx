@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Services app: the controller (useServices) owns the state; the platform picks the desktop Shell or its phone sibling;
-// the plan sheet sits over either. `preview` = the page runs on the mock engine (the OS does not serve os_services_* yet).
+// the plan sheet and the "Add server" flow sit over either. `preview` = the page runs on the mock engine (the OS does not serve os_services_* yet).
 import { FlaskConical } from "lucide-react";
 import type { ServicesApi } from "./api";
 import { usePlatform } from "./platform";
 import { Shell } from "./Shell";
 import { ShellPhone } from "./Shell.phone";
 import { useOsTheme } from "./theme";
+import { AddServerDialog } from "./ui/AddServer";
 import { PlanSheet } from "./ui/PlanSheet";
 import { useServices } from "./useServices";
 import { RefusalBanner } from "../vendor/kit";
@@ -35,6 +36,7 @@ export function App({ api, preview }: { api: ServicesApi; preview?: boolean }) {
     <>
       <View m={m} a={a} api={api} banners={banners} />
       <PlanSheet m={m} a={a} />
+      <AddServerDialog m={m} a={a} />
     </>
   );
 }
