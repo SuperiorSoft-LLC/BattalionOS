@@ -4,7 +4,9 @@
 //! state in the volume `battalion-manager-state` at `/state`.
 //!
 //! ```text
-//! bos-cloud-manager serve  [--state DIR] [--addr IP] [--port N] [--docker PATH | --no-docker] [--takeover]
+//! bos-cloud-manager serve  [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code]
+//!                          [--addr IP] [--port N] [--docker PATH | --no-docker] [--takeover]
+//! bos-cloud-manager recover --new-pair-code [--state DIR]
 //! bos-cloud-manager hello  [--addr IP:PORT] [--timeout-ms N]
 //! bos-cloud-manager helper snapshot     --out DIR --volume NAME=DIR... [--meta JSON] [--level N]
 //! bos-cloud-manager helper restore      --from DIR --volume NAME=DIR...
@@ -14,6 +16,7 @@
 //!
 //! Exit codes: 0 ok, 1 failed, 2 usage, 3 another manager already serves this state volume.
 
+mod config;
 mod helper;
 mod http;
 mod manager;
@@ -21,7 +24,9 @@ mod state;
 
 use battalion_docker::{DockerConfig, DockerRuntime, Endpoint};
 use battalion_host::lock::LockError;
+use battalion_services_api::command::PairingState;
 use battalion_services_api::ContainerRuntime;
+use battalion_services_auth::{DeviceSigned, Settings as AuthSettings, SystemClock};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -38,6 +43,8 @@ pub fn log(msg: &str) {
 const USAGE: &str = "usage: bos-cloud-manager <serve|hello|helper|version> [options] (see the crate docs)";
 const DEFAULT_STATE: &str = "/state";
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 3000;
+/// The admin's name when `--admin-key` comes without `--admin-name`.
+const DEFAULT_ADMIN_NAME: &str = "admin";
 
 fn usage(msg: &str) -> ExitCode {
     eprintln!("{msg}\n{USAGE}");
@@ -95,6 +102,7 @@ fn main() -> ExitCode {
     match cmd.as_str() {
         "serve" => serve(rest),
         "hello" => hello(rest),
+        "recover" => recover(rest),
         "helper" => helper_cmd(rest),
         "version" | "--version" => {
             println!("{}", manager::VERSION);
@@ -109,18 +117,31 @@ fn main() -> ExitCode {
 }
 
 fn serve(raw: &[String]) -> ExitCode {
-    let args = match Args::parse(raw, &["no-docker", "takeover"]).and_then(|a| a.check(&["state", "addr", "port", "docker", "no-docker", "takeover"]).map(|_| a)) {
+    const FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code"];
+    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "addr", "port", "docker", "no-docker", "takeover", "new-pair-code"];
+    let args = match Args::parse(raw, FLAGS).and_then(|a| a.check(OPTS).map(|_| a)) {
         Ok(a) => a,
         Err(e) => return usage(&e),
     };
+    let policy = http::detect_listen_policy();
     let ip: IpAddr = match args.get("addr").map(str::parse).transpose() {
-        Ok(ip) => ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        Ok(ip) => ip.unwrap_or(policy.default_ip()),
         Err(_) => return usage("--addr must be an IP address"),
     };
     let port_arg: Option<u16> = match args.num("port") {
         Ok(p) => p,
         Err(e) => return usage(&e),
     };
+    // The install config: the file, then the flags over it. The bootstrap token can only come from the file.
+    let file = match args.get("config") {
+        Some(p) => match config::load(std::path::Path::new(p)) {
+            Ok(c) => c,
+            Err(e) => return fail(&format!("cannot use the config {p}: {e}")),
+        },
+        None => config::ServeConfig::default(),
+    };
+    let cfg = config::merge(file, &config::Flags { admin_key: args.get("admin-key").map(str::to_string), admin_name: args.get("admin-name").map(str::to_string) });
+
     let root = PathBuf::from(args.get("state").unwrap_or(DEFAULT_STATE));
     let mut state = match state::StateDir::open(&root) {
         Ok(s) => s,
@@ -141,11 +162,40 @@ fn serve(raw: &[String]) -> ExitCode {
         Err(LockError::Io(e)) => return fail(&format!("cannot take the serving lock: {e}")),
     }
     let addr = SocketAddr::new(ip, port_arg.unwrap_or(settings.port));
-    // Refuse a non-loopback address before touching Docker.
-    let server = match http::bind(addr) {
+    // Refuse a forbidden address before touching anything else.
+    let server = match http::bind(addr, policy) {
         Ok(s) => s,
         Err(e) => return fail(&e.to_string()),
     };
+    let instance = match state.manager() {
+        Ok(m) => m.instance_id,
+        Err(e) => return fail(&format!("cannot read manager.json: {e}")),
+    };
+    if let Err(e) = state.set_dial_home(cfg.api_url.as_deref(), cfg.server_id.as_deref()) {
+        return fail(&format!("cannot save the dial-home settings: {e}"));
+    }
+    let devices = match DeviceSigned::open(&root, &instance, auth_settings(), Arc::new(SystemClock)) {
+        Ok(d) => Arc::new(d),
+        Err(e) => return fail(&format!("cannot open the device set: {e}")),
+    };
+    // Pairing (design section 4.2): a pinned admin, or a one-time code printed once.
+    match (&cfg.admin_key, &cfg.admin_name) {
+        (Some(key), name) => match devices.pin_admin(key, name.as_deref().unwrap_or(DEFAULT_ADMIN_NAME), None) {
+            Ok(d) => log(&format!("admin device {} ({}) pinned", d.id, d.name)),
+            Err(r) => return fail(&format!("--admin-key refused: {}", r.message())),
+        },
+        (None, _) => match devices.open_pair_code(args.flag("new-pair-code")) {
+            Ok(Some(code)) => log(&format!("pairing code (valid {} min, one attempt): {code}", auth_settings().pair_code_ttl_ms / 60_000)),
+            Ok(None) if devices.pairing_state() == PairingState::Unpaired => log("unpaired; the pairing code was already shown (restart with --new-pair-code for a new one)"),
+            Ok(None) => {}
+            Err(e) => return fail(&format!("cannot make a pairing code: {e}")),
+        },
+    }
+    // Phase B keeps the token in memory only; the dial-home that spends it (and drops it) is phase D.
+    let bootstrap = cfg.bootstrap_token;
+    if bootstrap.is_some() {
+        log("bootstrap token received (kept in memory; used by the dial-home in phase D)");
+    }
     let runtime: Option<Box<dyn ContainerRuntime>> = if args.flag("no-docker") {
         None
     } else {
@@ -164,8 +214,7 @@ fn serve(raw: &[String]) -> ExitCode {
             }
         }
     };
-    let instance = state.manager().map(|m| m.instance_id).unwrap_or_default();
-    let mgr = manager::Manager::new(state, runtime, Box::new(manager::Unpaired));
+    let mgr = manager::Manager::new(state, runtime, devices);
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -173,10 +222,36 @@ fn serve(raw: &[String]) -> ExitCode {
             return fail(&format!("cannot register signal handler: {e}"));
         }
     }
-    log(&format!("serving {} on http://{addr} (instance {instance}, state {})", manager::VERSION, root.display()));
+    log(&format!("serving {} on http://{addr} ({policy:?}; instance {instance}, state {})", manager::VERSION, root.display()));
     http::serve(&server, &mgr, settings.max_body_bytes, Duration::from_millis(settings.poll_ms), &stop);
+    drop(bootstrap);
     log("stopped");
     ExitCode::SUCCESS
+}
+
+/// DeviceSigned's numbers: the design's defaults (`services.*`).
+fn auth_settings() -> AuthSettings {
+    AuthSettings::default()
+}
+
+/// Host shell only (`docker exec battalion-cloud-manager /bos-cloud-manager recover --new-pair-code`, design 4.4):
+/// clears the device set and prints a fresh pairing code once. Restart the manager afterwards so it reloads the set.
+fn recover(raw: &[String]) -> ExitCode {
+    let args = match Args::parse(raw, &["new-pair-code"]).and_then(|a| a.check(&["new-pair-code", "state"]).map(|_| a)) {
+        Ok(a) => a,
+        Err(e) => return usage(&e),
+    };
+    if !args.flag("new-pair-code") {
+        return usage("recover needs --new-pair-code");
+    }
+    let root = PathBuf::from(args.get("state").unwrap_or(DEFAULT_STATE));
+    match DeviceSigned::recover(&root, &auth_settings(), &SystemClock) {
+        Ok(code) => {
+            log(&format!("device set cleared; pairing code (one attempt): {code}; restart the manager to load it"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&format!("recover failed: {e}")),
+    }
 }
 
 fn hello(raw: &[String]) -> ExitCode {

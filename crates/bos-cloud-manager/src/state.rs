@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The `/state` volume (design section 3.2), as far as the headless binary itself needs it: `manager.json` (made once,
-//! with a fresh `instanceId`), the serving lock, and a lenient read of `devices.json` for `hello`.
+//! with a fresh `instanceId`), its settings, and the serving lock.
 //!
 //! `manager.json` has the exact shape of the engine's `battalion_services::state::ManagerFile` (CM-A2): `{schema,
 //! instanceId, settings}`, unknown settings kept. When the engine crate lands, [`StateDir::open`] hands the same root to
 //! its `StateStore` and this module keeps only the serving lock and the settings read.
 //!
-//! `devices.json` and `pairing.json` belong to `DeviceSigned` (CM-B3). This module only reads `devices.json` for the
-//! `hello` answer, leniently: absent or without devices means `unpaired`.
+//! `devices.json`, `pairing.json`, `nonces.json` and `audit.jsonl` belong to `DeviceSigned` (CM-B3).
 
 use battalion_host::{lock::LockError, store, Lock};
-use battalion_services_api::command::{Hello, PairingState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io;
@@ -117,20 +115,26 @@ impl StateDir {
         Ok(())
     }
 
-    /// The `hello` answer. Nothing secret: the version, the instance id, whether any device is paired, the device-set
-    /// version.
-    pub fn hello(&self, version: &str) -> io::Result<Hello> {
-        let m = self.manager()?;
-        // Lenient: CM-B3 owns the file. Unreadable JSON is an error (never "absent"), an unknown shape is unpaired.
-        let devices: Option<Value> = store::read_json(&self.path("devices.json"))?;
-        let count = devices.as_ref().and_then(|d| d.get("devices")).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-        let set_version = devices.as_ref().and_then(|d| d.get("version")).and_then(Value::as_u64).unwrap_or(0);
-        Ok(Hello {
-            version: version.to_string(),
-            instance_id: m.instance_id,
-            pairing: if count > 0 { PairingState::Paired } else { PairingState::Unpaired },
-            device_set_version: set_version,
-        })
+    /// Keep the dial-home endpoint from `--config` (`settings.dialHome {apiUrl, serverId}`; phase D uses it). Never the
+    /// bootstrap token: that stays in memory. Written only when it changed.
+    pub fn set_dial_home(&self, api_url: Option<&str>, server_id: Option<&str>) -> io::Result<()> {
+        if api_url.is_none() && server_id.is_none() {
+            return Ok(());
+        }
+        let mut m = self.manager()?;
+        let mut dh = serde_json::Map::new();
+        if let Some(u) = api_url {
+            dh.insert("apiUrl".into(), Value::String(u.into()));
+        }
+        if let Some(s) = server_id {
+            dh.insert("serverId".into(), Value::String(s.into()));
+        }
+        let dh = Value::Object(dh);
+        if m.settings.get("dialHome") == Some(&dh) {
+            return Ok(());
+        }
+        m.settings.insert("dialHome".into(), dh);
+        store::write_json(&self.path("manager.json"), &m)
     }
 }
 
@@ -149,24 +153,16 @@ mod tests {
     }
 
     #[test]
-    fn hello_is_unpaired_without_devices_and_paired_with_one() {
+    fn dial_home_is_kept_without_the_token_and_settings_survive() {
         let dir = tempfile::tempdir().unwrap();
         let s = StateDir::open(dir.path()).unwrap();
-        let h = s.hello("0.1.0").unwrap();
-        assert_eq!(h.pairing, PairingState::Unpaired);
-        assert_eq!(h.device_set_version, 0);
-        std::fs::write(dir.path().join("devices.json"), r#"{"schema":1,"version":3,"devices":[{"id":"d1"}]}"#).unwrap();
-        let h = s.hello("0.1.0").unwrap();
-        assert_eq!(h.pairing, PairingState::Paired);
-        assert_eq!(h.device_set_version, 3);
-    }
-
-    #[test]
-    fn unreadable_devices_file_is_an_error_not_unpaired() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = StateDir::open(dir.path()).unwrap();
-        std::fs::write(dir.path().join("devices.json"), "{not json").unwrap();
-        assert!(s.hello("0.1.0").is_err());
+        let id = s.manager().unwrap().instance_id;
+        s.set_dial_home(Some("https://api.example.com"), Some("srv-1")).unwrap();
+        let m = s.manager().unwrap();
+        assert_eq!(m.instance_id, id);
+        assert_eq!(m.settings["dialHome"]["serverId"], "srv-1");
+        let raw = std::fs::read_to_string(dir.path().join("manager.json")).unwrap();
+        assert!(!raw.contains("bootstrap"));
     }
 
     #[test]

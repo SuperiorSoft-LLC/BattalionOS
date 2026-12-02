@@ -26,8 +26,11 @@ LABEL org.opencontainers.image.title="bos-cloud-manager" \
       org.opencontainers.image.description="BattalionOS Cloud Manager (headless)" \
       org.opencontainers.image.licenses="MPL-2.0"
 VOLUME ["/state"]
-# The API listens on loopback only (127.0.0.1:18995 by default). In production the container runs with --network host
-# so that loopback is the host's, reached only through the SSH tunnel; no port is published.
+# This process has its container's own network namespace: it listens on 0.0.0.0:18995 there, and the host publishes the
+# port to its own loopback only (-p 127.0.0.1:18995:18995). On --network host the manager sees the host's docker0 and
+# listens on loopback only. A plain process (no BOS_MANAGER_NETNS) always listens on loopback only.
+ENV BOS_MANAGER_NETNS=container
+EXPOSE 18995
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/bos-cloud-manager", "hello"]
 ENTRYPOINT ["/bos-cloud-manager"]
 CMD ["serve"]

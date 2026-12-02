@@ -8,7 +8,8 @@ volume `battalion-manager-state` at `/state`.
 
 | Command | What it does |
 |---|---|
-| `serve [--state DIR] [--addr IP] [--port N] [--docker PATH \| --no-docker] [--takeover]` | Opens `/state` (makes `manager.json` and its `instanceId` once), takes `/state/serve.lock` (a second manager on the same volume exits 3), and serves the API on `127.0.0.1:18995`. A non-loopback `--addr` is refused before any socket opens. |
+| `serve [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code] [--addr IP] [--port N] [--docker PATH \| --no-docker] [--takeover]` | Opens `/state` (makes `manager.json` and its `instanceId` once), takes `/state/serve.lock` (a second manager on the same volume exits 3), pins the admin from `--admin-key` or prints a one-time pairing code (design 4.2), and serves the API on port 18995 (see "Where it listens"). |
+| `recover --new-pair-code [--state DIR]` | Host shell only: clears the device set and prints a fresh pairing code. Restart the manager afterwards. |
 | `hello [--addr IP:PORT] [--timeout-ms N]` | `GET /v1/hello`; prints the answer, exit 0 on 200. The image's health check. |
 | `helper snapshot --out DIR --volume NAME=DIR... [--meta JSON] [--level N]` | One `NAME.tar.zst` per volume and a `manifest.json` (`--meta` plus each file's sha256 and size). |
 | `helper restore --from DIR --volume NAME=DIR...` | Checks every archive against `manifest.json` first, then replaces each volume's contents. Keeps ownership and modes. |
@@ -20,9 +21,27 @@ volume `battalion-manager-state` at `/state`.
 - `POST /v1/cmd`: a `CommandRequest` (`battalion-services-api`), answered with a `CommandResult` and the refusal's own
   HTTP status.
 
-Until `DeviceSigned` (CM-B3) is wired in, the manager runs the `Unpaired` authorizer: every op except `hello` is
-refused (`no-session`, `signature-required`, `unknown-device`, `bad-pair-code`). The engine ops arrive with the engine
-crate (CM-A2 and on).
+`pair` and `session` go to `DeviceSigned` (CM-B3, `battalion-services-auth`), which also authorizes every other op.
+After authorization `status` answers runtime info and this manager's containers. The engine ops arrive with the engine
+crate (CM-A2 and on); until then an authorized engine op answers `unknown-op`.
+
+## `--config FILE` (contract with WebServices)
+
+JSON, mode 0600 (a file readable by group or others is refused), camelCase, unknown keys ignored:
+`{schema: 1, adminKey, adminName, apiUrl, serverId, bootstrapToken}`.
+
+- `--admin-key` / `--admin-name` override the file.
+- `bootstrapToken` comes only from the file, never a flag (`/proc/<pid>/cmdline` is readable). It is held in memory
+  only, never logged or written, and wiped when dropped.
+- `apiUrl` and `serverId` are kept in `manager.json` `settings.dialHome`. Phase B only parses and keeps them; the
+  dial-home that spends the token is phase D.
+
+## Where it listens
+
+- A plain process listens on loopback only and refuses any other `--addr`.
+- The image sets `BOS_MANAGER_NETNS=container`: the process has its container's own network namespace, listens on
+  `0.0.0.0:18995` there, and the host publishes the port to its own loopback only (`-p 127.0.0.1:18995:18995`).
+- On `--network host` the manager sees the host's `docker0` bridge and falls back to loopback only.
 
 ## Settings (`/state/manager.json` `settings`)
 
