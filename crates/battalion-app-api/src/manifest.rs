@@ -342,6 +342,32 @@ pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 pub const PERM_PHONE_CALL: &str = "phone.call";
 
+/// CM-A9 (CLOUD-MANAGER 8.3): a permission with a service name after the colon, `services.connect:<name>` (the page may reach
+/// service `<name>` through the OS proxy: `bos.services.resolve` and `bos.services.fetch`; it never holds the credential) and
+/// `services.credentials:<name>` (rare: the app's PROCESS part may read the service's credentials to open its own connection,
+/// shown at install as "can read the password of <name>"; never handed to a page). `<name>` follows the id rule ([`valid_id`]).
+pub const PERM_SERVICES_CONNECT: &str = "services.connect";
+pub const PERM_SERVICES_CREDENTIALS: &str = "services.credentials";
+/// The permission families that take a `:<name>` (CM-A9).
+pub const PARAMETRIC_PERMISSIONS: &[&str] = &[PERM_SERVICES_CONNECT, PERM_SERVICES_CREDENTIALS];
+
+/// CM-A9: `(family, name)` of a parametric permission such as `services.connect:starbase`, or `None`.
+pub fn parametric_permission(p: &str) -> Option<(&'static str, &str)> {
+    let (family, name) = p.split_once(':')?;
+    let family = PARAMETRIC_PERMISSIONS.iter().find(|f| **f == family)?;
+    valid_id(name).then_some((*family, name))
+}
+
+/// A permission the OS knows: one of [`PERMISSIONS`] or a well-formed parametric one ([`parametric_permission`]).
+pub fn known_permission(p: &str) -> bool {
+    PERMISSIONS.contains(&p) || parametric_permission(p).is_some()
+}
+
+/// CM-A9: does `permissions` hold `<family>:<name>` (e.g. [`PERM_SERVICES_CONNECT`], `starbase`)?
+pub fn has_service_permission(permissions: &[String], family: &str, name: &str) -> bool {
+    permissions.iter().any(|p| parametric_permission(p) == Some((family, name)))
+}
+
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
     (2..=63).contains(&b.len())
@@ -447,7 +473,7 @@ impl Manifest {
             check("cli.exec", &cli.exec)?;
         }
         for p in &self.permissions {
-            if !PERMISSIONS.contains(&p.as_str()) {
+            if !known_permission(p) {
                 return Err(UnknownPermission(p.clone()));
             }
         }

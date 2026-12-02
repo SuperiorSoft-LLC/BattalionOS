@@ -16,7 +16,7 @@
 //! put the merged `catalog.json` ([`merge_entry`]) on that branch, open the PR. Nothing here reads or writes a secret key.
 
 use super::*;
-use battalion_app_api::manifest::{ContractRange, PERMISSIONS, PRIVILEGED_PERMISSIONS};
+use battalion_app_api::manifest::{ContractRange, PRIVILEGED_PERMISSIONS};
 use battalion_app_api::{Catalog, CatalogApp, Feed, Manifest, CONTRACT};
 
 /// The catalog repository a submission goes to when none is named.
@@ -121,7 +121,7 @@ pub fn check_entry(a: &Entry) -> Vec<String> {
         e.push(format!("{tag}: contract needs integers 0 < min <= max"));
     }
     for p in &a.permissions {
-        if !PERMISSIONS.contains(&p.as_str()) {
+        if !battalion_app_api::manifest::known_permission(p) {
             e.push(format!("{tag}: unknown permission '{p}'"));
         } else if PRIVILEGED_PERMISSIONS.contains(&p.as_str()) {
             e.push(format!("{tag}: permission '{p}' is privileged: only an app signed by BattalionOS itself may hold it"));

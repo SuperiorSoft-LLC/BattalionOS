@@ -212,9 +212,36 @@ fn ui_window_mode_and_options() {
 #[test]
 fn ref_perm_1_schema_permissions_equal_the_os_list() {
     let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
-    let mut schema: Vec<String> = v["properties"]["permissions"]["items"]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
+    // CM-A9: `items` is `anyOf` [the parametric pattern, the enum]; the enum is the second branch.
+    let mut schema: Vec<String> = v["properties"]["permissions"]["items"]["anyOf"][1]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
     let mut os: Vec<String> = battalion_app_api::manifest::PERMISSIONS.iter().map(|s| s.to_string()).collect();
     schema.sort();
     os.sort();
     assert_eq!(schema, os);
+}
+
+/// CM-A9: `services.connect:<name>` and `services.credentials:<name>` are known with a valid service name, refused otherwise,
+/// and the schema's pattern lists the same two families as `manifest::PARAMETRIC_PERMISSIONS`.
+#[test]
+fn cm_a9_parametric_service_permissions() {
+    use battalion_app_api::manifest::{has_service_permission, known_permission, parametric_permission, PARAMETRIC_PERMISSIONS, PERM_SERVICES_CONNECT, PERM_SERVICES_CREDENTIALS};
+    assert_eq!(parametric_permission("services.connect:starbase"), Some((PERM_SERVICES_CONNECT, "starbase")));
+    assert_eq!(parametric_permission("services.credentials:postgres"), Some((PERM_SERVICES_CREDENTIALS, "postgres")));
+    for bad in ["services.connect", "services.connect:", "services.connect:Star", "services.connect:a", "services.connect:x/y", "services.other:starbase", "network:starbase"] {
+        assert!(!known_permission(bad), "{bad}");
+    }
+    assert!(known_permission("network") && known_permission("services.connect:starbase"));
+    let perms = vec!["services.connect:starbase".to_string()];
+    assert!(has_service_permission(&perms, PERM_SERVICES_CONNECT, "starbase"));
+    assert!(!has_service_permission(&perms, PERM_SERVICES_CONNECT, "postgres"));
+    assert!(!has_service_permission(&perms, PERM_SERVICES_CREDENTIALS, "starbase"));
+    let mut ok = good();
+    ok["permissions"] = json!(["window", "services.connect:starbase", "services.credentials:postgres"]);
+    assert!(Manifest::parse(&ok.to_string(), P, CONTRACT).is_ok());
+    assert_eq!(refuse(|v| v["permissions"] = json!(["services.connect:Bad"])), ManifestError::UnknownPermission("services.connect:Bad".into()));
+    let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
+    let pattern = v["properties"]["permissions"]["items"]["anyOf"][0]["pattern"].as_str().unwrap();
+    for f in PARAMETRIC_PERMISSIONS {
+        assert!(pattern.contains(f.trim_start_matches("services.")), "{f} missing from {pattern}");
+    }
 }
