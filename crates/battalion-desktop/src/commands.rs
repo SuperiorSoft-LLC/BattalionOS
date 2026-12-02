@@ -2042,7 +2042,7 @@ pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Va
     authorize_shell(window.label(), "os_pc_sources").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
     let (list, s) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()))).await?;
-    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMs": s.poll_ms}))
+    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes}))
 }
 
 /// Pair with a PC from its `battalion://pair?v=1` text (the QR, pasted). Pinned TLS, then the one-time code.

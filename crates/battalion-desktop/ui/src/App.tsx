@@ -29,6 +29,7 @@ import { PersonalPrompt } from "./PersonalPrompt";
 import { ActionPrompt } from "./ActionPrompt";
 import type { ActionOffer, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
+import { allPcsOffline, findPcNotices, loadSeen, noticeTarget, pcNoticeText, saveSeen, startPcPoll, type PcNotice } from "./pcNotices";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
   const [m, dispatch] = useReducer(reduce, initial);
@@ -367,6 +368,51 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const manager = managerOf(m);
   const icons = useMemo(() => (phone ? iconIds(m) : desktopIds(m)), [m, phone]);
   const [armoryMissing, setArmoryMissing] = useState(false);
+  // PCREPO-6: while BattalionOS is open (a phone with a paired PC) ask each PC every pcRepo.pollMinutes (longer while it is offline), and
+  // again when the app comes back to the foreground. A new app or a newer version raises a notice once per version.
+  const [pcNotices, setPcNotices] = useState<PcNotice[]>([]);
+  const [pcFocus, setPcFocus] = useState<{ id: string; n: number } | null>(null);
+  const pcSeen = useRef<Set<string> | null>(null);
+  const pcAuto = useRef(false);
+  const pollPc = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!phone || !os.pcSources) return;
+    const poll = startPcPoll(async () => {
+      const info = await os.pcSources!();
+      pcAuto.current = info.autoUpdate;
+      if (!info.sources.length) return { minutes: info.pollMinutes, offline: false };
+      if (info.autoUpdate) await os.pcAutoUpdate?.().catch(() => {});
+      const c = await os.catalog();
+      dispatch({ type: "catalog-loaded", catalog: c });
+      void loadInstalled();
+      return { minutes: info.pollMinutes, offline: allPcsOffline(c) };
+    });
+    pollPc.current = poll.now;
+    const onVisible = () => document.visibilityState === "visible" && poll.now();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      poll.stop();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [os, phone, loadInstalled]);
+  useEffect(() => {
+    if (!phone || !m.loaded) return;
+    const seen = (pcSeen.current ??= loadSeen());
+    const fresh = findPcNotices(m.catalog, m.installed, seen, pcAuto.current);
+    setPcNotices((cur) => {
+      const still = cur.filter((n) => findPcNotices(m.catalog, m.installed, new Set(), pcAuto.current).some((x) => x.key === n.key));
+      if (!fresh.length) return still.length === cur.length ? cur : still;
+      for (const n of fresh) seen.add(n.key);
+      saveSeen(seen);
+      return [...still, ...fresh];
+    });
+  }, [phone, m.catalog, m.installed, m.loaded]);
+  const top = pcNotices[0];
+  const openPcNotice = (n: PcNotice) => {
+    setPcFocus({ id: noticeTarget(n).page, n: Date.now() });
+    setArmory(true);
+    setPcNotices((cur) => cur.filter((x) => x.key !== n.key));
+  };
   const openArmory = useCallback(() => {
     if (phone) {
       setArmory(true);
@@ -420,7 +466,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const view = useCallback((id: string) => appView(m, id), [m]);
   const label = useCallback((id: string) => (id === ARMORY_ICON ? "Armory" : labelOf(m, id)), [m]);
   // The update mark (an OS or app update) sits on the Armory's icon: the built-in one on a phone, the Armory app's on the desktop.
-  const badge = useCallback((id: string) => (id === ARMORY_ICON || id === manager ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : (m.installed.find((a) => a.id === id)?.badge ?? null)) : (m.installed.find((a) => a.id === id)?.badge ?? null)), [m, manager, osInfo]);
+  const badge = useCallback((id: string) => (id === ARMORY_ICON || id === manager ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : pcNotices.length ? String(pcNotices.length) : (m.installed.find((a) => a.id === id)?.badge ?? null)) : (m.installed.find((a) => a.id === id)?.badge ?? null)), [m, manager, osInfo, pcNotices.length]);
   const icon = useCallback((id: string) => iconOf(m, id), [m]);
 
   const osReady = osReadyText(osInfo, osPutOff);
@@ -439,6 +485,13 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         <NoticeCard text={firstRunNoticeText(firstRunIds.map(label))} actions={<>
           <Button size="sm" variant="ghost" onClick={openArmory}>Open Armory</Button>
           <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setFirstRunIds([])}>OK</Button>
+        </>} />
+      )}
+      {top && (
+        <NoticeCard data-pc-notice text={pcNoticeText(top)} actions={<>
+          <Button size="sm" onClick={() => openPcNotice(top)}>View</Button>
+          {top.kind === "update" && <Button size="sm" variant="outline" onClick={() => { setPcNotices((c) => c.filter((x) => x.key !== top.key)); op(top.id, "update"); }}>Update</Button>}
+          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => setPcNotices((c) => c.slice(1))}>Not now</Button>
         </>} />
       )}
       {armoryMissing && (
@@ -462,7 +515,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
         {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
-        {phone && armory && <Armory m={m} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), changed: () => void loadCatalog() } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
+        {phone && armory && <Armory m={m} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), changed: () => void loadCatalog() } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} />}
