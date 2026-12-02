@@ -20,7 +20,8 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, winListIds, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
+import { frameOwner, watchFrameFocus } from "./frameFocus";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
@@ -80,6 +81,24 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     void winCall(id, "os_win_list", {}).then((r) => dispatch({ type: "wins-loaded", id, wins: Array.isArray(r) ? (r as Win[]) : [] }), () => {});
   }, [winCall, phone]);
   const openMain = useCallback((id: string) => os.shellWinMain!(id).then(() => loadWins(id)), [os, loadWins]);
+  // OS-WINDOWS-1: a click (or Tab) into an app's frame brings its window to the front, a fill app (Infantry AI) as much as a float
+  // (Blog): one z-order (store `topDrawn`). And a frame left holding focus under the window now in front lets it go, so the next click
+  // into it is seen again (frameFocus.ts).
+  const topWid = topDrawn(m);
+  useEffect(() => {
+    if (!wmOn) return;
+    return watchFrameFocus({ win: window, doc: document }, (frame) => {
+      const w = frameOwner(mRef.current, frame);
+      if (!w || topDrawn(mRef.current) === w.wid) return;
+      void winCall(w.app, "os_win_focus", { wid: w.wid }).then(() => loadWins(w.app), () => {});
+    });
+  }, [wmOn, winCall, loadWins]);
+  useEffect(() => {
+    const a = document.activeElement;
+    if (!wmOn || !topWid || !(a instanceof HTMLIFrameElement)) return;
+    const w = frameOwner(mRef.current, a);
+    if (w && w.wid !== topWid) a.blur();
+  }, [wmOn, topWid]);
   /** The main window call `cmd` for app `id`; false when it has no main window (the plain view path then). */
   const mainCall = useCallback((id: string, cmd: string): boolean => {
     const w = mainOf(mRef.current, id);
@@ -522,8 +541,12 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         <RefusalBanner tone={notice?.tone ?? "danger"} text={notice?.text ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
       <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={badge} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
-        <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
-        {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
+        {/* OS-WINDOWS-1: the fill area and the floats in ONE isolated stacking context: each is drawn at its window's z (the WM's), so
+            the window raised last is in front, and no z here reaches the Loading cover or the taskbar. */}
+        <div className="pointer-events-none absolute inset-0 isolate z-[5]" data-testid="window-stack">
+          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
+          {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
+        </div>
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
         {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
         {phone && armory && <Armory m={m} pairOffer={pairOffer} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), changed: () => void loadCatalog() } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}

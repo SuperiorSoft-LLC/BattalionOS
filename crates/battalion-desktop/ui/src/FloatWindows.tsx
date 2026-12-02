@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // WM-8 (OS-WINDOW-1 §2.2, owner 11-28): the float layer. Every app's `float` windows, drawn by the OS with WindowFrame over the work
-// area (the desktop area: above the app views, never under the taskbar). Each holds a frame of its app at its route on the app's own
+// area (the desktop area, never under the taskbar), in one z-order with the fill app view (OS-WINDOWS-1). Each holds a frame of its app at its route on the app's own
 // origin, so it shares that app's renderer. The OS owns drag, resize, snap, z-order, maximize, close and minimize: a minimized float
 // is hidden but kept alive (its frame stays loaded) and listed as its own taskbar entry (MIN-FLOAT-1); restore brings it back at its bounds.
 // The title bar's "Pop out to its own window" turns it into a native window (same key and route).
@@ -12,7 +12,7 @@ import { winTokens } from "../kit/lib/win-tokens";
 import { themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import { answerFloat, floatBox, floatShown, floatsOf, floatUrl } from "./floats";
 import { errText, type AppPage, type Os } from "./os";
-import type { Model, Win } from "./store";
+import { topDrawn, type Model, type Win } from "./store";
 import { DRAG_SLOP, domOverlay, edgeCursor, restoreUnder, trackDrag } from "./windowDrag";
 
 const SNAP_EDGE = 24;
@@ -186,10 +186,12 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
     void os.shellWinBounds(w.app, w.wid, box).then(() => changed(w.app), (e) => { release(); notify?.(errText(e)); });
   };
 
-  const shown = floats.filter(floatShown);
-  const top = shown.at(-1);
+  // OS-WINDOWS-1: the window on top of the desktop, a float or the fill main window (one z-order); a float under the fill app is not
+  // active, and a press on it raises it. The layer sets no z-index: each float's own z competes with the fill area's (App's window-stack).
+  const topWid = topDrawn(m);
+  const top = floats.filter(floatShown).find((w) => w.wid === topWid);
   return (
-    <div ref={root} className="pointer-events-none absolute inset-0 z-[8] overflow-hidden" data-testid="float-layer">
+    <div ref={root} className="pointer-events-none absolute inset-0 overflow-hidden" data-testid="float-layer">
       {floats.map((w) => {
         const page = pages[w.app];
         const box = boxOf(w);
