@@ -14,10 +14,10 @@ export const CMD = {
   catalog: "os_services_catalog", //              catalog.list
   catalogAdd: "os_services_catalog_add", //       settings: add a catalog source (`file:` url)
   logs: "os_services_logs", //                    logs {since, tail}
-  backups: "os_services_backups", //              backup list of one service
-  backupRun: "os_services_backup_run", //         backup.run (session level: destroys nothing)
+  backups: "os_services_backups", //              backup list of one service (engine: battalion_services::backup_list)
+  backupRun: "os_services_backup_run", //         backup.run (session level: destroys nothing; engine: backup_run)
   plan: "os_services_plan", //                    plan (dry run of a write)
-  apply: "os_services_apply", //                  install / update / rollback / remove / configure / backup.restore
+  apply: "os_services_apply", //                  install / update / rollback / remove / configure / backup.restore (engine: backup_restore)
   restart: "os_services_restart", //              restart (session level)
   start: "os_services_start",
   stop: "os_services_stop",
