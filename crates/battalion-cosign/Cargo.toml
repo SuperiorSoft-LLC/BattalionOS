@@ -1,0 +1,13 @@
+[package]
+name = "battalion-cosign"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "CM-C2: verifies key-based cosign signatures (simple-signing payload, ECDSA P-256, the sha256-<hex>.sig tag convention)"
+
+[dependencies]
+serde_json.workspace = true
+base64 = "0.22"
+sha2 = "0.10"
+p256 = { version = "0.13", features = ["ecdsa", "pem"] }
+ureq = "2"
