@@ -517,6 +517,67 @@ impl PcRouter {
     }
 }
 
+// ---- PUSH-1: the PC's notices, fetched in the background -------------------------------------------------------------------
+
+/// One notice from a paired PC, as the phone shows it: the PC's notice plus which PC sent it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcNotice {
+    /// The paired PC (`pc:<id>` source id, without the prefix).
+    pub pc: String,
+    pub pc_name: String,
+    #[serde(flatten)]
+    pub notice: pcrepo::notices::Notice,
+}
+
+/// Runs `call` against each endpoint of `src` in turn (pinned TLS, the device bearer) until one answers; `None` when
+/// none did, or when the PC refused the device (401: no longer paired) or answered with another certificate.
+fn each_endpoint<T>(paths: &Paths, src: &PcSource, call: impl Fn(&ureq::Agent, &str, &str) -> std::result::Result<T, ureq::Error>) -> Option<T> {
+    let secret = read_secret(paths, &src.id)?;
+    let settings = PcRepoSettings::load(paths);
+    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000)).ok()?;
+    let bearer = format!("Bearer {}.{secret}", src.id);
+    for ep in &src.endpoints {
+        match call(&agent, ep, &bearer) {
+            Ok(v) => return Some(v),
+            Err(ureq::Error::Status(_, _)) => return None,
+            Err(e) if is_pin_refusal(&e) => return None,
+            Err(_) => continue,
+        }
+    }
+    None
+}
+
+/// PUSH-1: the notices every paired PC holds for this phone (a PC that is offline or refuses is skipped). Not acked: the
+/// caller shows them, then calls [`ack_pc_notices`], so a notice is never lost between the fetch and the screen.
+pub fn fetch_pc_notices(paths: &Paths) -> Vec<PcNotice> {
+    let mut out = Vec::new();
+    for src in pc_sources(paths) {
+        let got = each_endpoint(paths, &src, |a, ep, bearer| {
+            let v: serde_json::Value = a.get(&format!("{ep}/v1/notices")).set("Authorization", bearer).call()?.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            Ok(v)
+        });
+        let list: Vec<pcrepo::notices::Notice> = got.and_then(|v| serde_json::from_value(v.get("notices")?.clone()).ok()).unwrap_or_default();
+        out.extend(list.into_iter().map(|notice| PcNotice { pc: src.id.clone(), pc_name: src.name.clone(), notice }));
+    }
+    out
+}
+
+/// PUSH-1: tells PC `pc` that these notices were shown; returns how many it removed (0 when it could not be reached: they
+/// come again on the next fetch).
+pub fn ack_pc_notices(paths: &Paths, pc: &str, ids: &[String]) -> usize {
+    let Some(src) = pc_sources(paths).into_iter().find(|s| s.id == pc) else { return 0 };
+    if ids.is_empty() {
+        return 0;
+    }
+    let body = serde_json::json!({ "ids": ids });
+    each_endpoint(paths, &src, |a, ep, bearer| {
+        let v: serde_json::Value = a.post(&format!("{ep}/v1/notices/ack")).set("Authorization", bearer).set("Content-Type", "application/json").send_string(&body.to_string())?.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Ok(v.get("acked").and_then(|n| n.as_u64()).unwrap_or(0) as usize)
+    })
+    .unwrap_or(0)
+}
+
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
