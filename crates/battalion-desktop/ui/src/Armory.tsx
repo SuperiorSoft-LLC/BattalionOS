@@ -7,6 +7,7 @@ import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, R
 import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
+import { tabSwitched } from "./pcNotices";
 import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { offerOf, pairConfirmText } from "./pairLink";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
@@ -357,16 +358,24 @@ export interface PairOfferIn {
   n: number;
 }
 
-export function Armory({ m, a, osRow, repos, folder, pc, pairOffer }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null }) {
-  const [page, setPage] = useState<string | null>(null);
+export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCount = 0 }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null; /** PCREPO-6: a tapped "New from your PC" notice: open this app's entry. */ focus?: { id: string; n: number } | null; /** Notices still waiting (the badge on Your PC). */ pcCount?: number }) {
+  const [page, setPage] = useState<string | null>(focus?.id ?? null);
   // PCREPO-5: a deep link opens the Your PC tab (and leaves an app page) so its confirm is in view.
-  const [tab, setTab] = useState(pc && pairOffer ? "pc" : "browse");
+  const [tab, setTab] = useState((pc && pairOffer) || focus ? "pc" : "browse");
   useEffect(() => {
     if (pc && pairOffer) {
       setPage(null);
       setTab("pc");
     }
   }, [pairOffer?.n]);
+  useEffect(() => {
+    if (focus) setPage(focus.id);
+  }, [focus?.n]);
+  // PCREPO-6: switching to Your PC asks the PC again.
+  const pickTab = (t: string) => {
+    setTab(t);
+    if (pc) tabSwitched(t, pc.changed);
+  };
   const off = offline(m);
   const browse = browseIds(m);
   const installed = desktopIds(m);
@@ -453,13 +462,13 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer }: { m: Model
         {page ? (
           <AppPage m={m} id={page} a={a} back={() => setPage(null)} folder={folder} />
         ) : (
-          <Tabs value={tab} onValueChange={setTab} className="p-4">
+          <Tabs value={tab} onValueChange={pickTab} className="p-4">
             <TabsList>
               <TabsTrigger value="browse">Browse</TabsTrigger>
               <TabsTrigger value="installed">Installed ({installedCount})</TabsTrigger>
               <TabsTrigger value="mine">My apps ({personalIds(m.installed).length})</TabsTrigger>
               {repos && <TabsTrigger value="local">Local repos</TabsTrigger>}
-              {pc && <TabsTrigger value="pc">Your PC</TabsTrigger>}
+              {pc && <TabsTrigger value="pc">Your PC{pcCount ? ` (${pcCount} new)` : ""}</TabsTrigger>}
             </TabsList>
             <TabsContent value="browse" className="mt-3 flex flex-col gap-2">
               {m.catalogLoading && !m.catalog && <ProgressLine value={null} />}
@@ -539,18 +548,11 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
   const scan = () => void pc.scan?.().then(take, (e) => setError(e instanceof Error ? e.message : String(e)));
   // The status is read again each time the catalog is (the catalog read is what asks the PC).
   useEffect(() => void load(), [m.catalog]);
-  // While the tab is open: ask the PC again every pollMs, and run the autoUpdate (it does nothing while off).
-  const poll = info?.pollMs ?? 0;
+  // PCREPO-6: the shell polls each PC (App.tsx, every pcRepo.pollMinutes); opening the tab runs the autoUpdate once (it does nothing while off).
   const paired = info?.sources.length ?? 0;
   useEffect(() => {
-    if (!poll || !paired) return;
-    void pc.autoUpdate().catch(() => {});
-    const t = setInterval(() => {
-      pc.changed();
-      void pc.autoUpdate().catch(() => {});
-    }, poll);
-    return () => clearInterval(t);
-  }, [poll, paired]);
+    if (paired) void pc.autoUpdate().catch(() => {});
+  }, [paired]);
   const pair = (payload: string) => {
     setBusy(true);
     pc.pair(payload, device.trim() || "My phone").then(

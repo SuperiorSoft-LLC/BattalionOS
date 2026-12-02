@@ -117,7 +117,7 @@ describe("bosPair channel", () => {
 
 describe("Your PC panel", () => {
   const pc = (scan: boolean): PcActions => ({
-    list: async () => ({ sources: [], autoUpdate: false, pollMs: 0 }),
+    list: async () => ({ sources: [], autoUpdate: false, pollMinutes: 1 }),
     pair: vi.fn(async () => {}),
     check: vi.fn(async () => ({ name: "Office PC" })),
     scan: scan ? async () => null : undefined,

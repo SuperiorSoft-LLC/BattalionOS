@@ -35,13 +35,13 @@ pub struct PcRepoSettings {
     pub auto_update: bool,
     /// Per endpoint: how long to wait for the PC to answer the connection.
     pub connect_timeout_ms: u64,
-    /// How often the shell asks the PC for its list while the Armory is open.
-    pub poll_ms: u64,
+    /// PCREPO-6: how often (minutes) the shell asks each paired PC for its list while BattalionOS is open.
+    pub poll_minutes: u64,
 }
 
 impl Default for PcRepoSettings {
     fn default() -> Self {
-        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_ms: 60_000 }
+        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15 }
     }
 }
 
@@ -706,6 +706,13 @@ use battalion_app_api::{Catalog, CONTRACT};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_minutes_defaults_to_15_and_is_a_setting() {
+        assert_eq!(PcRepoSettings::default().poll_minutes, 15);
+        let s: PcRepoSettings = serde_json::from_value(serde_json::json!({"pollMinutes": 5})).unwrap();
+        assert_eq!((s.poll_minutes, s.auto_update), (5, false));
+    }
 
     const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
     const PIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
