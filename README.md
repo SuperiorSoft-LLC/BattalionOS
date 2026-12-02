@@ -23,6 +23,7 @@ an Android app. Work happens on the `battalion-os` branch.
 | OS host (app manager, Armory, page runner) | `crates/battalion-host` | MPL-2.0 |
 | OS desktop shell and its UI | `crates/battalion-desktop` | MPL-2.0 |
 | OS as an Android app | `crates/battalion-android` | MPL-2.0 |
+| Cloud Manager engine (fake runtime, `/state` store, resolver, planner) | `crates/battalion-services` | MPL-2.0 |
 | App contract (`app.json`, catalog, feed, ABI) | `crates/battalion-app-api` | Apache-2.0 |
 | Cloud Manager contract (`service.json`, commands, refusals, plan hash, signed messages) | `crates/battalion-services-api` | Apache-2.0 |
 | Demo app and page-only app fixtures | `fixtures/demo-app`, `fixtures/page-app` | Apache-2.0 |
