@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { AppDialog, Button, ConfirmBlock, EmptyState, Field, ListRow, Switch } from "../kit";
 import { countdown, dateText, qrPath, statusLine, testSentText, type PcRepoApi, type PcRepoDevice, type PcRepoPairOffer, type PcRepoStatus } from "./pcRepo";
+import { approveHint, auditText, type ApprovalAudit } from "./remoteApprove";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -17,10 +18,12 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
   const [revoking, setRevoking] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
+  const [audit, setAudit] = useState<ApprovalAudit[]>([]);
 
   const refresh = useCallback(() => {
     api.status().then(setStatus, (e) => setError(errText(e)));
     api.devices().then(setDevices, (e) => setError(errText(e)));
+    api.approvals?.().then((a) => setAudit(a.audit), () => setAudit([]));
   }, [api]);
   useEffect(refresh, [refresh]);
 
@@ -95,6 +98,15 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
                   row={{ id: d.id, title: d.name, subtitle: `Paired ${dateText(d.pairedAt)} · last seen ${dateText(d.lastSeen)}` }}
                   trailing={<Button size="sm" variant="outline" onClick={() => setRevoking(d.id)}>Revoke</Button>}
                 />
+                {api.deviceApprove && (
+                  <div className="flex flex-col gap-1 pl-6">
+                    <div className="flex items-center gap-2">
+                      <Switch id={`pc-approve-${d.id}`} checked={!!d.approveInstalls} onCheckedChange={(on) => run(api.deviceApprove!(d.id, on))} aria-label={`Approve installs from ${d.name}`} />
+                      <label htmlFor={`pc-approve-${d.id}`} className="text-sm">Approve installs from this phone</label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{approveHint(d)}</p>
+                  </div>
+                )}
                 {revoking === d.id && (
                   <ConfirmBlock
                     label={`Revoke ${d.name}`}
@@ -110,6 +122,16 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
           )}
         </div>
       </Field>
+
+      {audit.length > 0 && (
+        <Field id="pc-approvals" label="Install approvals" hint="Who approved or declined which app, and when (newest first).">
+          <ul id="pc-approvals" className="flex flex-col gap-1 text-sm">
+            {audit.slice(0, 10).map((e, i) => (
+              <li key={`${e.at}-${i}`}><span className="text-muted-foreground">{dateText(e.at)}</span> {auditText(e)}</li>
+            ))}
+          </ul>
+        </Field>
+      )}
 
       <Field id="pc-reset" label="Reset phone sharing" hint="Unpairs every phone and makes a new certificate. Apps already on the phones stay, but stop updating until they pair again.">
         {resetting ? (

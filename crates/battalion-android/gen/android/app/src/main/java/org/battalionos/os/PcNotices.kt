@@ -9,7 +9,8 @@ package org.battalionos.os
 // The fetch and the ack go through the OS's own Rust over JNI (battalion-android notices_jni.rs -> pcsource.rs): the same pinned
 // TLS 1.3, endpoints and device secret as the Armory, nothing kept in Kotlin. Each notice is shown, THEN acked, so a crash in
 // between shows it again (its tag replaces the shown one) rather than losing it. A tap opens MainActivity with the notice's route
-// (`pc:<appId>`: Armory > Your PC; `app:<id>`: that app), which hands it to the shell over `bosNotices`.
+// (`pc:<appId>`: Armory > Your PC; `app:<id>`: that app; REMOTE-APPROVE-1 `approve:<rid>`: the approval sheet), which hands it to
+// the shell over `bosNotices`. A `pc.approvalClosed` notice dismisses the shown approval notice with the same tag.
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -139,9 +140,14 @@ object PcNotices {
   private fun opt(o: JSONObject, k: String): String? = if (o.has(k) && !o.isNull(k)) o.optString(k).takeIf { it.isNotEmpty() } else null
 
   private fun show(ctx: Context, n: JSONObject): Boolean {
-    if (!permitted(ctx)) return false
     val id = n.optString("id")
     val tag = "pc:" + (opt(n, "tag") ?: id)
+    // REMOTE-APPROVE-1: the install request was answered (on the PC or another phone): its shown notice goes, nothing is shown.
+    if (n.optString("kind") == "pc.approvalClosed") {
+      NotificationManagerCompat.from(ctx).cancel(tag, 0)
+      return true
+    }
+    if (!permitted(ctx)) return false
     val open = Intent(ctx, MainActivity::class.java).setAction(ACTION_OPEN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     opt(n, "route")?.let { open.putExtra(EXTRA_ROUTE, it) }
     val pi = PendingIntent.getActivity(ctx, tag.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

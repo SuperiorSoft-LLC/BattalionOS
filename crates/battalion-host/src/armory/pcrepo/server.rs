@@ -117,8 +117,10 @@ fn reason(status: u16) -> &'static str {
         304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
         _ => "Internal Server Error",
@@ -235,8 +237,20 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     if req.path == "/v1/notices/ack" {
         return if req.method == "POST" { ack(shared, &device, req) } else { error(405, "use POST") };
     }
+    // REMOTE-APPROVE-1: the phone registers its key, and sends its signed answer.
+    if req.path == "/v1/approvals/key" {
+        return if req.method == "POST" { register_key(shared, &device, req) } else { error(405, "use POST") };
+    }
+    if req.path == "/v1/approvals/answer" {
+        return if req.method == "POST" { approval_answer(shared, &device, req) } else { error(405, "use POST") };
+    }
     if req.method != "GET" {
         return error(405, "read-only: use GET");
+    }
+    if req.path == "/v1/approvals" {
+        let (enabled, list) = shared.approvals_for(&device);
+        let has_key = shared.approver(&device).is_some_and(|(_, _, k)| k.is_some());
+        return json(200, serde_json::json!({"enabled": enabled, "hasKey": has_key, "approvals": list}));
     }
     if req.path == "/v1/notices" {
         return json(200, serde_json::json!({"notices": shared.pending_notices(&device)}));
@@ -297,8 +311,16 @@ fn pair(shared: &Arc<Shared>, req: &Request, now: u64) -> Response {
     if let Err(e) = shared.codes.lock().unwrap().redeem(code, now) {
         return error(if e == super::pairing::PairError::TooMany { 429 } else { 401 }, e.message());
     }
-    match shared.devices.lock().unwrap().add(name, now) {
-        Ok((device_id, secret)) => json(200, serde_json::json!({"deviceId": device_id, "secret": secret})),
+    let key = v.get("key").and_then(|c| c.as_str()).map(str::to_string);
+    let added = shared.devices.lock().unwrap().add(name, now);
+    match added {
+        Ok((device_id, secret)) => {
+            // REMOTE-APPROVE-1: a phone that sends its device key at pairing has it registered at once (a bad key is ignored).
+            if let Some(k) = key {
+                let _ = shared.register_key(&device_id, &k);
+            }
+            json(200, serde_json::json!({"deviceId": device_id, "secret": secret}))
+        }
         Err(_) => error(500, "the PC could not save the pairing"),
     }
 }
@@ -312,6 +334,27 @@ fn ack(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
     match shared.ack_notices(device, &ids) {
         Ok(n) => json(200, serde_json::json!({"acked": n})),
         Err(_) => error(500, "the PC could not save the notices"),
+    }
+}
+
+/// REMOTE-APPROVE-1: `POST /v1/approvals/key {"key": "<minisign public line>"}`: set once per pairing.
+fn register_key(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
+    let key = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v.get("key").and_then(|k| k.as_str()).map(str::to_string));
+    let Some(key) = key else { return error(400, "send {\"key\": \"<public key>\"}") };
+    match shared.register_key(device, &key) {
+        Ok(()) => json(200, serde_json::json!({"ok": true})),
+        Err(super::pairing::KeyError::Invalid) => error(400, "that is not a usable public key"),
+        Err(super::pairing::KeyError::Different) => error(409, "another key is registered for this phone; pair it again to change it"),
+        Err(super::pairing::KeyError::NoDevice) => error(401, NOT_PAIRED),
+    }
+}
+
+/// REMOTE-APPROVE-1: `POST /v1/approvals/answer` with a signed answer.
+fn approval_answer(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
+    let Ok(a) = serde_json::from_slice::<super::approvals::SignedAnswer>(&req.body) else { return error(400, "send a signed answer {rid, appId, version, sha256, decision, at, nonce, signature}") };
+    match shared.remote_answer(device, &a) {
+        Ok(ans) => json(200, serde_json::json!({"state": "accepted", "approve": ans.approve})),
+        Err(r) => error(r.status(), r.message()),
     }
 }
 

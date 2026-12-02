@@ -66,6 +66,9 @@ pub fn run() {
             os_pc_pair,
             os_pc_unpair,
             os_pc_auto_update,
+            // REMOTE-APPROVE-1: approve or decline the PC's install requests from this phone.
+            os_pc_approvals,
+            os_pc_approval_answer,
             selfupdate::os_update_state,
             selfupdate::os_update_check,
             selfupdate::os_update_install,

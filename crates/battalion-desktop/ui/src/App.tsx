@@ -32,6 +32,8 @@ import { PersonalPrompt } from "./PersonalPrompt";
 import { ActionPrompt } from "./ActionPrompt";
 import type { ActionOffer, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
+import { remoteAnswerText } from "./remoteApprove";
+import { PcApprovalSheet } from "./PcApprovalSheet";
 import { allPcsOffline, findPcNotices, loadSeen, noticeTarget, pcNoticeText, saveSeen, startPcPoll, type PcNotice } from "./pcNotices";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
@@ -217,6 +219,13 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     void loadPersonal();
     return os.onPersonalRequest?.(() => void loadPersonal());
   }, [os, loadPersonal]);
+  // REMOTE-APPROVE-1: a paired phone answered first: the prompt closes with "Approved from <phone>".
+  useEffect(() => os.onPersonalAnswered?.((e) => {
+    const t = remoteAnswerText(e);
+    setNotice(t.text, t.tone);
+    void loadPersonal();
+    if (e.state === "approved") { void loadInstalled(); void loadCatalog(); }
+  }), [os, loadPersonal, loadInstalled, loadCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
   // While a prompt shows, the list is read again now and then: a request answered or withdrawn elsewhere goes away.
   useEffect(() => {
     if (personal.length === 0) return;
@@ -461,11 +470,15 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   // PUSH-1: notices from the paired PC while BattalionOS is closed (Android host, `bosNotices`). A tapped one opens Armory >
   // Your PC on the app it names, or the app it came from when that app is on this phone.
   const [noticesState, setNoticesState] = useState<NoticesState | null>(null);
+  // REMOTE-APPROVE-1: the approval sheet a tapped "Approve install" notice opens.
+  const [approval, setApproval] = useState<{ rid: string; n: number } | null>(null);
   const openRouteRef = useRef<(r: NoticeRoute) => void>(() => {});
   openRouteRef.current = (r: NoticeRoute) => {
     if (r.kind === "pc") {
       if (r.app) setPcFocus({ id: r.app, n: Date.now() });
       openArmoryRef.current();
+    } else if (r.kind === "approve") {
+      setApproval({ rid: r.rid, n: Date.now() });
     } else if (r.kind === "app" && appView(m, r.id).kind === "installed") {
       void open(r.id);
     }
@@ -572,6 +585,9 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
       {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionPrompt key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
+      {approval && os.pcApprovals && os.pcApprovalAnswer && (
+        <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />
+      )}
       {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>
   );

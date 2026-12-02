@@ -52,6 +52,27 @@ remove) and **Share to Armory…**. Sharing is not built in yet: it points to `C
 - A program running as the same Windows user can still write any of that user's files; the guarantee is that the OS
   itself installs an agent's app only on the person's click.
 
+## Approve from your phone (REMOTE-APPROVE-1)
+
+In **Settings > Your phone**, each paired phone has **Approve installs from this phone** (off by default). With it on, the
+same prompt also goes to that phone: a notice (*Approve install: <app>*) opens a sheet with the app, the agent that made
+it, the version, and the permissions (every permission for a new app, only the change for an update), plus **Approve** /
+**Decline**.
+
+- The phone signs its decision with **its own** OS device key, which never leaves the phone. It registers the public half
+  with the PC once, at pairing (or on its first look at the PC's requests). The phone never gets a key of the PC's.
+- The signature covers the request id, the app id, the version, the package sha256, the decision, the time and a nonce.
+  The PC acts only when the phone is paired with its switch on, the signature matches the registered key, the request is
+  still waiting, the app, version and hash match, the time is within `pcRepo.approvalWindowMs` (1 hour) and the nonce is
+  new.
+- The PC then installs exactly as its own Install does: it signs with its own key and publishes into My apps, so the app
+  shows in the phone's **Your PC** tab. The PC's prompt closes with *Approved from <phone>*.
+- The first answer wins, from the PC or any phone. The other prompts close, and a phone's shown notice is dismissed.
+- Turning the switch off, or revoking the phone, rejects any of its answers not yet acted on.
+- Each offer, answer, refusal and install goes into `<home>/pc-repo/approvals-audit.jsonl`. Settings shows the newest
+  lines under **Install approvals**.
+- There is no auto-approve. Every new app and every update needs a tap.
+
 ## For agents: the commands
 
 `bos-app` is built from `crates/battalion-host` (`cargo build -p battalion-host --bin bos-app`). It prints one JSON line;

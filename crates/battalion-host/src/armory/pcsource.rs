@@ -578,6 +578,87 @@ pub fn ack_pc_notices(paths: &Paths, pc: &str, ids: &[String]) -> usize {
     .unwrap_or(0)
 }
 
+// ---- REMOTE-APPROVE-1: approve or decline the PC's install requests from this phone -----------------------------------------
+
+/// One install request of a paired PC, as the phone's approval sheet shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcApproval {
+    pub pc: String,
+    pub pc_name: String,
+    #[serde(flatten)]
+    pub request: pcrepo::approvals::ApprovalRequest,
+}
+
+/// What a paired PC says about this phone's approvals.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PcApprovals {
+    /// PCs where "Approve installs from this phone" is on for this phone.
+    pub enabled: Vec<String>,
+    pub requests: Vec<PcApproval>,
+}
+
+/// Registers this phone's OS device key with PC `src` (set once per pairing; the same key again is fine). The key is made
+/// on first use and never leaves the phone: only its public line is sent.
+fn register_key(paths: &Paths, src: &PcSource) -> Result<()> {
+    let key = devicekey::DeviceKey::load_or_create(paths)?.public_line();
+    let body = serde_json::json!({ "key": key }).to_string();
+    let r = each_endpoint(paths, src, |a, ep, bearer| a.post(&format!("{ep}/v1/approvals/key")).set("Authorization", bearer).set("Content-Type", "application/json").send_string(&body).map(|_| ()));
+    r.ok_or_else(|| bad(format!("{} did not take this phone's key (offline, or another key is registered: pair again)", src.name)))
+}
+
+/// The install requests every paired PC holds for this phone (a PC that is offline, or where the switch is off, gives none).
+/// Registers the phone's key with each PC that has the switch on and has no key yet.
+pub fn fetch_pc_approvals(paths: &Paths) -> PcApprovals {
+    let mut out = PcApprovals::default();
+    for src in pc_sources(paths) {
+        let got = each_endpoint(paths, &src, |a, ep, bearer| {
+            let v: serde_json::Value = a.get(&format!("{ep}/v1/approvals")).set("Authorization", bearer).call()?.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            Ok(v)
+        });
+        let Some(v) = got else { continue };
+        if v.get("enabled").and_then(|e| e.as_bool()) != Some(true) {
+            continue;
+        }
+        if v.get("hasKey").and_then(|k| k.as_bool()) != Some(true) {
+            let _ = register_key(paths, &src);
+        }
+        out.enabled.push(src.id.clone());
+        let list: Vec<pcrepo::approvals::ApprovalRequest> = v.get("approvals").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
+        out.requests.extend(list.into_iter().map(|request| PcApproval { pc: src.id.clone(), pc_name: src.name.clone(), request }));
+    }
+    out
+}
+
+/// The person's tap on the approval sheet: the decision on `request`, signed with this phone's OS device key (it covers the
+/// request id, app id, version, package hash, decision, time and a fresh nonce), sent over the pinned TLS. The PC checks it
+/// and installs exactly as its own Install would. Answers the PC's words when it refused.
+pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::ApprovalRequest, approve: bool) -> Result<bool> {
+    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| bad(format!("no paired PC '{pc}' (it was unpaired)")))?;
+    register_key(paths, &src)?;
+    let key = devicekey::DeviceKey::load_or_create(paths)?;
+    use pcrepo::approvals as ap;
+    let mut a = ap::SignedAnswer { rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), sha256: request.sha256.clone(), decision: if approve { ap::APPROVE } else { ap::DECLINE }.into(), at: now_ms(), nonce: ap::new_nonce(), signature: String::new() };
+    a.signature = key.sign(ap::message(pc, &a).as_bytes(), ap::DOMAIN);
+    let body = serde_json::to_string(&a).map_err(|e| bad(e.to_string()))?;
+    let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
+    let settings = PcRepoSettings::load(paths);
+    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000))?;
+    for ep in &src.endpoints {
+        match agent.post(&format!("{ep}/v1/approvals/answer")).set("Authorization", &format!("Bearer {}.{secret}", src.id)).set("Content-Type", "application/json").send_string(&body) {
+            Ok(_) => return Ok(approve),
+            Err(ureq::Error::Status(_, resp)) => {
+                let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                return Err(bad(why.unwrap_or_else(|| format!("{} refused the answer", src.name))));
+            }
+            Err(e) if is_pin_refusal(&e) => return Err(bad(PAIR_WRONG_PC)),
+            Err(_) => continue,
+        }
+    }
+    Err(bad(offline_text(&src.name)))
+}
+
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
@@ -670,7 +751,10 @@ impl Armory {
         let agent = pinned_agent(&p.cert, settings.connect_timeout_ms, self.settings.http_timeout_ms)?;
         let device = device_name.trim();
         let device = if device.is_empty() { "Phone" } else { device };
-        let body = serde_json::json!({"code": p.code, "deviceName": device}).to_string();
+        // REMOTE-APPROVE-1: the phone's own OS device key goes with the pairing (its public line only), so its approvals can be
+        // checked from the start.
+        let phone_key = devicekey::DeviceKey::load_or_create(&self.paths).ok().map(|k| k.public_line());
+        let body = serde_json::json!({"code": p.code, "deviceName": device, "key": phone_key}).to_string();
         let mut pin_refused = false;
         for ep in &p.endpoints {
             match agent.post(&format!("{ep}/v1/pair")).set("Content-Type", "application/json").send_string(&body) {
