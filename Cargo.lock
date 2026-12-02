@@ -249,6 +249,7 @@ version = "0.1.0"
 dependencies = [
  "battalion-desktop",
  "battalion-host",
+ "jni",
  "serde_json",
  "tauri",
  "tauri-build",

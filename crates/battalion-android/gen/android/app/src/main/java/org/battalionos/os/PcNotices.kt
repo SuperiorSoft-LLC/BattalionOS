@@ -1,0 +1,233 @@
+package org.battalionos.os
+
+// PUSH-1: notices from the paired PC reach this phone while BattalionOS is closed (design: push-1 DESIGN.md).
+// The PC holds a queue per phone (`GET /v1/notices`, `POST /v1/notices/ack`). This side fetches it in the background:
+//   - by default a WorkManager job every `pcRepo.noticeMinutes` (15, Android's floor) while there is a network: it survives the
+//     app being closed or swiped away and the phone restarting, and costs one request per PC each time;
+//   - opt-in ("Check every minute", Armory > Your PC): a foreground service that does the same every `pcRepo.fastNoticeSeconds`
+//     (60) and keeps one quiet notice in the status bar.
+// The fetch and the ack go through the OS's own Rust over JNI (battalion-android notices_jni.rs -> pcsource.rs): the same pinned
+// TLS 1.3, endpoints and device secret as the Armory, nothing kept in Kotlin. Each notice is shown, THEN acked, so a crash in
+// between shows it again (its tag replaces the shown one) rather than losing it. A tap opens MainActivity with the notice's route
+// (`pc:<appId>`: Armory > Your PC; `app:<id>`: that app), which hands it to the shell over `bosNotices`.
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+object PcNotices {
+  const val TAG = "BosPcNotices"
+  const val CHANNEL = "bos-pc-notices"
+  const val WATCH_CHANNEL = "bos-pc-watch"
+  const val WORK = "bos-pc-notices"
+  const val ACTION_OPEN = "org.battalionos.os.PC_NOTICE_OPEN"
+  const val EXTRA_ROUTE = "route"
+  private const val PREFS = "bos-pc-notices"
+  private const val FAST = "fast"
+  private const val WATCH_ID = 7101
+
+  private val loaded: Boolean by lazy {
+    try { System.loadLibrary("battalion_android_lib"); true } catch (e: Throwable) { Log.w(TAG, "native library: ${e.message}"); false }
+  }
+
+  /** `<home>`: the JSON array of notices every paired PC holds for this phone (`[]` when none is reachable). */
+  @JvmStatic private external fun nativeFetch(home: String): String
+  /** Acks `ids` (a JSON array) on PC `pc`; how many it removed. */
+  @JvmStatic private external fun nativeAck(home: String, pc: String, ids: String): Int
+
+  /** The OS home: Tauri's app data dir (`Context.dataDir`) + `/os`, as battalion-android lib.rs sets it. */
+  fun home(ctx: Context): File = File(ctx.dataDir, "os")
+
+  private fun pcRepo(ctx: Context): JSONObject? = try {
+    JSONObject(File(home(ctx), "os.json").readText())
+  } catch (_: Exception) { null }
+
+  /** No paired PC: nothing to ask (the job then costs one file read). */
+  fun paired(ctx: Context): Boolean = pcRepo(ctx)?.optJSONObject("armory")?.optJSONArray("pcSources")?.length()?.let { it > 0 } ?: false
+
+  private fun setting(ctx: Context, key: String, def: Long, min: Long): Long =
+    maxOf(min, pcRepo(ctx)?.optJSONObject("pcRepo")?.optLong(key, def) ?: def)
+
+  fun noticeMinutes(ctx: Context): Long = setting(ctx, "noticeMinutes", 15, 15)
+  fun fastSeconds(ctx: Context): Long = setting(ctx, "fastNoticeSeconds", 60, 15)
+
+  fun permitted(ctx: Context): Boolean =
+    (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+      NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+
+  fun fast(ctx: Context): Boolean = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(FAST, false)
+
+  /** The background job (kept when already scheduled with the same period; a changed noticeMinutes replaces it). */
+  fun schedule(ctx: Context) {
+    val minutes = noticeMinutes(ctx)
+    val req = PeriodicWorkRequestBuilder<PcNoticeWorker>(minutes, TimeUnit.MINUTES)
+      .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+      .addTag("every-$minutes")
+      .build()
+    val wm = WorkManager.getInstance(ctx)
+    val same = try { wm.getWorkInfosForUniqueWork(WORK).get().any { it.tags.contains("every-$minutes") && !it.state.isFinished } } catch (_: Exception) { false }
+    wm.enqueueUniquePeriodicWork(WORK, if (same) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.UPDATE, req)
+    if (fast(ctx)) startWatch(ctx)
+  }
+
+  /** "Check every minute" on or off. */
+  fun setFast(ctx: Context, on: Boolean) {
+    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(FAST, on).apply()
+    if (on) startWatch(ctx) else ctx.stopService(Intent(ctx, PcWatchService::class.java))
+  }
+
+  private fun startWatch(ctx: Context) {
+    try { ContextCompat.startForegroundService(ctx, Intent(ctx, PcWatchService::class.java)) } catch (e: Exception) { Log.w(TAG, "watch: ${e.message}") }
+  }
+
+  fun state(ctx: Context): JSONObject =
+    JSONObject().put("ev", "state").put("fast", fast(ctx)).put("permitted", permitted(ctx)).put("minutes", noticeMinutes(ctx)).put("fastSeconds", fastSeconds(ctx))
+
+  private fun channels(ctx: Context) {
+    if (Build.VERSION.SDK_INT < 26) return
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    if (nm.getNotificationChannel(CHANNEL) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL, "From your PC", NotificationManager.IMPORTANCE_DEFAULT))
+    if (nm.getNotificationChannel(WATCH_CHANNEL) == null) nm.createNotificationChannel(NotificationChannel(WATCH_CHANNEL, "Checking your PC", NotificationManager.IMPORTANCE_MIN))
+  }
+
+  @Synchronized
+  fun runOnce(ctx: Context): Int {
+    if (!paired(ctx) || !loaded) return 0
+    val list = try { JSONArray(nativeFetch(home(ctx).path)) } catch (e: Throwable) { Log.w(TAG, "fetch: ${e.message}"); return 0 }
+    if (list.length() == 0) return 0
+    channels(ctx)
+    val shown = HashMap<String, JSONArray>()
+    for (i in 0 until list.length()) {
+      val n = list.optJSONObject(i) ?: continue
+      // Notices off for BattalionOS: nothing is acked, so they show once the person allows them (until the PC's TTL).
+      if (!show(ctx, n)) continue
+      shown.getOrPut(n.optString("pc")) { JSONArray() }.put(n.optString("id"))
+    }
+    for ((pc, ids) in shown) {
+      try { nativeAck(home(ctx).path, pc, ids.toString()) } catch (e: Throwable) { Log.w(TAG, "ack: ${e.message}") }
+    }
+    Log.i(TAG, "shown ${shown.values.sumOf { it.length() }} of ${list.length()}")
+    return shown.values.sumOf { it.length() }
+  }
+
+  private fun opt(o: JSONObject, k: String): String? = if (o.has(k) && !o.isNull(k)) o.optString(k).takeIf { it.isNotEmpty() } else null
+
+  private fun show(ctx: Context, n: JSONObject): Boolean {
+    if (!permitted(ctx)) return false
+    val id = n.optString("id")
+    val tag = "pc:" + (opt(n, "tag") ?: id)
+    val open = Intent(ctx, MainActivity::class.java).setAction(ACTION_OPEN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    opt(n, "route")?.let { open.putExtra(EXTRA_ROUTE, it) }
+    val pi = PendingIntent.getActivity(ctx, tag.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val text = n.optString("text")
+    val b = NotificationCompat.Builder(ctx, CHANNEL)
+      .setSmallIcon(ctx.applicationInfo.icon)
+      .setContentTitle(n.optString("title"))
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setSubText(opt(n, "pcName") ?: "Your PC")
+      .setWhen(n.optLong("at", System.currentTimeMillis()))
+      .setShowWhen(true)
+      .setContentIntent(pi)
+      .setAutoCancel(true)
+    return try { NotificationManagerCompat.from(ctx).notify(tag, 0, b.build()); true } catch (_: SecurityException) { false }
+  }
+
+  /** The foreground service's own notice (minimum importance: no sound, no icon in the status bar on most phones). */
+  fun watchNotice(ctx: Context): android.app.Notification {
+    channels(ctx)
+    val open = PendingIntent.getActivity(ctx, WATCH_ID, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    return NotificationCompat.Builder(ctx, WATCH_CHANNEL)
+      .setSmallIcon(ctx.applicationInfo.icon)
+      .setContentTitle("Checking your PC for notices")
+      .setContentText("Every ${fastSeconds(ctx)} seconds. Turn it off in Armory > Your PC.")
+      .setContentIntent(open)
+      .setOngoing(true)
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .build()
+  }
+
+  const val WATCH_NOTICE_ID = WATCH_ID
+}
+
+/** The default path: WorkManager runs this every `pcRepo.noticeMinutes` while there is a network. */
+class PcNoticeWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+  override fun doWork(): Result {
+    PcNotices.runOnce(applicationContext)
+    return Result.success()
+  }
+}
+
+/** "Check every minute": the same fetch every `pcRepo.fastNoticeSeconds`, as a foreground service with one quiet notice. */
+class PcWatchService : Service() {
+  private var thread: HandlerThread? = null
+  private var handler: Handler? = null
+  private val tick = object : Runnable {
+    override fun run() {
+      PcNotices.runOnce(applicationContext)
+      handler?.postDelayed(this, PcNotices.fastSeconds(applicationContext) * 1000)
+    }
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (!PcNotices.fast(this)) { stopSelf(); return START_NOT_STICKY }
+    val n = PcNotices.watchNotice(this)
+    try {
+      if (Build.VERSION.SDK_INT >= 34) startForeground(PcNotices.WATCH_NOTICE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+      else startForeground(PcNotices.WATCH_NOTICE_ID, n)
+    } catch (e: Exception) {
+      Log.w(PcNotices.TAG, "foreground: ${e.message}")
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    if (thread == null) {
+      thread = HandlerThread("bos-pc-watch").also { it.start() }
+      handler = Handler(thread!!.looper).also { it.post(tick) }
+    }
+    return START_STICKY
+  }
+
+  override fun onDestroy() {
+    handler?.removeCallbacksAndMessages(null)
+    thread?.quitSafely()
+    thread = null
+    handler = null
+    super.onDestroy()
+  }
+}
+
+/** After a restart: WorkManager keeps its own job; the opt-in service is started again when it was on. */
+class PcNoticesBootReceiver : BroadcastReceiver() {
+  override fun onReceive(ctx: Context, i: Intent) {
+    if (i.action != Intent.ACTION_BOOT_COMPLETED && i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+    PcNotices.schedule(ctx)
+  }
+}

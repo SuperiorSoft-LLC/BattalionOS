@@ -32,6 +32,9 @@ class MainActivity : TauriActivity() {
       WindowInsetsCompat.CONSUMED
     }
     statusOf(intent)
+    // PUSH-1: the background job for the paired PC's notices (kept when already scheduled), and "Check every minute" when on.
+    val ctx = applicationContext
+    Thread { try { PcNotices.schedule(ctx) } catch (e: Exception) { android.util.Log.w(PcNotices.TAG, "schedule: ${e.message}") } }.start()
   }
 
   // BOS-AND-SELFUPDATE-1: Android's installer answers here (OsUpdate.kt): its confirm, a failure, or, after the update, success,
@@ -43,6 +46,12 @@ class MainActivity : TauriActivity() {
 
   private fun statusOf(i: android.content.Intent?) {
     if (i?.action == OsUpdate.ACTION_STATUS) OsUpdate.status(this, i)
+    // PUSH-1: a tapped notice from the PC: its route goes to the shell (now, or when it says hello on `bosNotices`).
+    if (i?.action == PcNotices.ACTION_OPEN) {
+      val route = i.getStringExtra(PcNotices.EXTRA_ROUTE)?.takeIf { it.length <= 512 } ?: ""
+      val send = noticesToShell
+      if (send != null) send(JSONObject().put("ev", "open").put("route", route)) else pendingRoute = route
+    }
     pairLinkOf(i)?.let { link ->
       // PCREPO-5: kept until the shell takes it (op "hello"), or handed over now when the shell is already listening.
       val send = pairToShell
@@ -61,6 +70,18 @@ class MainActivity : TauriActivity() {
     if (d.scheme != "battalion" || d.host != "pair") return null
     val text = i.dataString ?: return null
     return if (text.length <= MAX_PAIR_TEXT) text else null
+  }
+
+  // PUSH-1: the shell's channel for the PC's notices on this phone (`bosNotices`): op "hello" (the state, and the route of a
+  // tapped notice that opened BattalionOS), op "fast" {on} ("Check every minute"), op "permission" (Android 13+ asks once).
+  @Volatile private var pendingRoute: String? = null
+  @Volatile private var noticesToShell: ((JSONObject) -> Unit)? = null
+  private val askNotices = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
+    noticesToShell?.invoke(PcNotices.state(this))
+  }
+
+  private fun askNoticesPermission() {
+    if (android.os.Build.VERSION.SDK_INT >= 33 && !PcNotices.permitted(this)) askNotices.launch(android.Manifest.permission.POST_NOTIFICATIONS)
   }
 
   // AND-6 (f4f965ad): taps before the shell has drawn (the native splash, the still blank WebView) are recorded here in CSS px of
@@ -122,6 +143,31 @@ class MainActivity : TauriActivity() {
         }
         "scan" -> NativeCalls.scan(this) { ok, v ->
           send(JSONObject().put("ev", "scan").put("ok", ok).apply { if (ok) put("text", v ?: JSONObject.NULL) else put("error", v) })
+        }
+      }
+    }
+    WebViewCompat.addWebMessageListener(webView, "bosNotices", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
+      if (!isMainFrame) return@addWebMessageListener
+      val send: (JSONObject) -> Unit = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
+      noticesToShell = send
+      val m = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (_: Exception) { return@addWebMessageListener }
+      val ctx = applicationContext
+      when (m.optString("op")) {
+        "hello" -> {
+          send(PcNotices.state(ctx))
+          val route = pendingRoute
+          pendingRoute = null
+          if (route != null) send(JSONObject().put("ev", "open").put("route", route))
+        }
+        "fast" -> {
+          val on = m.optBoolean("on")
+          if (on) askNoticesPermission()
+          PcNotices.setFast(ctx, on)
+          send(PcNotices.state(ctx))
+        }
+        "permission" -> {
+          askNoticesPermission()
+          send(PcNotices.state(ctx))
         }
       }
     }

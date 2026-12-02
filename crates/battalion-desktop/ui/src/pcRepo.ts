@@ -14,6 +14,10 @@ export interface PcRepoStatus {
   publisherKey: string | null;
   devices: number;
   pairCodeUntil: number | null;
+  /** PUSH-1: "Send notifications to my phone". */
+  notices: boolean;
+  /** PUSH-1: notices waiting for a phone to fetch them. */
+  queuedNotices: number;
 }
 
 /** `os_pc_repo_pair` (pcrepo::PairOffer): the QR payload, the one-time code and its expiry (ms since the epoch). */
@@ -44,7 +48,15 @@ export interface PcRepoApi {
   devices(): Promise<PcRepoDevice[]>;
   revoke(deviceId: string): Promise<boolean>;
   reset(): Promise<PcRepoStatus>;
+  /** PUSH-1: "Send notifications to my phone" on or off. */
+  notices(enabled: boolean): Promise<PcRepoStatus>;
+  /** PUSH-1: "Send a test to your phone": how many phones will get it. */
+  testNotice(): Promise<number>;
 }
+
+/** PUSH-1: the line after "Send a test to your phone". */
+export const testSentText = (phones: number): string =>
+  `Sent to ${phones === 1 ? "your phone" : `${phones} phones`}. It shows within 15 minutes, or within a minute when the phone has "Check every minute" on.`;
 
 /** The status line under the switch: off, listening (address and port), or why it is not listening. */
 export function statusLine(s: PcRepoStatus): { tone: "off" | "ok" | "error"; text: string } {

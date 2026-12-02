@@ -355,6 +355,8 @@ export const hostOs: Os = {
     devices: async () => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_devices")).devices,
     revoke: async (deviceId) => (await call<{ removed: boolean }>("os_pc_repo_revoke", { deviceId })).removed,
     reset: () => call<PcRepoStatus>("os_pc_repo_reset"),
+    notices: (enabled) => call<PcRepoStatus>("os_pc_repo_notices", { enabled }),
+    testNotice: async () => (await call<{ phones: number }>("os_pc_repo_test_notice")).phones,
   },
   frameOpenFileTake: (id) => call("os_frame_open_file_take", { id }),
   frameActionTake: (id) => call("os_frame_action_take", { id }),

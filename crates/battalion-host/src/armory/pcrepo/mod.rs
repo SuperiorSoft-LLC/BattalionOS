@@ -21,6 +21,10 @@
 //! - Revoke deletes the device and closes its connections at once; reset deletes every device and re-makes the
 //!   certificate. The publisher (device) key is never touched here.
 //!
+//! - PUSH-1 notices (`notices.rs`): `GET /v1/notices` and `POST /v1/notices/ack {ids}` with the same bearer; a copy per
+//!   paired device, held in `<home>/pc-repo/notices.json`. [`PcRepo::notify`] queues one (the share switch `notices` must be
+//!   on); while sharing is on, a watcher queues "New from your PC" when "My apps" gains an app or a version.
+//!
 //! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
 
 pub mod pairing;
@@ -28,6 +32,7 @@ pub mod peers;
 pub mod repo;
 pub mod server;
 pub mod tls;
+pub mod notices;
 
 use crate::paths::Paths;
 use pairing::{DeviceView, Devices, PairCodes};
@@ -63,6 +68,12 @@ pub struct Settings {
     pub max_header_bytes: usize,
     /// The PC's name shown on the phone; empty = the computer name.
     pub name: String,
+    /// PUSH-1: the most notices one phone keeps waiting (the oldest go first).
+    pub notices_per_device: usize,
+    /// PUSH-1: a notice the phone has not fetched by then is dropped.
+    pub notice_ttl_ms: u64,
+    /// PUSH-1: how often, while sharing is on, "My apps" is looked at for a new app or version.
+    pub notice_scan_ms: u64,
 }
 
 impl Default for Settings {
@@ -78,6 +89,9 @@ impl Default for Settings {
             io_timeout_ms: 30_000,
             max_header_bytes: 16 << 10,
             name: String::new(),
+            notices_per_device: 100,
+            notice_ttl_ms: 7 * 24 * 60 * 60_000,
+            notice_scan_ms: 60_000,
         }
     }
 }
@@ -89,11 +103,19 @@ impl Settings {
 }
 
 /// The share switch, kept in `<home>/pc-repo/share.json`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Share {
     pub enabled: bool,
     pub lan: bool,
+    /// PUSH-1: "Send notifications to my phone" (on by default: only this PC's own paired phones get them).
+    pub notices: bool,
+}
+
+impl Default for Share {
+    fn default() -> Share {
+        Share { enabled: false, lan: false, notices: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -111,6 +133,10 @@ pub struct Status {
     pub devices: usize,
     /// While a pairing code is live: its expiry (ms since the epoch).
     pub pair_code_until: Option<u64>,
+    /// PUSH-1: "Send notifications to my phone".
+    pub notices: bool,
+    /// PUSH-1: notices waiting for a phone to fetch them (all devices).
+    pub queued_notices: usize,
 }
 
 /// The answer of [`PcRepo::pair`]: the QR text and its parts.
@@ -146,6 +172,7 @@ pub(crate) struct Shared {
     next_conn: AtomicU64,
     active: AtomicUsize,
     rate: Mutex<HashMap<String, VecDeque<u64>>>,
+    notices: Mutex<notices::Queue>,
 }
 
 impl Shared {
@@ -192,6 +219,8 @@ pub struct PcRepo {
     shared: Arc<Shared>,
     running: Mutex<Option<server::Running>>,
     error: Mutex<Option<String>>,
+    /// PUSH-1: the "My apps" watcher; dropping the sender ends it.
+    watcher: Mutex<Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>>,
 }
 
 fn dir_of(paths: &Paths) -> PathBuf {
@@ -226,6 +255,7 @@ impl PcRepo {
     pub fn with_settings(paths: Paths, settings: Settings) -> PcRepo {
         let devices = Devices::load(&dir_of(&paths));
         let codes = PairCodes::new(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
+        let queue = notices::Queue::load(&dir_of(&paths));
         PcRepo {
             shared: Arc::new(Shared {
                 paths,
@@ -237,9 +267,11 @@ impl PcRepo {
                 next_conn: AtomicU64::new(1),
                 active: AtomicUsize::new(0),
                 rate: Mutex::new(HashMap::new()),
+                notices: Mutex::new(queue),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
+            watcher: Mutex::new(None),
         }
     }
 
@@ -248,7 +280,7 @@ impl PcRepo {
     }
 
     pub fn share(&self) -> Share {
-        std::fs::read(self.dir().join("share.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        self.shared.share()
     }
 
     /// Starts the server when the share switch is on (the desktop host calls this once at start).
@@ -262,7 +294,7 @@ impl PcRepo {
 
     /// Turns sharing on or off (and the LAN opt-in), saves the switch, and starts or stops the server to match.
     pub fn set_sharing(&self, enabled: bool, lan: bool) -> io::Result<Status> {
-        let share = Share { enabled, lan: enabled && lan };
+        let share = Share { enabled, lan: enabled && lan, notices: self.share().notices };
         std::fs::create_dir_all(self.dir())?;
         crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
         if enabled {
@@ -278,6 +310,7 @@ impl PcRepo {
     fn restart(&self, share: Share) {
         let Share { lan, .. } = share;
         self.stop();
+        self.start_watcher();
         let r = tls::Identity::load_or_create(&self.dir()).and_then(|id| id.server_config()).and_then(|cfg| {
             *self.shared.tls.lock().unwrap() = cfg;
             server::start(self.shared.clone(), lan, self.shared.settings.port)
@@ -299,6 +332,10 @@ impl PcRepo {
         if let Some(run) = self.running.lock().unwrap().take() {
             run.stop(&self.shared);
         }
+        if let Some((tx, h)) = self.watcher.lock().unwrap().take() {
+            drop(tx);
+            let _ = h.join();
+        }
     }
 
     pub fn listening(&self) -> Option<std::net::SocketAddr> {
@@ -306,7 +343,7 @@ impl PcRepo {
     }
 
     pub fn status(&self) -> Status {
-        let Share { enabled, lan } = self.share();
+        let Share { enabled, lan, notices } = self.share();
         let pin = std::fs::read(self.dir().join(tls::CERT_FILE)).ok().map(|c| tls::pin_of(&c));
         Status {
             enabled,
@@ -318,6 +355,8 @@ impl PcRepo {
             publisher_key: crate::armory::localrepo::device_key(&self.shared.paths),
             devices: self.shared.devices.lock().unwrap().views().len(),
             pair_code_until: self.shared.codes.lock().unwrap().live_until(now_ms()),
+            notices,
+            queued_notices: self.shared.notices.lock().unwrap().queued(),
         }
     }
 
@@ -351,12 +390,14 @@ impl PcRepo {
         let removed = self.shared.devices.lock().unwrap().remove(device_id)?;
         self.shared.close_connections(|d| d == Some(device_id));
         self.shared.rate.lock().unwrap().remove(device_id);
+        self.shared.notices.lock().unwrap().drop_device(device_id)?;
         Ok(removed)
     }
 
     /// "Reset phone sharing": every device is deleted and the TLS certificate is re-made (old pins point at nothing).
     pub fn reset(&self) -> io::Result<Status> {
         self.shared.devices.lock().unwrap().clear()?;
+        self.shared.notices.lock().unwrap().clear()?;
         self.shared.codes.lock().unwrap().cancel();
         self.shared.close_connections(|_| true);
         let was_running = self.listening().is_some();
@@ -366,6 +407,122 @@ impl PcRepo {
             self.restart(self.share());
         }
         Ok(self.status())
+    }
+}
+
+// ---- PUSH-1: notices for the paired phones ----------------------------------------------------------------------------------
+
+/// Sent when "Send notifications to my phone" is off.
+pub const NOTICES_OFF: &str = "Send notifications to my phone is off; turn it on in Settings > Your phone";
+/// Sent when no phone is paired.
+pub const NO_PHONE: &str = "No phone is paired with this PC; pair one in Settings > Your phone first";
+
+impl Shared {
+    fn share(&self) -> Share {
+        std::fs::read(dir_of(&self.paths).join("share.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Queues `n` for every paired device when sharing and notices are on; how many devices got it.
+    fn notify(&self, n: &notices::NewNotice) -> io::Result<usize> {
+        let share = self.share();
+        if !share.enabled || !share.notices {
+            return Ok(0);
+        }
+        let devices: Vec<String> = self.devices.lock().unwrap().views().into_iter().map(|d| d.id).collect();
+        let s = &self.settings;
+        self.notices.lock().unwrap().push(&devices, n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+    }
+
+    pub(crate) fn pending_notices(&self, device: &str) -> Vec<notices::Notice> {
+        self.notices.lock().unwrap().pending(device, now_ms(), self.settings.notice_ttl_ms)
+    }
+
+    pub(crate) fn ack_notices(&self, device: &str, ids: &[String]) -> io::Result<usize> {
+        self.notices.lock().unwrap().ack(device, ids)
+    }
+
+    /// One look at "My apps": a notice for each new app or version since the last look. The first look (no
+    /// catalog-seen.json yet) only records what is there.
+    fn scan_my_apps(&self) -> io::Result<usize> {
+        let paths = &self.paths;
+        let (Some(dir), Some(key)) = (repo::find(paths, &self.settings.repo), crate::armory::localrepo::device_key(paths)) else { return Ok(0) };
+        let armory = crate::armory::Settings::load(paths);
+        let now = notices::snapshot(&dir, &key, armory.max_catalog_bytes, armory.max_feed_bytes)?;
+        let pc = dir_of(paths);
+        let mut sent = 0;
+        if let Some(before) = notices::load_seen(&pc) {
+            if before == now {
+                return Ok(0);
+            }
+            for n in notices::changes(&before, &now) {
+                sent += self.notify(&n)?;
+            }
+        }
+        notices::save_seen(&pc, &now)?;
+        Ok(sent)
+    }
+}
+
+impl PcRepo {
+    /// PUSH-1: "Send notifications to my phone" on or off (kept in share.json; sharing itself is not changed).
+    pub fn set_notices(&self, on: bool) -> io::Result<Status> {
+        let share = Share { notices: on, ..self.share() };
+        std::fs::create_dir_all(self.dir())?;
+        crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
+        Ok(self.status())
+    }
+
+    /// PUSH-1: queues `n` for every paired phone, when sharing and "Send notifications to my phone" are on. Returns how many
+    /// phones will get it (0 when off or none is paired).
+    pub fn notify(&self, n: &notices::NewNotice) -> io::Result<usize> {
+        self.shared.notify(n)
+    }
+
+    /// PUSH-1: "Send a test to your phone". Refused, in a plain sentence, when it would reach no phone.
+    pub fn send_test(&self) -> io::Result<usize> {
+        let share = self.share();
+        if !share.enabled {
+            return Err(io::Error::other("turn on Share My apps with my phone first"));
+        }
+        if !share.notices {
+            return Err(io::Error::other(NOTICES_OFF));
+        }
+        if self.devices().is_empty() {
+            return Err(io::Error::other(NO_PHONE));
+        }
+        let name = self.shared.name();
+        self.notify(&notices::NewNotice {
+            kind: notices::KIND_TEST.into(),
+            title: format!("Test from {name}"),
+            text: "Notifications from your PC reach this phone, even while BattalionOS is closed.".into(),
+            tag: Some("pc-test".into()),
+            route: None,
+        })
+    }
+
+    /// The notices waiting for `device` (what `GET /v1/notices` answers it).
+    pub fn pending_notices(&self, device: &str) -> Vec<notices::Notice> {
+        self.shared.pending_notices(device)
+    }
+
+    /// One look at "My apps" now (the watcher does this every `pcRepo.noticeScanMs` while sharing is on).
+    pub fn scan_my_apps(&self) -> io::Result<usize> {
+        self.shared.scan_my_apps()
+    }
+
+    fn start_watcher(&self) {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let shared = self.shared.clone();
+        let every = std::time::Duration::from_millis(self.shared.settings.notice_scan_ms.max(1_000));
+        let h = std::thread::Builder::new().name("pc-repo-notices".into()).spawn(move || loop {
+            let _ = shared.scan_my_apps();
+            if !matches!(rx.recv_timeout(every), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                break;
+            }
+        });
+        if let Ok(h) = h {
+            *self.watcher.lock().unwrap() = Some((tx, h));
+        }
     }
 }
 
@@ -454,6 +611,7 @@ mod tests {
     fn defaults_are_off_and_the_design_port() {
         let s = Settings::default();
         assert_eq!((s.port, s.repo.as_str(), s.pair_code_ttl_ms, s.max_connections, s.requests_per_minute, s.pair_attempts_per_minute), (18994, "My apps", 600_000, 8, 120, 5));
-        assert_eq!(Share::default(), Share { enabled: false, lan: false });
+        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true });
+        assert_eq!((s.notices_per_device, s.notice_ttl_ms, s.notice_scan_ms), (100, 604_800_000, 60_000));
     }
 }

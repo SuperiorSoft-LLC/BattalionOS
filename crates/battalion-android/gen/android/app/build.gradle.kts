@@ -75,6 +75,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // PUSH-1: the background job that fetches the paired PC's notices while BattalionOS is closed (PcNotices.kt).
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     // AND-4: os_scan_code (QR only); Google's scanner shows the camera, the page gets only the text.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")

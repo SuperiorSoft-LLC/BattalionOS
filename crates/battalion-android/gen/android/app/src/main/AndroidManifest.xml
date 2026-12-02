@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- BOS-AND-SELFUPDATE-1: BattalionOS installs its own update (Android asks the person once, OsUpdate.kt). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- PUSH-1: notices from the paired PC while BattalionOS is closed (PcNotices.kt): the opt-in "Check every minute" service,
+         and starting it again after the phone restarts (the default WorkManager job needs neither). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- PHONE-1: os_phone_call (permission `phone.call` in an app's app.json) places a call after the OS's own confirm sheet;
          asked once at the first confirmed call. Without it the phone's dialer opens with the number filled in. -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
@@ -89,6 +94,16 @@
             android:theme="@style/Theme.battalion_android"
             android:exported="false" />
         <service android:name=".SlotHubService" android:exported="false" />
+        <!-- PUSH-1: "Check every minute" (opt-in, Armory > Your PC): asks the paired PC for notices while BattalionOS is closed. -->
+        <service android:name=".PcWatchService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Fetches notices from the person's own paired PC over their home network or Tailscale; no third-party push service." />
+        </service>
+        <receiver android:name=".PcNoticesBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- BOS-AND-SELFUPDATE-1: once Android replaced BattalionOS, a notice (or, on older Android, the OS itself) opens it again. -->
         <receiver android:name=".OsUpdatedReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>

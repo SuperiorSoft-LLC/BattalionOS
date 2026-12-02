@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { countdown, dateText, qrPath, statusLine, type PcRepoStatus } from "../src/pcRepo";
 
-const base: PcRepoStatus = { enabled: false, lan: false, port: 18994, listening: null, error: null, certPin: null, publisherKey: null, devices: 0, pairCodeUntil: null };
+const base: PcRepoStatus = { enabled: false, lan: false, port: 18994, listening: null, error: null, certPin: null, publisherKey: null, devices: 0, pairCodeUntil: null, notices: true, queuedNotices: 0 };
 
 describe("statusLine", () => {
   it("off", () => expect(statusLine(base)).toEqual({ tone: "off", text: "Off. Nothing is listening." }));

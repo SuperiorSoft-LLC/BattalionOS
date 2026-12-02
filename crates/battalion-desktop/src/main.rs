@@ -81,6 +81,8 @@ fn main() {
             os_pc_repo_devices,
             os_pc_repo_revoke,
             os_pc_repo_reset,
+            os_pc_repo_notices,
+            os_pc_repo_test_notice,
             os_pc_sources,
             os_pc_pair_check,
             os_pc_pair,

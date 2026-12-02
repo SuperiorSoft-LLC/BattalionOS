@@ -7,6 +7,8 @@
 //! - its own update: the APK feed and Android's installer (BOS-AND-SELFUPDATE-1, `selfupdate.rs`).
 
 pub mod selfupdate;
+#[cfg(target_os = "android")]
+mod notices_jni;
 
 use battalion_desktop::{commands::*, host::Host};
 use battalion_host::Paths;

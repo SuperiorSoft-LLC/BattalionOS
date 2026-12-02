@@ -231,8 +231,15 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     if !shared.allow_request(&device, now) {
         return error(429, "too many requests from this device; try again in a minute");
     }
+    // PUSH-1: the phone's notices. The one write a device may make is acking its own.
+    if req.path == "/v1/notices/ack" {
+        return if req.method == "POST" { ack(shared, &device, req) } else { error(405, "use POST") };
+    }
     if req.method != "GET" {
         return error(405, "read-only: use GET");
+    }
+    if req.path == "/v1/notices" {
+        return json(200, serde_json::json!({"notices": shared.pending_notices(&device)}));
     }
     let paths = &shared.paths;
     let armory = crate::armory::Settings::load(paths);
@@ -293,6 +300,18 @@ fn pair(shared: &Arc<Shared>, req: &Request, now: u64) -> Response {
     match shared.devices.lock().unwrap().add(name, now) {
         Ok((device_id, secret)) => json(200, serde_json::json!({"deviceId": device_id, "secret": secret})),
         Err(_) => error(500, "the PC could not save the pairing"),
+    }
+}
+
+/// PUSH-1: `POST /v1/notices/ack {"ids": [..]}`: removes this device's notices with those ids (another device's are untouched).
+fn ack(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
+    let ids: Vec<String> = match serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v.get("ids").cloned()).and_then(|i| serde_json::from_value(i).ok()) {
+        Some(ids) => ids,
+        None => return error(400, "send {\"ids\": [\"...\"]}"),
+    };
+    match shared.ack_notices(device, &ids) {
+        Ok(n) => json(200, serde_json::json!({"acked": n})),
+        Err(_) => error(500, "the PC could not save the notices"),
     }
 }
 
