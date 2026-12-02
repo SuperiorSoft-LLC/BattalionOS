@@ -427,6 +427,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "battalion-services-auth"
+version = "0.1.0"
+dependencies = [
+ "battalion-host",
+ "battalion-services-api",
+ "getrandom 0.2.17",
+ "minisign-verify",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "battalion-ssh"
 version = "0.1.0"
 dependencies = [
