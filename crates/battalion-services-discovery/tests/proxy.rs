@@ -204,7 +204,7 @@ fn a_server_service_goes_over_the_tunnel() {
 #[test]
 fn loopback_transport_never_sends_off_the_machine() {
     let (app, perms) = test_app(json!(["services.connect:starbase"]));
-    let os = os(vec![offer("this-pc", true, "http://10.9.9.9:3000")], Box::new(NoChoices), None);
+    let os = os(vec![offer("this-pc", true, "http://203.0.113.9:3000")], Box::new(NoChoices), None);
     let e = os.fetch(&app, &perms, "starbase", &AppRequest { path: "/api/posts".into(), ..Default::default() }).unwrap_err();
     assert_eq!(e.code(), "upstream");
     assert!(!e.to_string().contains(KEY));

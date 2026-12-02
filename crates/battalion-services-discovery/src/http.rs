@@ -53,7 +53,7 @@ mod tests {
         for ok in ["http://127.0.0.1:3000/api", "http://localhost:8080", "http://[::1]:3000/x"] {
             assert!(super::loopback_url(ok), "{ok}");
         }
-        for bad in ["https://127.0.0.1/x", "http://10.0.0.5:3000", "http://127.0.0.1.evil.example/", "http://localhost@evil.example/", "http://starbase:3000"] {
+        for bad in ["https://127.0.0.1/x", "http://203.0.113.5:3000", "http://127.0.0.1.evil.example/", "http://localhost@example.com/", "http://starbase:3000"] {
             assert!(!super::loopback_url(bad), "{bad}");
         }
     }
