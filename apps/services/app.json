@@ -6,12 +6,69 @@
   "publisher": "SuperiorSoft LLC",
   "license": "Apache-2.0",
   "icon": "icon.svg",
-  "contract": { "min": 1, "max": 1 },
+  "contract": {
+    "min": 1,
+    "max": 1
+  },
   "minOs": "0.1.0",
   "ui": {
     "entry": "ui/index.html",
-    "window": { "mode": "windowed", "width": 1040, "height": 700, "minWidth": 360, "minHeight": 480 }
+    "window": {
+      "mode": "windowed",
+      "width": 1040,
+      "height": 700,
+      "minWidth": 360,
+      "minHeight": 480
+    }
   },
-  "state": { "schema": 1 },
-  "permissions": ["services.manage", "files.user"]
+  "state": {
+    "schema": 1
+  },
+  "permissions": [
+    "services.manage",
+    "files.user"
+  ],
+  "actions": {
+    "services_targets": {
+      "title": "List targets"
+    },
+    "services_list": {
+      "title": "List installed services"
+    },
+    "services_status": {
+      "title": "Show one service"
+    },
+    "services_catalog": {
+      "title": "List catalog entries"
+    },
+    "services_logs": {
+      "title": "Read a service's logs"
+    },
+    "services_plan": {
+      "title": "Plan an install, update or remove"
+    },
+    "services_install": {
+      "title": "Install a service",
+      "write": true
+    },
+    "services_update": {
+      "title": "Update a service",
+      "write": true
+    },
+    "services_rollback": {
+      "title": "Roll a service back",
+      "write": true
+    },
+    "services_remove": {
+      "title": "Remove a service",
+      "write": true
+    },
+    "services_restart": {
+      "title": "Restart a service",
+      "write": true
+    },
+    "services_resolve": {
+      "title": "Find a service's address"
+    }
+  }
 }
