@@ -18,7 +18,7 @@
 //! What it makes, all named `bos-test-e2e-*` and removed at the end (also on failure): the simulated server
 //! `bos-test-e2e-srv` (the `bos-test-srv:b4` image, sshd + its own dockerd) and its volume. Inside the sim's own Docker a
 //! pull-through registry on the sim's loopback `127.0.0.1:18980` serves the local registry's images and signatures
-//! (`host.docker.internal:18980`), so the manifests' loopback image addresses hold on the server too. The This PC part
+//! (this PC as `bos-test-e2e-pc:18980`, an `--add-host` alias of the Docker host gateway), so the manifests' loopback image addresses hold on the server too. The This PC part
 //! installs one service (postgres) on Docker Desktop in a sandboxed HOME and removes it again. The owner's BattalionOS,
 //! its keystore and port 18990 are never touched; no fixed host port is bound.
 #![cfg(not(target_os = "android"))]
@@ -39,6 +39,8 @@ use std::time::{Duration, Instant};
 const SERVER_IMAGE: &str = "bos-test-srv:b4";
 const SIM: &str = "bos-test-e2e-srv";
 const SIM_REGISTRY: &str = "bos-test-e2e-registry";
+/// This PC as the sim sees it: an `--add-host` alias of Docker's host gateway (the local registry listens there).
+const PC_ALIAS: &str = "bos-test-e2e-pc";
 const REGISTRY_IMAGE: &str = "registry:2";
 const THIS_PC: &str = "this-pc";
 const DOMAIN: &str = "sim.bos-e2e.test";
@@ -155,7 +157,7 @@ impl Sim {
         docker_ok(&["rm", "-f", SIM]);
         docker_ok(&["volume", "rm", &format!("{SIM}-docker")]);
         docker_out(&[
-            "run", "-d", "--name", SIM, "--privileged", "-p", "127.0.0.1::22", "--add-host", "host.docker.internal:host-gateway", "-v",
+            "run", "-d", "--name", SIM, "--privileged", "-p", "127.0.0.1::22", "--add-host", &format!("{PC_ALIAS}:host-gateway"), "-v",
             &format!("{SIM}-docker:/var/lib/docker"), "-e", &format!("BOS_AUTHORIZED_KEY={authorized_key}"), SERVER_IMAGE,
         ])?;
         let sim = Sim;
@@ -187,7 +189,7 @@ impl Sim {
         }
         Sim::load(REGISTRY_IMAGE)?;
         sim_exec(&format!(
-            "docker run -d --name {SIM_REGISTRY} --restart unless-stopped --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:18980 -e REGISTRY_PROXY_REMOTEURL=http://host.docker.internal:18980 {REGISTRY_IMAGE} >/dev/null"
+            "docker run -d --name {SIM_REGISTRY} --restart unless-stopped --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:18980 -e REGISTRY_PROXY_REMOTEURL=http://{PC_ALIAS}:18980 {REGISTRY_IMAGE} >/dev/null"
         ))?;
         sim_exec("for i in $(seq 1 60); do curl -sf http://127.0.0.1:18980/v2/ >/dev/null && exit 0; sleep 0.5; done; exit 1").map_err(|_| "the sim's registry did not answer".to_string())?;
         sim_exec("curl -sf http://127.0.0.1:18980/v2/bos/starbase/tags/list").map_err(|e| format!("the sim cannot reach this PC's registry through the proxy: {e}"))
