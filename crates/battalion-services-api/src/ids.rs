@@ -49,9 +49,11 @@ pub fn valid_token(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// A subject (service id, container id, device id): 1 to 128 of `[A-Za-z0-9_.:-]`.
+/// A subject (service id, container id, device id): 1 to 128 of `[A-Za-z0-9_.:-]`, and not only dots (CM-SEC2: `.` and
+/// `..` are never a subject, so one can never climb out of a folder). This is the message rule only: code that turns a
+/// subject into a name or a path checks it with the rule of what it names ([`crate::command::CommandRequest::service_subject`]).
 pub fn valid_subject(s: &str) -> bool {
-    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')) && !s.bytes().all(|b| b == b'.')
 }
 
 /// An absolute container path with no `..`, no NUL, no empty segment, not `/` itself.

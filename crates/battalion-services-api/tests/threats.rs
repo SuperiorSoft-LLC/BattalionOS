@@ -159,14 +159,25 @@ fn service_ids_cannot_climb_out_of_a_folder_or_a_name() {
     }
 }
 
-/// FINDING (low, for the engine slice): the signed-message `subject` rule accepts `.` and `..` (and `:`), because a
-/// subject may also be a container id or a device id. Any code that turns a subject into a file name, a volume or a
-/// container name must check it with the rule of what it names (`valid_service_id` for a service), not `valid_subject`.
+/// CM-SEC1 finding, fixed in CM-SEC2: the signed-message `subject` rule refuses `.` and `..` (any all-dots subject), and
+/// a subject becomes a service name or path only through `CommandRequest::service_subject` (the service id rule).
 #[test]
-#[ignore = "CM-SEC1 finding: valid_subject accepts '.' and '..'; re-check subjects with valid_service_id before use as a name"]
 fn a_subject_is_never_a_path_component() {
-    assert!(!valid_subject(".."));
-    assert!(!valid_subject("."));
+    for bad in ["..", ".", "..."] {
+        assert!(!valid_subject(bad), "{bad:?}");
+    }
+    assert!(valid_subject("starbase") && valid_subject("dev-1a2b") && valid_subject("a.b:c"));
+    let req = |subject: &str| battalion_services_api::command::CommandRequest {
+        op: "install".into(),
+        subject: subject.into(),
+        args: serde_json::Value::Null,
+        plan_sha256: None,
+        proof: battalion_services_api::command::Proof::None,
+    };
+    assert_eq!(req("starbase").service_subject(), Ok("starbase"));
+    for bad in ["..", "a.b", "a:b", "9f3c.d", "", "Starbase"] {
+        assert!(req(bad).service_subject().is_err(), "{bad:?}");
+    }
 }
 
 // ---------------------------------------------------------------- secrets in Debug (T17)
