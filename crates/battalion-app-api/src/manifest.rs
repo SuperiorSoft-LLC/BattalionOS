@@ -59,6 +59,11 @@ pub struct ActionSpec {
     pub write: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// CM-UI2: on a `write` action, the name of a read action of the same app that answers the plan of the same arguments
+    /// (what will change, warnings, a refusal). The OS runs it on the app's page before it asks the person, and the Allow
+    /// prompt shows that plan. Left out = the prompt shows the arguments only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 /// CAL-AGENT-1: an action name: 1 to 64 of `a-z`, `0-9`, `.`, `-`, `_`, starting with a letter (`events.add`).
@@ -497,6 +502,16 @@ impl Manifest {
             }
             if a.title.trim().is_empty() || a.title.chars().count() > 80 || a.title.chars().any(char::is_control) {
                 return Err(BadAction(format!("the title of '{name}' must be 1 to 80 characters, no control characters")));
+            }
+            if let Some(p) = &a.preview {
+                if !a.write {
+                    return Err(BadAction(format!("'{name}' has a preview but is not a write action (only a write is asked about)")));
+                }
+                match self.actions.get(p) {
+                    Some(r) if !r.write => {}
+                    Some(_) => return Err(BadAction(format!("the preview of '{name}' ('{p}') must be a read action, not a write"))),
+                    None => return Err(BadAction(format!("the preview of '{name}' names '{p}', which the app does not declare"))),
+                }
             }
         }
         if !self.actions.is_empty() && self.ui.is_none() {

@@ -164,3 +164,84 @@ fn the_manifest_checks_action_names_and_titles() {
     assert!(parse(json!({"Events":{"title":"x"}})).is_err());
     assert!(parse(json!({"a.b":{"title":""}})).is_err());
 }
+
+// ---- CM-UI2: a write that names a `preview` read: the app answers the plan first, the prompt shows it ----
+
+fn planned_manifest() -> Manifest {
+    let m = json!({"manifest":1,"id":"svc","name":"Services","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},
+        "actions":{"svc_install":{"title":"Install a service","write":true,"preview":"svc_preview"},"svc_preview":{"title":"Plan a change"}}});
+    Manifest::parse(&m.to_string(), "windows-x86_64", 1).unwrap()
+}
+
+fn install(w: &World, rid: &str) {
+    w.request(rid, json!({"schema":1,"op":"action","id":"svc","action":"svc_install","args":{"service":"postgres"},"agent":"Backend"}));
+}
+
+#[test]
+fn a_write_with_a_preview_asks_the_app_for_the_plan_before_the_person() {
+    let w = World::new("preview");
+    let a = w.armory();
+    install(&w, "p1");
+    let ev = step(&a, Ok(planned_manifest()));
+    let [InboxEvent::ActionOffer(o)] = ev.as_slice() else { panic!("expected one prompt, got {ev:?}") };
+    assert!(o.previewing(), "the plan is asked first");
+    // The page is handed the preview read, with the same arguments and the write it plans; the write itself is not handed.
+    let calls = a.action_handed("svc");
+    assert_eq!(calls.len(), 1);
+    let c = calls[0].call();
+    assert_eq!((c.action.as_str(), c.preview_of.as_deref(), c.args.clone()), ("svc_preview", Some("svc_install"), json!({"service":"postgres"})));
+    // The prompt is listed (it says the plan is coming); Allow waits for the plan; Decline already works (tested below).
+    assert_eq!(a.action_pending().len(), 1);
+    assert!(a.action_answer("p1", true).is_err(), "no Allow before the plan is in");
+    // The page answers the plan: kept for the prompt; the agent still reads waiting.
+    let plan = json!({"changes":[{"kind":"pull","text":"Pull postgres:17"}],"warnings":[],"memory":{"needMb":256,"freeMb":900,"fits":true}});
+    assert_eq!(a.action_done("svc", "p1", Ok(plan.clone())).unwrap().state, "waiting");
+    let pending = a.action_pending();
+    assert_eq!(pending[0].preview, Some(plan));
+    assert!(a.action_handed("svc").is_empty(), "nothing more for the page until the person allows");
+    // Allow: the write itself is handed now, as a plain call.
+    a.action_answer("p1", true).unwrap();
+    let c = a.action_handed("svc")[0].call();
+    assert_eq!((c.action.as_str(), c.preview_of), ("svc_install", None));
+    assert_eq!(a.action_done("svc", "p1", Ok(json!({"ok": true}))).unwrap().state, "done");
+}
+
+#[test]
+fn a_refused_plan_cannot_be_allowed_and_a_failed_plan_still_asks() {
+    let w = World::new("refused");
+    let a = w.armory();
+    install(&w, "p2");
+    install(&w, "p3");
+    step(&a, Ok(planned_manifest()));
+    a.action_done("svc", "p2", Ok(json!({"refused":"not enough memory"}))).unwrap();
+    let e = a.action_answer("p2", true).unwrap_err().to_string();
+    assert!(e.contains("not enough memory"), "{e}");
+    assert_eq!(a.action_answer("p2", false).unwrap().0.state, "declined", "a refused plan is declined");
+    // The app could not plan: the prompt says so (preview_error) and the person may still decide on the arguments.
+    a.action_done("svc", "p3", Err("engine offline".into())).unwrap();
+    assert_eq!(a.action_pending()[0].preview_error.as_deref(), Some("engine offline"));
+    assert!(a.action_answer("p3", true).is_ok());
+}
+
+#[test]
+fn decline_while_the_plan_is_asked_ends_it() {
+    let w = World::new("early-decline");
+    let a = w.armory();
+    install(&w, "p4");
+    step(&a, Ok(planned_manifest()));
+    assert_eq!(a.action_answer("p4", false).unwrap().0.state, "declined");
+    assert!(a.action_handed("svc").is_empty(), "the preview call is withdrawn");
+    assert!(a.action_done("svc", "p4", Ok(json!({}))).is_err());
+}
+
+#[test]
+fn the_manifest_checks_previews() {
+    let parse = |actions: serde_json::Value| {
+        let m = json!({"manifest":1,"id":"svc","name":"X","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"actions":actions});
+        Manifest::parse(&m.to_string(), "windows-x86_64", 1)
+    };
+    assert!(parse(json!({"w":{"title":"W","write":true,"preview":"r"},"r":{"title":"R"}})).is_ok());
+    assert!(parse(json!({"w":{"title":"W","write":true,"preview":"missing"}})).is_err(), "names an undeclared action");
+    assert!(parse(json!({"w":{"title":"W","write":true,"preview":"v"},"v":{"title":"V","write":true}})).is_err(), "a preview never writes");
+    assert!(parse(json!({"r":{"title":"R","preview":"q"},"q":{"title":"Q"}})).is_err(), "only a write has a preview");
+}

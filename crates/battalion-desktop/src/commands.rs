@@ -2370,6 +2370,10 @@ fn handle_action_event(app: &AppHandle, ev: battalion_host::armory::InboxEvent) 
             #[cfg(not(target_os = "android"))]
             crate::front::bring_main_to_front(app);
             let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": o.rid, "id": o.id}));
+            // CM-UI2: the app's page answers the plan first (its preview read); the prompt shows it when it is in.
+            if o.previewing() {
+                deliver_action(app, &o.id);
+            }
         }
         InboxEvent::ActionRun(o) => deliver_action(app, &o.id),
         _ => {}
@@ -2416,9 +2420,10 @@ pub async fn os_frame_action_take(window: WebviewWindow, host: State<'_, Host>, 
 }
 
 /// App `id`'s page answers action call `rid` (`os_app_action_done {rid, ok, result?, error?}`); the agent reads it. Only the
-/// app the request named may answer, and only a call handed to it. Main, or a native window of app `id`.
+/// app the request named may answer, and only a call handed to it. Main, or a native window of app `id`. CM-UI2: the answer to a
+/// preview call is the plan; the request stays waiting and the shell's prompt reads it again (`os://action-request`).
 #[tauri::command]
-pub async fn os_frame_action_done(window: WebviewWindow, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
+pub async fn os_frame_action_done(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
     crate::access::authorize_frame(window.label(), "os_frame_action_done", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let args = args.unwrap_or(Value::Null);
@@ -2426,7 +2431,11 @@ pub async fn os_frame_action_done(window: WebviewWindow, host: State<'_, Host>, 
     let ok = args.get("ok").and_then(Value::as_bool).ok_or("os_app_action_done needs ok [bad_args]")?;
     let outcome = if ok { Ok(args.get("result").cloned().unwrap_or(Value::Null)) } else { Err(args.get("error").and_then(Value::as_str).unwrap_or("the app reported a failure").to_string()) };
     let a = host.armory.clone();
+    let (rid2, id2) = (rid.clone(), id.clone());
     let r = blocking(move || a.action_done(&id, &rid, outcome)).await?.map_err(|e| format!("{e} [wrong_state]"))?;
+    if r.state == "waiting" {
+        let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": rid2, "id": id2}));
+    }
     Ok(json!({"state": r.state}))
 }
 

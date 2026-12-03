@@ -48,11 +48,45 @@ printed: `{"state": "done", "result": ...}`, `declined`, `refused`, `failed`, or
 
 1. The agent writes `<home>/inbox/<rid>.json`: `{"schema":1,"op":"action","id":"<app>","action":"<name>","args":{...},"agent":"<who>"}`.
 2. The OS reads it and the app's installed manifest. An app or action that does not exist is `refused` at once.
-3. **Write:** the OS window comes forward with a prompt: the app, the agent, the action's title and **every argument exactly**
+3. **Write:** (with a `preview`, the app first answers the plan, shown on the prompt; see below) the OS window comes forward with a prompt: the app, the agent, the action's title and **every argument exactly**
    (each item of a list on its own row). A list is still one request, so **a week of shifts is ONE approval**
    ("Allow all 7"). **Decline:** the app is never asked; the agent reads `declined`. Closing the prompt is not an answer.
 4. **Allow, or a read:** the OS opens the app (it starts when stopped) and tells its page; the page runs the handler and
    answers. The agent reads `done` with the result, or `failed`.
+
+## Show the plan on the prompt (`preview`)
+
+A write can name one of the app's read actions as its `preview`. The OS then asks the app for the plan before it asks the
+person, and the Allow prompt shows that plan (in the look of the Services plan sheet) above the exact arguments.
+
+```json
+"actions": {
+  "services_install": { "title": "Install a service", "write": true, "preview": "services_plan_preview" },
+  "services_plan_preview": { "title": "Plan a change" }
+}
+```
+
+The preview must be a declared read action (`write` left out) and only a write may have one; the manifest is refused
+otherwise. The page answers it like any read, with the same arguments; `call.previewOf` names the write it plans, so one
+handler can plan several writes:
+
+```ts
+bos.onAction({
+  services_plan_preview: async (args, call) => planOf(call.previewOf!, args),   // returns a PlanPreview, changes nothing
+  services_install: async (args) => { /* runs only after Allow */ },
+});
+```
+
+A `PlanPreview` (`@battalionos/app-api`) is `{summary?, refused?, changes?: [{text, kind?, detail?, destructive?}],
+warnings?: [{level: "info"|"warn"|"danger", text}], images?: [{ref, digest?, signedBy?}], memory?: {needMb, freeMb, fits}}`.
+A `destructive` step is drawn red and turns Allow red. A `kind` the OS knows (`pull`, `create`, `replace`, `remove`, `volume`,
+`network`, `secret`, `route`, `backup`, `dependency`, `restore`, `config`) gets its icon; any other kind gets a dot.
+
+- While the plan is coming, the prompt shows a loader and the arguments; Decline works, Allow waits.
+- A plan with `refused` shows the reason and **no Allow button**; the OS refuses an Allow for it too (`os_action_answer`).
+- A preview that throws: the prompt says the app could not work out the plan, and the person decides on the arguments.
+- The plan comes from the app the request names, never from the request: an agent cannot write its own plan.
+- The agent keeps reading `waiting` until the person answers.
 
 ## Why the app's page, not the OS, writes
 

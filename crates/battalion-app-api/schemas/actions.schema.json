@@ -1,14 +1,33 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CAL-AGENT-1 app actions agents call (os_app_action_take, os_app_action_done), the os_app_action event and app.json actions; the @battalionos/app-api TS types are generated from this file",
+  "title": "CAL-AGENT-1 app actions agents call (os_app_action_take, os_app_action_done), the os_app_action event and app.json actions; CM-UI2 the plan preview of a write (ActionSpec.preview, ActionCall.previewOf, PlanPreview); the @battalionos/app-api TS types are generated from this file",
   "$defs": {
     "ActionCommand": { "enum": ["os_app_action_take", "os_app_action_done"] },
     "ActionSpec": {
       "type": "object",
       "required": ["title"],
-      "properties": { "title": { "type": "string" }, "write": { "type": "boolean" }, "description": { "type": "string" } }
+      "properties": { "title": { "type": "string" }, "write": { "type": "boolean" }, "description": { "type": "string" }, "preview": { "type": "string" } }
     },
-    "ActionCall": { "type": "object", "required": ["rid", "action", "args"], "properties": { "rid": { "type": "string" }, "action": { "type": "string" }, "args": {} } },
+    "ActionCall": { "type": "object", "required": ["rid", "action", "args"], "properties": { "rid": { "type": "string" }, "action": { "type": "string" }, "args": {}, "previewOf": { "type": "string" } } },
+    "PlanChange": {
+      "type": "object",
+      "required": ["text"],
+      "properties": { "kind": { "type": "string" }, "text": { "type": "string" }, "detail": { "type": "string" }, "destructive": { "type": "boolean" } }
+    },
+    "PlanWarning": { "type": "object", "required": ["level", "text"], "properties": { "level": { "enum": ["info", "warn", "danger"] }, "text": { "type": "string" } } },
+    "PlanImage": { "type": "object", "required": ["ref"], "properties": { "ref": { "type": "string" }, "digest": { "type": "string" }, "signedBy": { "type": "string" } } },
+    "PlanMemory": { "type": "object", "required": ["needMb", "freeMb", "fits"], "properties": { "needMb": { "type": "number" }, "freeMb": { "type": "number" }, "fits": { "type": "boolean" } } },
+    "PlanPreview": {
+      "type": "object",
+      "properties": {
+        "summary": { "type": "string" },
+        "refused": { "type": "string" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/PlanChange" } },
+        "warnings": { "type": "array", "items": { "$ref": "#/$defs/PlanWarning" } },
+        "images": { "type": "array", "items": { "$ref": "#/$defs/PlanImage" } },
+        "memory": { "$ref": "#/$defs/PlanMemory" }
+      }
+    },
     "ActionDoneArgs": {
       "type": "object",
       "required": ["rid", "ok"],
