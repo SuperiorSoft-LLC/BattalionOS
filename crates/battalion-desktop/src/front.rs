@@ -70,6 +70,19 @@ pub fn bring_main_to_front<R: Runtime>(app: &AppHandle<R>) {
     ensure_main(app, show_main);
 }
 
+/// BOS-P0-1: as `bring_main_to_front`, then `done` once the window exists and was shown (the hand-off answer).
+pub fn bring_main_to_front_then<R: Runtime>(app: &AppHandle<R>, done: impl FnOnce(&AppHandle<R>) + Send + 'static) {
+    ensure_main(app, move |a| {
+        show_main(a);
+        done(a);
+    });
+}
+
+/// BOS-P0-1: show, restore and focus the desktop window now (it exists).
+pub fn show_main_now<R: Runtime>(app: &AppHandle<R>) {
+    show_main(app);
+}
+
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(crate::access::MAIN) {
         let _ = w.show();

@@ -271,6 +271,102 @@ pub fn kill_tree(id: &ProcId) {
     }
 }
 
+/// BOS-P0-1: one row of the process table: the pid, its parent's pid (which may have ended) and its program, when readable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub exe: Option<PathBuf>,
+}
+
+/// BOS-P0-1: the full path of the program process `pid` runs. `None` when it is gone or cannot be queried.
+#[cfg(windows)]
+pub fn exe_of(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        ok.then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+    }
+}
+
+#[cfg(unix)]
+pub fn exe_of(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+/// BOS-P0-1: every process now, with its parent pid. Empty when the table cannot be read.
+#[cfg(windows)]
+pub fn processes() -> Vec<ProcRow> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more {
+            out.push(ProcRow { pid: e.th32ProcessID, ppid: e.th32ParentProcessID, exe: None });
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    for r in &mut out {
+        r.exe = exe_of(r.pid);
+    }
+    out
+}
+
+#[cfg(unix)]
+pub fn processes() -> Vec<ProcRow> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|d| {
+            let pid: u32 = d.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(d.path().join("stat")).ok()?;
+            let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+            Some(ProcRow { pid, ppid, exe: exe_of(pid) })
+        })
+        .collect()
+}
+
+/// BOS-P0-1: two program paths name the same file (case-insensitive on Windows, `\\?\` and separators ignored).
+pub fn same_exe(a: &Path, b: &Path) -> bool {
+    fn norm(p: &Path) -> String {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    }
+    norm(a) == norm(b)
+}
+
+/// BOS-P0-1: the processes of one program and everything they started: every process whose program is `exe`, plus each
+/// descendant of one of them (a WebView2 of the OS window, a tool an app worker started), by the parent pids in `rows`. Never
+/// by image name: a copy of the same program in another folder (a developer build, another install) is not in the set.
+pub fn tree_of_exe(rows: &[ProcRow], exe: &Path) -> Vec<u32> {
+    let mut set: Vec<u32> = rows.iter().filter(|r| r.exe.as_deref().is_some_and(|e| same_exe(e, exe))).map(|r| r.pid).collect();
+    loop {
+        let more: Vec<u32> = rows.iter().filter(|r| !set.contains(&r.pid) && set.contains(&r.ppid) && r.pid != r.ppid).map(|r| r.pid).collect();
+        if more.is_empty() {
+            return set;
+        }
+        set.extend(more);
+    }
+}
+
 /// Wait until the process is gone or `timeout` passed. True = gone.
 pub fn wait_gone(id: &ProcId, timeout: Duration) -> bool {
     let end = Instant::now() + timeout;
@@ -365,6 +461,49 @@ pub fn reason_line(log_text: &str) -> String {
 pub fn exit_reason(path: &Path) -> String {
     let r = reason_line(&log_tail(path, 4000));
     if r.is_empty() { "exited before it was ready (it wrote no reason).".to_string() } else { r }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    fn row(pid: u32, ppid: u32, exe: Option<&str>) -> ProcRow {
+        ProcRow { pid, ppid, exe: exe.map(PathBuf::from) }
+    }
+
+    #[test]
+    fn the_tree_is_the_program_file_and_its_descendants_never_the_image_name() {
+        let os = r"C:\Users\u\AppData\Local\Programs\BattalionOS\battalion-desktop.exe";
+        let rows = vec![
+            row(10, 1, Some(os)),                                                                // the OS window process
+            row(11, 10, Some(os)),                                                               // an app worker (same program)
+            row(12, 10, Some(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")), // its WebView2
+            row(13, 12, Some(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")), // a renderer
+            row(20, 99, Some(r"C:\Users\u\AppData\Local\Programs\BattalionOS\BATTALION-DESKTOP.EXE")), // same file, other case: an orphan worker
+            row(30, 1, Some(r"C:\dev\target\debug\battalion-desktop.exe")),                     // a developer build: same image name, not ours
+            row(31, 30, Some(r"C:\x\msedgewebview2.exe")),                                       // its WebView2: not ours
+            row(40, 1, None),                                                                    // unreadable
+        ];
+        let mut t = tree_of_exe(&rows, Path::new(os));
+        t.sort();
+        assert_eq!(t, vec![10, 11, 12, 13, 20]);
+    }
+
+    #[test]
+    fn a_self_parented_row_does_not_loop() {
+        let rows = vec![row(5, 5, Some("a.exe")), row(6, 6, None)];
+        assert_eq!(tree_of_exe(&rows, Path::new("a.exe")), vec![5]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_process_is_in_the_table_with_its_own_program() {
+        let me = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        assert!(same_exe(&exe_of(me).unwrap(), &exe));
+        assert!(processes().iter().any(|r| r.pid == me && r.exe.as_deref().is_some_and(|e| same_exe(e, &exe))));
+        assert!(tree_of_exe(&processes(), &exe).contains(&me));
+    }
 }
 
 #[cfg(test)]

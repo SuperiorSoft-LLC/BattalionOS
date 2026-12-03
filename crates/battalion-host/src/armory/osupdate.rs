@@ -330,6 +330,15 @@ impl Armory {
         r.apps.into_iter().filter_map(|id| self.sup.start(&id).err().map(|e| (id, e.to_string()))).collect()
     }
 
+    /// BOS-P0-1, safe mode: drop the resume list without starting anything (an app on it may be what stopped the OS from
+    /// starting). Returns the ids it held, for the log.
+    pub fn os_drop_resume(&self) -> Vec<String> {
+        let path = self.resume_path();
+        let Ok(Some(r)) = store::read_json::<Resume>(&path) else { return Vec::new() };
+        let _ = std::fs::remove_file(&path);
+        r.apps
+    }
+
     /// Is there a resume list waiting?
     pub fn os_resume_pending(&self) -> bool {
         self.resume_path().is_file()

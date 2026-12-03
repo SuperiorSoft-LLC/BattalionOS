@@ -213,6 +213,8 @@ struct Inner {
     /// The OS's own program, started with the worker argument. Tests name their fixture OS here.
     worker_exe: PathBuf,
     apps: Mutex<HashMap<String, Arc<Entry>>>,
+    /// BOS-P0-1: apps safe mode turned off for this run: `start` refuses them (the next normal start forgets the list).
+    held: Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -241,7 +243,15 @@ impl Supervisor {
     }
     /// `worker_exe` is the program that answers to the worker argument (the OS itself).
     pub fn with_worker_exe(paths: Paths, settings: Settings, worker_exe: PathBuf) -> Supervisor {
-        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()) }) }
+        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()) }) }
+    }
+
+    /// BOS-P0-1: safe mode turns app `id` off for this run: every later `start` of it is refused with a plain reason.
+    pub fn hold(&self, id: &str) {
+        self.inner.held.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string());
+    }
+    pub fn is_held(&self, id: &str) -> bool {
+        self.inner.held.lock().unwrap_or_else(|p| p.into_inner()).contains(id)
     }
     pub fn settings(&self) -> &Settings {
         &self.inner.settings
@@ -259,6 +269,9 @@ impl Supervisor {
 
     /// Start an installed, stopped app and return once it is ready and healthy.
     pub fn start(&self, id: &str) -> Result<AppStatus, SupError> {
+        if self.is_held(id) {
+            return Err(SupError::WrongState(format!("app '{id}' was turned off by safe mode for this run (BattalionOS did not start twice in a row); it starts again after the next normal start")));
+        }
         let e = self.entry(id);
         let _op = e.op.lock().unwrap();
         e.restarts.store(0, Ordering::SeqCst);

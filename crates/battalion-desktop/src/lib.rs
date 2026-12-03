@@ -7,7 +7,9 @@ pub mod armory_calls;
 pub mod badge;
 pub mod events;
 pub mod frame_calls;
+pub mod instance;
 pub mod launch;
+pub mod update_helper;
 #[cfg(feature = "gui")]
 pub mod native_tauri;
 pub mod native;
