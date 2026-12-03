@@ -31,6 +31,7 @@ const COMMANDS: &[&str] = &[
     "os_keystore_create",
     "os_keystore_unlock",
     "os_keystore_lock",
+    "os_keystore_settings",
     "os_frame_pick_folder",
     "os_frame_pick_file",
     "os_frame_phone_call",

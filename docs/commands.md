@@ -701,8 +701,9 @@ be the OS key: the key is pinned at the first install).
 The OS key vault (`battalion-keystore`, CLOUD-MANAGER 4.6) lives at `<root>/keystore/` (`vault.json`, `vault.bin`). It holds the
 services device key and the device's SSH identity; nothing goes to Windows Credential Manager, DPAPI, `~/.ssh` or an ssh-agent.
 It is locked when BattalionOS starts and locks itself after `services.lockAfterMs` without a signature (os.json
-`{"services": {"lockAfterMs": 1800000}}`, default 30 minutes), on `os_keystore_lock`, and at exit. (Locking when Windows locks
-needs a session-change hook BattalionOS does not have yet.) Signers are made from it in the host: SSH logins
+`{"services": {"lockAfterMs": 1800000}}`, default 30 minutes), on `os_keystore_lock` (Start and the tray: "Lock keystore now"),
+at exit, and when the Windows session locks (CM-UI3: Win+L, the screen lock, a switch of user; a message-only window registered with
+`WTSRegisterSessionNotification`, `session_lock.rs`; os.json `services.lockOnOsLock`, default `true`). Signers are made from it in the host: SSH logins
 (`battalion_ssh::VaultSshSigner`, `KeyRef::SshDevice`) and Cloud Manager messages (`keyvault::ServicesSigner`,
 `KeyRef::ServicesDevice`). A signature asked for while it is locked fails with an error whose text starts with `locked`
 (SSH: `SshError::Locked`); a UI turns that into an unlock prompt and tries again.
@@ -716,6 +717,16 @@ Errors are strings that start with a code: `locked`, `no-vault`, `already-exists
 | `os_keystore_create` | `passphrase` | main | status. First use: a new vault with fresh keys, sealed by `passphrase` (at least `services.minPassphraseChars`, default 8), left unlocked. Refused (`already-exists`) when a vault exists: it is never overwritten. The shell asks for the passphrase twice before calling it |
 | `os_keystore_unlock` | `passphrase` | main | status. About 0.5 s (Argon2id, see below) |
 | `os_keystore_lock` | | main | nothing. "Lock now": the keys leave memory |
+| `os_keystore_settings` | `lockAfterMs?`, `lockOnOsLock?` | main | status. CM-UI3, the Settings control: the idle lock (1 minute to 1 day) and the lock when Windows locks, written to os.json `services` and applied at once |
+
+The status also carries `minPassphraseChars` (the create sheet's rule) and `lockOnOsLock`. Every change of the state (create, unlock,
+lock, the idle lock, the OS session lock, a settings change) is the event `os://keystore` with the status.
+
+The shell (CM-UI3): first use is the sheet "Create your BattalionOS passphrase" (the length rule, a strength hint, the passphrase twice,
+the warning that a lost passphrase cannot be recovered). A Services or Armory call of an app's page that fails with `locked` or
+`no-vault` opens the unlock (or create) sheet, and the call runs again after it; Cancel gives the app the first error. The taskbar
+shows the lock state at its right end (a click locks, unlocks or creates); Settings > Keystore holds Lock now, "Lock after" and "Lock
+when Windows locks". "Remember on this device" is not offered (the TPM latch waits for the owner's decision, Q1).
 
 Argon2id cost for a new vault or passphrase (os.json `services`): `kdfMemoryKib` 262144 (256 MiB), `kdfIterations` 3,
 `kdfParallelism` 1, tuned to 0.524 s per unlock on the reference PC (release build, `cargo run --release -p battalion-keystore
@@ -732,6 +743,7 @@ Argon2id cost for a new vault or passphrase (os.json `services`): `kdfMemoryKib`
 | `os://app-open` | the app id; the shell opens the view of that app inside its window |
 | `os://open-file` | `{id, path}` (OPEN-WITH-1): a file was handed to app `id`; the shell tells that app's frame only (`os_open_file`) |
 | `os://app-window-closed` | the app id |
+| `os://keystore` | the key vault's status (`os_keystore_status`'s answer) after a create, unlock, lock (Lock now, the idle lock, the OS session lock) or settings change (CM-UI3) |
 | `os://login-changed` | `true` |
 | `os://frame-login-url` | `{id, url}` (BOS-25) |
 | `os://frame-login-closed` | `{id}` (BOS-25) |

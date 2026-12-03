@@ -17,6 +17,7 @@ pub mod lowmem;
 pub mod osupdate;
 pub mod tray_apps;
 pub mod serve;
+pub mod session_lock;
 pub mod services_calls;
 #[cfg(not(target_os = "android"))]
 pub mod services_host;
