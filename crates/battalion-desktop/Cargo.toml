@@ -31,6 +31,8 @@ rfd = { version = "0.17", optional = true }
 battalion-services = { path = "../battalion-services" }
 battalion-services-api = { path = "../battalion-services-api" }
 battalion-docker = { path = "../battalion-docker" }
+# CM-B4: the server targets (Add server, the tunnel pool).
+battalion-services-remote = { path = "../battalion-services-remote" }
 minisign-verify = "0.3"
 
 [target.'cfg(windows)'.dependencies]

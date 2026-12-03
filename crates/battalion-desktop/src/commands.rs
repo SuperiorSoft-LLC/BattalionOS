@@ -2271,8 +2271,8 @@ impl crate::services_host::Events for ServicesEvents {
 
 /// A Services page call (`os_services_*`, `services_calls.rs`) of app `id` (the app of the calling frame: the shell names it,
 /// a native window speaks for its own app only). The app must hold `services.manage` and be installed signed by the OS key
-/// (the Armory rule); then the call runs on the embedded engine of This PC (a server's target answers `not_available` until
-/// the tunnel pool, phase B). An error is `"<code>: <sentence>"`.
+/// (the Armory rule); then the call runs on the embedded engine of This PC, or for a server's target over the SSH tunnel to
+/// its manager (CM-B4, `services_remote.rs`). An error is `"<code>: <sentence>"`.
 #[tauri::command]
 pub async fn os_frame_services(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
     crate::access::authorize_frame(window.label(), "os_frame_services", &id).map_err(|e| e.to_string())?;
@@ -2292,9 +2292,26 @@ async fn services_call(_host: &Host, _cmd: String, _args: Value) -> R<Value> {
 async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
     use crate::services_calls::{self as c, count, need};
     let svc = host.services.clone().ok_or("internal: the services state of this PC cannot be opened; see the OS log")?;
+    let remote = host.remote_services.clone();
     blocking(move || {
         let target = || need(&args, "target", &cmd);
         let service = || need(&args, "service", &cmd);
+        // CM-B4: a server target goes over the tunnel; Add server is the remote side's.
+        if let Some(r) = &remote {
+            let on_server = args.get("target").and_then(Value::as_str).is_some_and(crate::services_remote::is_server);
+            match cmd.as_str() {
+                c::TARGETS => return Ok(r.targets()),
+                c::SERVER_PROBE => return r.server_probe(&args),
+                c::SERVER_TRUST => return r.server_trust(&args),
+                c::SERVER_INSTALL => return r.server_install(&args),
+                c::SERVER_PAIR => return r.server_pair(&args),
+                c::LIST if on_server => return r.list(&target()?),
+                c::LOGS if on_server => return r.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
+                c::PLAN if on_server => return r.plan(&args),
+                c::APPLY if on_server => return r.apply(&args),
+                _ => {}
+            }
+        }
         match cmd.as_str() {
             c::TARGETS => Ok(svc.targets()),
             c::LIST => svc.list(&target()?),

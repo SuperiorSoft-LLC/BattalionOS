@@ -6,10 +6,13 @@
 //! - `pair` (the one-time code) and `session` (a signed challenge) go straight to [`DeviceSigned`] (CM-B3).
 //! - `health.rollback` (internal) is refused from outside.
 //! - Every other op asks the [`Authorizer`] first (in production the same [`DeviceSigned`]). After that, `status` is
-//!   served (runtime info and this manager's containers). The engine ops (plan, install, ...) arrive with the engine
-//!   crate (CM-A2 and on): until then an authorized engine op answers `unknown-op`.
+//!   served (runtime info and this manager's containers).
+//! - CM-B4: `services.list`, `plan`, `logs` (session) and `install`, `remove` (signed, over a fresh plan's hash) run on
+//!   the engine ([`crate::services`]). Any other engine op answers `unknown-op` until its slice.
 
+use crate::services::Services;
 use crate::state::StateDir;
+use battalion_services::state::StateStore;
 use battalion_services_api::command::{Auth, CommandRequest, CommandResult, Hello, Op, PairArgs, SessionArgs};
 use battalion_services_api::names::{LABEL_INSTANCE, LABEL_MANAGED};
 use battalion_services_api::runtime::ListFilter;
@@ -22,6 +25,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct Manager {
     state: StateDir,
+    /// CM-B4: the engine's view of the same `/state` root.
+    store: StateStore,
     runtime: Option<Box<dyn ContainerRuntime>>,
     devices: Arc<DeviceSigned>,
     authorizer: Arc<dyn Authorizer>,
@@ -29,9 +34,22 @@ pub struct Manager {
 
 impl Manager {
     /// The production shape: `DeviceSigned` both holds the device set and authorizes.
-    pub fn new(state: StateDir, runtime: Option<Box<dyn ContainerRuntime>>, devices: Arc<DeviceSigned>) -> Manager {
+    pub fn new(state: StateDir, runtime: Option<Box<dyn ContainerRuntime>>, devices: Arc<DeviceSigned>) -> std::io::Result<Manager> {
         let authorizer: Arc<dyn Authorizer> = devices.clone();
-        Manager { state, runtime, devices, authorizer }
+        let store = StateStore::open(state.root())?;
+        Ok(Manager { state, store, runtime, devices, authorizer })
+    }
+
+    /// The engine over the runtime, when there is one.
+    fn services(&self) -> Option<Services<'_>> {
+        self.runtime.as_deref().map(|rt| Services { rt, store: &self.store })
+    }
+
+    /// CM-B4: settle an engine transaction a crash left open (once, at start).
+    pub fn recover(&self) {
+        if let Some(s) = self.services() {
+            s.recover();
+        }
     }
 
     /// Tests: another authorizer in front of the same device set.
@@ -81,12 +99,26 @@ impl Manager {
             }
             _ => {}
         }
-        let principal = match self.authorizer.authorize(req, &req.proof, None) {
+        // A signed engine op is checked against a fresh plan's hash (check 7); no runtime, no plan, refused.
+        let fresh = match op {
+            Op::Install | Op::Remove => self.services().and_then(|s| s.fresh_sha(req, op)),
+            _ => None,
+        };
+        let principal = match self.authorizer.authorize(req, &req.proof, fresh.as_deref()) {
             Ok(p) => p,
             Err(r) => return CommandResult::refused(r, None),
         };
+        if op == Op::Status {
+            return self.status(&principal);
+        }
+        let Some(s) = self.services() else {
+            return CommandResult::refused(if matches!(op, Op::ServicesList | Op::Plan | Op::Logs | Op::Install | Op::Remove) { Refusal::RuntimeUnavailable } else { Refusal::UnknownOp }, None);
+        };
         match op {
-            Op::Status => self.status(&principal),
+            Op::ServicesList => s.list(),
+            Op::Plan => s.plan(req),
+            Op::Logs => s.logs(req),
+            Op::Install | Op::Remove => s.apply(req, op, &principal),
             _ => CommandResult::refused(Refusal::UnknownOp, None),
         }
     }
@@ -138,7 +170,7 @@ pub mod tests {
         let state = StateDir::open(dir).unwrap();
         let id = state.manager().unwrap().instance_id;
         let devices = Arc::new(DeviceSigned::open(dir, &id, Settings::default(), Arc::new(SystemClock)).unwrap());
-        Manager::new(state, None, devices)
+        Manager::new(state, None, devices).unwrap()
     }
 
     #[test]
@@ -193,6 +225,53 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = manager(dir.path()).with_authorizer(Arc::new(AllowAll));
         assert_eq!(m.handle(&req("status", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
-        assert_eq!(m.handle(&req("install", Proof::None)).refusal(), Some(Refusal::UnknownOp));
+        // CM-B4: install is an engine op now; without a runtime it says so. An op with no slice yet stays unknown.
+        assert_eq!(m.handle(&req("install", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
+        assert_eq!(m.handle(&req("adopt", Proof::None)).refusal(), Some(Refusal::UnknownOp));
+    }
+
+    fn hello_manifest() -> serde_json::Value {
+        serde_json::json!({
+            "schema": 1, "id": "test-b4-hello", "name": "Hello (test)", "version": "1.0.0",
+            "image": {"ref": "127.0.0.1:5000/bos-test-b4/hello", "digest": format!("sha256:{}", "a".repeat(64)), "platforms": ["linux/amd64", "linux/arm64"]},
+            "run": {"command": ["sh", "-c", "echo hello; sleep 3600"]},
+            "health": {"exec": ["true"], "intervalMs": 1000, "timeoutMs": 2000, "retries": 3, "startPeriodMs": 1000},
+            "resources": {"memoryMb": 32, "memoryMinMb": 16},
+        })
+    }
+
+    fn cmd(op: &str, subject: &str, args: serde_json::Value, plan: Option<String>) -> CommandRequest {
+        CommandRequest { op: op.into(), subject: subject.into(), args, plan_sha256: plan, proof: Proof::None }
+    }
+
+    /// CM-B4: the engine ops on the fake runtime: plan, install over the plan's hash, list, logs, remove.
+    #[test]
+    fn engine_ops_plan_install_list_logs_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::open(dir.path()).unwrap();
+        let id = state.manager().unwrap().instance_id;
+        let devices = Arc::new(DeviceSigned::open(dir.path(), &id, Settings::default(), Arc::new(SystemClock)).unwrap());
+        let rt = battalion_services::FakeRuntime::with_memory(4096);
+        rt.healthy_on_start(true);
+        let m = Manager::new(state, Some(Box::new(rt)), devices).unwrap().with_authorizer(Arc::new(AllowAll));
+        battalion_services_api::ServiceManifest::from_value(hello_manifest()).expect("a valid manifest");
+        let args = serde_json::json!({"op": "install", "manifests": [hello_manifest()]});
+        let r = m.handle(&cmd("plan", "test-b4-hello", args.clone(), None));
+        assert!(r.ok, "{r:?}");
+        let sha = r.state.unwrap()["planSha256"].as_str().unwrap().to_string();
+        assert_eq!(m.handle(&cmd("install", "test-b4-hello", args.clone(), Some("0".repeat(64)))).refusal(), Some(Refusal::PlanChanged));
+        let r = m.handle(&cmd("install", "test-b4-hello", args.clone(), Some(sha)));
+        assert!(r.ok, "{r:?}");
+        let list = m.handle(&cmd("services.list", "", serde_json::Value::Null, None)).state.unwrap();
+        assert_eq!(list["services"][0]["id"], "test-b4-hello");
+        assert_eq!(list["services"][0]["live"]["status"], "running");
+        assert!(m.handle(&cmd("logs", "test-b4-hello", serde_json::json!({"tail": 5}), None)).ok);
+        assert_eq!(m.handle(&cmd("logs", "nope", serde_json::Value::Null, None)).refusal(), Some(Refusal::UnknownService));
+        let rm = serde_json::json!({"op": "remove"});
+        let sha = m.handle(&cmd("plan", "test-b4-hello", rm.clone(), None)).state.unwrap()["planSha256"].as_str().unwrap().to_string();
+        assert!(m.handle(&cmd("remove", "test-b4-hello", rm, Some(sha))).ok);
+        assert_eq!(m.handle(&cmd("services.list", "", serde_json::Value::Null, None)).state.unwrap()["services"], serde_json::json!([]));
+        // A manifest list that does not name the subject is refused.
+        assert_eq!(m.handle(&cmd("plan", "other", args, None)).refusal(), Some(Refusal::BadRequest));
     }
 }

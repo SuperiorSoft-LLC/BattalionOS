@@ -368,6 +368,7 @@ dependencies = [
  "battalion-host",
  "battalion-services",
  "battalion-services-api",
+ "battalion-services-remote",
  "minisign-verify",
  "open",
  "rfd",
@@ -514,6 +515,22 @@ dependencies = [
  "serde_json",
  "tiny_http",
  "ureq",
+]
+
+[[package]]
+name = "battalion-services-remote"
+version = "0.1.0"
+dependencies = [
+ "battalion-docker",
+ "battalion-host",
+ "battalion-services-api",
+ "battalion-services-auth",
+ "battalion-ssh",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -713,6 +730,7 @@ version = "0.1.0"
 dependencies = [
  "battalion-docker",
  "battalion-host",
+ "battalion-services",
  "battalion-services-api",
  "battalion-services-auth",
  "getrandom 0.2.17",

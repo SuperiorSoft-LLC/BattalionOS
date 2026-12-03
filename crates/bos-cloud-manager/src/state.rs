@@ -105,6 +105,11 @@ impl StateDir {
         self.root.join(name)
     }
 
+    /// The state root (the engine's `StateStore` opens the same folder).
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     fn read_manager(&self) -> io::Result<Option<ManagerFile>> {
         store::read_json(&self.path("manager.json"))
     }
