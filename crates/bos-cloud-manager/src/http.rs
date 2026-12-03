@@ -7,15 +7,23 @@
 //!
 //! Also the small client the image uses as its health check (`bos-cloud-manager hello`): a distroless image has no
 //! curl.
+//!
+//! Shape (CM-BUG accept timeout): one accept thread on a listener that has NO timeout, one short-lived thread per
+//! connection that sets the read and write timeouts on its own socket and reads one bounded request, and [`serve`],
+//! which answers the complete requests one at a time. A timeout on the listening socket is not an option: on Linux
+//! `SO_RCVTIMEO` on a listener also bounds `accept()`, which then fails with EAGAIN after every idle interval (tiny_http's
+//! accept thread ended for good on that error, and the manager stopped answering).
 
 use crate::manager::Manager;
 use battalion_services_api::command::{CommandRequest, CommandResult};
 use battalion_services_api::Refusal;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tiny_http::{Header, Method, Response, Server};
 
 #[derive(Debug)]
 pub enum BindError {
@@ -33,38 +41,291 @@ impl std::fmt::Display for BindError {
     }
 }
 
-/// Bind `addr` (loopback only). CM-SEC4 M1: the listening socket carries `io_timeout` as its read and write timeout,
-/// and every socket it accepts inherits both (Linux copies them on accept; [`tests`] proves it on the test platform).
-/// So no client can hold the single-threaded accept loop by sending a `Content-Length` and then stalling: its next
-/// read fails after `io_timeout`, and [`route`] answers 408.
-pub fn bind(addr: SocketAddr, io_timeout: Duration) -> Result<Server, BindError> {
+/// The limits of the API (`manager.json` `settings.limits`, see [`crate::state::Settings`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// The largest `POST /v1/cmd` body (`limits.maxBodyBytes`).
+    pub max_body_bytes: usize,
+    /// The largest request line plus headers (`limits.maxHeaderBytes`).
+    pub max_header_bytes: usize,
+    /// CM-SEC4 M1: the read and the write timeout of every accepted socket (`limits.readTimeoutMs`).
+    pub io_timeout: Duration,
+    /// CM-SEC4 M1: the whole request (headers and body) must arrive within this (`limits.requestDeadlineMs`).
+    pub deadline: Duration,
+    /// Connections read or waiting for an answer at once (`limits.maxConnections`); a connection over it is closed.
+    pub max_connections: usize,
+    /// How often [`serve`] checks for a stop, and how long the accept loop waits after an accept error (`limits.pollMs`).
+    pub poll: Duration,
+}
+
+/// The request method. Only GET and POST are routed; the rest are named so a wrong method answers 405, not 400.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+    Patch,
+    Options,
+    Other(String),
+}
+
+impl Method {
+    fn parse(s: &str) -> Method {
+        match s {
+            "GET" => Method::Get,
+            "HEAD" => Method::Head,
+            "POST" => Method::Post,
+            "PUT" => Method::Put,
+            "DELETE" => Method::Delete,
+            "PATCH" => Method::Patch,
+            "OPTIONS" => Method::Options,
+            other => Method::Other(other.to_string()),
+        }
+    }
+}
+
+/// Holds one of the `max_connections` places until the connection is answered and dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// One complete request, read by its connection thread, waiting for [`serve`].
+struct Incoming {
+    method: Method,
+    url: String,
+    len: Option<usize>,
+    body: Vec<u8>,
+    stream: TcpStream,
+    _slot: Slot,
+}
+
+/// The bound API. Dropping it closes the listener (the accept thread is woken and joined).
+pub struct Server {
+    addr: SocketAddr,
+    limits: Limits,
+    rx: Mutex<Receiver<Incoming>>,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// The bound address (the real port when `addr` asked for port 0).
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Wake the blocking accept so the loop sees the flag and closes the listener before we return (a takeover
+        // binds the same port next). If the wake-up cannot connect, the thread is left to end on its next accept.
+        let woke = TcpStream::connect_timeout(&self.addr, self.limits.io_timeout).is_ok();
+        if let Some(t) = self.accept.take() {
+            if woke {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+/// Bind `addr` (loopback only) and start accepting. CM-SEC4 M1 holds per connection: every accepted socket gets
+/// `limits.io_timeout` as its read and write timeout, and its whole request must arrive within `limits.deadline`, so
+/// no client can hold [`serve`] by stalling or dripping; a client that does is answered 408 by its own thread. The
+/// listener itself has no timeout, so an idle manager keeps accepting.
+pub fn bind(addr: SocketAddr, limits: Limits) -> Result<Server, BindError> {
     if !addr.ip().is_loopback() {
         return Err(BindError::NotLoopback(addr));
     }
     let io = |e: std::io::Error| BindError::Io(e.to_string());
-    let sock = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::STREAM, Some(socket2::Protocol::TCP)).map_err(io)?;
-    // Same as std's TcpListener::bind: SO_REUSEADDR on unix only (on Windows it would let another socket steal the port).
-    #[cfg(unix)]
-    sock.set_reuse_address(true).map_err(io)?;
-    sock.bind(&addr.into()).map_err(io)?;
-    sock.set_read_timeout(Some(io_timeout)).map_err(io)?;
-    sock.set_write_timeout(Some(io_timeout)).map_err(io)?;
-    // std's TcpListener backlog.
-    sock.listen(128).map_err(io)?;
-    let listener: std::net::TcpListener = sock.into();
-    Server::from_listener(listener, None).map_err(|e| BindError::Io(e.to_string()))
+    // std sets SO_REUSEADDR on unix only (on Windows it would let another socket steal the port).
+    let listener = TcpListener::bind(addr).map_err(io)?;
+    let addr = listener.local_addr().map_err(io)?;
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let accept = {
+        let stop = stop.clone();
+        std::thread::Builder::new().name("http-accept".into()).spawn(move || accept_loop(listener, limits, tx, &stop)).map_err(io)?
+    };
+    Ok(Server { addr, limits, rx: Mutex::new(rx), stop, accept: Some(accept) })
 }
 
-/// The per-request limits of [`serve`] (`limits.maxBodyBytes`, `limits.requestDeadlineMs`).
-#[derive(Debug, Clone, Copy)]
-pub struct Limits {
-    pub max_body_bytes: usize,
-    /// The whole body must arrive within this, however it is dripped.
-    pub deadline: Duration,
+fn accept_loop(listener: TcpListener, limits: Limits, tx: Sender<Incoming>, stop: &AtomicBool) {
+    let active = Arc::new(AtomicUsize::new(0));
+    let mut last_error: Option<String> = None;
+    loop {
+        let accepted = listener.accept();
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let stream = match accepted {
+            Ok((s, _)) => {
+                last_error = None;
+                s
+            }
+            Err(e) => {
+                // Never end the loop on an accept error (EMFILE, ECONNABORTED, ...): log a new error once, wait, retry.
+                let e = e.to_string();
+                if last_error.as_deref() != Some(e.as_str()) {
+                    crate::log(&format!("accept failed: {e}; still accepting"));
+                    last_error = Some(e);
+                }
+                std::thread::sleep(limits.poll);
+                continue;
+            }
+        };
+        // Only this thread adds to `active`, so the check and the add cannot race.
+        if active.load(Ordering::Acquire) >= limits.max_connections {
+            drop(stream);
+            continue;
+        }
+        active.fetch_add(1, Ordering::AcqRel);
+        let slot = Slot(active.clone());
+        let tx = tx.clone();
+        // If the spawn fails the closure is dropped, and with it the stream and the slot.
+        let _ = std::thread::Builder::new().name("http-conn".into()).spawn(move || connection(stream, limits, slot, &tx));
+    }
 }
 
-/// A body reader that fails once `deadline` has passed (CM-SEC4 M1). Each read is itself bounded by the socket's read
-/// timeout, so a request holds the loop for at most `deadline + io_timeout`.
+/// One connection: set its timeouts, read one request, hand it to [`serve`], or answer a bad one here.
+fn connection(mut stream: TcpStream, limits: Limits, slot: Slot, tx: &Sender<Incoming>) {
+    let t = Some(limits.io_timeout.max(Duration::from_millis(1)));
+    if stream.set_read_timeout(t).and_then(|_| stream.set_write_timeout(t)).is_err() {
+        return;
+    }
+    let _ = stream.set_nodelay(true);
+    match read_request(&mut stream, &limits) {
+        Ok(Some((method, url, len, body))) => {
+            // Fails only when the server is gone; the stream is then dropped (closed).
+            let _ = tx.send(Incoming { method, url, len, body, stream, _slot: slot });
+        }
+        Ok(None) => {}
+        Err(status) => {
+            let _ = respond(&mut stream, status, &CommandResult::refused(Refusal::BadRequest, None));
+            // Let the client read the answer before the close: unread input would turn the close into a reset.
+            let mut sink = [0u8; 1024];
+            let mut rd = DeadlineReader::new(&mut stream, limits.io_timeout);
+            while matches!(rd.read(&mut sink), Ok(n) if n > 0) {}
+        }
+    }
+}
+
+type Parsed = (Method, String, Option<usize>, Vec<u8>);
+
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+}
+
+/// Read one request: `Ok(None)` when the peer closed before sending anything; `Err(status)` for a request to refuse
+/// (408 stalled or dripped past the deadline, 431 headers too large, 411 a body without `Content-Length`, 400 the rest).
+/// A body over `max_body_bytes` is not read: `route` refuses it from its length.
+fn read_request(stream: &mut TcpStream, limits: &Limits) -> Result<Option<Parsed>, u16> {
+    let mut rd = DeadlineReader::new(stream, limits.deadline);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        if buf.len() > limits.max_header_bytes {
+            return Err(431);
+        }
+        let n = match rd.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if timed_out(&e) => return Err(408),
+            Err(_) => return Err(400),
+        };
+        if n == 0 {
+            return if buf.is_empty() { Ok(None) } else { Err(400) };
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    if head_end > limits.max_header_bytes {
+        return Err(431);
+    }
+    // Every header takes a line of its own, so the line count bounds the header count.
+    let lines = buf[..head_end].windows(2).filter(|w| w == b"\r\n").count();
+    let mut headers = vec![httparse::EMPTY_HEADER; lines];
+    let mut req = httparse::Request::new(&mut headers);
+    match req.parse(&buf[..head_end]) {
+        Ok(httparse::Status::Complete(_)) => {}
+        _ => return Err(400),
+    }
+    let method = Method::parse(req.method.unwrap_or(""));
+    let url = req.path.unwrap_or("").to_string();
+    let mut len: Option<usize> = None;
+    for h in req.headers.iter() {
+        if h.name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(411);
+        }
+        if h.name.eq_ignore_ascii_case("content-length") {
+            let v: usize = std::str::from_utf8(h.value).ok().and_then(|s| s.trim().parse().ok()).ok_or(400u16)?;
+            if len.is_some_and(|l| l != v) {
+                return Err(400);
+            }
+            len = Some(v);
+        }
+    }
+    let want = len.filter(|l| *l <= limits.max_body_bytes).unwrap_or(0);
+    let mut body = buf.split_off(head_end);
+    body.truncate(want);
+    while body.len() < want {
+        let room = (want - body.len()).min(chunk.len());
+        let n = match rd.read(&mut chunk[..room]) {
+            Ok(n) => n,
+            Err(e) if timed_out(&e) => return Err(408),
+            Err(_) => return Err(400),
+        };
+        if n == 0 {
+            return Err(400);
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Ok(Some((method, url, len, body)))
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+/// Write one JSON answer and close the write side (every answer is `Connection: close`).
+fn respond(stream: &mut TcpStream, status: u16, body: &CommandResult) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        reason(status),
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&bytes)?;
+    stream.flush()?;
+    let _ = stream.shutdown(Shutdown::Write);
+    Ok(())
+}
+
+/// A reader that fails once `deadline` has passed (CM-SEC4 M1). Each read is itself bounded by the socket's read
+/// timeout, so a connection thread lives at most `deadline + io_timeout`.
 pub struct DeadlineReader<'a> {
     inner: &'a mut dyn Read,
     deadline: Instant,
@@ -86,25 +347,21 @@ impl Read for DeadlineReader<'_> {
 }
 
 /// Serve until `stop` is set, or until a `manager.update` asks this manager to let go (after its answer is sent: the
-/// in-flight work is finished). One request at a time: the manager is a controller, its calls are short.
-pub fn serve(server: &Server, manager: &Manager, limits: Limits, poll: Duration, stop: &AtomicBool) {
+/// in-flight work is finished). One request at a time: the manager is a controller, its calls are short. Requests
+/// reach this loop complete, so a slow client never holds it.
+pub fn serve(server: &Server, manager: &Manager, stop: &AtomicBool) {
+    let rx = server.rx.lock().unwrap_or_else(|e| e.into_inner());
     while !stop.load(Ordering::Relaxed) && manager.handover().is_none() {
-        let mut rq = match server.recv_timeout(poll) {
-            Ok(Some(rq)) => rq,
-            Ok(None) => continue,
-            Err(e) => {
-                crate::log(&format!("accept failed: {e}"));
-                continue;
+        let mut rq = match rx.recv_timeout(server.limits.poll) {
+            Ok(rq) => rq,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                crate::log("the accept loop ended; no request can arrive");
+                return;
             }
         };
-        let (method, url, len) = (rq.method().clone(), rq.url().to_string(), rq.body_length());
-        let (status, body) = route(manager, &method, &url, len, &mut DeadlineReader::new(rq.as_reader(), limits.deadline), limits.max_body_bytes);
-        let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
-        let resp = Response::from_data(bytes)
-            .with_status_code(status)
-            .with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).expect("static header"))
-            .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).expect("static header"));
-        if let Err(e) = rq.respond(resp) {
+        let (status, body) = route(manager, &rq.method, &rq.url, rq.len, &mut &rq.body[..], server.limits.max_body_bytes);
+        if let Err(e) = respond(&mut rq.stream, status, &body) {
             crate::log(&format!("respond failed: {e}"));
         }
     }
@@ -187,18 +444,25 @@ pub fn probe_hello(addr: SocketAddr, timeout: Duration) -> Result<String, String
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
     use crate::manager::tests::manager;
 
-    pub const LIMITS: Limits = Limits { max_body_bytes: 1024, deadline: Duration::from_secs(5) };
+    pub const LIMITS: Limits = Limits {
+        max_body_bytes: 1024,
+        max_header_bytes: 16 * 1024,
+        io_timeout: Duration::from_secs(5),
+        deadline: Duration::from_secs(5),
+        max_connections: 8,
+        poll: Duration::from_millis(20),
+    };
 
     #[test]
     fn bind_refuses_every_non_loopback_address() {
         for a in ["0.0.0.0:0", "[::]:0", "203.0.113.5:0", "198.51.100.1:0"] {
-            assert!(matches!(bind(a.parse().unwrap(), Duration::from_secs(1)), Err(BindError::NotLoopback(_))), "{a}");
+            assert!(matches!(bind(a.parse().unwrap(), LIMITS), Err(BindError::NotLoopback(_))), "{a}");
         }
     }
 
@@ -226,12 +490,12 @@ mod tests {
     fn hello_over_a_real_loopback_socket() {
         let dir = tempfile::tempdir().unwrap();
         let m = Arc::new(manager(dir.path()));
-        let server = Arc::new(bind("127.0.0.1:0".parse().unwrap(), Duration::from_secs(5)).unwrap());
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = Arc::new(bind("127.0.0.1:0".parse().unwrap(), LIMITS).unwrap());
+        let addr = server.local_addr();
         let stop = Arc::new(AtomicBool::new(false));
         let t = {
             let (m, server, stop) = (m.clone(), server.clone(), stop.clone());
-            std::thread::spawn(move || serve(&server, &m, LIMITS, Duration::from_millis(20), &stop))
+            std::thread::spawn(move || serve(&server, &m, &stop))
         };
         let body = probe_hello(addr, Duration::from_secs(5)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -240,5 +504,102 @@ mod tests {
         assert_eq!(v["state"]["instanceId"], m.state().manager().unwrap().instance_id);
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
+    }
+    /// A served manager on its own thread, with `limits`.
+    fn served(dir: &std::path::Path, limits: Limits) -> (SocketAddr, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        let m = manager(dir);
+        let server = bind("127.0.0.1:0".parse().unwrap(), limits).unwrap();
+        let addr = server.local_addr();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        (addr, stop, std::thread::spawn(move || serve(&server, &m, &s2)))
+    }
+
+    /// Send `req` as is and answer the status of the reply ("" when the connection closed without one).
+    fn raw(addr: SocketAddr, req: &[u8]) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(req).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).split_whitespace().nth(1).unwrap_or("").to_string()
+    }
+
+    /// CM-BUG: on Linux a read timeout on the listener also timed out accept(), and tiny_http's accept thread ended on
+    /// that EAGAIN: after `readTimeoutMs` with no new connection the manager answered nothing again.
+    #[test]
+    fn an_idle_listener_still_answers_after_more_than_the_read_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits { io_timeout: Duration::from_millis(200), ..LIMITS };
+        let (addr, stop, t) = served(dir.path(), limits);
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(700));
+            let hello = probe_hello(addr, Duration::from_secs(5));
+            assert!(hello.is_ok(), "{hello:?}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_silent_connection_does_not_hold_the_serving_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits { io_timeout: Duration::from_secs(5), ..LIMITS };
+        let (addr, stop, t) = served(dir.path(), limits);
+        let _silent = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        assert!(probe_hello(addr, Duration::from_secs(5)).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(2), "hello waited {:?} behind a silent client", started.elapsed());
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_connection_over_the_cap_is_closed_and_the_place_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits { io_timeout: Duration::from_millis(300), max_connections: 1, ..LIMITS };
+        let (addr, stop, t) = served(dir.path(), limits);
+        let mut silent = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(probe_hello(addr, Duration::from_secs(5)).is_err(), "a second connection was served over the cap");
+        // The silent one is answered 408 after the read timeout, which frees its place.
+        silent.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut out = Vec::new();
+        let _ = silent.read_to_end(&mut out);
+        assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 408"), "{}", String::from_utf8_lossy(&out));
+        // Its thread drains it until it closes (so the 408 is not lost to a reset), then gives the place back.
+        drop(silent);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(probe_hello(addr, Duration::from_secs(5)).is_ok());
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_requests_are_refused_by_the_connection_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits { max_header_bytes: 256, ..LIMITS };
+        let (addr, stop, t) = served(dir.path(), limits);
+        assert_eq!(raw(addr, b"POST /v1/cmd HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), "411");
+        let big = format!("GET /v1/hello HTTP/1.1\r\nX-Pad: {}\r\n\r\n", "a".repeat(400));
+        assert_eq!(raw(addr, big.as_bytes()), "431");
+        assert_eq!(raw(addr, b"POST /v1/cmd HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}"), "400");
+        assert_eq!(raw(addr, b"NOT HTTP\r\n\r\n"), "400");
+        // Longer than maxBodyBytes: refused from its length, the body is never read.
+        let long = format!("POST /v1/cmd HTTP/1.1\r\nContent-Length: {}\r\n\r\n", LIMITS.max_body_bytes + 1);
+        assert_eq!(raw(addr, long.as_bytes()), "400");
+        assert_eq!(raw(addr, b"DELETE /v1/cmd HTTP/1.1\r\nConnection: close\r\n\r\n"), "405");
+        assert!(probe_hello(addr, Duration::from_secs(5)).is_ok());
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn dropping_the_server_frees_the_port() {
+        let server = bind("127.0.0.1:0".parse().unwrap(), LIMITS).unwrap();
+        let addr = server.local_addr();
+        drop(server);
+        assert!(bind(addr, LIMITS).is_ok(), "the port was still held after drop");
     }
 }

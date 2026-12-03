@@ -260,7 +260,7 @@ impl Read for Endless<'_> {
 
 #[test]
 fn t14_an_oversized_body_is_refused_after_at_most_the_limit() {
-    use tiny_http::Method;
+    use crate::http::Method;
     let dir = tempfile::tempdir().unwrap();
     let m = crate::manager::tests::manager(dir.path());
     let max = 4096;
@@ -281,12 +281,12 @@ fn t14_an_oversized_body_is_refused_after_at_most_the_limit() {
 fn served(dir: &Path, io: std::time::Duration, deadline: std::time::Duration) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
     use std::sync::atomic::AtomicBool;
     let m = crate::manager::tests::manager(dir);
-    let server = crate::http::bind("127.0.0.1:0".parse().unwrap(), io).unwrap();
-    let addr = server.server_addr().to_ip().unwrap();
+    let limits = crate::http::Limits { max_body_bytes: 4096, io_timeout: io, deadline, ..crate::http::tests::LIMITS };
+    let server = crate::http::bind("127.0.0.1:0".parse().unwrap(), limits).unwrap();
+    let addr = server.local_addr();
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
-    let limits = crate::http::Limits { max_body_bytes: 4096, deadline };
-    let t = std::thread::spawn(move || crate::http::serve(&server, &m, limits, std::time::Duration::from_millis(20), &s2));
+    let t = std::thread::spawn(move || crate::http::serve(&server, &m, &s2));
     (addr, stop, t)
 }
 
