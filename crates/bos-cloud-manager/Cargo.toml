@@ -23,10 +23,20 @@ tiny_http = "0.12"
 # hide it); enable it here until battalion-docker declares it.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 tar = { version = "0.4", default-features = false }
+# C5 self-update: the takeover drives the manager's own containers directly (see src/selfdocker.rs), same versions
+# and features as battalion-docker.
+bollard = { version = "0.22", default-features = false, features = ["pipe"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", default-features = false }
+
+[features]
+# Tests only: BATTALION_KILL_AT / BATTALION_HANG_AT stop the process at a takeover step (src/takeover.rs).
+crash-points = []
+# Tests only: the `client` command (a device and a release signer with throwaway keys).
+test-client = []
 
 [dev-dependencies]
 tempfile = "3"
