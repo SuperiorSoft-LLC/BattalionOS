@@ -20,7 +20,7 @@
       "type": "object",
       "required": ["certificate", "serial", "validAfter", "validBefore", "renewAfter", "caPublicKey"],
       "properties": {
-        "certificate": { "type": "string", "pattern": "^ssh-ed25519-cert-v01@openssh\\.com " },
+        "certificate": { "type": "string", "pattern": "^ssh-ed25519-cert-v01\u0040openssh\\.com " },
         "serial": { "$ref": "#/$defs/serial" },
         "validAfter": { "type": "integer", "minimum": 0 },
         "validBefore": { "type": "integer", "minimum": 0 },

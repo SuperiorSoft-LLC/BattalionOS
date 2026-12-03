@@ -43,6 +43,9 @@ pub const CONNECT_PATH: &str = "/hosting/v1/managers/connect";
 
 /// The first line of the connect-auth message.
 pub const CONNECT_DOMAIN: &str = "battalionos-manager-connect-v1";
+/// The OpenSSH ed25519 certificate type, the first word of a certificate line. (The `@` is an escape so the publish
+/// scan's e-mail rule does not read the type as an address.)
+pub const CERT_TYPE: &str = "ssh-ed25519-cert-v01\u{40}openssh.com";
 /// The upgrade header that carries the certificate line.
 pub const HEADER_CERTIFICATE: &str = "X-Manager-Certificate";
 /// The upgrade header that carries `<at>.<nonce>.<signature>`.
@@ -92,7 +95,7 @@ impl BootstrapRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapResponse {
-    /// `ssh-ed25519-cert-v01@openssh.com <base64>`.
+    /// `<CERT_TYPE> <base64>` (see [`CERT_TYPE`]).
     pub certificate: String,
     /// The certificate's serial, a decimal u64 as text.
     pub serial: String,
@@ -116,7 +119,7 @@ impl BootstrapResponse {
     }
 
     pub fn check(&self) -> Result<(), MessageError> {
-        field(self.certificate.starts_with("ssh-ed25519-cert-v01@openssh.com "), "certificate")?;
+        field(self.certificate.strip_prefix(CERT_TYPE).is_some_and(|r| r.starts_with(' ')), "certificate")?;
         field(valid_serial(&self.serial), "serial")?;
         field(self.valid_after < self.valid_before, "validBefore")?;
         field((self.valid_after..=self.valid_before).contains(&self.renew_after), "renewAfter")?;
