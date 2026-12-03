@@ -14,10 +14,13 @@
 //! - [`SshConnection::open_direct_tcpip`]: a `direct-tcpip` channel as an `AsyncRead + AsyncWrite` stream; no local
 //!   listening port is opened.
 //! - [`SshConnection::http`]: one HTTP/1.1 request spoken over a fresh channel ([`HttpRequest`], [`HttpResponse`]).
+//! - [`SshConnection::exec`] / [`SshConnection::exec_with_stdin`] (CM-B4): one command over a `session` channel, stdin
+//!   streamed, output bounded ([`ExecLimits`]): the "Add server" checks and the manager install.
 //! - [`TunnelPool`]: one connection per target, connect on first use, idle close, reconnect with backoff.
 
 mod client;
 mod error;
+mod exec;
 mod http;
 mod known_hosts;
 mod pool;
@@ -25,6 +28,7 @@ mod signer;
 
 pub use client::{ConnectOptions, SshAuth, SshConnection, SshTarget};
 pub use error::SshError;
+pub use exec::{ExecLimits, ExecOutput};
 pub use http::{HttpRequest, HttpResponse};
 pub use known_hosts::{fingerprint_of_openssh, HostKeyConfirm, HostKeyPolicy, KnownHosts, TofuPrompt};
 pub use pool::{AuthSource, PoolSettings, PoolTarget, TunnelPool};

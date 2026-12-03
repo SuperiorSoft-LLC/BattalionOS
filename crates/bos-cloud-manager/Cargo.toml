@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 battalion-services-api.workspace = true
 battalion-docker = { path = "../battalion-docker" }
+battalion-services = { path = "../battalion-services" }
 battalion-services-auth = { path = "../battalion-services-auth" }
 battalion-host = { path = "../battalion-host" }
 serde.workspace = true

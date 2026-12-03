@@ -587,9 +587,13 @@ Design: `docs/plans/CLOUD-MANAGER.md` 1.1, 3.3 and 8.1. The OS embeds the Cloud 
 named pipe (`/var/run/docker.sock` elsewhere). The Services app (`apps/services`, preinstalled like the Armory) reaches it
 through `os_frame_services`, behind the manifest permission **`services.manage`**. Like `armory.manage` it is privileged: only
 an app whose package verified against the OS publisher key may hold it, refused at install on every path otherwise, and
-checked again at every call. The calls' names are the app's `apps/services/src/api.ts` `CMD`. A server's target (phase B)
-answers `not_available` until the tunnel pool lands. An error is `"<code>: <one sentence>"` (the engine's refusal codes, plus
-`runtime-down`, `bad_args`, `not_available`, `permission`, `not-a-server`, `internal`). Nothing internal (paths, stack traces,
+checked again at every call. The calls' names are the app's `apps/services/src/api.ts` `CMD`. A server's target (CM-B4,
+`battalion-services-remote`) goes over the SSH tunnel to its manager: `os_services_list`, `_logs`, `_plan` and `_apply`
+are served there (reads and plans on a session, `install` / `remove` signed by the vault's services key over the plan hash
+shown); the other calls answer `not_available` for a server until their slice. An error is `"<code>: <one sentence>"` (the engine's refusal codes, plus
+`runtime-down`, `bad_args`, `not_available`, `permission`, `not-a-server`, `internal`; for a server also `unreachable`,
+`host-key-changed`, `host-key-rejected`, `auth-rejected`, `forwarding`, `locked`, `check-failed`, `manager-exists`,
+`install-failed`, `unknown-target`). Nothing internal (paths, stack traces,
 secrets) is returned.
 
 | Page message `cmd` | Args | Engine | Result |
@@ -612,7 +616,10 @@ secrets) is returned.
 | `os_services_backup_run` | `target`, `service` | | `not_available` until slice A11 |
 | `os_services_devices` | `target` | `devices.list` | `not-a-server` on This PC |
 | `os_services_devices_known` | | | `[]` |
-| `os_services_server_probe` / `os_services_server_trust` / `os_services_server_install` / `os_services_server_pair` | see `api.ts` | | `not_available` until phase B |
+| `os_services_server_probe` | `host`, `port`, `user` | | "Add server" step 1 (CM-B4): connects and reads the host key against a throwaway `known_hosts` (nothing trusted, nothing sent). `{host, port, user, probeId, hostKey: {alg, fingerprint}, deviceSshKey}`; `deviceSshKey` is the vault's SSH public line for the server's `authorized_keys` |
+| `os_services_server_trust` | `probeId`, `fingerprint` | | the person confirmed: TOFU pin in `<home>/ssh/known_hosts` (exactly that key; a different pinned key is `host-key-changed`, a hard stop), key login with the vault's SSH key, the checks of design 5.3: `{os, arch, memoryMb, diskFreeGb, docker, dockerAccess, forwarding, manager: "none" \| "unpaired", problems}` |
+| `os_services_server_install` | `probeId`, `name` | `hello`, `session` | installs the manager: the image `os.json` `services.managerImage` (default `bos-cloud-manager:local`) from this PC's Docker, `docker save` here and `docker load` on the server (no registry), run as `docker run -d --name battalion-cloud-manager --restart unless-stopped --network host -v /var/run/docker.sock:/var/run/docker.sock -v battalion-manager-state:/state <image id> serve --admin-key '<this device's services public line>' --admin-name '<name>'`; then `hello` through a `direct-tcpip` channel must say `paired` and a session signed by this device must open. Saved in `targets.json`. `ServerAdded` `{target, admin: {deviceId, name, fingerprint}, setVersion, via: "install"}` |
+| `os_services_server_pair` | `probeId`, `name`, `code` | `pair` | a manager already runs unpaired: pairs with its one-time code (design 4.2 B). `ServerAdded` with `via: "code"` |
 
 Events to the page (only to the frame of an app whose `os_services_*` call the host answered): `{bos: 1, event:
 "os_services_progress", target, service, op, step, text, percent, rid}` (`os://services-progress`), `{bos: 1, event:

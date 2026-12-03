@@ -22,10 +22,12 @@
 
 mod config;
 mod helper;
+mod logged;
 mod http;
 mod manager;
 mod release;
 mod selfdocker;
+mod services;
 mod state;
 mod takeover;
 #[cfg(test)]
@@ -301,7 +303,7 @@ fn serve(raw: &[String]) -> ExitCode {
                     // Not fatal: `hello` still answers, `status` says Docker is unreachable.
                     log(&format!("Docker is not reachable yet: {e}"));
                 }
-                Some(Box::new(rt))
+                Some(Box::new(logged::Logged(Box::new(rt))))
             }
             Err(e) => {
                 log(&format!("Docker client failed to start: {e}"));
@@ -321,12 +323,16 @@ fn serve(raw: &[String]) -> ExitCode {
             Err(e) => return fail(&format!("takeover {}: not committed ({e})", r.tx)),
         }
     }
-    let mut mgr = manager::Manager::new(state, runtime, devices);
+    let mut mgr = match manager::Manager::new(state, runtime, devices) {
+        Ok(m) => m,
+        Err(e) => return fail(&format!("cannot open the engine state: {e}")),
+    };
     if let Some(u) = updater {
         mgr = mgr.with_updater(u);
     }
     // Whoever holds the serving lock settles an open takeover and writes its audit line (the audit chain is ours).
     mgr.settle_takeover(takeover_tx.as_deref());
+    mgr.recover();
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {

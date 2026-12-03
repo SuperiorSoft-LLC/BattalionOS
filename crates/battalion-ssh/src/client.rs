@@ -47,7 +47,7 @@ impl Default for ConnectOptions {
 }
 
 /// The russh handler: only the host-key decision lives here.
-struct Client {
+pub(crate) struct Client {
     host: String,
     port: u16,
     policy: HostKeyPolicy,
@@ -179,6 +179,10 @@ impl SshConnection {
 
     pub fn target(&self) -> &SshTarget {
         &self.target
+    }
+
+    pub(crate) fn handle(&self) -> &Handle<Client> {
+        &self.handle
     }
 
     /// True once the session ended (network loss, server closed, keepalives unanswered).

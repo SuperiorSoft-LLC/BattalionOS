@@ -32,11 +32,34 @@ pub const REFUSED: &str = "refused";
 pub const DONE: &str = "done";
 
 /// The appender. Holds the last `seq` and `hash` so each append is O(1).
+///
+/// CM-B4: in the headless manager the engine (`battalion-services` `StateStore::audit_append`) appends to the same
+/// `/state/audit.jsonl`. The appender remembers the file's length after its own last read or write; when the file grew
+/// under it, it reads the last line again before appending, so the two writers keep one chain.
 #[derive(Debug)]
 pub struct AuditLog {
     path: PathBuf,
     last_seq: u64,
     last_hash: String,
+    len: u64,
+}
+
+fn file_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn last_line(path: &Path) -> io::Result<(u64, String)> {
+    let (mut last_seq, mut last_hash) = (0, String::new());
+    if path.exists() {
+        for line in BufReader::new(std::fs::File::open(path)?).lines() {
+            let line = line?;
+            if let Ok(l) = serde_json::from_str::<AuditLine>(&line) {
+                last_seq = l.seq;
+                last_hash = l.hash;
+            }
+        }
+    }
+    Ok((last_seq, last_hash))
 }
 
 impl AuditLog {
@@ -44,21 +67,16 @@ impl AuditLog {
     /// (the log must keep recording); [`verify`] reports it.
     pub fn open(dir: &Path) -> io::Result<AuditLog> {
         let path = dir.join(AUDIT_FILE);
-        let (mut last_seq, mut last_hash) = (0, String::new());
-        if path.exists() {
-            for line in BufReader::new(std::fs::File::open(&path)?).lines() {
-                let line = line?;
-                if let Ok(l) = serde_json::from_str::<AuditLine>(&line) {
-                    last_seq = l.seq;
-                    last_hash = l.hash;
-                }
-            }
-        }
-        Ok(AuditLog { path, last_seq, last_hash })
+        let len = file_len(&path);
+        let (last_seq, last_hash) = last_line(&path)?;
+        Ok(AuditLog { path, last_seq, last_hash, len })
     }
 
     /// Appends one line and syncs it to disk before returning.
     pub fn append(&mut self, e: Entry) -> io::Result<AuditLine> {
+        if file_len(&self.path) != self.len {
+            (self.last_seq, self.last_hash) = last_line(&self.path)?;
+        }
         let mut line = AuditLine {
             seq: self.last_seq + 1,
             at: e.at,
@@ -80,6 +98,7 @@ impl AuditLog {
         f.sync_data()?;
         self.last_seq = line.seq;
         self.last_hash = line.hash.clone();
+        self.len = file_len(&self.path);
         Ok(line)
     }
 
@@ -136,4 +155,26 @@ pub fn verify(dir: &Path) -> Result<u64, ChainError> {
         seq = l.seq;
     }
     Ok(seq)
+}
+
+#[cfg(test)]
+mod shared_file_tests {
+    use super::*;
+
+    fn entry(op: &str) -> Entry {
+        Entry { at: 1, actor: "t".into(), op: op.into(), outcome: DONE.into(), ..Entry::default() }
+    }
+
+    /// CM-B4: the engine appends to the same file between two appends of this log; the chain still holds.
+    #[test]
+    fn another_writer_between_appends_keeps_one_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = AuditLog::open(dir.path()).unwrap();
+        log.append(entry("pair")).unwrap();
+        let mut other = AuditLog::open(dir.path()).unwrap();
+        other.append(entry("install")).unwrap();
+        let l = log.append(entry("session")).unwrap();
+        assert_eq!(l.seq, 3);
+        assert_eq!(verify(dir.path()), Ok(3));
+    }
 }

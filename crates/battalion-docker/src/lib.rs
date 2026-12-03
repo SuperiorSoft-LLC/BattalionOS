@@ -100,6 +100,29 @@ impl DockerRuntime {
         self.block(self.docker.ping()).map(|_| ())
     }
 
+    /// CM-B4: the content id (`sha256:...`) of a local image (a tag or an id). `NotFound` when there is none.
+    pub fn image_id(&self, reference: &str) -> Result<String> {
+        let i = self.block(self.docker.inspect_image(reference, None::<qp::InspectImageOptions>))?;
+        i.id.ok_or_else(|| RuntimeError::new(RuntimeErrorKind::NotFound, format!("{reference}: no image id")))
+    }
+
+    /// CM-B4: a local image as the tar `docker save` writes (what `docker load` reads), at most `max_bytes`. Used to put
+    /// an image on a server without a registry ("Add server" installs the manager this way).
+    pub fn save_image(&self, reference: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        self.rt.block_on(async {
+            let mut out = Vec::new();
+            let mut s = Box::pin(self.docker.export_image(reference, None::<qp::ExportImageOptions>));
+            while let Some(chunk) = s.next().await {
+                let chunk = chunk.map_err(map_err)?;
+                if out.len() + chunk.len() > max_bytes {
+                    return Err(RuntimeError::new(RuntimeErrorKind::Other, format!("{reference}: the image is larger than {max_bytes} bytes")));
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok(out)
+        })
+    }
+
     fn block<T>(&self, f: impl std::future::Future<Output = std::result::Result<T, BollardError>>) -> Result<T> {
         self.rt.block_on(f).map_err(map_err)
     }

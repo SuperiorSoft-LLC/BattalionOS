@@ -151,7 +151,7 @@ impl LocalServices {
         &self.state
     }
 
-    fn emit(&self, host_event: &str, payload: Value) {
+    pub(crate) fn emit(&self, host_event: &str, payload: Value) {
         if let Some(e) = self.events.lock().unwrap_or_else(|p| p.into_inner()).clone() {
             e.emit(host_event, payload);
         }
@@ -161,7 +161,17 @@ impl LocalServices {
         self.emit(crate::services_calls::HOST_CHANGED, json!({"target": THIS_PC}));
     }
 
-    fn os_section(&self) -> Map<String, Value> {
+    /// CM-B4: "changed" for a server target (`""`: the targets list itself).
+    pub(crate) fn changed_target(&self, target: &str) {
+        self.emit(crate::services_calls::HOST_CHANGED, json!({"target": target}));
+    }
+
+    /// CM-B4: the verified manifests of every catalog source (a server's plan carries them from here).
+    pub(crate) fn engine_catalog(&self) -> MemoryCatalog {
+        self.load_catalog().1
+    }
+
+    pub(crate) fn os_section(&self) -> Map<String, Value> {
         let v: Option<Value> = battalion_host::store::read_json(&self.home.join("os.json")).ok().flatten();
         v.and_then(|v| v.get("services").and_then(Value::as_object).cloned()).unwrap_or_default()
     }
@@ -934,7 +944,7 @@ fn container_state(s: ContainerStatus) -> &'static str {
     }
 }
 
-fn signed_by(m: &ServiceManifest) -> Value {
+pub(crate) fn signed_by(m: &ServiceManifest) -> Value {
     match m.signature.as_ref().and_then(|s| s.cosign.as_ref()) {
         Some(_) => json!(m.publisher.clone().unwrap_or_else(|| "its publisher".into())),
         None => Value::Null,
@@ -942,7 +952,7 @@ fn signed_by(m: &ServiceManifest) -> Value {
 }
 
 /// A service's settings as the page lists them: plain env values, and `ask` secrets (never their value).
-fn settings_of(m: &ServiceManifest) -> Vec<Value> {
+pub(crate) fn settings_of(m: &ServiceManifest) -> Vec<Value> {
     let mut out: Vec<Value> = m.env.iter().filter(|(_, v)| !v.contains("${")).map(|(k, v)| json!({"key": k, "label": k, "value": v})).collect();
     for s in &m.secrets {
         if let Some(a) = &s.ask {
@@ -1077,7 +1087,7 @@ fn catalog_entry(e: &battalion_services_api::catalog::ServiceCatalogEntry, ms: &
 }
 
 /// The catalog version to install: the one named, else the newest.
-fn pick_version(cat: &MemoryCatalog, service: &str, version: Option<&str>) -> Result<ServiceManifest, String> {
+pub(crate) fn pick_version(cat: &MemoryCatalog, service: &str, version: Option<&str>) -> Result<ServiceManifest, String> {
     let all = cat.versions(service);
     let m = match version.filter(|v| !v.is_empty()) {
         Some(v) => all.into_iter().find(|m| m.version == v),
@@ -1087,7 +1097,7 @@ fn pick_version(cat: &MemoryCatalog, service: &str, version: Option<&str>) -> Re
 }
 
 /// The `ask` secrets the person typed on the plan sheet (`settings`), for the service being installed.
-fn asked_of(m: &ServiceManifest, req: &Value) -> BTreeMap<(String, String), String> {
+pub(crate) fn asked_of(m: &ServiceManifest, req: &Value) -> BTreeMap<(String, String), String> {
     let typed = req.get("settings").and_then(Value::as_object);
     m.secrets
         .iter()
