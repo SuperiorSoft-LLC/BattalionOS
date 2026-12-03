@@ -277,6 +277,17 @@ fn main() {
                 }
                 loop {
                     tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(&h3, &host));
+                    // BOS-LOCALREPO-1: a test build may poll and install at once (always None in a release build).
+                    if let Some(every) = battalion_desktop::osupdate::test_poll_secs() {
+                        let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();
+                        if offered {
+                            if let Err(e) = tauri::async_runtime::block_on(battalion_desktop::commands::install_os_update(&h3, &host)) {
+                                eprintln!("test update poll: {e}");
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(every));
+                        continue;
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(battalion_desktop::osupdate::CHECK_EVERY_SECS));
                 }
             });

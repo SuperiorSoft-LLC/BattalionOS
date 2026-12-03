@@ -1,0 +1,10 @@
+{
+  "_comment": "BOS-LOCALREPO-1: the apps the local catalog packs. Copy to <local-repo>/apps.json to change it. repo: the app's checkout (~ = your profile folder); dist: its built app folder (app.json at its root), read only. With -BuildApps the repo's HEAD is exported into <local-repo>/work/apps and built there (pnpm install, pnpm build), never in the checkout.",
+  "apps": [
+    { "repo": "~/battalion-blog", "dist": "dist-app" },
+    { "repo": "~/battalion-calendar", "dist": "dist-app" },
+    { "repo": "~/battalionos-writer", "dist": "dist-app" },
+    { "repo": "~/battalionos-files", "dist": "dist-app" },
+    { "repo": "~/battalionos-armory", "dist": "dist-app" }
+  ]
+}

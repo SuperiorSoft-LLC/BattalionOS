@@ -25,6 +25,13 @@
 # first start, puts it back when missing or broken, and offers Start > Repair Armory from it.
 # BOS-PREINSTALL-1: a release (not -TestBuild) must pass -Bundled, holding every app of packaging/bundled-apps.json (the
 # Armory, Files and Services); packaging/fetch-bundled.ps1 gathers them, verified with the OS key. Without them the script fails.
+#
+# BOS-LOCALREPO-1: -Overlay <json file> (a -TestBuild only) is laid over packaging/tauri.msi.conf.json for this build: a test
+# IDENTITY (productName, identifier, bundle.windows.wix.upgradeCode), so the test MSI installs beside an installed BattalionOS
+# and never upgrades, replaces or shares a shortcut or registry key with it. The MSI is named after the effective productName.
+# -NoSign (a -TestBuild only) builds the MSI and stops: no key is read, no .sig or latest.json is written; the caller signs
+# it (scripts/local-os-repo.ps1 signs with its local test key, which has no password, so the Tauri signer refuses it).
+# scripts/local-os-repo.ps1 uses both. A release takes neither, and its BaseUrl must be https.
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][string]$OutDir,
@@ -34,26 +41,45 @@ param(
     [switch]$TestBuild,
     [string]$FirstRun,
     [string]$Bundled,
+    [string]$Overlay,
+    [switch]$NoSign,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if (-not $KeyFile) { $KeyFile = $env:BATTALION_UPDATER_KEY_FILE }
-if (-not $KeyFile) { throw 'no signing key: set BATTALION_UPDATER_KEY_FILE (a path) or pass -KeyFile' }
-if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { throw "the signing key file does not exist: $KeyFile" }
-if ($KeyFile.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) { throw 'the signing key must live outside the repository' }
+if ($NoSign -and -not $TestBuild) { throw '-NoSign is for a -TestBuild only: a release is always signed' }
+if (-not $KeyFile -and -not $NoSign) { $KeyFile = $env:BATTALION_UPDATER_KEY_FILE }
+if ($NoSign) { $KeyFile = $null } elseif (-not $KeyFile) { throw 'no signing key: set BATTALION_UPDATER_KEY_FILE (a path) or pass -KeyFile' }
+if ($KeyFile -and -not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { throw "the signing key file does not exist: $KeyFile" }
+if ($KeyFile -and $KeyFile.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) { throw 'the signing key must live outside the repository' }
 if (-not $BaseUrl) { $BaseUrl = "https://github.com/SuperiorSoft-LLC/BattalionOS/releases/download/v$Version/" }
 if (-not $BaseUrl.EndsWith('/')) { $BaseUrl += '/' }
 if ($TestBuild -eq $false -and $BaseUrl.StartsWith('file:')) { throw 'a file: BaseUrl is for a -TestBuild only' }
+if ($TestBuild -eq $false -and -not $BaseUrl.StartsWith('https://')) { throw 'a release BaseUrl must be https (a file: or loopback http: url is for a -TestBuild only)' }
+if ($Overlay -and -not $TestBuild) { throw '-Overlay (a test identity) is for a -TestBuild only' }
+if ($Overlay -and -not (Test-Path -LiteralPath $Overlay -PathType Leaf)) { throw "-Overlay: no such file: $Overlay" }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 
 # The key goes to the Tauri signer through its environment variables (never a command line). The password stays in the env.
-$env:TAURI_SIGNING_PRIVATE_KEY_PATH = $KeyFile
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = if ($env:BATTALION_UPDATER_KEY_PASSWORD) { $env:BATTALION_UPDATER_KEY_PASSWORD } else { '' }
 Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+if ($KeyFile) {
+    $env:TAURI_SIGNING_PRIVATE_KEY_PATH = $KeyFile
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = if ($env:BATTALION_UPDATER_KEY_PASSWORD) { $env:BATTALION_UPDATER_KEY_PASSWORD } else { '' }
+}
 
-$msiName = "BattalionOS_${Version}_x64_en-US.msi"
+# The MSI config of this build: the committed one, with the -Overlay (a test identity) laid over it.
+function Merge-Conf($base, $over) {
+    foreach ($p in $over.PSObject.Properties) {
+        $b = $base.PSObject.Properties[$p.Name]
+        if ($b -and $b.Value -is [pscustomobject] -and $p.Value -is [pscustomobject]) { Merge-Conf $b.Value $p.Value }
+        else { $base | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force }
+    }
+}
+$msiConf = Get-Content (Join-Path $repo 'packaging\tauri.msi.conf.json') -Raw | ConvertFrom-Json
+if ($Overlay) { Merge-Conf $msiConf (Get-Content -LiteralPath $Overlay -Raw | ConvertFrom-Json) }
+$product = if ($msiConf.productName) { $msiConf.productName } else { (Get-Content (Join-Path $repo 'crates\battalion-desktop\tauri.conf.json') -Raw | ConvertFrom-Json).productName }
+$msiName = "${product}_${Version}_x64_en-US.msi"
 $plan = Join-Path $repo 'packaging\first-run.json'
 $saved = $null
 $cargoToml = Join-Path $repo 'crates\battalion-desktop\Cargo.toml'
@@ -61,7 +87,6 @@ $cargoSaved = [IO.File]::ReadAllBytes($cargoToml)   # the Tauri CLI rewrites it 
 try {
     if (-not $SkipBuild) {
         # The version is data of the build: a config laid over the committed one, for this build only.
-        $msiConf = Get-Content (Join-Path $repo 'packaging\tauri.msi.conf.json') -Raw | ConvertFrom-Json
         $msiConf | Add-Member -NotePropertyName version -NotePropertyValue $Version -Force
         $msiConf.bundle | Add-Member -NotePropertyName createUpdaterArtifacts -NotePropertyValue $false -Force
         $conf = Join-Path $OutDir 'build-config.json'
@@ -111,6 +136,8 @@ try {
     [IO.File]::WriteAllBytes($cargoToml, $cargoSaved)
     if ($null -ne $saved) { [IO.File]::WriteAllText($plan, $saved) }   # byte-for-byte what was committed
 }
+
+if ($NoSign) { "built (unsigned; the caller signs it): $(Join-Path $OutDir $msiName)"; return }
 
 # Sign. The Tauri signer writes <msi>.sig: base64 of the minisign signature file, the form latest.json carries.
 $msi = Join-Path $OutDir $msiName

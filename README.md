@@ -19,6 +19,7 @@ an Android app. Work happens on the `battalion-os` branch.
 | [docs/app-abi.md](docs/app-abi.md) | The C ABI of an app's library |
 | [docs/commands.md](docs/commands.md) | The OS window's commands, events and the frame an app page runs in |
 | [packaging/README.md](packaging/README.md) | The Windows installer (MSI) and first run |
+| [docs/local-repo.md](docs/local-repo.md) | A local OS update feed and app catalog: test an OS update (N to N+1) and app installs with no GitHub release |
 
 ## Layout
 

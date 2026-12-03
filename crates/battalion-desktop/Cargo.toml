@@ -9,6 +9,7 @@ build = "build.rs"
 [features]
 default = ["gui"]
 # The Tauri part. Without it the crate is the pure logic (labels, access, scheme server), fast to test.
+# BOS-30 test build (never a release): reads BATTALION_OS_UPDATE_* (another feed and key; BOS-LOCALREPO-1: a poll that installs).
 test-update = []
 # BOS-31 developer mode (compile time; never in a release build): an app from a folder, live reload, its own identity.
 dev = ["battalion-host/dev"]
