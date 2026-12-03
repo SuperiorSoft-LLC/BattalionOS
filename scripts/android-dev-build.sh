@@ -81,7 +81,29 @@ echo "android-dev-build: $sha, SDK $ANDROID_HOME, NDK $(basename "$NDK_HOME"), $
 # -PbosDev=true through Gradle's env form: app/build.gradle.kts turns on the dev id, label and debug signing.
 export ORG_GRADLE_PROJECT_bosDev=true
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-(cd "$crate" && cargo tauri android build --apk --target aarch64)
+win() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
+log="$(mktemp)"
+if ! (cd "$crate" && cargo tauri android build --apk --target aarch64) 2>&1 | tee "$log"; then
+  # PHONE-DEV-2: without Windows Developer Mode, Tauri cannot symlink the .so into jniLibs. The Rust library is already
+  # built by then, so copy it there and run Gradle ourselves (what Tauri does next), skipping its Rust build step.
+  if grep -qi "symbolic link" "$log"; then
+    so="$target_dir/aarch64-linux-android/release/libbattalion_android_lib.so"
+    [ -f "$so" ] || { echo "android-dev-build: symlink refused and $so is missing; the Rust build failed" >&2; rm -f "$log"; exit 1; }
+    echo "android-dev-build: symlinks are not allowed here (Developer Mode off); copying the library and running Gradle directly"
+    jni="$android/app/src/main/jniLibs/arm64-v8a"
+    mkdir -p "$jni"; rm -f "$jni/libbattalion_android_lib.so"; cp -f "$so" "$jni/"
+    # tauri.properties is written by the Tauri step that was skipped: versionCode = major*1000000 + minor*1000 + patch.
+    tv="$(sed -n 's/^ *"version": *"\([0-9.]*\)".*/\1/p' "$crate/tauri.conf.json" | head -1)"
+    IFS=. read -r vma vmi vpa <<<"$tv"
+    printf 'tauri.android.versionName=%s\ntauri.android.versionCode=%s\n' "$tv" "$((vma * 1000000 + vmi * 1000 + vpa))" > "$android/app/tauri.properties"
+    gargs="assembleArm64Release -x rustBuildArm64Release -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64"
+    # cd there and use a relative launcher: the checkout path may hold spaces, which cmd.exe cannot take from bash.
+    if command -v cmd.exe >/dev/null 2>&1; then (cd "$android" && cmd.exe //c ".\gradlew.bat $gargs"); else (cd "$android" && ./gradlew $gargs); fi
+  else
+    rm -f "$log"; exit 1
+  fi
+fi
+rm -f "$log"
 # tauri-build rewrites its generated schemas and permission files (line endings); put them back when they were clean.
 [ -z "$dirty" ] && git -C "$root" checkout -q -- crates/battalion-android/gen crates/battalion-android/permissions
 
@@ -89,7 +111,6 @@ apk="$app_build/outputs/apk/arm64/release/app-arm64-release.apk"
 [ -f "$apk" ] || { echo "android-dev-build: the build finished but $apk is missing" >&2; exit 1; }
 
 # Prove what was built: the dev app id, and a debug (never the release) signature.
-win() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
 badging="$("$bt/aapt2$ext" dump badging "$(win "$apk")")"
 pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$badging")"
 ver="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging" | head -1)"
