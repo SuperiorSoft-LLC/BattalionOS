@@ -432,7 +432,9 @@ dependencies = [
 name = "battalion-services"
 version = "0.1.0"
 dependencies = [
+ "battalion-docker",
  "battalion-host",
+ "battalion-services",
  "battalion-services-api",
  "getrandom 0.2.17",
  "serde",

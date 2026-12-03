@@ -106,6 +106,10 @@ pub fn plan_install(rt: &dyn ContainerRuntime, state: &StateStore, input: &PlanI
         if m.is_edge() || m.web.is_some() || m.ports.iter().any(|p| p.expose == Expose::Proxy) {
             nets.insert(names::NETWORK_EDGE.to_string());
         }
+        // A provider always joins its own network, so a later dependent can reach it.
+        if !m.provides.is_empty() {
+            nets.insert(names::provider_network(&n.id));
+        }
         for v in &m.volumes {
             plan.volumes.push(PlanVolume { name: names::volume(&n.id, &v.name), action: VolumeAction::Create });
         }
@@ -191,19 +195,26 @@ pub fn port_number(m: &ServiceManifest, p: &PortRef) -> Option<u16> {
 fn routes(res: &Resolution, target: &Target) -> Result<BTreeMap<String, PlanRoute>, Refusal> {
     let mut out = BTreeMap::new();
     for n in res.new_nodes() {
-        let Some(web) = &n.manifest.web else { continue };
-        let domain = if web.domain == "auto" {
-            match &target.domain {
-                Some(d) => format!("{}.{d}", n.id),
-                None => continue,
-            }
-        } else {
-            web.domain.clone()
-        };
-        let port = port_number(&n.manifest, &web.port).ok_or(Refusal::ManifestInvalid)?;
-        out.insert(n.id.clone(), PlanRoute { service: n.id.clone(), domain, path: web.path.clone(), upstream: format!("{}:{port}", names::container(&n.id)) });
+        if let Some(r) = route_for(&n.id, &n.manifest, target)? {
+            out.insert(n.id.clone(), r);
+        }
     }
     Ok(out)
+}
+
+/// The Caddy route of one instance, when it has `web` (and, for `domain: "auto"`, the target has a domain).
+pub fn route_for(id: &str, m: &ServiceManifest, target: &Target) -> Result<Option<PlanRoute>, Refusal> {
+    let Some(web) = &m.web else { return Ok(None) };
+    let domain = if web.domain == "auto" {
+        match &target.domain {
+            Some(d) => format!("{id}.{d}"),
+            None => return Ok(None),
+        }
+    } else {
+        web.domain.clone()
+    };
+    let port = port_number(m, &web.port).ok_or(Refusal::ManifestInvalid)?;
+    Ok(Some(PlanRoute { service: id.to_string(), domain, path: web.path.clone(), upstream: format!("{}:{port}", names::container(id)) }))
 }
 
 /// An unknown placeholder fails the plan; it never becomes an empty string. Values are not filled here (secrets are

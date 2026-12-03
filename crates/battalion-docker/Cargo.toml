@@ -8,7 +8,7 @@ description = "Cloud Manager ContainerRuntime over the Docker Engine API (bollar
 [dependencies]
 bollard = { version = "0.22", default-features = false, features = ["pipe"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
 battalion-services-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
