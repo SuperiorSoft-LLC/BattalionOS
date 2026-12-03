@@ -2023,6 +2023,29 @@ pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>,
     .await?
 }
 
+/// CM-B8 (phone): the server changes every paired PC asks this phone to approve (`{enabled: [pcId], requests: [..]}`).
+#[tauri::command]
+pub async fn os_pc_services(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_services").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    Ok(json!(blocking(move || battalion_host::armory::pcsource::fetch_pc_services(&paths)).await?))
+}
+
+/// CM-B8 (phone): the person's Approve / Decline on change `rid` of PC `pc`. The request is read again from the PC, the plan
+/// re-hashed, then the services message is signed with this phone's own device key and sent; the PC relays it to the server.
+#[tauri::command]
+pub async fn os_pc_services_answer(window: WebviewWindow, host: State<'_, Host>, pc: String, rid: String, approve: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_services_answer").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    blocking(move || {
+        use battalion_host::armory::pcsource::{answer_pc_services, fetch_pc_services};
+        let req = fetch_pc_services(&paths).requests.into_iter().find(|r| r.pc == pc && r.request.offer.rid == rid).ok_or_else(|| "this change was already answered, on the PC or another phone".to_string())?;
+        answer_pc_services(&paths, &pc, &req.request, approve).map_err(|e| e.to_string())?;
+        Ok::<Value, String>(json!({"state": "sent", "approve": approve}))
+    })
+    .await?
+}
+
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------
 
 /// `os_list_apps` `local`: where an app installed from a folder came from, and how it was signed.

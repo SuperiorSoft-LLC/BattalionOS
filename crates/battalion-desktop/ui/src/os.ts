@@ -60,6 +60,7 @@ import type { Win } from "./store";
 import type { ArmoryEvent } from "./frames";
 import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
 import type { ApprovalAudit, PcApprovals, RemoteAnswered } from "./remoteApprove";
+import type { PcServices } from "./remoteServices";
 import type { PcListing, PcSourcesInfo } from "./yourPc";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
@@ -116,6 +117,9 @@ export interface Os {
   /** REMOTE-APPROVE-1 (phone): the install requests of the paired PCs, and the signed Approve / Decline. */
   pcApprovals?(): Promise<PcApprovals>;
   pcApprovalAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean; name: string; pcName: string }>;
+  /** CM-B8 (phone): the server changes the paired PCs ask this phone to approve, and the signed Approve / Decline. */
+  pcServices?(): Promise<PcServices>;
+  pcServicesAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean }>;
   /** CAL-AGENT-1: the write actions waiting for the person's Allow / Decline, and the click. Optional: no host, no prompt. */
   actionRequests?(): Promise<ActionOffer[]>;
   actionAnswer?(rid: string, approve: boolean): Promise<ActionAnswer>;
@@ -368,6 +372,8 @@ export const hostOs: Os = {
   },
   pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
   pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),
+  pcServices: () => call<PcServices>("os_pc_services"),
+  pcServicesAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean }>("os_pc_services_answer", { pc, rid, approve }),
   onPersonalAnswered(cb) {
     const sub = tauri().event.listen("os://personal-answered", (e) => cb(e.payload as RemoteAnswered));
     return () => void sub.then((off) => off());

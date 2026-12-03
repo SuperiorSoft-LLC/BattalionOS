@@ -87,6 +87,8 @@ fn main() {
             os_pc_repo_approvals,
             os_pc_approvals,
             os_pc_approval_answer,
+            os_pc_services,
+            os_pc_services_answer,
             os_pc_sources,
             os_pc_pair_check,
             os_pc_pair,
