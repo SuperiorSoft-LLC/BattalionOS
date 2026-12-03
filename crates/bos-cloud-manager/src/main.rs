@@ -7,6 +7,9 @@
 //! bos-cloud-manager serve  [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code]
 //!                          [--new-control-key]
 //!                          [--listen IP:PORT] [--docker PATH | --no-docker] [--takeover]
+//!                          [--name CONTAINER] [--takeover-tx TX]
+//! bos-cloud-manager watchdog --tx TX [--state DIR] [--name CONTAINER] [--docker PATH]
+//! bos-cloud-manager check-state [--state DIR]
 //! bos-cloud-manager recover --new-pair-code [--state DIR]
 //! bos-cloud-manager hello  [--addr IP:PORT] [--timeout-ms N]
 //! bos-cloud-manager helper snapshot     --out DIR --volume NAME=DIR... [--meta JSON] [--level N]
@@ -21,11 +24,17 @@ mod config;
 mod helper;
 mod http;
 mod manager;
+mod release;
+mod selfdocker;
 mod state;
+mod takeover;
+#[cfg(feature = "test-client")]
+mod client;
 
 use battalion_docker::{DockerConfig, DockerRuntime, Endpoint};
 use battalion_host::lock::LockError;
 use battalion_services_api::command::PairingState;
+use battalion_services_api::names::MANAGER_CONTAINER;
 use battalion_services_api::ContainerRuntime;
 use battalion_services_auth::{DeviceSigned, Settings as AuthSettings, SystemClock};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -41,11 +50,13 @@ pub fn log(msg: &str) {
     eprintln!("{ms} bos-cloud-manager: {msg}");
 }
 
-const USAGE: &str = "usage: bos-cloud-manager <serve|hello|helper|version> [options] (see the crate docs)";
+const USAGE: &str = "usage: bos-cloud-manager <serve|hello|recover|helper|watchdog|check-state|version> [options] (see the crate docs)";
 const DEFAULT_STATE: &str = "/state";
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 3000;
 /// The admin's name when `--admin-key` comes without `--admin-name`.
 const DEFAULT_ADMIN_NAME: &str = "admin";
+/// Per-request timeout of the takeover's Docker calls (bollard's unit: seconds).
+const SELF_DOCKER_TIMEOUT_SECS: u64 = 120;
 
 fn usage(msg: &str) -> ExitCode {
     eprintln!("{msg}\n{USAGE}");
@@ -105,6 +116,10 @@ fn main() -> ExitCode {
         "hello" => hello(rest),
         "recover" => recover(rest),
         "helper" => helper_cmd(rest),
+        "watchdog" => watchdog(rest),
+        "check-state" => check_state(rest),
+        #[cfg(feature = "test-client")]
+        "client" => client::run(rest),
         "version" | "--version" => {
             println!("{}", manager::VERSION);
             ExitCode::SUCCESS
@@ -119,7 +134,7 @@ fn main() -> ExitCode {
 
 fn serve(raw: &[String]) -> ExitCode {
     const FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code", "new-control-key"];
-    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code", "new-control-key"];
+    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code", "new-control-key", "name", "takeover-tx"];
     let args = match Args::parse(raw, FLAGS).and_then(|a| a.check(OPTS).map(|_| a)) {
         Ok(a) => a,
         Err(e) => return usage(&e),
@@ -139,7 +154,8 @@ fn serve(raw: &[String]) -> ExitCode {
     };
     let cfg = config::merge(file, &config::Flags { admin_key: args.get("admin-key").map(str::to_string), admin_name: args.get("admin-name").map(str::to_string) });
 
-    let root = PathBuf::from(args.get("state").unwrap_or(DEFAULT_STATE));
+    let state_arg = args.get("state").unwrap_or(DEFAULT_STATE).to_string();
+    let root = PathBuf::from(&state_arg);
     let mut state = match state::StateDir::open(&root) {
         Ok(s) => s,
         Err(e) => return fail(&format!("cannot open the state volume {}: {e}", root.display())),
@@ -148,8 +164,50 @@ fn serve(raw: &[String]) -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail(&format!("cannot read manager.json: {e}")),
     };
-    // `--takeover` (the self-update of section 7.6) waits for the old manager to let go; a plain start fails at once.
-    let wait = if args.flag("takeover") { Duration::from_millis(settings.takeover_wait_ms) } else { Duration::ZERO };
+    // The self-update (section 7.6): this manager's own containers, by name.
+    let name = args.get("name").unwrap_or(MANAGER_CONTAINER).to_string();
+    let takeover_tx = args.get("takeover-tx").map(str::to_string);
+    let updater = if args.flag("no-docker") {
+        None
+    } else {
+        match selfdocker::SelfDocker::connect(args.get("docker"), &name, SELF_DOCKER_TIMEOUT_SECS) {
+            Ok(rt) => Some(manager::Updater {
+                root: root.clone(),
+                name: name.clone(),
+                state_arg: state_arg.clone(),
+                rt: Box::new(rt),
+                settings: takeover_settings(&settings),
+                release_key: settings.release_key.clone(),
+                pending: std::sync::Mutex::new(None),
+            }),
+            Err(e) => {
+                log(&format!("self-update unavailable: {e}"));
+                None
+            }
+        }
+    };
+    // A new manager of a takeover waits for the old one to let go before it touches the serving lock.
+    let mut proceeding: Option<takeover::Record> = None;
+    if let Some(tx) = &takeover_tx {
+        takeover::point(&root, "new.start");
+        let Some(u) = &updater else { return fail("--takeover-tx needs the Docker socket") };
+        match takeover::await_release(&u.ctx(), tx) {
+            Ok(takeover::Wait::Proceed(r)) => {
+                log(&format!("takeover {tx}: the old manager let go; taking over"));
+                proceeding = Some(r);
+            }
+            Ok(takeover::Wait::Committed(_)) => log(&format!("takeover {tx}: already committed; serving")),
+            Ok(takeover::Wait::Abandon(why)) => return fail(&format!("takeover {tx}: giving up ({why})")),
+            Err(e) => return fail(&format!("takeover {tx}: cannot read the record: {e}")),
+        }
+    }
+    let deadline_left = |r: &takeover::Record| Duration::from_millis(r.deadline.saturating_sub(takeover::now_ms()));
+    // `--takeover` waits for the serving lock; a takeover in progress waits until its deadline; a plain start fails at once.
+    let wait = match &proceeding {
+        Some(r) => deadline_left(r),
+        None if args.flag("takeover") => Duration::from_millis(settings.takeover_wait_ms),
+        None => Duration::ZERO,
+    };
     match state.hold_serve_lock(wait) {
         Ok(()) => {}
         Err(LockError::Busy) => {
@@ -158,12 +216,28 @@ fn serve(raw: &[String]) -> ExitCode {
         }
         Err(LockError::Io(e)) => return fail(&format!("cannot take the serving lock: {e}")),
     }
+    if proceeding.is_some() {
+        takeover::point(&root, "new.locked");
+    }
+    if let Err(e) = state.sweep() {
+        log(&format!("cannot sweep temp files: {e}"));
+    }
     let addr = listen.unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.port));
-    // Refuse a non-loopback address before touching anything else.
-    let server = match http::bind(addr) {
-        Ok(s) => s,
-        Err(e) => return fail(&e.to_string()),
+    // Refuse a non-loopback address before touching anything else. Taking over, the old manager's socket may close a
+    // moment after its lock is dropped: retry until the deadline.
+    let server = loop {
+        match http::bind(addr) {
+            Ok(s) => break s,
+            Err(http::BindError::Io(e)) if proceeding.as_ref().is_some_and(|r| !deadline_left(r).is_zero()) => {
+                log(&format!("takeover: {addr} not free yet ({e}); retrying"));
+                std::thread::sleep(Duration::from_millis(settings.poll_ms));
+            }
+            Err(e) => return fail(&e.to_string()),
+        }
     };
+    if proceeding.is_some() {
+        takeover::point(&root, "new.bound");
+    }
     let instance = match state.manager() {
         Ok(m) => m.instance_id,
         Err(e) => return fail(&format!("cannot read manager.json: {e}")),
@@ -230,7 +304,24 @@ fn serve(raw: &[String]) -> ExitCode {
             }
         }
     };
-    let mgr = manager::Manager::new(state, runtime, devices);
+    if let (Some(r), Some(u)) = (&proceeding, &updater) {
+        // The self-check: the state was read above (manager.json, the device set); the runtime answers and lists.
+        let check = u.rt.ping().and_then(|_| runtime.as_ref().ok_or_else(|| "no container runtime".to_string())?.info().map(|_| ()).map_err(|e| e.to_string()));
+        if let Err(e) = check {
+            return fail(&format!("takeover {}: self-check failed: {e}", r.tx));
+        }
+        takeover::point(&root, "new.checked");
+        match takeover::commit(&u.ctx(), &r.tx) {
+            Ok(_) => log(&format!("takeover {}: committed; this manager ({}) now serves", r.tx, r.version)),
+            Err(e) => return fail(&format!("takeover {}: not committed ({e})", r.tx)),
+        }
+    }
+    let mut mgr = manager::Manager::new(state, runtime, devices);
+    if let Some(u) = updater {
+        mgr = mgr.with_updater(u);
+    }
+    // Whoever holds the serving lock settles an open takeover and writes its audit line (the audit chain is ours).
+    mgr.settle_takeover(takeover_tx.as_deref());
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -239,10 +330,96 @@ fn serve(raw: &[String]) -> ExitCode {
         }
     }
     log(&format!("serving {} on http://{addr} (instance {instance}, state {})", manager::VERSION, root.display()));
-    http::serve(&server, &mgr, settings.max_body_bytes, Duration::from_millis(settings.poll_ms), &stop);
+    let handed_over = loop {
+        http::serve(&server, &mgr, settings.max_body_bytes, Duration::from_millis(settings.poll_ms), &stop);
+        let Some(tx) = mgr.handover() else { break false };
+        let u = mgr.updater().expect("a handover needs the updater");
+        match takeover::release(&u.ctx(), &tx) {
+            Ok(true) => break true,
+            Ok(false) => {
+                mgr.clear_handover();
+                mgr.settle_takeover(None);
+            }
+            Err(e) => {
+                log(&format!("takeover {tx}: release failed: {e}; still serving"));
+                mgr.clear_handover();
+                mgr.settle_takeover(None);
+            }
+        }
+    };
     drop(bootstrap);
+    if handed_over {
+        // Close the listener, then drop the serving lock (with the state): the new manager takes both.
+        drop(server);
+        drop(mgr);
+        log("handed over to the new manager; exiting");
+        return ExitCode::SUCCESS;
+    }
     log("stopped");
     ExitCode::SUCCESS
+}
+
+fn takeover_settings(s: &state::Settings) -> takeover::Settings {
+    takeover::Settings { window_ms: s.takeover_window_ms, lock_ms: s.takeover_lock_ms, poll_ms: s.poll_ms }
+}
+
+/// `watchdog --tx TX [--state DIR] [--name NAME] [--docker PATH]`: started by the old manager from its own image during
+/// a takeover; rolls back if the new manager does not commit in time (section 7.6 step 5). Exit 0 once settled.
+fn watchdog(raw: &[String]) -> ExitCode {
+    let args = match Args::parse(raw, &[]).and_then(|a| a.check(&["tx", "state", "name", "docker"]).map(|_| a)) {
+        Ok(a) => a,
+        Err(e) => return usage(&e),
+    };
+    let Some(tx) = args.get("tx") else { return usage("watchdog needs --tx") };
+    let root = PathBuf::from(args.get("state").unwrap_or(DEFAULT_STATE));
+    let name = args.get("name").unwrap_or(MANAGER_CONTAINER);
+    let settings = match state::read_settings(&root) {
+        Ok(s) => s,
+        Err(e) => return fail(&format!("watchdog: cannot read manager.json: {e}")),
+    };
+    let rt = match selfdocker::SelfDocker::connect(args.get("docker"), name, SELF_DOCKER_TIMEOUT_SECS) {
+        Ok(rt) => rt,
+        Err(e) => return fail(&format!("watchdog: {e}")),
+    };
+    let ctx = takeover::Ctx { root, name: name.to_string(), rt: &rt, settings: takeover_settings(&settings) };
+    log(&format!("watchdog for takeover {tx}: watching"));
+    match takeover::watch(&ctx, tx) {
+        Ok(()) => {
+            log(&format!("watchdog for takeover {tx}: settled; exiting"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&format!("watchdog for takeover {tx}: {e}")),
+    }
+}
+
+/// `check-state [--state DIR]`: what an operator (or the crash test) checks after a takeover: the instance, a hash of
+/// the device set, the audit chain and the takeover record. Read only.
+fn check_state(raw: &[String]) -> ExitCode {
+    let args = match Args::parse(raw, &[]).and_then(|a| a.check(&["state"]).map(|_| a)) {
+        Ok(a) => a,
+        Err(e) => return usage(&e),
+    };
+    let root = PathBuf::from(args.get("state").unwrap_or(DEFAULT_STATE));
+    let read = |f: &str| std::fs::read(root.join(f)).ok();
+    let manager: Option<state::ManagerFile> = read("manager.json").and_then(|b| serde_json::from_slice(&b).ok());
+    let devices = read("devices.json").map(|b| battalion_services_api::sha256_hex(&b));
+    let audit = match battalion_services_auth::audit::verify(&root) {
+        Ok(n) => serde_json::json!({"ok": true, "lines": n}),
+        Err(e) => serde_json::json!({"ok": false, "error": format!("{e:?}")}),
+    };
+    let record: Option<takeover::Record> = read(takeover::RECORD).and_then(|b| serde_json::from_slice(&b).ok());
+    let out = serde_json::json!({
+        "instanceId": manager.as_ref().map(|m| m.instance_id.clone()),
+        "devicesSha256": devices,
+        "audit": audit,
+        "takeover": record.as_ref().map(|r| serde_json::json!({"tx": r.tx, "phase": r.phase, "audited": r.audited, "cleaned": r.cleaned, "reason": r.reason})),
+    });
+    println!("{out}");
+    if manager.is_some() && audit["ok"] == true {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }
 
 /// DeviceSigned's numbers: the design's defaults (`services.*`).
