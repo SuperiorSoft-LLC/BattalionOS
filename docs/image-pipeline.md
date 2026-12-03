@@ -9,11 +9,14 @@ them. Publishing to ghcr.io comes later (phase C) and needs the owner's real key
 |---|---|---|
 | `bos-local-registry` | A `registry:2` container on **`127.0.0.1:18980`** (loopback only; set `BOS_REGISTRY_PORT` to move it; ports 18990, 18995, 8787, 8788, 8797, 8798 and 9222 are refused). `--restart unless-stopped`. | Yes |
 | `bos-local-registry-data` | Its named volume: pushed images survive a restart or a re-create of the container. | Yes |
-| `<BattalionOS dir>/test-keys/local-pipeline/` | The **test** keys: `cosign.key`/`cosign.pub` (cosign, empty password) and `catalog-test.key`/`catalog-test.pub` (minisign; signs the manifests and the catalog). Made on first use. Never a release key; the scripts refuse `battalionos-signing` and `.infantry-keys`. | Yes |
-| `<BattalionOS dir>/tools/cosign-v3.1.6-*` | cosign, downloaded on first use and checked against the sha256 pinned in `scripts/image-publish.sh` (or set `COSIGN`). | Yes |
-| `<BattalionOS dir>/test-catalog/local/` | The signed local catalog (below). Re-written on each run. | Yes |
+| `<local repo>/test-keys/local-pipeline/` | The **test** keys: `cosign.key`/`cosign.pub` (cosign, empty password) and `catalog-test.key`/`catalog-test.pub` (minisign; signs the manifests and the catalog). Made on first use. Never a release key; the scripts refuse `battalionos-signing` and `.infantry-keys`. | Yes |
+| `<local repo>/tools/cosign-v3.1.6-*` | cosign, downloaded on first use and checked against the sha256 pinned in `scripts/image-publish.sh` (or set `COSIGN`). | Yes |
+| `<local repo>/test-catalog/local/` | The signed local catalog (below). Re-written on each run. | Yes |
 
-`<BattalionOS dir>` is `BATTALION_HOME`, else `%LOCALAPPDATA%\SuperiorSoft\BattalionOS`.
+`<local repo>` is `BOS_LOCAL_REPO`, else `%USERPROFILE%\BattalionOS Files\Dev\local-repo` (the folder of
+`scripts/local-os-repo.ps1`, BOS-LOCALREPO-1): the test pipeline never writes into the OS's own data folder.
+`<BattalionOS dir>` (the OS's data folder, used below for its trust list) is `BATTALION_HOME`, else
+`%LOCALAPPDATA%\SuperiorSoft\BattalionOS`.
 
 To remove all of it: `docker rm -f bos-local-registry`, `docker volume rm bos-local-registry-data`, then delete the
 three folders above.
@@ -55,7 +58,7 @@ Publishes the four images, then writes and signs the catalog:
 The catalog lists the three **services** (starbase, postgres, caddy). bos-cloud-manager is the engine itself, not a
 service the Services app installs, so it is signed and listed in `images.txt` but has no catalog entry.
 
-Output in `<BattalionOS dir>/test-catalog/local/`: `catalog.json` + `catalog.json.minisig`, `manifests/*.json` +
+Output in `<local repo>/test-catalog/local/`: `catalog.json` + `catalog.json.minisig`, `manifests/*.json` +
 `.minisig` (starbase's manifest is `fixtures/local-catalog/starbase-0.1.0.json`, copied unmodified from WebServices
 rust-port b2d3f26 `docker/starbase/manifest.json`, the commit the tar was built from; postgres and caddy start from
 `crates/battalion-services/fixtures/catalog/manifests/`), and `images.txt` (all four `ref@digest`). It ends by checking
@@ -68,7 +71,7 @@ the number of failures.
 
 1. Run `scripts/local-catalog.ps1` (or `.sh`). It prints `CATALOG <path to catalog.json>`.
 2. Services app, **Catalog** tab, **Add catalog…**, and give it the `file:` address of that file, for example
-   `file:///C:/Users/<you>/AppData/Local/SuperiorSoft/BattalionOS/test-catalog/local/catalog.json`. The desktop keeps it
+   `file:///C:/Users/<you>/BattalionOS%20Files/Dev/local-repo/test-catalog/local/catalog.json`. The desktop keeps it
    in `os.json` (`services.sources`); only `file:` sources are read in this version.
 3. The catalog shows StarbaseCMS, PostgreSQL and Caddy. Each `service.json` is checked against its entry's `publicKey`
    (the test catalog key) before it is listed; each is pinned to its local digest and carries the test cosign key, so an
