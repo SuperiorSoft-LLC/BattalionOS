@@ -120,6 +120,9 @@ fn io_err<E: std::fmt::Display>(e: E) -> String {
     refusal(Refusal::Internal)
 }
 
+/// The engine's image signature check (`battalion-cosign` over the registry v2 API).
+static COSIGN: battalion_services::cosign::CosignVerifier = battalion_services::cosign::CosignVerifier;
+
 /// The embedded engine of This PC and what it needs around it.
 pub struct LocalServices {
     home: PathBuf,
@@ -208,10 +211,11 @@ impl LocalServices {
         Target { domain: s.domain, reserve_mb: s.reserve_mb, edge_network: None }
     }
 
-    /// The engine over `rt`, with the numbers of `os.json` `"services"` (the desktop's form of `manager.json` settings).
+    /// The engine over `rt`, with the numbers of `os.json` `"services"` (the desktop's form of `manager.json` settings)
+    /// and the cosign verifier (without it every signed manifest was refused `image-signature`; CM-E2E-1).
     fn engine<'a>(&'a self, rt: &'a dyn ContainerRuntime) -> Result<Engine<'a>, String> {
         let settings = battalion_services::EngineSettings::from_settings(&self.os_section());
-        Ok(Engine::new(rt, &self.state, self.engine_target()).map_err(refusal)?.with_settings(settings))
+        Ok(Engine::new(rt, &self.state, self.engine_target()).map_err(refusal)?.with_settings(settings).with_verifier(&COSIGN))
     }
 
     fn check_target(target: &str) -> Result<(), String> {

@@ -8,7 +8,8 @@
 //! - Every other op asks the [`Authorizer`] first (in production the same [`DeviceSigned`]). After that, `status` is
 //!   served (runtime info and this manager's containers).
 //! - CM-B4: `services.list`, `plan`, `logs` (session) and `install`, `remove` (signed, over a fresh plan's hash) run on
-//!   the engine ([`crate::services`]). Any other engine op answers `unknown-op` until its slice.
+//!   the engine ([`crate::services`]); CM-E2E-1 adds `update`, `rollback` (signed). Any other engine op answers
+//!   `unknown-op` until its slice.
 //! - `manager.update` (signed; the plan is the release manifest's sha256) verifies the release and starts the
 //!   takeover of section 7.6 ([`crate::takeover`]); the accept loop then ends and `serve` lets go.
 //! - `settings.set` (signed, admin only; the plan is the sha256 of `{key, value}`, CM-A7b) changes one manager setting
@@ -207,7 +208,7 @@ impl Manager {
         };
         // A signed engine op is checked against a fresh plan's hash (check 7); no runtime, no plan, refused.
         let fresh_plan = match op {
-            Op::Install | Op::Remove => self.services().and_then(|s| s.fresh_sha(req, op)),
+            Op::Install | Op::Remove | Op::Update | Op::Rollback => self.services().and_then(|s| s.fresh_sha(req, op)),
             _ => update.as_ref().map(UpdateArgs::plan_sha256).or_else(|| setting.as_ref().map(|(a, _)| a.plan_sha256())),
         };
         let principal = match self.authorizer.authorize(req, &req.proof, fresh_plan.as_deref()) {
@@ -224,7 +225,7 @@ impl Manager {
                 Some((a, v)) => self.settings_set(&principal, req, &a, v),
                 None => CommandResult::refused(Refusal::BadRequest, None),
             },
-            Op::ServicesList | Op::Plan | Op::Logs | Op::Install | Op::Remove => match self.services() {
+            Op::ServicesList | Op::Plan | Op::Logs | Op::Install | Op::Remove | Op::Update | Op::Rollback => match self.services() {
                 None => CommandResult::refused(Refusal::RuntimeUnavailable, None),
                 Some(s) => match op {
                     Op::ServicesList => s.list(),
@@ -416,6 +417,8 @@ pub mod tests {
         assert_eq!(m.handle(&req("status", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
         // CM-B4: install is an engine op now; without a runtime it says so. An op with no slice yet stays unknown.
         assert_eq!(m.handle(&req("install", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
+        assert_eq!(m.handle(&req("update", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
+        assert_eq!(m.handle(&req("rollback", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
         assert_eq!(m.handle(&req("adopt", Proof::None)).refusal(), Some(Refusal::UnknownOp));
     }
 
@@ -462,6 +465,45 @@ pub mod tests {
         assert_eq!(m.handle(&cmd("services.list", "", serde_json::Value::Null, None)).state.unwrap()["services"], serde_json::json!([]));
         // A manifest list that does not name the subject is refused.
         assert_eq!(m.handle(&cmd("plan", "other", args, None)).refusal(), Some(Refusal::BadRequest));
+    }
+
+    /// CM-E2E-1: `update` and `rollback` of a server service, signed over a fresh plan's hash, on the fake runtime.
+    #[test]
+    fn engine_ops_update_and_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::open(dir.path()).unwrap();
+        let id = state.manager().unwrap().instance_id;
+        let devices = Arc::new(DeviceSigned::open(dir.path(), &id, Settings::default(), Arc::new(SystemClock)).unwrap());
+        let rt = battalion_services::FakeRuntime::with_memory(4096);
+        rt.healthy_on_start(true);
+        let m = Manager::new(state, Some(Box::new(rt)), devices).unwrap().with_authorizer(Arc::new(AllowAll));
+        let signed_op = |op: &str, args: serde_json::Value| {
+            let r = m.handle(&cmd("plan", "test-b4-hello", args.clone(), None));
+            assert!(r.ok, "plan {op}: {r:?}");
+            let sha = r.state.unwrap()["planSha256"].as_str().unwrap().to_string();
+            assert_eq!(m.handle(&cmd(op, "test-b4-hello", args.clone(), Some("0".repeat(64)))).refusal(), Some(Refusal::PlanChanged), "{op}");
+            m.handle(&cmd(op, "test-b4-hello", args, Some(sha)))
+        };
+        let version = || m.handle(&cmd("services.list", "", serde_json::Value::Null, None)).state.unwrap()["services"][0]["installed"]["version"].clone();
+        assert!(signed_op("install", serde_json::json!({"op": "install", "manifests": [hello_manifest()]})).ok);
+
+        let mut v2 = hello_manifest();
+        v2["version"] = serde_json::json!("1.1.0");
+        v2["image"]["digest"] = serde_json::json!(format!("sha256:{}", "b".repeat(64)));
+        let r = signed_op("update", serde_json::json!({"op": "update", "manifest": v2}));
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.state.unwrap()["outcome"], "updated");
+        assert_eq!(version(), "1.1.0");
+
+        let r = signed_op("rollback", serde_json::json!({"op": "rollback"}));
+        assert!(r.ok, "{r:?}");
+        assert_eq!(version(), "1.0.0");
+
+        // An update's manifest must be the subject's.
+        let mut other = v2.clone();
+        other["id"] = serde_json::json!("other");
+        assert_eq!(m.handle(&cmd("plan", "test-b4-hello", serde_json::json!({"op": "update", "manifest": other}), None)).refusal(), Some(Refusal::BadRequest));
+        assert_eq!(m.handle(&cmd("plan", "test-b4-hello", serde_json::json!({"op": "update"}), None)).refusal(), Some(Refusal::BadRequest));
     }
 
     /// A `settings.set` request signed by `key` as device `device`.

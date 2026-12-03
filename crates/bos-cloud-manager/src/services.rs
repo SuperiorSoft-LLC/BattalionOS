@@ -8,6 +8,8 @@
 //! | `plan` | session | `{op: "install", manifests: [...]}` or `{op: "remove", deleteData?}` | `{plan, planSha256}` |
 //! | `install` | signed | as `plan` install | `{rid, installed: [[id, containerId]]}` |
 //! | `remove` | signed | `{deleteData?}` | `{rid}` |
+//! | `update` | signed | `{manifest}`: the new version of the installed service `subject` (CM-E2E-1) | `{rid, outcome, reason?, failedStep?}` |
+//! | `rollback` | signed | `{}`: back to the version before the last update | `{rid}` |
 //! | `logs` | session | `{tail?}` | `{lines: [{at, stream, text}]}` |
 //!
 //! **Where the manifests come from.** The device reads and verifies the catalog (each `service.json` against its
@@ -16,7 +18,7 @@
 //! binding. So what runs is what the admin's device approved, and a manifest swapped on the way changes the hash
 //! (`plan-changed`). `ask` secrets travel as `args.asked: [{service, name, value}]`; only their sha256 enters the plan.
 
-use battalion_services::executor::{Engine, EngineSettings, InstallRequest};
+use battalion_services::executor::{Engine, EngineSettings, InstallRequest, UpdateOutcome, UpdateRequest};
 use battalion_services::planner::Target;
 use battalion_services::resolver::MemoryCatalog;
 use battalion_services::state::StateStore;
@@ -60,6 +62,9 @@ impl OpSettings {
     }
 }
 
+/// The engine's image signature check (`battalion-cosign` over the registry v2 API).
+static COSIGN: battalion_services::cosign::CosignVerifier = battalion_services::cosign::CosignVerifier;
+
 fn internal<E: std::fmt::Display>(what: &str, e: E) -> Refusal {
     crate::log(&format!("{what}: {e}"));
     Refusal::Internal
@@ -84,9 +89,11 @@ impl Services<'_> {
         Ok((OpSettings::from_map(&m.settings), EngineSettings::from_settings(&m.settings)))
     }
 
+    /// The engine, with the cosign verifier: a manifest that names a cosign key is checked against it before its image
+    /// is pulled (without a verifier the engine refuses every signed manifest, `image-signature`; CM-E2E-1).
     fn engine(&self) -> Result<Engine<'_>, Refusal> {
         let (s, es) = self.settings()?;
-        Ok(Engine::new(self.rt, self.store, Target { domain: s.domain, reserve_mb: s.reserve_mb, edge_network: None })?.with_settings(es))
+        Ok(Engine::new(self.rt, self.store, Target { domain: s.domain, reserve_mb: s.reserve_mb, edge_network: None })?.with_settings(es).with_verifier(&COSIGN))
     }
 
     /// Settle what a crash left open (the engine's journal), once at start.
@@ -129,7 +136,17 @@ impl Services<'_> {
         Ok(InstallArgs { manifest, catalog, asked })
     }
 
-    /// A fresh plan of `req` (op `plan`, `install` or `remove`): the plan and its hash.
+    /// The new manifest of an `update`: one manifest, of the service `subject`, through the manifest's own checks.
+    fn update_manifest(&self, req: &CommandRequest) -> Result<ServiceManifest, Refusal> {
+        let v = req.args.get("manifest").ok_or(Refusal::BadRequest)?;
+        let m = ServiceManifest::from_value(v.clone()).map_err(|e| battalion_services::planner::manifest_refusal(&e))?;
+        if m.id != req.subject {
+            return Err(Refusal::BadRequest);
+        }
+        Ok(m)
+    }
+
+    /// A fresh plan of `req` (op `plan`, `install`, `remove`, `update` or `rollback`): the plan and its hash.
     fn fresh_plan(&self, req: &CommandRequest, op: &str) -> Result<(Value, String), Refusal> {
         let engine = self.engine()?;
         let plan = match op {
@@ -138,6 +155,8 @@ impl Services<'_> {
                 engine.plan_install(&InstallRequest { manifest: &a.manifest, manifest_json: None, catalog: &a.catalog, asked: &a.asked })?
             }
             "remove" => engine.plan_remove(&req.subject, req.args.get("deleteData").and_then(Value::as_bool).unwrap_or(false))?,
+            "update" => engine.plan_update(&UpdateRequest { manifest: &self.update_manifest(req)?, manifest_json: None })?,
+            "rollback" => engine.plan_rollback(&req.subject)?,
             _ => return Err(Refusal::BadRequest),
         };
         let sha = plan.sha256();
@@ -159,12 +178,14 @@ impl Services<'_> {
         let name = match op {
             Op::Install => "install",
             Op::Remove => "remove",
+            Op::Update => "update",
+            Op::Rollback => "rollback",
             _ => return None,
         };
         self.fresh_plan(req, name).ok().map(|(_, sha)| sha)
     }
 
-    /// `install` / `remove`, after the authorizer accepted the signature over `signed`. The engine re-plans inside its
+    /// `install` / `remove` / `update` / `rollback`, after the authorizer accepted the signature over `signed`. The engine re-plans inside its
     /// lock and runs only when the hash still matches.
     pub fn apply(&self, req: &CommandRequest, op: Op, principal: &Principal) -> CommandResult {
         let Some(signed) = req.plan_sha256.as_deref() else { return CommandResult::refused(Refusal::BadRequest, None) };
@@ -180,6 +201,16 @@ impl Services<'_> {
                     .map(|rep| json!({"rid": rep.rid, "installed": rep.installed}))
             }),
             Op::Remove => engine.remove(&req.subject, req.args.get("deleteData").and_then(Value::as_bool).unwrap_or(false), signed, &actor).map(|rep| json!({"rid": rep.rid})),
+            // A failed new version is rolled back by the engine; the answer says so (`outcome`), it is not a refusal.
+            Op::Update => self.update_manifest(req).and_then(|m| engine.update(&UpdateRequest { manifest: &m, manifest_json: None }, signed, &actor)).map(|rep| {
+                let mut v = json!({"rid": rep.rid, "outcome": rep.outcome});
+                if rep.outcome != UpdateOutcome::Updated {
+                    v["reason"] = json!(rep.reason.map(|r| r.code()));
+                    v["failedStep"] = json!(rep.failed_step);
+                }
+                v
+            }),
+            Op::Rollback => engine.rollback(&req.subject, signed, &actor).map(|rep| json!({"rid": rep.rid})),
             _ => Err(Refusal::UnknownOp),
         };
         match r {

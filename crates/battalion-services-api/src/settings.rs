@@ -17,8 +17,11 @@ use serde_json::{json, Value};
 pub const MANAGER_RELEASE_KEY: &str = "managerReleaseKey";
 /// `edgeTls`: how the edge gets certificates, `auto` or `internal` (CM-B6).
 pub const EDGE_TLS: &str = "edgeTls";
+/// `domain`: the target's domain; a service whose `web.domain` is `auto` is routed at `<id>.<domain>` (CM-B6). Without it
+/// a server routes nothing, and before CM-E2E-1 nothing could set it.
+pub const DOMAIN: &str = "domain";
 /// The settings `settings.set` may change.
-pub const SETTABLE: &[&str] = &[MANAGER_RELEASE_KEY, EDGE_TLS];
+pub const SETTABLE: &[&str] = &[MANAGER_RELEASE_KEY, EDGE_TLS, DOMAIN];
 /// The `subject` of a `settings.set` (the manager itself).
 pub const SUBJECT: &str = "manager";
 
@@ -60,6 +63,7 @@ pub fn validate(key: &str, value: &Value) -> Result<Option<Value>, Refusal> {
     match key {
         MANAGER_RELEASE_KEY if looks_like_minisign_key(text) => Ok(Some(json!(text))),
         EDGE_TLS if text == "auto" || text == "internal" => Ok(Some(json!(text))),
+        DOMAIN if crate::manifest::valid_domain(&text.to_ascii_lowercase()) => Ok(Some(json!(text.to_ascii_lowercase()))),
         _ => Err(Refusal::BadRequest),
     }
 }
@@ -91,6 +95,13 @@ mod tests {
         assert_eq!(validate(MANAGER_RELEASE_KEY, &json!(5)), Err(Refusal::BadRequest));
         assert_eq!(validate(EDGE_TLS, &Value::Null).unwrap(), None, "null clears");
         assert_eq!(validate("controlPublicKey", &json!(KEY)), Err(Refusal::BadRequest), "the control key is never settable");
+        // CM-E2E-1: a server's domain, a DNS name only (it ends up in the Caddyfile).
+        assert_eq!(validate(DOMAIN, &json!(" Sim.BOS-E2E.test ")).unwrap(), Some(json!("sim.bos-e2e.test")));
+        for bad in ["localhost", "a b.test", "x.test
+{", "*.test", ""] {
+            assert_eq!(validate(DOMAIN, &json!(bad)), Err(Refusal::BadRequest), "{bad:?}");
+        }
+        assert_eq!(validate(DOMAIN, &Value::Null).unwrap(), None);
     }
 
     #[test]

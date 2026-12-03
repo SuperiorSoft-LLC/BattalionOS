@@ -97,6 +97,43 @@ pub trait ImageSource: Send + Sync {
     fn image(&self, max_bytes: usize) -> Answer<(String, Vec<u8>)>;
 }
 
+/// CM-E2E-1: a signed registry image, `<repository>@sha256:<hex>` with the cosign public key it must be signed with
+/// (the image pipeline's `cosign.pub`). The signature is checked with the engine's verifier (`battalion-cosign`) BEFORE
+/// anything is pulled; then this PC's Docker pulls the digest (Docker checks the content against it) and the image goes
+/// to the server as a `docker save` tar like [`LocalDockerImage`]. Nothing unsigned reaches the server.
+pub struct SignedRegistryImage {
+    pub repository: String,
+    pub digest: String,
+    pub cosign_key_pem: String,
+}
+
+impl SignedRegistryImage {
+    /// `services.managerImage` = `<repository>@sha256:<hex>` and its key; `None` when the reference is not digest-pinned.
+    pub fn parse(reference: &str, cosign_key_pem: &str) -> Option<SignedRegistryImage> {
+        let (repository, digest) = reference.trim().split_once('@')?;
+        let hex = digest.strip_prefix("sha256:")?;
+        (!repository.is_empty() && hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| SignedRegistryImage { repository: repository.into(), digest: digest.into(), cosign_key_pem: cosign_key_pem.into() })
+    }
+}
+
+impl ImageSource for SignedRegistryImage {
+    fn image(&self, max_bytes: usize) -> Answer<(String, Vec<u8>)> {
+        use battalion_services::executor::SignatureVerifier as _;
+        use battalion_services_api::ContainerRuntime as _;
+        let image = battalion_services_api::runtime::ImageRef { repository: self.repository.clone(), digest: self.digest.clone() };
+        battalion_services::cosign::CosignVerifier
+            .verify(&image, &self.cosign_key_pem)
+            .map_err(|_| format!("image-signature: the manager image {}@{} is not signed by the expected key", self.repository, self.digest))?;
+        let rt = battalion_docker::DockerRuntime::connect_local().map_err(|e| format!("runtime-down: Docker on this PC does not answer ({e})"))?;
+        rt.pull(&image, None).map_err(|e| format!("upstream: cannot pull the manager image ({e})"))?;
+        let pinned = format!("{}@{}", self.repository, self.digest);
+        let id = rt.image_id(&pinned).map_err(|_| format!("internal: the manager image '{pinned}' is not on this PC after the pull"))?;
+        let tar = rt.save_image(&id, max_bytes).map_err(|e| format!("internal: cannot read the manager image ({e})"))?;
+        Ok((id, tar))
+    }
+}
+
 /// An image in this PC's Docker (Docker Desktop): the manager image built locally (no registry until phase C).
 pub struct LocalDockerImage {
     pub reference: String,

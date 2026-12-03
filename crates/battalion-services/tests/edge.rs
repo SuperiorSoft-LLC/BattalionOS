@@ -98,3 +98,39 @@ fn a_reload_that_does_not_load_the_route_is_refused_and_undone() {
     assert!(audit.iter().any(|l| l.outcome == "undo-incomplete: route"));
     assert!(audit.iter().any(|l| l.outcome.starts_with("install-failed: route") && l.refusal.as_deref() == Some("edge-reload")));
 }
+
+/// CM-E2E-1 (found on the simulated server): the Caddyfile lives in the edge's container, so an updated edge started
+/// with no routes and every site went dark. An edge update, and an edge rollback, put today's routes into the edge that
+/// serves afterwards.
+#[test]
+fn an_edge_update_and_its_rollback_keep_every_route() {
+    use battalion_services::executor::UpdateRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let s = StateStore::open(dir.path().join("state")).unwrap();
+    let rt = FakeRuntime::with_memory(4096);
+    rt.on_exec("wget", ok(LOADED_STARBASE));
+    install(&engine(&rt, &s), &fixture("starbase")).unwrap();
+    install(&engine(&rt, &s), &fixture("caddy")).unwrap();
+    let has_route = |why: &str| {
+        let c = rt.container("bos-caddy").unwrap_or_else(|| panic!("{why}: no bos-caddy"));
+        assert!(c.archives.iter().any(|(p, body)| p == "/etc/caddy" && String::from_utf8_lossy(body).contains("starbase.example.test")), "{why}: the serving edge holds no starbase route");
+    };
+    has_route("installed");
+
+    let mut v2 = serde_json::to_value(fixture("caddy")).unwrap();
+    v2["version"] = "2.9.2".into();
+    v2["image"]["digest"] = format!("sha256:{}", "e".repeat(64)).into();
+    v2["update"]["settleMs"] = 0.into();
+    let v2 = ServiceManifest::from_value(v2).unwrap();
+    let e = engine(&rt, &s);
+    let req = UpdateRequest { manifest: &v2, manifest_json: None };
+    let sha = e.plan_update(&req).unwrap().sha256();
+    let r = e.update(&req, &sha, "device-1").unwrap();
+    assert_eq!(r.outcome, battalion_services::UpdateOutcome::Updated, "{r:?}");
+    assert_eq!(rt.container("bos-caddy").unwrap().spec.image.digest, v2.image.digest, "the new edge serves");
+    has_route("after the update");
+
+    let sha = e.plan_rollback("caddy").unwrap().sha256();
+    e.rollback("caddy", &sha, "device-1").unwrap();
+    has_route("after the rollback");
+}

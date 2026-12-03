@@ -301,8 +301,10 @@ fn remove_with_data_deprovisions_and_deletes_and_a_provider_with_dependents_is_r
     remove(&e, "starbase", true).unwrap();
     let calls = rt.calls();
     let drop = calls.iter().position(|c| c.contains("DROP DATABASE IF EXISTS \"starbase\"")).expect("deprovision");
+    // CM-E2E-1: the dependent stops BEFORE its database is dropped (PostgreSQL refuses DROP DATABASE while the
+    // service holds sessions; this test used to require the opposite order, which never works on a real provider).
     let stop = calls.iter().position(|c| c == "stop bos-starbase").unwrap();
-    assert!(drop < stop, "deprovision runs before anything is stopped");
+    assert!(stop < drop, "the service stops before its bindings are deprovisioned: {calls:?}");
     assert_eq!(rt.volume_names(), ["bos-postgres-data", "bos-postgres-secrets"]);
     assert!(s.bindings().unwrap().is_empty());
     assert!(s.secrets("starbase").unwrap().is_empty());
@@ -321,7 +323,7 @@ fn a_failed_deprovision_refuses_the_remove_and_leaves_the_service() {
     install(&e, &fixture("starbase")).unwrap();
     rt.on_exec("psql", ExecResult { exit_code: 2, stdout: vec![], stderr: vec![] });
     assert_eq!(remove(&e, "starbase", true).unwrap_err(), Refusal::ProvisionFailed);
-    assert_eq!(rt.container("bos-starbase").unwrap().status, ContainerStatus::Running);
+    assert_eq!(rt.container("bos-starbase").unwrap().status, ContainerStatus::Running, "started again after the failed deprovision");
     assert_eq!(s.installed("starbase").unwrap().unwrap().state, battalion_services_api::command::ServiceState::Running);
     assert_eq!(pending(&s), 0);
 }

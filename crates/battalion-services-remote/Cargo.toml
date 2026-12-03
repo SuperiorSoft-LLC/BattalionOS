@@ -10,6 +10,7 @@ battalion-services-api.workspace = true
 battalion-ssh = { path = "../battalion-ssh", features = ["keystore"] }
 battalion-host = { path = "../battalion-host" }
 battalion-docker = { path = "../battalion-docker" }
+battalion-services = { path = "../battalion-services" }
 battalion-services-auth = { path = "../battalion-services-auth" }
 serde.workspace = true
 serde_json.workspace = true

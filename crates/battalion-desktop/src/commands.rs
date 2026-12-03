@@ -2322,6 +2322,7 @@ async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
                 c::LOGS if on_server => return r.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
                 c::PLAN if on_server => return r.plan(&args),
                 c::APPLY if on_server => return r.apply(&args),
+                c::SETTINGS_SET if on_server => return r.settings_set(&target()?, &need(&args, "key", &cmd)?, args.get("value").unwrap_or(&Value::Null)),
                 _ => {}
             }
         }
