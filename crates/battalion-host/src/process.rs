@@ -473,13 +473,13 @@ mod tree_tests {
 
     #[test]
     fn the_tree_is_the_program_file_and_its_descendants_never_the_image_name() {
-        let os = r"C:\Users\u\AppData\Local\Programs\BattalionOS\battalion-desktop.exe";
+        let os = r"D:\Apps\BattalionOS\battalion-desktop.exe";
         let rows = vec![
             row(10, 1, Some(os)),                                                                // the OS window process
             row(11, 10, Some(os)),                                                               // an app worker (same program)
             row(12, 10, Some(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")), // its WebView2
             row(13, 12, Some(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")), // a renderer
-            row(20, 99, Some(r"C:\Users\u\AppData\Local\Programs\BattalionOS\BATTALION-DESKTOP.EXE")), // same file, other case: an orphan worker
+            row(20, 99, Some(r"D:\Apps\BattalionOS\BATTALION-DESKTOP.EXE")), // same file, other case: an orphan worker
             row(30, 1, Some(r"C:\dev\target\debug\battalion-desktop.exe")),                     // a developer build: same image name, not ours
             row(31, 30, Some(r"C:\x\msedgewebview2.exe")),                                       // its WebView2: not ours
             row(40, 1, None),                                                                    // unreadable
