@@ -232,8 +232,16 @@ fn serve(raw: &[String]) -> ExitCode {
     let addr = listen.unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.port));
     // Refuse a non-loopback address before touching anything else. Taking over, the old manager's socket may close a
     // moment after its lock is dropped: retry until the deadline.
+    let limits = http::Limits {
+        max_body_bytes: settings.max_body_bytes,
+        max_header_bytes: settings.max_header_bytes,
+        io_timeout: Duration::from_millis(settings.read_timeout_ms),
+        deadline: Duration::from_millis(settings.request_deadline_ms),
+        max_connections: settings.max_connections,
+        poll: Duration::from_millis(settings.poll_ms),
+    };
     let server = loop {
-        match http::bind(addr, Duration::from_millis(settings.read_timeout_ms)) {
+        match http::bind(addr, limits) {
             Ok(s) => break s,
             Err(http::BindError::Io(e)) if proceeding.as_ref().is_some_and(|r| !deadline_left(r).is_zero()) => {
                 log(&format!("takeover: {addr} not free yet ({e}); retrying"));
@@ -342,7 +350,7 @@ fn serve(raw: &[String]) -> ExitCode {
     }
     log(&format!("serving {} on http://{addr} (instance {instance}, state {})", manager::VERSION, root.display()));
     let handed_over = loop {
-        http::serve(&server, &mgr, http::Limits { max_body_bytes: settings.max_body_bytes, deadline: Duration::from_millis(settings.request_deadline_ms) }, Duration::from_millis(settings.poll_ms), &stop);
+        http::serve(&server, &mgr, &stop);
         let Some(tx) = mgr.handover() else { break false };
         let u = mgr.updater().expect("a handover needs the updater");
         match takeover::release(&u.ctx(), &tx) {

@@ -20,9 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 getrandom = "0.2"
 sha2 = "0.10"
-tiny_http = "0.12"
-# CM-SEC4 M1: the listener is built here so every accepted socket inherits a read and a write timeout.
-socket2 = { version = "0.6", default-features = false }
+# The loopback API's request parser (src/http.rs runs its own accept loop: CM-BUG accept timeout).
+httparse = "1"
 # battalion-docker builds a multi-thread tokio runtime but does not enable that feature itself (its dev-dependencies
 # hide it); enable it here until battalion-docker declares it.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
