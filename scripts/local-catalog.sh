@@ -7,7 +7,7 @@
 #   SKIP_CLOUD_MANAGER=1 scripts/local-catalog.sh
 #
 # Environment: STARBASE_TAR (default: the C6 proof image under BattalionOS Files), OUT (default
-# <BattalionOS dir>/test-catalog/local), plus what image-publish.sh reads (BOS_REGISTRY_PORT, BATTALION_HOME, COSIGN).
+# <local repo>/test-catalog/local), plus what image-publish.sh reads (BOS_REGISTRY_PORT, BOS_LOCAL_REPO, COSIGN).
 # Output: OUT/catalog.json(.minisig), OUT/manifests/*.json(.minisig), OUT/images.txt (all four ref@digest).
 # Docker objects made here and removed on exit: bos-c1l-smoke-pg, bos-c1l-smoke-net (plus image-publish's own).
 set -euo pipefail

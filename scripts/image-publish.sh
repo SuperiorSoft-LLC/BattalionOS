@@ -22,9 +22,11 @@
 #                                                        and --owner-key <the owner's cosign key> are both given.
 # Environment (all optional):
 #   BOS_REGISTRY_PORT   the local registry's loopback port (default 18980)
-#   BATTALION_HOME      the BattalionOS dir (default %LOCALAPPDATA%\SuperiorSoft\BattalionOS, ~/.local/share/... elsewhere)
+#   BOS_LOCAL_REPO      the local repo folder (default ~/BattalionOS Files/Dev/local-repo, the folder of
+#                       scripts/local-os-repo.ps1): test keys in test-keys/local-pipeline, cosign in tools, the catalog in
+#                       test-catalog/local. Never the OS's own data folder (BOS-LOCALREPO-1).
 #   BOS_MIN_FREE_GB     refuse to build, load or pull when the disk holding Docker's data has less free (default 10)
-#   COSIGN              a cosign binary; else cosign on PATH; else v3.1.6 is downloaded to <BattalionOS dir>/tools and
+#   COSIGN              a cosign binary; else cosign on PATH; else v3.1.6 is downloaded to <local repo>/tools and
 #                       checked against the sha256 pinned below
 #
 # Docker objects: the registry container bos-local-registry and its volume bos-local-registry-data STAY (they are the
@@ -57,10 +59,12 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else ec
 case "$PORT" in 18990|8787|8788|8797|8798|9222|18995) die "port $PORT is reserved (owner daemon, UI, MCP, browser, cloud manager)";; esac
 [[ "$PORT" =~ ^[0-9]{2,5}$ ]] || die "BOS_REGISTRY_PORT must be a port number"
 
+# BOS-LOCALREPO-1: the test keys, tools and catalog live in the local repo, never in the OS's data folder (BATTALION_HOME /
+# %LOCALAPPDATA%\SuperiorSoft\BattalionOS is the installed OS's state).
 bos_home() {
-  if [ -n "${BATTALION_HOME:-}" ]; then echo "$BATTALION_HOME"
-  elif [ -n "${LOCALAPPDATA:-}" ]; then echo "$(cygpath -u "$LOCALAPPDATA" 2>/dev/null || echo "$LOCALAPPDATA")/SuperiorSoft/BattalionOS"
-  else echo "${XDG_DATA_HOME:-$HOME/.local/share}/SuperiorSoft/BattalionOS"; fi
+  if [ -n "${BOS_LOCAL_REPO:-}" ]; then echo "$BOS_LOCAL_REPO"
+  elif [ -n "${USERPROFILE:-}" ]; then echo "$(cygpath -u "$USERPROFILE" 2>/dev/null || echo "$USERPROFILE")/BattalionOS Files/Dev/local-repo"
+  else echo "$HOME/BattalionOS Files/Dev/local-repo"; fi
 }
 HOME_BOS=$(bos_home)
 KEY_DIR=${BOS_TEST_KEY_DIR:-$HOME_BOS/test-keys/local-pipeline}
