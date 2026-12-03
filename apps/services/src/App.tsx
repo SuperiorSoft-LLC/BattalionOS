@@ -7,6 +7,7 @@ import { usePlatform } from "./platform";
 import { Shell } from "./Shell";
 import { ShellPhone } from "./Shell.phone";
 import { useOsTheme } from "./theme";
+import { AddCatalogDialog } from "./ui/AddCatalog";
 import { AddServerDialog } from "./ui/AddServer";
 import { PlanSheet } from "./ui/PlanSheet";
 import { useServices } from "./useServices";
@@ -37,6 +38,7 @@ export function App({ api, preview }: { api: ServicesApi; preview?: boolean }) {
       <View m={m} a={a} api={api} banners={banners} />
       <PlanSheet m={m} a={a} />
       <AddServerDialog m={m} a={a} />
+      <AddCatalogDialog m={m} a={a} api={api} />
     </>
   );
 }

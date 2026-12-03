@@ -11,8 +11,11 @@
 //!   instance on `shared: false`, topological order.
 //! - [`planner`]: the install plan (section 7.2) and its `planSha256`, including the memory fit check.
 //!
+//! - [`catalogs`] (CM-C4): the signed catalog: minisign check, the trusted key list, the last-good copy, `catalog-sign`.
+//!
 //! The executor (journaled apply), health, rollback, adoption and Caddy come in later slices.
 
+pub mod catalogs;
 pub mod fake;
 pub mod planner;
 pub mod resolver;
@@ -23,3 +26,4 @@ pub use fake::FakeRuntime;
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};
 pub use state::{Installed, StateStore};
+pub use catalogs::{CatalogRefusal, CatalogStore, Fetch, KeyOffer, Loaded, LoadOpts, Signer, TrustList, TrustedKey};

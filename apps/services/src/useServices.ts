@@ -25,7 +25,13 @@ export interface Actions {
   start(id: string): void;
   stop(id: string): void;
   backupNow(id: string): void;
-  addCatalogFile(): void;
+  /** "Add catalog": the dialog (URL or file, the signer's fingerprint, the trust prompt). */
+  addCatalog: {
+    open(): void;
+    close(): void;
+    /** The engine added `source`: say so and read the catalog again. */
+    added(source: string): void;
+  };
   dismissOutcome(id: string): void;
   dismissNotice(): void;
   /** "Add server". */
@@ -159,16 +165,15 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
           (e) => dispatch({ type: "done", d: { target, service: id, op: "restart", ok: false, error: refusalText(errText(e)) } }),
         ),
       backupNow: (id) => target && session(id, "backup.run", "Backing up…", () => api.backupNow(target, id)),
-      addCatalogFile: () =>
-        void api.addCatalogFile().then(
-          (path) => {
-            if (path && target) {
-              setNotice(`Catalog added: ${path}`);
-              void loadTarget(target);
-            }
-          },
-          (e) => setNotice(`Not added: ${refusalText(errText(e))}`),
-        ),
+      addCatalog: {
+        open: () => dispatch({ type: "add-catalog", open: true }),
+        close: () => dispatch({ type: "add-catalog", open: false }),
+        added: (source) => {
+          dispatch({ type: "add-catalog", open: false });
+          setNotice(`Catalog added: ${source}`);
+          if (target) void loadTarget(target);
+        },
+      },
       dismissOutcome: (id) => dispatch({ type: "dismiss-outcome", id }),
       dismissNotice: () => setNotice(null),
       addServer: {

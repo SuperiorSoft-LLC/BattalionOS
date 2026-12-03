@@ -10,6 +10,7 @@ import { Shell } from "../src/Shell";
 import { ShellPhone } from "../src/Shell.phone";
 import { initial, NEW_SERVER, reduce, type MainTab, type Model } from "../src/store";
 import type { Target } from "../src/types";
+import { AddCatalogDialog, isCatalogUrl } from "../src/ui/AddCatalog";
 import { AddServerDialog } from "../src/ui/AddServer";
 import type { Actions } from "../src/useServices";
 
@@ -62,5 +63,20 @@ describe("render smoke", () => {
       { ...NEW_SERVER, step: "done" as const, probe, check, added },
     ])
       expect(() => renderToStaticMarkup(<AddServerDialog m={{ ...base, addServer: w }} a={a} />)).not.toThrow();
+  });
+});
+
+describe("add catalog dialog", () => {
+  it("draws when open and nothing when closed, without throwing (the dialog is a portal: no static markup)", () => {
+    const open = reduce(initial, { type: "add-catalog", open: true });
+    expect(() => renderToStaticMarkup(<AddCatalogDialog m={open} a={a} api={api} />)).not.toThrow();
+    expect(renderToStaticMarkup(<AddCatalogDialog m={initial} a={a} api={api} />)).toBe("");
+  });
+
+  it("takes only https addresses", () => {
+    expect(isCatalogUrl("https://example.com/catalog.json")).toBe(true);
+    expect(isCatalogUrl("http://example.com/catalog.json")).toBe(false);
+    expect(isCatalogUrl("file:///C:/x.json")).toBe(false);
+    expect(isCatalogUrl("")).toBe(false);
   });
 });

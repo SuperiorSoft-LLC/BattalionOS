@@ -16,6 +16,7 @@ import type {
   Backup,
   Catalog,
   CatalogEntry,
+  CatalogProbe,
   CatalogVersion,
   Device,
   DeviceRole,
@@ -70,7 +71,24 @@ export interface MockOptions {
   now?: () => Date;
   /** "Add catalog file..." in a plain browser: the file's text, or null when cancelled. */
   pickCatalogText?: () => Promise<string | null>;
+  /** The catalog sources the mock can reach, by url (default: one signed sample at SAMPLE_CATALOG_URL). */
+  catalogSources?: Record<string, MockCatalogSource>;
 }
+
+/** A catalog source of the mock: its text, and how it is signed. */
+export interface MockCatalogSource {
+  text: string;
+  /** No `.minisig`. */
+  unsigned?: boolean;
+  /** Changed after it was signed. */
+  tampered?: boolean;
+  /** Who signed it; `publicKey` is present when the catalog names its signer. */
+  signer?: { keyId: string; name: string; fingerprint: string; publicKey?: string };
+}
+
+/** The mock's sample web catalog: signed by a publisher this PC has not trusted yet (the trust prompt). */
+export const SAMPLE_CATALOG_URL = "https://catalog.superiorsoft.example/catalog.json";
+export const SAMPLE_SIGNER = { keyId: "6F8ADF0B3874237E", name: "SuperiorSoft (sample)", fingerprint: "3f2a 91c0 7d4e 5b18 a6c3 0e72 9d41 b8f5", publicKey: "RWR+I3Q4C9+Kb539H99ssUTgn4LPGxp+iptKLj9977kqzGfssbARIQwf" };
 
 interface RawEntry extends Partial<CatalogEntry> {
   web?: boolean;
@@ -188,6 +206,36 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
   const listeners = new Set<(m: Record<string, unknown>) => void>();
   const emit = (event: string, body: object) => listeners.forEach((l) => l({ bos: 1, event, ...body }));
   const sources: { url: string; raw: unknown }[] = [{ url: "file:///BattalionOS/services/catalog/preview.json", raw: opts.catalog ?? fileCatalog }];
+  const trusted = new Set<string>();
+  const known: Record<string, MockCatalogSource> = opts.catalogSources ?? { [SAMPLE_CATALOG_URL]: { text: JSON.stringify(fileCatalog), signer: SAMPLE_SIGNER } };
+  const readSource = async (url: string): Promise<MockCatalogSource | null> => {
+    if (known[url]) return known[url]!;
+    if (!url.startsWith("file:")) return null;
+    const text = opts.pickCatalogText ? await opts.pickCatalogText() : JSON.stringify(fileCatalog);
+    return text == null ? null : { text, unsigned: true };
+  };
+  const catalogProbe = async (url: string): Promise<CatalogProbe> => {
+    const src = await readSource(url);
+    const refused = (code: string, error: string): CatalogProbe => ({ state: "refused", url, code, error });
+    if (!src) return refused("catalog-source-down", "catalog-source-down: That catalog could not be read, and there is no saved copy.");
+    let raw: unknown;
+    try {
+      raw = JSON.parse(src.text);
+    } catch {
+      return refused("bad-catalog", "bad-catalog: That file is not JSON.");
+    }
+    const read = readCatalog(raw, url);
+    if (src.unsigned) {
+      if (read.entries.length === 0) return refused("bad-catalog", "bad-catalog: That file lists no service this OS can read.");
+      return url.startsWith("file:")
+        ? { state: "unsigned", url, local: true, services: read.entries.length, warning: "This catalog is not signed. Nothing proves who wrote it; only add a file you made or trust." }
+        : refused("catalog-unsigned", "catalog-unsigned: This catalog has no signature (.minisig), so it was not added.");
+    }
+    if (src.tampered) return refused("catalog-bad-signature", "catalog-bad-signature: This catalog does not match its signature (it was changed, or the signature is wrong).");
+    const g = src.signer!;
+    if (trusted.has(g.keyId)) return { state: "trusted", url, signer: { label: g.name, keyId: g.keyId, fingerprint: g.fingerprint }, services: read.entries.length, skipped: read.rejected.length };
+    return { state: "untrusted", url, keyId: g.keyId, fingerprint: g.publicKey ? g.fingerprint : undefined, publicKey: g.publicKey, name: g.name };
+  };
   const busy = new Set<string>();
   let dockerOff = opts.dockerOff ?? false;
   let ridSeq = 0;
@@ -791,17 +839,23 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
         const entries: CatalogEntry[] = all.map(({ web: _w, volumes: _v, "x-mock-fails-health": _f, ...e }) => e);
         return { sources: sources.map((s) => ({ url: s.url, ok: true })), entries, rejected } satisfies Catalog;
       }
+      case CMD.catalogProbe:
+        return catalogProbe(String(a.url ?? ""));
+      case CMD.catalogTrust: {
+        // Only a key the catalog named and that verified it can be trusted (the engine checks the same).
+        const k = Object.values(known).find((c) => c.signer?.keyId === a.keyId && c.signer?.publicKey && c.signer?.publicKey === a.publicKey);
+        if (!k) throw new Error("catalog-untrusted-key: That key is not one this catalog was signed with.");
+        trusted.add(String(a.keyId));
+        return null;
+      }
       case CMD.catalogAdd: {
-        const text = opts.pickCatalogText ? await opts.pickCatalogText() : null;
-        if (text == null) return null;
-        let raw: unknown;
-        try {
-          raw = JSON.parse(text);
-        } catch {
-          throw new Error("bad-catalog: That file is not JSON.");
-        }
-        if (readCatalog(raw, String(a.url)).entries.length === 0) throw new Error("bad-catalog: That file lists no service this OS can read.");
-        sources.push({ url: String(a.url ?? "file:///picked.json"), raw });
+        const url = String(a.url ?? "");
+        const p = await catalogProbe(url);
+        if (p.state === "refused") throw new Error(p.error);
+        if (p.state === "untrusted") throw new Error("catalog-untrusted-key: This catalog is signed by a key you have not trusted.");
+        if (p.state === "unsigned" && a.allowUnsigned !== true) throw new Error("catalog-unsigned: This catalog has no signature (.minisig), so it was not added.");
+        const src = await readSource(url);
+        sources.push({ url, raw: JSON.parse(src!.text) });
         for (const ts of T.values()) relink(ts);
         emit(EVENT.changed, { target: "" });
         return null;

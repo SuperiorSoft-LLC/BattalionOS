@@ -123,6 +123,29 @@ export interface Catalog {
   rejected: { id: string; reason: string }[];
 }
 
+/** Who signed a catalog the engine trusts (a key in the trusted catalog key list). */
+export interface CatalogSigner {
+  label: string;
+  /** The 16 hex digits `minisign` shows for the key. */
+  keyId: string;
+  /** sha256 of the key, 32 hex digits in groups of four: what the person compares. */
+  fingerprint: string;
+}
+
+/**
+ * What `os_services_catalog_probe` answers for a catalog url or file (design 7.5). Nothing is saved by a probe.
+ * - `trusted`: signed, and the signer is in the trusted key list.
+ * - `untrusted`: signed by a key this PC does not trust yet. `publicKey` and `fingerprint` are present only when the
+ *   catalog names its signer and that key really verified the file; without them the signature cannot be checked.
+ * - `unsigned`: no signature. A local file may be added anyway (a warning, design Q10); a url may not.
+ * - `refused`: tampered, not a catalog, or not reachable.
+ */
+export type CatalogProbe =
+  | { state: "trusted"; url: string; signer: CatalogSigner; services: number; skipped: number }
+  | { state: "untrusted"; url: string; keyId: string; fingerprint?: string; publicKey?: string; name?: string }
+  | { state: "unsigned"; url: string; local: boolean; services: number; warning: string }
+  | { state: "refused"; url: string; code: string; error: string };
+
 /** Writes that go through plan, then apply (section 3.1). restart / start / stop are session-level and run at once. */
 export type ServiceOp = "install" | "update" | "rollback" | "remove" | "configure" | "backup.restore";
 /** Signed commands that change no service: adoption (section 6) and the device set (section 4.4). */
