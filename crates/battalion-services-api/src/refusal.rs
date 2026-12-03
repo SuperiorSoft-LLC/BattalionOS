@@ -91,6 +91,10 @@ refusals! {
     // ---- running ----
     DigestMismatch = "digest-mismatch", 502, "the image pulled does not match the pinned digest; nothing was installed";
     ImageSignature = "image-signature", 502, "the image is not signed by the publisher key in its manifest; nothing was installed";
+    /// The service (or a dependency it installs) did not become healthy in time; the install was undone.
+    Unhealthy = "unhealthy", 502, "the service did not become healthy in time; the install was undone";
+    /// A provider's `provision` or `deprovision` step failed.
+    ProvisionFailed = "provision-failed", 502, "a dependency could not be set up or cleaned up for this service; the change was undone or will be finished at the next start";
     Suspended = "suspended", 409, "this server is suspended; services cannot start until it is resumed";
     Busy = "busy", 409, "another change is in progress on this server; try again when it finishes";
     RuntimeUnavailable = "runtime-unavailable", 503, "Docker is not reachable on this server";
