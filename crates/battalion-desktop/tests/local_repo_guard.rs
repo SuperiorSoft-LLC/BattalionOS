@@ -98,6 +98,11 @@ fn devtools_come_only_with_the_test_build() {
     assert_eq!(lines, vec!["test-update = [\"tauri?/devtools\"]"], "devtools only through test-update");
     let tauri = toml.lines().find(|l| l.starts_with("tauri = ")).unwrap();
     assert!(!tauri.contains("devtools"), "the tauri dependency itself never asks for devtools");
+    // The one window builder turns them on only under the test-update feature.
+    let src = read("crates/battalion-desktop/src/os_window.rs");
+    let at = src.find(".devtools(true)").expect("the test build's OS window asks for devtools");
+    assert!(src[..at].rfind("#[cfg(feature = \"test-update\")]").is_some_and(|f| at - f < 120), ".devtools(true) must sit behind test-update");
+    assert_eq!(src.matches(".devtools(").count(), 1, "one devtools call");
 }
 
 #[test]

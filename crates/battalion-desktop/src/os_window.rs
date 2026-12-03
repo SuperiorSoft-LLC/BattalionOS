@@ -28,5 +28,9 @@ pub fn builder<'a, R: Runtime, M: Manager<R>>(manager: &'a M, label: &str, url: 
     };
     #[cfg(not(desktop))]
     let _ = app_icon;
+    // BOS-LOCALREPO-1: a TEST build's OS window has DevTools, so scripts/local-os-repo.ps1 can drive the test instance over
+    // WebView2's loopback debugging port. A release build has no `test-update` feature, so no window ever gets them.
+    #[cfg(feature = "test-update")]
+    let b = if label == "main" { b.devtools(true) } else { b };
     Ok(b)
 }
