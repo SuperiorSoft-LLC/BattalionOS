@@ -220,7 +220,7 @@ impl Engine<'_> {
         }
         let route = route_for(id, m, &self.target)?;
         let values = ServiceValues { id, manifest: m, secrets, deps: &deps, domain: self.target.domain.as_deref(), route: route.as_ref() };
-        let mut cspec = spec::container_spec(&values, labels, spec::networks(id, m, &bindings), self.settings.stop_timeout_ms)?;
+        let mut cspec = spec::container_spec(&values, labels, spec::networks(id, m, &bindings, self.target.edge_network()), self.settings.stop_timeout_ms)?;
         cspec.name = name.to_string();
         Ok(cspec)
     }
@@ -354,7 +354,7 @@ impl Engine<'_> {
         }
         let bindings = self.state.bindings().map_err(io_internal)?;
         let mine: Vec<StoredBinding> = bindings.iter().filter(|b| b.dependent == id && m.depends.iter().any(|d| d.alias == b.alias)).cloned().collect();
-        plan.networks = spec::networks(id, m, &mine);
+        plan.networks = spec::networks(id, m, &mine, self.target.edge_network());
         let old_vols: BTreeSet<String> = old.volumes.iter().map(|v| v.name.clone()).collect();
         for v in &m.volumes {
             let action = if old_vols.contains(&v.name) { VolumeAction::Keep } else { VolumeAction::Create };

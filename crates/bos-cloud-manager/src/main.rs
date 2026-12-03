@@ -28,6 +28,8 @@ mod release;
 mod selfdocker;
 mod state;
 mod takeover;
+#[cfg(test)]
+mod threats;
 #[cfg(feature = "test-client")]
 mod client;
 
@@ -132,10 +134,13 @@ fn main() -> ExitCode {
     }
 }
 
+/// `serve`'s value-less flags.
+const SERVE_FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code", "new-control-key"];
+/// Every option `serve` takes. Deliberately no bootstrap-token option: argv is readable in `/proc/<pid>/cmdline` (T12).
+const SERVE_OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code", "new-control-key", "name", "takeover-tx"];
+
 fn serve(raw: &[String]) -> ExitCode {
-    const FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code", "new-control-key"];
-    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code", "new-control-key", "name", "takeover-tx"];
-    let args = match Args::parse(raw, FLAGS).and_then(|a| a.check(OPTS).map(|_| a)) {
+    let args = match Args::parse(raw, SERVE_FLAGS).and_then(|a| a.check(SERVE_OPTS).map(|_| a)) {
         Ok(a) => a,
         Err(e) => return usage(&e),
     };

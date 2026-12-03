@@ -4,7 +4,7 @@
 //! Unknown fields are ignored (a newer manifest still loads). Refused fields are looked for in the raw JSON before the
 //! typed read, so a field this crate does not model (`privileged`, `devices`, a host network) is still refused.
 
-use crate::ids::{valid_container_path, valid_digest, valid_env_name, valid_name, valid_param, valid_service_id, valid_volume_name};
+use crate::ids::{valid_container_path, valid_digest, valid_web_path, valid_env_name, valid_name, valid_param, valid_service_id, valid_volume_name};
 use crate::placeholder::{self, Context, PlaceholderError};
 use crate::range::VersionRange;
 use battalion_app_api::Version;
@@ -693,8 +693,8 @@ impl ServiceManifest {
                     return Err(inv("web.port", "must name a port with expose: proxy"));
                 }
             }
-            if !w.path.starts_with('/') {
-                return Err(inv("web.path", "must start with /"));
+            if !valid_web_path(&w.path) {
+                return Err(inv("web.path", "must be / or /-separated segments of letters, digits, - . _ ~"));
             }
             if w.domain != "auto" && !valid_domain(&w.domain) {
                 return Err(inv("web.domain", "must be auto or a domain name"));
