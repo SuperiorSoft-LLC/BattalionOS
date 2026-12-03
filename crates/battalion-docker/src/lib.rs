@@ -9,8 +9,12 @@
 //! Safety rails on top of the trait contract (section 7.1, "foreign: refused, never touched"):
 //! - [`ContainerRuntime::create`] refuses a spec without `org.battalionos.managed=true`; every container drops ALL
 //!   capabilities, gets `no-new-privileges`, never runs privileged and never gets a bind mount (the spec cannot say one).
-//! - [`ContainerRuntime::remove`] and [`ContainerRuntime::remove_volume`] refuse an object without the managed label,
-//!   and never remove volumes with a container.
+//! - [`ContainerRuntime::start`], [`ContainerRuntime::stop`], [`ContainerRuntime::remove`], [`ContainerRuntime::rename`],
+//!   [`ContainerRuntime::exec`] and [`ContainerRuntime::put_archive`] refuse a container without the managed label
+//!   (`Conflict`), and `remove` never removes volumes with a container. A `watch` adoption (section 6: start, stop and
+//!   restart, never recreate) goes through [`ContainerRuntime::start_watched`] / [`ContainerRuntime::stop_watched`],
+//!   which the engine calls only for a container recorded as a `watch` adoption; nothing else reaches a foreign one.
+//! - [`ContainerRuntime::remove_volume`] refuses a volume without the managed label.
 //! - [`ContainerRuntime::ensure_volume`] answers `Conflict` for an existing volume whose `instance` label differs.
 //! - Networks the runtime creates carry the managed label.
 
@@ -98,6 +102,33 @@ impl DockerRuntime {
 
     fn block<T>(&self, f: impl std::future::Future<Output = std::result::Result<T, BollardError>>) -> Result<T> {
         self.rt.block_on(f).map_err(map_err)
+    }
+
+    /// Refuses (`Conflict`) a container without `org.battalionos.managed=true`. One inspect before the action.
+    fn require_managed(&self, id: &str) -> Result<()> {
+        let c = self.block(self.docker.inspect_container(id, None))?;
+        let labels = c.config.and_then(|c| c.labels).unwrap_or_default();
+        if !convert::is_managed(&labels) {
+            return Err(RuntimeError::new(RuntimeErrorKind::Conflict, format!("{id}: refused, not a managed container")));
+        }
+        Ok(())
+    }
+
+    fn start_any(&self, id: &str) -> Result<()> {
+        match self.rt.block_on(self.docker.start_container(id, None)) {
+            Ok(_) => Ok(()),
+            Err(e) if status(&e) == Some(304) => Ok(()), // already running
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    fn stop_any(&self, id: &str, timeout_ms: u64) -> Result<()> {
+        let opts = qp::StopContainerOptions { t: Some(convert::ceil_secs(timeout_ms)), signal: None };
+        match self.rt.block_on(self.docker.stop_container(id, Some(opts))) {
+            Ok(_) => Ok(()),
+            Err(e) if status(&e) == Some(304) => Ok(()), // already stopped
+            Err(e) => Err(map_err(e)),
+        }
     }
 
     fn volume_labels(&self, name: &str) -> Result<Option<Labels>> {
@@ -209,37 +240,36 @@ impl ContainerRuntime for DockerRuntime {
     }
 
     fn start(&self, id: &str) -> Result<()> {
-        match self.rt.block_on(self.docker.start_container(id, None)) {
-            Ok(_) => Ok(()),
-            Err(e) if status(&e) == Some(304) => Ok(()), // already running
-            Err(e) => Err(map_err(e)),
-        }
+        self.require_managed(id)?;
+        self.start_any(id)
     }
 
     fn stop(&self, id: &str, timeout_ms: u64) -> Result<()> {
-        let opts = qp::StopContainerOptions { t: Some(convert::ceil_secs(timeout_ms)), signal: None };
-        match self.rt.block_on(self.docker.stop_container(id, Some(opts))) {
-            Ok(_) => Ok(()),
-            Err(e) if status(&e) == Some(304) => Ok(()), // already stopped
-            Err(e) => Err(map_err(e)),
-        }
+        self.require_managed(id)?;
+        self.stop_any(id, timeout_ms)
+    }
+
+    fn start_watched(&self, id: &str) -> Result<()> {
+        self.start_any(id)
+    }
+
+    fn stop_watched(&self, id: &str, timeout_ms: u64) -> Result<()> {
+        self.stop_any(id, timeout_ms)
     }
 
     fn remove(&self, id: &str) -> Result<()> {
-        let c = self.block(self.docker.inspect_container(id, None))?;
-        let labels = c.config.and_then(|c| c.labels).unwrap_or_default();
-        if labels.get(LABEL_MANAGED).map(String::as_str) != Some("true") {
-            return Err(RuntimeError::new(RuntimeErrorKind::Conflict, format!("{id}: refused, not a managed container")));
-        }
+        self.require_managed(id)?;
         let opts = qp::RemoveContainerOptions { v: false, force: false, link: false };
         self.block(self.docker.remove_container(id, Some(opts)))
     }
 
     fn rename(&self, id: &str, name: &str) -> Result<()> {
+        self.require_managed(id)?;
         self.block(self.docker.rename_container(id, qp::RenameContainerOptions { name: name.to_string() }))
     }
 
     fn exec(&self, id: &str, cmd: &[String], timeout_ms: u64) -> Result<ExecResult> {
+        self.require_managed(id)?;
         let config = ExecConfig {
             attach_stdout: Some(true),
             attach_stderr: Some(true),
@@ -270,6 +300,7 @@ impl ContainerRuntime for DockerRuntime {
     }
 
     fn put_archive(&self, id: &str, path: &str, tar: &[u8]) -> Result<()> {
+        self.require_managed(id)?;
         let opts = qp::UploadToContainerOptions { path: path.to_string(), ..Default::default() };
         let body = bollard::body_full(tar.to_vec().into());
         self.block(self.docker.upload_to_container(id, Some(opts), body))

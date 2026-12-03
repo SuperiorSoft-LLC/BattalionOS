@@ -196,6 +196,18 @@ impl CommandRequest {
     pub fn op(&self) -> Result<Op, Refusal> {
         Op::parse(&self.op).ok_or(Refusal::UnknownOp)
     }
+
+    /// The subject as a service id, re-checked with [`crate::ids::valid_service_id`] (`bad-request` otherwise). The
+    /// engine takes a subject through this before it becomes a folder (`/state/services/<id>`), a container or volume
+    /// name, or a secrets file: the signed-message rule ([`crate::ids::valid_subject`]) is wider, because a subject may
+    /// also be a container or device id.
+    pub fn service_subject(&self) -> Result<&str, Refusal> {
+        if crate::ids::valid_service_id(&self.subject) {
+            Ok(&self.subject)
+        } else {
+            Err(Refusal::BadRequest)
+        }
+    }
 }
 
 /// `{code, message}`: the code is a [`Refusal`] code, the message its fixed sentence.

@@ -11,3 +11,7 @@ base64 = "0.22"
 sha2 = "0.10"
 p256 = { version = "0.13", features = ["ecdsa", "pem"] }
 ureq = "2"
+
+[dev-dependencies]
+# A registry stand-in on 127.0.0.1:0 (CM-SEC2 fetch bounds). Already in the tree through battalion-services-discovery.
+tiny_http = "0.12"

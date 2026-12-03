@@ -9,6 +9,8 @@
 //!   a signature of one domain never verifies as another.
 //! - T10 (clock): outside the window is `expired`; `at` is inside the signature.
 //! - Pairing (4.2): the code is spent by the first attempt, right or wrong.
+//! - T14 / CM-SEC2: unauthenticated attempts are rate-limited per source, and the audit log gets one line per source and
+//!   window once the budget is used, not one per request.
 
 use battalion_host::armory::devicekey::DeviceKey;
 use battalion_services_api::canonical::plan_sha256;
@@ -371,6 +373,71 @@ fn pairing_code_is_spent_by_the_first_attempt_right_or_wrong() {
     assert!(auth.pair(&pair_args(&code, &k, "pc", T0)).is_ok());
     assert_eq!(auth.pair(&pair_args(&code, &mallory, "evil", T0)).map(|_| ()), Err(Refusal::AlreadyPaired));
     assert!(auth.open_pair_code(true).unwrap().is_none(), "no code once paired");
+}
+
+#[test]
+fn t14_pair_attempts_are_rate_limited_per_source_and_the_log_is_not_flooded() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(C(AtomicU64::new(T0)));
+    let s = Settings { unauth_attempts: 3, ..Settings::default() };
+    let auth = DeviceSigned::open(dir.path(), MGR, s.clone(), clock.clone()).unwrap();
+    auth.open_pair_code(false).unwrap().unwrap();
+    let k = DeviceKey::generate().unwrap();
+    let lines = || auth.audit_tail(10_000).unwrap().len();
+    for _ in 0..3 {
+        assert_eq!(auth.pair_from("ssh:eve", &pair_args("0000-0000-0000-0000", &k, "pc", T0)).map(|_| ()), Err(Refusal::BadPairCode));
+    }
+    let before = lines();
+    for _ in 0..500 {
+        assert_eq!(auth.pair_from("ssh:eve", &pair_args("0000-0000-0000-0000", &k, "pc", T0)).map(|_| ()), Err(Refusal::RateLimited));
+    }
+    assert_eq!(lines(), before + 1, "one rate-limited line for the window, not 500");
+    let last = auth.audit_tail(1).unwrap().pop().unwrap();
+    assert_eq!(last.refusal.as_deref(), Some("rate-limited"));
+    // Another source still gets its own budget (the code itself stays spent: the design's rule).
+    assert_eq!(auth.pair_from("ssh:bob", &pair_args("0000-0000-0000-0000", &k, "pc", T0)).map(|_| ()), Err(Refusal::BadPairCode));
+    // The window passes: eve may try again.
+    clock.0.fetch_add(s.unauth_window_ms, Ordering::SeqCst);
+    assert_eq!(auth.pair_from("ssh:eve", &pair_args("0000-0000-0000-0000", &k, "pc", clock.now_ms())).map(|_| ()), Err(Refusal::BadPairCode));
+}
+
+#[test]
+fn t14_a_rate_limited_pair_attempt_does_not_spend_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(C(AtomicU64::new(T0)));
+    let auth = DeviceSigned::open(dir.path(), MGR, Settings { unauth_attempts: 1, ..Settings::default() }, clock.clone()).unwrap();
+    auth.open_pair_code(false).unwrap().unwrap();
+    let k = DeviceKey::generate().unwrap();
+    // eve's first attempt spends the code (design 4.2) and her budget. The owner opens a fresh code on the host;
+    // eve, over budget, can no longer spend it.
+    assert_eq!(auth.pair_from("ssh:eve", &pair_args("0000-0000-0000-0000", &k, "pc", T0)).map(|_| ()), Err(Refusal::BadPairCode));
+    let code = auth.open_pair_code(true).unwrap().unwrap();
+    assert_eq!(auth.pair_from("ssh:eve", &pair_args("0000-0000-0000-0000", &k, "pc", T0)).map(|_| ()), Err(Refusal::RateLimited));
+    assert!(auth.pair_from("ssh:owner", &pair_args(&code, &k, "pc", T0)).is_ok(), "the code survived eve's limited attempt");
+}
+
+#[test]
+fn t14_unknown_devices_are_rate_limited_per_source() {
+    let r = Rig::new();
+    let stranger = DeviceKey::generate().unwrap();
+    let budget = Settings::default().unauth_attempts;
+    let try_session = |src: &str| {
+        let (at, n) = (r.now(), nonce());
+        let sig = stranger.sign(message::session_message(MGR, "ghost", at, &n).unwrap().as_bytes(), message::SESSION_DOMAIN);
+        r.auth.session_from(src, &SessionArgs { device_id: "ghost".into(), at, nonce: n, signature: sig }).map(|_| ())
+    };
+    for _ in 0..budget {
+        assert_eq!(try_session("ssh:eve"), Err(Refusal::UnknownDevice));
+    }
+    let before = r.auth.audit_tail(10_000).unwrap().len();
+    for _ in 0..200 {
+        assert_eq!(try_session("ssh:eve"), Err(Refusal::RateLimited));
+    }
+    assert_eq!(r.auth.audit_tail(10_000).unwrap().len(), before + 1);
+    // Signed commands from that source are limited too; a paired device on another source is not.
+    let (cmd, proof, p) = install(&r, &r.admin, "pc", r.now());
+    assert_eq!(r.auth.authorize_from("ssh:eve", &cmd, &proof, Some(&p)).map(|_| ()), Err(Refusal::RateLimited));
+    assert!(r.auth.authorize_from("ssh:owner", &cmd, &proof, Some(&p)).is_ok(), "the limited try did not spend the nonce");
 }
 
 #[test]

@@ -360,9 +360,10 @@ impl Discovery {
     }
 }
 
+/// [`redact`] for a header value or an upstream error: exact and encoded copies.
 fn redact_text(s: &str, secret: Option<&str>) -> String {
     match secret {
-        Some(c) if !c.is_empty() => s.replace(c, "[redacted]"),
+        Some(c) if !c.is_empty() => String::from_utf8_lossy(&redact(s.as_bytes(), c.as_bytes())).into_owned(),
         _ => s.to_string(),
     }
 }

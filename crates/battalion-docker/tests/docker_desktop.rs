@@ -266,5 +266,45 @@ fn docker_runtime_end_to_end() {
     assert_eq!(rt.remove_volume(&vol).unwrap_err().kind, RuntimeErrorKind::NotFound);
     println!("PASS remove_volume: volume kept by remove, removed on request");
 
+    // T7 / CM-SEC2: a foreign container (no managed label, made by "another tool") is never acted on, except the
+    // start/stop a `watch` adoption gets (CLOUD-MANAGER section 6).
+    let foreign_id = create_foreign(&n("foreign"), &image);
+    for (what, kind) in [
+        ("start", rt.start(&foreign_id).map(|_| ())),
+        ("stop", rt.stop(&foreign_id, 1000)),
+        ("rename", rt.rename(&foreign_id, &n("foreign-renamed"))),
+        ("exec", rt.exec(&foreign_id, &["true".into()], 5000).map(|_| ())),
+        ("put_archive", rt.put_archive(&foreign_id, "/tmp", &tar_one("x.txt", b"x"))),
+        ("remove", rt.remove(&foreign_id)),
+    ]
+    .map(|(w, r)| (w, r.map_err(|e| e.kind)))
+    {
+        assert_eq!(kind, Err(RuntimeErrorKind::Conflict), "{what} on a foreign container is refused");
+    }
+    assert_eq!(rt.inspect(&foreign_id).unwrap().name, n("foreign"), "rename did not happen");
+    assert_eq!(rt.inspect(&foreign_id).unwrap().status, ContainerStatus::Created, "start did not happen");
+    rt.start_watched(&foreign_id).unwrap();
+    assert_eq!(rt.inspect(&foreign_id).unwrap().status, ContainerStatus::Running);
+    rt.stop_watched(&foreign_id, 1000).unwrap();
+    assert_eq!(rt.inspect(&foreign_id).unwrap().status, ContainerStatus::Exited);
+    println!("PASS foreign: start/stop/rename/exec/put_archive/remove refused; watch start/stop allowed");
+
     println!("PASS all");
+}
+
+/// Makes a container the way another tool would: straight through the engine, no managed label.
+fn create_foreign(name: &str, image: &ImageRef) -> String {
+    {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let d = bollard::Docker::connect_with_local_defaults().unwrap();
+            let body = bollard::models::ContainerCreateBody {
+                image: Some(image.pull_ref()),
+                cmd: Some(vec!["sleep".into(), "300".into()]),
+                ..Default::default()
+            };
+            let opts = qp::CreateContainerOptions { name: Some(name.to_string()), ..Default::default() };
+            d.create_container(Some(opts), body).await.unwrap().id
+        })
+    }
 }

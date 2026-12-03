@@ -83,6 +83,10 @@ pub struct Options {
     pub kdf: KdfParams,
     /// The most KDF memory an existing `vault.json` may ask for (a planted file cannot exhaust memory).
     pub max_kdf_memory_kib: u32,
+    /// The most KDF passes (`t`) an existing `vault.json` may ask for (a planted file cannot make unlock spin for days).
+    pub max_kdf_iterations: u32,
+    /// The most KDF lanes (`p`) an existing `vault.json` may ask for.
+    pub max_kdf_parallelism: u32,
     /// The shortest passphrase accepted (in characters).
     pub min_passphrase_chars: usize,
     /// How often a background thread checks for the idle lock. `None`: only on use and on [`Keystore::tick`].
@@ -95,6 +99,8 @@ impl Default for Options {
             lock_after: Duration::from_millis(30 * 60 * 1000),
             kdf: KdfParams::default(),
             max_kdf_memory_kib: 1024 * 1024,
+            max_kdf_iterations: 64,
+            max_kdf_parallelism: 16,
             min_passphrase_chars: 8,
             reap_every: Some(Duration::from_secs(1)),
         }
@@ -282,8 +288,9 @@ impl Keystore {
         Ok(())
     }
 
-    fn max_kib(&self) -> u32 {
-        lock(&self.inner.opts).max_kdf_memory_kib
+    fn kdf_bounds(&self) -> vault::KdfBounds {
+        let o = lock(&self.inner.opts);
+        vault::KdfBounds { memory_kib: o.max_kdf_memory_kib, iterations: o.max_kdf_iterations, parallelism: o.max_kdf_parallelism }
     }
 
     fn read_json(&self) -> Result<VaultJson> {
@@ -310,7 +317,7 @@ impl Keystore {
         let kdf = vault::KdfJson::new(&lock(&self.inner.opts).kdf)?;
         let empty = vault::Sealed { nonce: String::new(), ct: String::new() };
         let mut json = VaultJson { schema: vault::SCHEMA, kdf, created, publics, wraps: vault::Wraps { passphrase: empty, latch: None } };
-        json.wrap_passphrase(passphrase, &vmk, self.max_kib())?;
+        json.wrap_passphrase(passphrase, &vmk, self.kdf_bounds())?;
         let bin = vault::seal_keys(&vmk, &json.header_hash(), &keys)?;
         // vault.bin first: a crash before vault.json leaves no vault (create refuses the stray bin; delete it by hand).
         vault::write_atomic(&self.inner.bin_path(), &bin)?;
@@ -341,7 +348,7 @@ impl Keystore {
     /// Unlock with the passphrase.
     pub fn unlock(&self, passphrase: &str) -> Result<()> {
         let json = self.read_json()?;
-        let vmk = json.unwrap_passphrase(passphrase, self.max_kib())?;
+        let vmk = json.unwrap_passphrase(passphrase, self.kdf_bounds())?;
         self.open_vault(&json, vmk)
     }
 
@@ -361,23 +368,23 @@ impl Keystore {
 
     /// Check the passphrase without changing the lock state (for actions that always ask for it, such as `devices.*`).
     pub fn verify_passphrase(&self, passphrase: &str) -> Result<()> {
-        self.read_json()?.unwrap_passphrase(passphrase, self.max_kib()).map(drop)
+        self.read_json()?.unwrap_passphrase(passphrase, self.kdf_bounds()).map(drop)
     }
 
     /// Set a new passphrase (new salt, current KDF cost). The keys do not change.
     pub fn change_passphrase(&self, old: &str, new: &str) -> Result<()> {
         self.check_new_passphrase(new)?;
         let mut json = self.read_json()?;
-        let vmk = json.unwrap_passphrase(old, self.max_kib())?;
+        let vmk = json.unwrap_passphrase(old, self.kdf_bounds())?;
         json.kdf = vault::KdfJson::new(&lock(&self.inner.opts).kdf)?;
-        json.wrap_passphrase(new, &vmk, self.max_kib())?;
+        json.wrap_passphrase(new, &vmk, self.kdf_bounds())?;
         vault::write_atomic(&self.inner.json_path(), &self.json_bytes(&json)?)
     }
 
     /// "Remember on this device": the latch wraps a copy of the VMK. Asks for the passphrase.
     pub fn remember_on_device(&self, passphrase: &str) -> Result<()> {
         let mut json = self.read_json()?;
-        let vmk = json.unwrap_passphrase(passphrase, self.max_kib())?;
+        let vmk = json.unwrap_passphrase(passphrase, self.kdf_bounds())?;
         if !self.inner.latch.available() {
             return Err(Error::LatchUnavailable);
         }
@@ -446,7 +453,7 @@ impl Keystore {
 
     #[cfg(test)]
     fn unlock_vmk_for_test(&self, passphrase: &str) -> Zeroizing<[u8; VMK_LEN]> {
-        self.read_json().unwrap().unwrap_passphrase(passphrase, self.max_kib()).unwrap()
+        self.read_json().unwrap().unwrap_passphrase(passphrase, self.kdf_bounds()).unwrap()
     }
 
     #[cfg(test)]

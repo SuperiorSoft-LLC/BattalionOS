@@ -194,6 +194,11 @@ pub fn endpoint(alias: Option<&str>) -> EndpointSettings {
     EndpointSettings { aliases: alias.map(|a| vec![a.to_string()]), ..Default::default() }
 }
 
+/// Whether an engine label map carries `org.battalionos.managed=true` (exactly; `True`, `1` or `false` do not count).
+pub fn is_managed(labels: &HashMap<String, String>) -> bool {
+    labels.get(battalion_services_api::names::LABEL_MANAGED).map(String::as_str) == Some("true")
+}
+
 /// The create body. Hardening is not optional: ALL capabilities dropped (only `cap_add` comes back),
 /// `no-new-privileges`, never privileged, named volumes and tmpfs only.
 /// CM-SEC1: the runtime's own last check of a spec (the manifest checks come first; this holds even when a spec is built
@@ -385,6 +390,16 @@ mod tests {
             }),
             stop_timeout_ms: Some(1500),
         }
+    }
+
+    #[test]
+    fn managed_label_must_be_exactly_true() {
+        let m = |v: &str| HashMap::from([(battalion_services_api::names::LABEL_MANAGED.to_string(), v.to_string())]);
+        assert!(is_managed(&m("true")));
+        for v in ["false", "True", "1", "", "true "] {
+            assert!(!is_managed(&m(v)), "{v:?}");
+        }
+        assert!(!is_managed(&HashMap::new()));
     }
 
     #[test]
