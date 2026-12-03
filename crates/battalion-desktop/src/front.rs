@@ -86,6 +86,13 @@ pub fn show_main_now<R: Runtime>(app: &AppHandle<R>) {
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(crate::access::MAIN) {
         let _ = w.show();
+        // BOS-P0-2: a window hidden from outside (another program's ShowWindow) still counts as visible to the window layer,
+        // which applies show/hide only when its own flag changes, so show() did nothing. Hide then show re-syncs the flag and
+        // really shows the window.
+        if !w.is_visible().unwrap_or(true) {
+            let _ = w.hide();
+            let _ = w.show();
+        }
         // A window hidden while minimized comes back minimized: restore after show.
         if w.is_minimized().unwrap_or(false) {
             let _ = w.unminimize();

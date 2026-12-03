@@ -121,6 +121,10 @@ try {
         Push-Location (Join-Path $repo 'crates\battalion-desktop')
         try {
             pnpm --dir ui install --frozen-lockfile; if ($LASTEXITCODE) { throw 'ui install failed' }
+            # BOS-P0-2: the UI's typecheck (tsc --noEmit in `ui build`) reads the Services app's sources (ui/test imports
+            # apps/services/src, which imports @battalionos/app-api and React from apps/services/node_modules). Without this a clean
+            # build fails with TS2307 (since CM-UI2).
+            pnpm --dir ../../apps/services install --frozen-lockfile; if ($LASTEXITCODE) { throw 'apps/services install failed' }
             pnpm --dir ui build; if ($LASTEXITCODE) { throw 'ui build failed' }
             $tauriArgs = @('dlx', '@tauri-apps/cli@2', 'build', '--config', "../../packaging/.build-config-$Version.json", '--bundles', 'msi')
             if ($TestBuild) { $tauriArgs += @('--features', 'test-update') }

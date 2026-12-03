@@ -113,6 +113,32 @@ fn a_newer_feed_is_offered_a_same_or_older_one_is_not() {
 }
 
 #[test]
+fn a_rolled_back_version_is_not_offered_again_until_a_newer_one_appears() {
+    use battalion_host::armory::osupdate::{os_skip_version, os_skipped_versions, OS_SKIP_KEEP};
+    let w = World::new("skip");
+    let a = w.armory();
+    let feed = w.publish("0.2.0", 7, false);
+    assert!(a.os_check(&feed, "0.1.0").unwrap().is_some());
+    // BOS-P0-2: the helper rolled 0.2.0 back; the old version's next poll must not install it again.
+    os_skip_version(&w.paths, "0.2.0").unwrap();
+    assert_eq!(a.os_check(&feed, "0.1.0").unwrap(), None, "skipped");
+    let feed = w.publish("0.2.1", 7, false);
+    assert_eq!(a.os_check(&feed, "0.1.0").unwrap().map(|u| u.version), Some("0.2.1".into()), "a newer version is offered");
+    // A "v" prefix is the same version, a repeat is kept once, and the list keeps only the newest entries.
+    os_skip_version(&w.paths, "v0.2.0").unwrap();
+    assert_eq!(os_skipped_versions(&w.paths), ["0.2.0"]);
+    for i in 0..OS_SKIP_KEEP + 3 {
+        os_skip_version(&w.paths, &format!("0.3.{i}")).unwrap();
+    }
+    let l = os_skipped_versions(&w.paths);
+    assert_eq!(l.len(), OS_SKIP_KEEP);
+    assert_eq!(l.last().map(String::as_str), Some(format!("0.3.{}", OS_SKIP_KEEP + 2).as_str()));
+    // A torn file never stops a check.
+    std::fs::write(w.paths.root().join("os-update-skip.json"), "{not json").unwrap();
+    assert!(a.os_check(&feed, "0.1.0").unwrap().is_some());
+}
+
+#[test]
 fn a_missing_feed_is_an_error_the_caller_keeps_quiet_about() {
     let w = World::new("missing");
     let a = w.armory();
