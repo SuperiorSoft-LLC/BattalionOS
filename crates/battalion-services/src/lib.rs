@@ -16,8 +16,12 @@
 //!
 //! - [`backup`]: `backup.run`, `backup.restore`, retention (slice A11), by a helper container.
 //!
-//! Update and rollback and adoption come in later slices.
+//! - [`adopt`]: adoption of existing containers (section 6, slice B5): `adoptable.list`, `adopt` watch/manage,
+//!   compose groups, `release`, and start/stop/restart/logs of an adopted container.
+//!
+//! Update and rollback come in later slices.
 
+pub mod adopt;
 pub mod backup;
 pub mod caddy;
 pub mod executor;
@@ -31,7 +35,7 @@ pub mod tar;
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
 pub use backup::{backup_list, backup_restore, backup_run, BackupConfig, BackupEntry, BackupKind, BackupSubject};
 pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, SignatureVerifier};
-pub use fake::FakeRuntime;
+pub use fake::{FakeRuntime, Foreign};
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};
 pub use state::{Installed, StateStore};

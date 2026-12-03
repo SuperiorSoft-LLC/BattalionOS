@@ -73,7 +73,8 @@ pub fn plan_install(rt: &dyn ContainerRuntime, state: &StateStore, input: &PlanI
 
     let installed_all = state.installed_all().map_err(internal)?;
     let installed: BTreeMap<String, ServiceManifest> = installed_all.iter().map(|(id, _, m)| (id.clone(), m.clone())).collect();
-    if installed.contains_key(&root.id) {
+    // An adopted container holds its id too (it is not in `installed_all`, having no service.json).
+    if installed.contains_key(&root.id) || state.installed(&root.id).map_err(internal)?.is_some() {
         return Err(Refusal::AlreadyInstalled);
     }
     let info = rt.info().map_err(|e| e.refusal())?;

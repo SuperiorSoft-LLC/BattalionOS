@@ -153,9 +153,34 @@ impl ContainerRuntime for DockerRuntime {
         Ok(list.into_iter().map(convert::view).collect())
     }
 
+    fn registry_has(&self, image: &ImageRef, auth: Option<&RegistryAuth>) -> Result<bool> {
+        let creds = auth.map(|a| DockerCredentials {
+            username: Some(a.username.clone()),
+            password: Some(a.password.clone()),
+            serveraddress: Some(a.server.clone()),
+            ..Default::default()
+        });
+        match self.rt.block_on(self.docker.inspect_registry_image(&image.pull_ref(), creds)) {
+            Ok(d) => Ok(d.descriptor.digest.as_deref().is_none_or(|x| x == image.digest)),
+            // The engine answered for the registry: unknown, denied, or not reachable from the engine. Not served.
+            Err(BollardError::DockerResponseServerError { .. }) => Ok(false),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
     fn inspect(&self, id: &str) -> Result<ContainerInspect> {
         let c = self.block(self.docker.inspect_container(id, None))?;
-        Ok(convert::inspect(c))
+        // RepoDigests live on the image. An image removed since (or never pulled from a registry) has none.
+        let repo_digests = match c.image.as_deref() {
+            Some(img) if !img.is_empty() => self
+                .rt
+                .block_on(self.docker.inspect_image(img, None::<qp::InspectImageOptions>))
+                .ok()
+                .and_then(|i| i.repo_digests)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        Ok(convert::inspect(c, repo_digests))
     }
 
     fn create(&self, spec: &ContainerSpec) -> Result<String> {

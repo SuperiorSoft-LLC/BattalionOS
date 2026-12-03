@@ -163,6 +163,45 @@ pub struct ContainerInspect {
     pub ports: Vec<PortView>,
     pub networks: Vec<String>,
     pub restart_count: u64,
+    /// The image's `RepoDigests` (`repo@sha256:...`). Empty for an image built or loaded locally: such a container can
+    /// only be adopted as `watch` (section 6).
+    #[serde(default)]
+    pub repo_digests: Vec<String>,
+    /// Docker's `Created` (RFC 3339), as Docker gives it.
+    #[serde(default)]
+    pub created: String,
+    /// What the container asked of the host. Adoption reads it; the engine never creates any of it.
+    #[serde(default)]
+    pub host: HostView,
+    #[serde(default)]
+    pub command: Option<Vec<String>>,
+    #[serde(default)]
+    pub entrypoint: Option<Vec<String>>,
+    #[serde(default)]
+    pub user: Option<String>,
+}
+
+/// The host side of a container made outside the engine (adoption, section 6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    #[serde(default)]
+    pub privileged: bool,
+    /// `bridge`, `host`, `none`, `container:<id>` or a network name.
+    #[serde(default)]
+    pub network_mode: String,
+    #[serde(default)]
+    pub pid_mode: String,
+    #[serde(default)]
+    pub ipc_mode: String,
+    /// Whether host devices are mapped in.
+    #[serde(default)]
+    pub devices: bool,
+    #[serde(default)]
+    pub cap_add: Vec<String>,
+    /// `no`, `always`, `unless-stopped` or `on-failure` (empty: Docker's default, `no`).
+    #[serde(default)]
+    pub restart_policy: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,6 +361,10 @@ pub trait ContainerRuntime: Send + Sync {
     fn info(&self) -> Result<RuntimeInfo>;
     /// By digest only; answers the digest pulled (the engine refuses a mismatch).
     fn pull(&self, image: &ImageRef, auth: Option<&RegistryAuth>) -> Result<Digest>;
+    /// Whether a registry serves exactly this `repository@digest` (asks the registry, pulls nothing). `false` when the
+    /// registry says no or refuses (unknown or private repository, no network to it). Adoption asks it before `manage`:
+    /// a local image still has `RepoDigests` under the containerd image store, so their presence proves nothing.
+    fn registry_has(&self, image: &ImageRef, auth: Option<&RegistryAuth>) -> Result<bool>;
     /// All, or by label.
     fn list(&self, filter: &ListFilter) -> Result<Vec<ContainerView>>;
     fn inspect(&self, id: &str) -> Result<ContainerInspect>;

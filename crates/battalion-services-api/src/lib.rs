@@ -16,7 +16,9 @@
 //!   the desktop can be built in parallel against one definition.
 //! - [`names`]: labels and object names (section 7.1).
 //! - [`dialhome`]: the dial-home channel (phase D): bootstrap, connect auth, frames.
+//! - [`adopt`]: adoption of existing containers (section 6): `adoptable.list`, `adopt`, the adopted record and manifest.
 
+pub mod adopt;
 pub mod authorizer;
 pub mod canonical;
 pub mod catalog;
