@@ -53,6 +53,8 @@ export interface Model {
   /** Bumped when the selected target changed (engine event or one of this page's writes): panels read again. */
   rev: number;
   addServer: AddServer | null;
+  /** The "Add catalog" dialog is open (its own steps live in the dialog). */
+  addCatalog: boolean;
 }
 
 export const initial: Model = {
@@ -68,6 +70,7 @@ export const initial: Model = {
   sheet: null,
   rev: 0,
   addServer: null,
+  addCatalog: false,
 };
 
 export type Action =
@@ -97,7 +100,8 @@ export type Action =
   | { type: "add-server-checked"; check: ServerCheck }
   | { type: "add-server-added"; added: ServerAdded }
   | { type: "add-server-back" }
-  | { type: "add-server-close" };
+  | { type: "add-server-close" }
+  | { type: "add-catalog"; open: boolean };
 
 /** The first target this build can drive and reach, else the first it can drive. */
 export function defaultTarget(ts: Target[]): string | null {
@@ -164,6 +168,8 @@ export function reduce(m: Model, a: Action): Model {
       return { ...m, sheet: null };
     case "changed":
       return !a.target || a.target === m.target ? { ...m, rev: m.rev + 1 } : m;
+    case "add-catalog":
+      return { ...m, addCatalog: a.open };
     case "add-server-open":
       return { ...m, addServer: { ...NEW_SERVER, address: { ...NEW_SERVER.address } } };
     case "add-server-edit": {

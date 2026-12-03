@@ -12,6 +12,13 @@ battalion-cosign = { path = "../battalion-cosign" }
 serde.workspace = true
 serde_json.workspace = true
 getrandom = "0.2"
+minisign-verify = "0.3"
+base64 = "0.22"
+ureq = "2"
+
+[[bin]]
+name = "catalog-sign"
+path = "src/bin/catalog-sign.rs"
 
 [features]
 # Tests only: `BATTALION_KILL_AT=<step>` / `Engine::kill_at` end a transaction right after that journal step.

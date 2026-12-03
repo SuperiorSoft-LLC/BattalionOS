@@ -30,16 +30,21 @@ describe("the Services api over the OS frame", () => {
     await api.restart("this-pc", "starbase");
     await api.start("this-pc", "starbase");
     await api.stop("this-pc", "starbase");
-    expect(await api.addCatalogFile()).toBe("D:\\Catalogs\\catalog.json");
-    expect(f.sent.map(([c]) => c)).toEqual([CMD.targets, CMD.list, CMD.catalog, CMD.logs, CMD.backups, CMD.backupRun, CMD.plan, CMD.apply, CMD.restart, CMD.start, CMD.stop, CMD.catalogAdd]);
+    expect(await api.pickCatalogFile()).toBe("file:///D:/Catalogs/catalog.json");
+    await api.catalogProbe("file:///D:/Catalogs/catalog.json");
+    await api.catalogTrust({ keyId: "6F8ADF0B3874237E", publicKey: "RWR+k", label: "SuperiorSoft" });
+    await api.catalogAdd("file:///D:/Catalogs/catalog.json", true);
+    expect(f.sent.map(([c]) => c)).toEqual([CMD.targets, CMD.list, CMD.catalog, CMD.logs, CMD.backups, CMD.backupRun, CMD.plan, CMD.apply, CMD.restart, CMD.start, CMD.stop, CMD.catalogProbe, CMD.catalogTrust, CMD.catalogAdd]);
     expect(f.sent.every(([c]) => c.startsWith("os_services_"))).toBe(true);
     expect(f.sent[7]![1]).toEqual({ op: "update", target: "this-pc", service: "starbase", planSha256: "abc" });
     expect(f.sent[11]![1]).toEqual({ url: "file:///D:/Catalogs/catalog.json" });
+    expect(f.sent[12]![1]).toEqual({ keyId: "6F8ADF0B3874237E", publicKey: "RWR+k", label: "SuperiorSoft" });
+    expect(f.sent[13]![1]).toEqual({ url: "file:///D:/Catalogs/catalog.json", allowUnsigned: true });
   });
 
   it("a cancelled picker sends nothing", async () => {
     const f = fake();
-    expect(await servicesOver(f.t, async () => null).addCatalogFile()).toBeNull();
+    expect(await servicesOver(f.t, async () => null).pickCatalogFile()).toBeNull();
     expect(f.sent).toEqual([]);
   });
 

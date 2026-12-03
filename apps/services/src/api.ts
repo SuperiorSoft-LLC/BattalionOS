@@ -11,6 +11,7 @@ import type {
   AuditSide,
   Backup,
   Catalog,
+  CatalogProbe,
   DeviceSet,
   InstalledService,
   KnownDevice,
@@ -31,7 +32,9 @@ export const CMD = {
   targets: "os_services_targets", //              targets.json + reachability (desktop side)
   list: "os_services_list", //                    services.list
   catalog: "os_services_catalog", //              catalog.list
-  catalogAdd: "os_services_catalog_add", //       settings: add a catalog source (`file:` url)
+  catalogAdd: "os_services_catalog_add", //       settings: add a catalog source (`https:` or `file:` url); refuses unless it verifies
+  catalogProbe: "os_services_catalog_probe", //   read a catalog source and answer who signed it (saves nothing)
+  catalogTrust: "os_services_catalog_trust", //   trust a signer's key, after the person compared its fingerprint
   logs: "os_services_logs", //                    logs {since, tail}
   backups: "os_services_backups", //              backup list of one service (engine: battalion_services::backup_list)
   backupRun: "os_services_backup_run", //         backup.run (session level: destroys nothing; engine: backup_run)
@@ -61,8 +64,14 @@ export interface ServicesApi {
   targets(): Promise<Target[]>;
   list(target: string): Promise<InstalledService[]>;
   catalog(target: string): Promise<Catalog>;
-  /** "Add catalog file…": the OS file picker, then the file becomes a `file:` source. A cancelled picker answers null. */
-  addCatalogFile(): Promise<string | null>;
+  /** "Add catalog" from a file: the OS file picker, answered as a `file:` url. A cancelled picker answers null. */
+  pickCatalogFile(): Promise<string | null>;
+  /** Read a catalog url or file and answer who signed it. Nothing is saved. */
+  catalogProbe(url: string): Promise<CatalogProbe>;
+  /** The person compared the fingerprint and trusts this signer (a key the catalog named and that verified it). */
+  catalogTrust(key: { keyId: string; publicKey: string; label: string }): Promise<void>;
+  /** Add the source. The engine checks it again; an unsigned local file needs `allowUnsigned` (the person saw the warning). */
+  catalogAdd(url: string, allowUnsigned?: boolean): Promise<void>;
   logs(target: string, service: string, tail: number): Promise<LogLine[]>;
   backups(target: string, service: string): Promise<Backup[]>;
   backupNow(target: string, service: string): Promise<void>;
@@ -106,12 +115,13 @@ export function servicesOver(t: Transport, pickFile: (title: string) => Promise<
     targets: () => call(CMD.targets),
     list: (target) => call(CMD.list, { target }),
     catalog: (target) => call(CMD.catalog, { target }),
-    addCatalogFile: async () => {
+    pickCatalogFile: async () => {
       const path = await pickFile("Add a services catalog (catalog.json)");
-      if (!path) return null;
-      await call(CMD.catalogAdd, { url: fileUrl(path) });
-      return path;
+      return path ? fileUrl(path) : null;
     },
+    catalogProbe: (url) => call(CMD.catalogProbe, { url }),
+    catalogTrust: async (key) => void (await call(CMD.catalogTrust, { ...key })),
+    catalogAdd: async (url, allowUnsigned = false) => void (await call(CMD.catalogAdd, allowUnsigned ? { url, allowUnsigned } : { url })),
     logs: (target, service, tail) => call(CMD.logs, { target, service, tail }),
     backups: (target, service) => call(CMD.backups, { target, service }),
     backupNow: async (target, service) => void (await call(CMD.backupRun, { target, service })),

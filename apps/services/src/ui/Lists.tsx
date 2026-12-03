@@ -156,12 +156,12 @@ export function CatalogList({ m, a }: { m: Model; a: Actions }) {
             </span>
           ))
         )}
-        <Button size="xs" variant="outline" className="ml-auto" onClick={a.addCatalogFile}>
-          Add catalog file…
+        <Button size="xs" variant="outline" className="ml-auto" onClick={a.addCatalog.open}>
+          Add catalog…
         </Button>
       </div>
       {c.entries.length === 0 ? (
-        <EmptyState icon={<Package className="size-6" />} title="The catalog is empty" hint="Add a catalog file to see services you can install." />
+        <EmptyState icon={<Package className="size-6" />} title="The catalog is empty" hint="Add a signed catalog (a web address or a file) to see services you can install." />
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2" aria-label="Catalog">
           {c.entries.map((e) => (

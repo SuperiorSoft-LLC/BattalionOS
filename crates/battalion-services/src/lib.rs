@@ -14,6 +14,8 @@
 //!   transaction at the next start, dependency provisioning and secrets. [`spec`] builds a container from a manifest,
 //!   [`caddy`] the edge config, [`tar`] the archives `put_archive` takes.
 //!
+//! - [`catalogs`] (CM-C4): the signed catalog: minisign check, the trusted key list, the last-good copy, `catalog-sign`.
+//!
 //! - [`backup`]: `backup.run`, `backup.restore`, retention (slice A11), by a helper container.
 //!
 //! - [`cosign`] (slice B6): the [`SignatureVerifier`] over `battalion-cosign`.
@@ -26,6 +28,7 @@
 pub mod adopt;
 pub mod backup;
 pub mod caddy;
+pub mod catalogs;
 pub mod cosign;
 pub mod executor;
 pub mod fake;
@@ -43,3 +46,4 @@ pub use fake::{FakeRuntime, Foreign};
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};
 pub use state::{Installed, StateStore};
+pub use catalogs::{CatalogRefusal, CatalogStore, Fetch, KeyOffer, Loaded, LoadOpts, Signer, TrustList, TrustedKey};
