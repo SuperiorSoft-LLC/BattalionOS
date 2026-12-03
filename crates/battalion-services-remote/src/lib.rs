@@ -35,7 +35,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use add::{ImageSource, LocalDockerImage, ProbeAnswer, ServerAdded, ServerCheck};
+pub use add::{ImageSource, LocalDockerImage, ProbeAnswer, ServerAdded, ServerCheck, SignedRegistryImage};
 pub use auth::{CertificateAuth, CertificateIssuer, VaultKeyAuth};
 pub use targets::{SavedTarget, Targets};
 

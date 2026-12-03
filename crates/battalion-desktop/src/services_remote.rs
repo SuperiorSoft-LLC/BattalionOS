@@ -4,8 +4,8 @@
 //! PC's catalog (verified on this device) and plan sheet.
 //!
 //! - `os_services_server_probe` / `_trust` / `_install` / `_pair`: "Add server" ([`battalion_services_remote::add`]). The
-//!   manager image is `os.json` `services.managerImage` in this PC's Docker (default `bos-cloud-manager:local`; phase C
-//!   moves it to a signed registry digest).
+//!   manager image is `os.json` `services.managerImage` in this PC's Docker (default `bos-cloud-manager:local`), or a
+//!   signed registry digest `<repository>@sha256:<hex>` checked against `services.managerCosignKey` (CM-E2E-1).
 //! - `os_services_targets`: This PC, then each saved server with online/offline.
 //! - `os_services_list` / `_logs` / `_plan` / `_apply` for a server: over the tunnel. The plan carries the chosen
 //!   manifest and its dependencies' manifests from this PC's verified catalog; `apply` is signed by the vault's services
@@ -15,7 +15,7 @@ use crate::services_calls::{self as c, THIS_PC};
 use crate::services_host::{self as host, LocalServices};
 use battalion_services::resolver::Catalog as _;
 use battalion_services_api::{Plan, ServiceManifest};
-use battalion_services_remote::{LocalDockerImage, Remote};
+use battalion_services_remote::{ImageSource, LocalDockerImage, Remote, SignedRegistryImage};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -58,9 +58,21 @@ impl RemoteServices {
         Ok(v)
     }
 
+    /// The manager image to install: a digest-pinned `services.managerImage` is a signed registry image, checked against
+    /// `services.managerCosignKey` (refused without one); any other reference is an image in this PC's Docker.
+    fn manager_source(&self) -> Result<Box<dyn ImageSource>, String> {
+        let reference = self.manager_image();
+        if !reference.contains('@') {
+            return Ok(Box::new(LocalDockerImage { reference }));
+        }
+        let key = self.pc.os_section().get("managerCosignKey").and_then(Value::as_str).filter(|k| !k.trim().is_empty()).map(str::to_string);
+        let key = key.ok_or("bad_args: services.managerImage is a registry digest; set services.managerCosignKey to the key it is signed with")?;
+        SignedRegistryImage::parse(&reference, &key).map(|i| Box::new(i) as Box<dyn ImageSource>).ok_or_else(|| format!("bad_args: services.managerImage '{reference}' is not <repository>@sha256:<hex>"))
+    }
+
     pub fn server_install(&self, args: &Value) -> Result<Value, String> {
-        let image = LocalDockerImage { reference: self.manager_image() };
-        let r = to_value(self.remote.install(&c::need(args, "probeId", c::SERVER_INSTALL)?, &c::need(args, "name", c::SERVER_INSTALL)?, &image)?);
+        let image = self.manager_source()?;
+        let r = to_value(self.remote.install(&c::need(args, "probeId", c::SERVER_INSTALL)?, &c::need(args, "name", c::SERVER_INSTALL)?, &*image)?);
         self.pc.changed_target("");
         r
     }
@@ -133,9 +145,53 @@ impl RemoteServices {
                 Ok((service, json!({"op": "install", "manifests": manifests, "asked": asked}), Some(m)))
             }
             "remove" => Ok((service, json!({"op": "remove", "deleteData": c::flag(req, "deleteData")}), None)),
+            "update" => {
+                let target = c::need(req, "target", c::PLAN)?;
+                let installed = self.installed_version(&target, &service)?;
+                let m = server_update_version(&self.pc.engine_catalog(), &service, installed.as_deref(), req.get("version").and_then(Value::as_str))?;
+                Ok((service, json!({"op": "update", "manifest": m}), Some(m)))
+            }
+            "rollback" => Ok((service, json!({"op": "rollback"}), None)),
             "" => Err("bad_args: name an op".into()),
             other => Err(format!("not_available: '{other}' on a server comes in a later version of BattalionOS")),
         }
+    }
+
+    /// The version of `service` installed on server `target` (`None`: not installed there).
+    fn installed_version(&self, target: &str, service: &str) -> Result<Option<String>, String> {
+        let v = self.remote.call(target, "services.list", "", Value::Null)?;
+        Ok(v.get("services").and_then(Value::as_array).into_iter().flatten().find(|s| s["id"] == service).and_then(|s| s.pointer("/installed/version")).and_then(Value::as_str).map(str::to_string))
+    }
+
+    /// `settings_set` on a server: one `settings.set` key of its manager, signed over `sha256({key, value})`.
+    pub fn settings_set(&self, target: &str, key: &str, value: &Value) -> Result<Value, String> {
+        let args = battalion_services_api::settings::SettingsSetArgs { key: key.to_string(), value: value.clone() };
+        args.validate().map_err(|r| format!("bad_args: {key} cannot be set to that value: {}", r.message()))?;
+        let plan = args.plan_sha256();
+        let wire = serde_json::to_value(&args).map_err(|e| format!("internal: {e}"))?;
+        let r = self.remote.apply(target, battalion_services_api::Op::SettingsSet.name(), battalion_services_api::settings::SUBJECT, wire, &plan)?;
+        self.pc.changed_target(target);
+        Ok(r)
+    }
+
+    /// `manager.update` on a server: a manager release (`service.json` text and its `.minisig`, signed by the release key
+    /// the manager pins). The device signs the manifest's sha256; the manager pulls the digest-pinned image and hands over
+    /// to it (takeover), the services keep running.
+    pub fn manager_update(&self, target: &str, manifest: &str, minisig: &str) -> Result<Value, String> {
+        let plan = battalion_services_api::sha256_hex(manifest.as_bytes());
+        let r = self.remote.apply(target, battalion_services_api::Op::ManagerUpdate.name(), battalion_services_api::names::MANAGER_CONTAINER, json!({"manifest": manifest, "minisig": minisig}), &plan)?;
+        self.pc.changed_target("");
+        Ok(r)
+    }
+
+    /// Remove a server from this PC: its entry, connection, session and pinned host key. What runs on it stays.
+    pub fn server_remove(&self, target: &str) -> Result<Value, String> {
+        if !is_server(target) {
+            return Err("bad_args: This PC is not a server".into());
+        }
+        let r = self.remote.forget(target, true)?;
+        self.pc.changed_target("");
+        Ok(json!({"removed": r}))
     }
 
     /// `plan` on a server: the plan sheet and the manager's plan hash.
@@ -163,12 +219,25 @@ impl RemoteServices {
         std::thread::Builder::new()
             .name("services-remote-apply".into())
             .spawn(move || {
-                let word = if op == "remove" { "Removing…" } else { "Installing…" };
+                let word = match op.as_str() {
+                    "remove" => "Removing…",
+                    "update" => "Updating…",
+                    "rollback" => "Rolling back…",
+                    _ => "Installing…",
+                };
                 me.pc.emit(c::HOST_PROGRESS, json!({"target": target, "service": service, "op": op, "step": "apply", "text": word, "percent": null, "rid": id}));
                 let r = me.remote.apply(&target, &op, &service, args, &signed);
                 let mut done = json!({"target": target, "service": service, "op": op, "ok": r.is_ok(), "rid": id});
-                if let Err(e) = r {
-                    done["error"] = json!(e);
+                match r {
+                    // An update whose new version failed: the manager put the old one back.
+                    Ok(v) if op == "update" && v.get("outcome").and_then(Value::as_str).is_some_and(|o| o != "updated") => {
+                        let rolled = v["outcome"] != "failed";
+                        done["ok"] = json!(false);
+                        done["rolledBack"] = json!(rolled);
+                        done["error"] = json!(format!("update-failed: {}{}", v["reason"].as_str().unwrap_or("the new version did not settle"), if rolled { "; the previous version runs again" } else { "" }));
+                    }
+                    Ok(_) => {}
+                    Err(e) => done["error"] = json!(e),
                 }
                 me.pc.emit(c::HOST_DONE, done);
                 me.pc.changed_target(&target);
@@ -178,6 +247,22 @@ impl RemoteServices {
     }
 }
 
+/// The catalog version a server update goes to: the one named, else the newest newer than `installed`.
+fn server_update_version(cat: &battalion_services::resolver::MemoryCatalog, service: &str, installed: Option<&str>, version: Option<&str>) -> Result<ServiceManifest, String> {
+    let installed = installed.ok_or_else(|| "not-installed: that service is not installed on this server".to_string())?;
+    if version.is_some_and(|v| !v.is_empty()) {
+        return host::pick_version(cat, service, version);
+    }
+    let cur = battalion_app_api::Version::parse(installed);
+    cat.versions(service)
+        .into_iter()
+        .filter_map(|m| battalion_app_api::Version::parse(&m.version).map(|p| (p, m)))
+        .filter(|(p, _)| cur.as_ref().is_none_or(|c| p > c))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, m)| m)
+        .ok_or_else(|| "up-to-date: there is no newer version in the catalog".to_string())
+}
+
 /// True when `target` names a server (anything but This PC).
 pub fn is_server(target: &str) -> bool {
     !target.is_empty() && target != THIS_PC
@@ -185,4 +270,45 @@ pub fn is_server(target: &str) -> bool {
 
 fn to_value<T: serde::Serialize>(v: T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| format!("internal: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use battalion_services::resolver::MemoryCatalog;
+
+    fn m(version: &str) -> ServiceManifest {
+        ServiceManifest::from_value(json!({
+            "schema": 1, "id": "web", "name": "Web", "version": version,
+            "image": {"ref": "127.0.0.1:5000/web", "digest": format!("sha256:{}", "a".repeat(64)), "platforms": ["linux/amd64"]},
+            "health": {"exec": ["true"]},
+        }))
+        .unwrap()
+    }
+
+    /// CM-E2E-1: a server update goes to the version named, else the newest newer than the server's.
+    #[test]
+    fn server_update_picks_the_newest_newer_version() {
+        let mut cat = MemoryCatalog::new();
+        for v in ["0.1.0", "0.1.1", "0.2.0"] {
+            cat.add(m(v));
+        }
+        assert_eq!(server_update_version(&cat, "web", Some("0.1.0"), None).unwrap().version, "0.2.0");
+        assert_eq!(server_update_version(&cat, "web", Some("0.1.0"), Some("0.1.1")).unwrap().version, "0.1.1");
+        assert!(server_update_version(&cat, "web", Some("0.2.0"), None).unwrap_err().starts_with("up-to-date:"));
+        assert!(server_update_version(&cat, "web", None, None).unwrap_err().starts_with("not-installed:"));
+    }
+
+    #[test]
+    fn a_digest_pinned_manager_image_reads_as_signed_registry_image() {
+        let key = "-----BEGIN PUBLIC KEY-----
+-----END PUBLIC KEY-----
+";
+        let d = format!("sha256:{}", "c".repeat(64));
+        let i = SignedRegistryImage::parse(&format!("127.0.0.1:18980/bos/cloud-manager@{d}"), key).unwrap();
+        assert_eq!((i.repository.as_str(), i.digest.as_str()), ("127.0.0.1:18980/bos/cloud-manager", d.as_str()));
+        assert!(SignedRegistryImage::parse("bos-cloud-manager:local", key).is_none());
+        assert!(SignedRegistryImage::parse("r@sha256:abc", key).is_none());
+        assert!(SignedRegistryImage::parse(&format!("@{d}"), key).is_none());
+    }
 }
