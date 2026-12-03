@@ -99,9 +99,73 @@ pub fn verify_signature_manifest(
 
 /// Fetches `<repo>:sha256-<hex>.sig` from the plain-HTTP registry at `registry` (`host:port`) and verifies it.
 pub fn verify_image(registry: &str, repo: &str, image_digest: &str, pubkey_pem: &str) -> Result<(), VerifyError> {
+    verify_image_at(&format!("http://{registry}"), repo, image_digest, pubkey_pem)
+}
+
+/// The `key="value"` pairs of a `WWW-Authenticate: Bearer ...` header.
+fn bearer_params(header: &str) -> Option<Vec<(String, String)>> {
+    let rest = header.trim().strip_prefix("Bearer ").or_else(|| header.trim().strip_prefix("bearer "))?;
+    let mut out = Vec::new();
+    let mut s = rest;
+    while let Some(eq) = s.find('=') {
+        let k = s[..eq].trim().trim_start_matches(',').trim().to_string();
+        let v = s[eq + 1..].trim_start();
+        let (val, tail) = match v.strip_prefix('"') {
+            Some(q) => {
+                let end = q.find('"')?;
+                (q[..end].to_string(), &q[end + 1..])
+            }
+            None => {
+                let end = v.find(',').unwrap_or(v.len());
+                (v[..end].to_string(), &v[end..])
+            }
+        };
+        out.push((k, val));
+        s = tail;
+    }
+    Some(out)
+}
+
+/// The anonymous pull token a registry's `401` challenge points at (ghcr.io, Docker Hub). `None`: no usable challenge.
+fn anonymous_token(challenge: &str) -> Result<Option<String>, VerifyError> {
+    let Some(params) = bearer_params(challenge) else { return Ok(None) };
+    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let Some(realm) = get("realm").filter(|r| r.starts_with("https://")) else { return Ok(None) };
+    let mut req = ureq::get(&realm);
+    for k in ["service", "scope"] {
+        if let Some(v) = get(k) {
+            req = req.query(k, &v);
+        }
+    }
+    let text = req.call().map_err(|e| VerifyError::Fetch(format!("token: {e}")))?.into_string().map_err(|e| VerifyError::Fetch(format!("token: {e}")))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| VerifyError::Fetch(format!("token: {e}")))?;
+    Ok(v["token"].as_str().or(v["access_token"].as_str()).map(str::to_string))
+}
+
+/// Fetches `<repo>:sha256-<hex>.sig` from the registry v2 API at `base` (`https://ghcr.io`, or `http://127.0.0.1:5000`
+/// for a loopback test registry) and verifies it. A `401` with a Bearer challenge is answered with an anonymous pull
+/// token (public images only; a private registry's credentials are not handled here).
+pub fn verify_image_at(base: &str, repo: &str, image_digest: &str, pubkey_pem: &str) -> Result<(), VerifyError> {
     let tag = sig_tag(image_digest)?;
+    let token: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
     let get = |url: String, accept: &str| -> Result<Vec<u8>, VerifyError> {
-        let resp = ureq::get(&url).set("Accept", accept).call().map_err(|e| match e {
+        let call = |tok: Option<&str>| {
+            let mut r = ureq::get(&url).set("Accept", accept);
+            if let Some(t) = tok {
+                r = r.set("Authorization", &format!("Bearer {t}"));
+            }
+            r.call()
+        };
+        let first = call(token.borrow().as_deref());
+        let resp = match first {
+            Err(ureq::Error::Status(401, r)) if token.borrow().is_none() => {
+                let t = r.header("www-authenticate").map(anonymous_token).transpose()?.flatten().ok_or_else(|| VerifyError::Fetch("registry asks for credentials".into()))?;
+                *token.borrow_mut() = Some(t.clone());
+                call(Some(&t))
+            }
+            other => other,
+        };
+        let resp = resp.map_err(|e| match e {
             ureq::Error::Status(404, _) => VerifyError::NoSignatures,
             e => VerifyError::Fetch(e.to_string()),
         })?;
@@ -109,10 +173,23 @@ pub fn verify_image(registry: &str, repo: &str, image_digest: &str, pubkey_pem: 
         std::io::Read::read_to_end(&mut resp.into_reader(), &mut v).map_err(|e| VerifyError::Fetch(e.to_string()))?;
         Ok(v)
     };
+    let base = base.trim_end_matches('/');
     let manifest = get(
-        format!("http://{registry}/v2/{repo}/manifests/{tag}"),
+        format!("{base}/v2/{repo}/manifests/{tag}"),
         "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json",
     )?;
-    let blob = |d: &str| get(format!("http://{registry}/v2/{repo}/blobs/{d}"), "*/*").ok();
+    let blob = |d: &str| get(format!("{base}/v2/{repo}/blobs/{d}"), "*/*").ok();
     verify_signature_manifest(&manifest, blob, pubkey_pem, image_digest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bearer_params;
+
+    #[test]
+    fn bearer_challenge_parses() {
+        let p = bearer_params(r#"Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:a/b:pull""#).unwrap();
+        assert_eq!(p, [("realm".into(), "https://ghcr.io/token".into()), ("service".into(), "ghcr.io".into()), ("scope".into(), "repository:a/b:pull".into())]);
+        assert!(bearer_params("Basic realm=\"x\"").is_none());
+    }
 }

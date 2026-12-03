@@ -35,6 +35,15 @@ pub struct Target {
     pub domain: Option<String>,
     /// Memory kept for the OS and Docker, out of the fit check's `free`.
     pub reserve_mb: u64,
+    /// The network the edge and its upstreams share. `None`: `bos-edge` (section 7.1). A test sets its own.
+    pub edge_network: Option<String>,
+}
+
+impl Target {
+    /// The edge network's name.
+    pub fn edge_network(&self) -> &str {
+        self.edge_network.as_deref().unwrap_or(names::NETWORK_EDGE)
+    }
 }
 
 /// The binding key a provider template may use (`${binding.password}`): generated per binding at apply.
@@ -104,7 +113,7 @@ pub fn plan_install(rt: &dyn ContainerRuntime, state: &StateStore, input: &PlanI
         plan.images.push(PlanImage { service: n.id.clone(), reference: m.image.reference.clone(), digest: m.image.digest.clone(), signed: m.image_signed() });
         plan.containers.push(PlanContainer { name: names::container(&n.id), service: n.id.clone(), version: m.version.clone(), action: ContainerAction::Create });
         if m.is_edge() || m.web.is_some() || m.ports.iter().any(|p| p.expose == Expose::Proxy) {
-            nets.insert(names::NETWORK_EDGE.to_string());
+            nets.insert(input.target.edge_network().to_string());
         }
         // A provider always joins its own network, so a later dependent can reach it.
         if !m.provides.is_empty() {

@@ -14,9 +14,12 @@
 //!   transaction at the next start, dependency provisioning and secrets. [`spec`] builds a container from a manifest,
 //!   [`caddy`] the edge config, [`tar`] the archives `put_archive` takes.
 //!
+//! - [`cosign`] (slice B6): the [`SignatureVerifier`] over `battalion-cosign`.
+//!
 //! Update and rollback, adoption and backups come in later slices.
 
 pub mod caddy;
+pub mod cosign;
 pub mod executor;
 pub mod fake;
 pub mod planner;
@@ -26,6 +29,7 @@ pub mod state;
 pub mod tar;
 
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
+pub use cosign::CosignVerifier;
 pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, SignatureVerifier};
 pub use fake::FakeRuntime;
 pub use planner::{plan_install, verify_plan, PlanInput, Target};

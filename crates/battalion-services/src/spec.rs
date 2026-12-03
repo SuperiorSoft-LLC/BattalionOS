@@ -108,16 +108,16 @@ impl ProviderValues<'_> {
     }
 }
 
-/// The networks an instance joins (section 2.5): `bos-edge` when Caddy routes to it, `bos-<provider>` for each
+/// The networks an instance joins (section 2.5): `edge` (`bos-edge`) when Caddy routes to it, `bos-<provider>` for each
 /// provider it binds to, and its own `bos-<id>` when it provides a capability. Sorted, own network first.
-pub fn networks(id: &str, m: &ServiceManifest, bindings: &[StoredBinding]) -> Vec<String> {
+pub fn networks(id: &str, m: &ServiceManifest, bindings: &[StoredBinding], edge: &str) -> Vec<String> {
     let mut out = Vec::new();
     if !m.provides.is_empty() {
         out.push(names::provider_network(id));
     }
     let mut rest: Vec<String> = bindings.iter().filter(|b| b.dependent == id).map(|b| names::provider_network(&b.provider)).collect();
     if m.is_edge() || m.web.is_some() || m.ports.iter().any(|p| p.expose == Expose::Proxy) {
-        rest.push(names::NETWORK_EDGE.to_string());
+        rest.push(edge.to_string());
     }
     rest.sort();
     rest.dedup();
