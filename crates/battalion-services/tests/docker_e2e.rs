@@ -61,9 +61,12 @@ impl Drop for Cleanup {
                 docker_quiet(&["network", "rm", n]);
             }
         }
-        for i in docker_quiet(&["images", "--format", "{{.Repository}}@{{.Digest}}"]).lines() {
-            if i.contains("/bos-test-a4/") {
-                docker_quiet(&["rmi", i]);
+        // By image id: an untagged image pulled by digest may show no digest in `docker images`.
+        for line in docker_quiet(&["images", "--format", "{{.Repository}} {{.ID}}"]).lines() {
+            if let Some((repo, id)) = line.split_once(' ') {
+                if repo.contains("/bos-test-a4/") {
+                    docker_quiet(&["rmi", "-f", id]);
+                }
             }
         }
     }
