@@ -66,7 +66,16 @@ impl KnownHosts {
         }
         match russh::keys::check_known_hosts_path(host, port, key, &self.path) {
             Ok(true) => Ok(Lookup::Match),
-            Ok(false) => Ok(Lookup::Unknown),
+            // CM-SEC1: russh answers `false` (not `KeyChanged`) when the host is pinned under a key of ANOTHER algorithm.
+            // A man in the middle offering, say, an ECDSA key for a host pinned as ed25519 would then get a fresh TOFU
+            // prompt instead of the hard stop. Any recorded key for this host makes a non-matching key a change.
+            Ok(false) => match russh::keys::known_hosts::known_host_keys_path(host, port, &self.path) {
+                Ok(recorded) => match recorded.first() {
+                    Some((line, _)) => Ok(Lookup::Changed { line: *line }),
+                    None => Ok(Lookup::Unknown),
+                },
+                Err(e) => Err(SshError::Io(std::io::Error::other(e.to_string()))),
+            },
             Err(russh::keys::Error::KeyChanged { line }) => Ok(Lookup::Changed { line }),
             Err(e) => Err(SshError::Io(std::io::Error::other(e.to_string()))),
         }

@@ -152,8 +152,9 @@ impl Role {
     }
 }
 
-/// How a request proves who sent it. Exactly one shape per auth kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// How a request proves who sent it. Exactly one shape per auth kind. `Debug` never prints a session token (CM-SEC1:
+/// a logged request must not hand out a live bearer token); signatures are not secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Proof {
     /// `hello`, and every embedded call (the OS is the trusted principal there: `LocalTrust`).
@@ -293,12 +294,38 @@ pub struct SessionArgs {
     pub signature: String,
 }
 
-/// `session` answer: a token held in memory only, valid `services.sessionMs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `session` answer: a token held in memory only, valid `services.sessionMs`. `Debug` hides the token.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionAnswer {
     pub token: String,
     pub expires_at: u64,
+}
+
+impl std::fmt::Debug for SessionAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionAnswer").field("token", &"[redacted]").field("expires_at", &self.expires_at).finish()
+    }
+}
+
+impl std::fmt::Debug for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Proof::None => f.write_str("None"),
+            Proof::Session { .. } => f.debug_struct("Session").field("token", &"[redacted]").finish(),
+            Proof::Signed { device_id, rid, at, nonce, signature } => f
+                .debug_struct("Signed")
+                .field("device_id", device_id)
+                .field("rid", rid)
+                .field("at", at)
+                .field("nonce", nonce)
+                .field("signature", signature)
+                .finish(),
+            Proof::Api { rid, at, nonce, signature } => {
+                f.debug_struct("Api").field("rid", rid).field("at", at).field("nonce", nonce).field("signature", signature).finish()
+            }
+        }
+    }
 }
 
 /// A device in a manager's device set (`devices.json`, `devices.list`).

@@ -162,6 +162,9 @@ impl ContainerRuntime for DockerRuntime {
         if spec.labels.get(LABEL_MANAGED).map(String::as_str) != Some("true") {
             return Err(RuntimeError::new(RuntimeErrorKind::Other, format!("{}: refused, no {LABEL_MANAGED} label", spec.name)));
         }
+        if let Some(why) = convert::refused_spec(spec) {
+            return Err(RuntimeError::new(RuntimeErrorKind::Other, format!("{}: refused, {why}", spec.name)));
+        }
         let body = convert::create_body(spec);
         let opts = qp::CreateContainerOptions { name: Some(spec.name.clone()), ..Default::default() };
         let created = self.block(self.docker.create_container(Some(opts), body))?;
