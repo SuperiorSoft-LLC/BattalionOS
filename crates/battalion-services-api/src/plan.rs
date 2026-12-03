@@ -211,6 +211,8 @@ pub mod warnings {
     pub const COMPOSE_FIGHT: (&str, &str) = ("compose-fight", "once managed, running docker compose up for this project will fight the manager; use one or the other");
     pub const BIND_MOUNT: (&str, &str) = ("bind-mount", "this container mounts host paths; they are kept as they are");
     pub const ENV_TO_SECRETS: (&str, &str) = ("env-to-secrets", "the container's environment values are copied into the manager's secrets file");
+    /// CM-SEC4 L2: an adopted `manage` container's command, entrypoint and labels are recorded to recreate it.
+    pub const ARGS_IN_STATE: (&str, &str) = ("args-in-state", "the container's command, entrypoint and labels are kept in plain text in the manager's state to recreate it; a secret passed there is stored there too (move it to an environment value, which goes to the secrets file)");
     /// CM-SEC4 M2.
     pub const DOWNGRADE: (&str, &str) = ("downgrade", "this goes back to an older version than the one installed");
     /// CM-SEC4 M3: the installed version's image was signed, the new one is not.

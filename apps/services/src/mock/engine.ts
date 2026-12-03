@@ -457,7 +457,7 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
         for (const c of list)
           changes.push(
             mode === "watch"
-              ? { kind: "adopt", text: `Watch ${c.name}`, detail: "Status, logs, start, stop and restart. It is never recreated, so no updates." }
+              ? { kind: "adopt", text: `Watch ${c.name}`, detail: "Not read-only: status, logs, start, stop and restart. It is never recreated, so no updates." }
               : { kind: "adopt", text: `Manage ${c.name}`, detail: c.image.digest ? `${c.image.ref} pinned at ${c.image.digest}` : c.image.ref },
           );
         if (mode === "manage") {

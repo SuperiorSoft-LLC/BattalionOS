@@ -169,7 +169,7 @@ export interface PlanRequest {
   backup?: string;
   /** `adopt` / `release`: the containers (one, or every container of a compose project). `service` names the subject. */
   containers?: string[];
-  /** `adopt`: watch (status, logs, start/stop) or manage (the manager may recreate it). */
+  /** `adopt`: watch (status, logs, start/stop/restart: not read-only) or manage (the manager may recreate it). */
   mode?: AdoptMode;
   /** `devices.add`: the device to add. `service` is its id. */
   device?: NewDevice;

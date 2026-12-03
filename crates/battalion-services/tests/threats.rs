@@ -344,3 +344,26 @@ fn m5_a_route_another_service_serves_is_refused_on_install_and_on_update() {
     install(&e, &on("docs", "1.0.0", 'f', "shop.example.test", "/docs")).unwrap();
     update(&e, &on("api", "1.2.0", '1', "shop.example.test", "/api")).unwrap();
 }
+
+// ---- CM-SEC4 L2: what an adopted `manage` keeps in plain text is named in the plan ----
+
+#[test]
+fn l2_managing_a_container_with_labels_or_a_command_warns_that_they_are_kept_in_plain_state() {
+    use battalion_services::adopt;
+    use battalion_services::Foreign;
+    use battalion_services_api::adopt::AdoptMode;
+    let (_d, s) = store();
+    let rt = FakeRuntime::default();
+    let f = Foreign {
+        image: Some(ImageRef { repository: "example.test/app".into(), digest: digest('a') }),
+        repo_digests: vec![format!("example.test/app@{}", digest('a'))],
+        labels: [("traefik.http.middlewares.auth.basicauth.users".to_string(), "admin:$apr1$secret".to_string())].into_iter().collect(),
+        ..Default::default()
+    };
+    rt.add_foreign_with("app", f, ContainerStatus::Running);
+    let codes: Vec<String> = adopt::plan_adopt(&rt, &s, "app", AdoptMode::Manage).unwrap().warnings.into_iter().map(|w| w.code).collect();
+    assert!(codes.contains(&"args-in-state".to_string()), "{codes:?}");
+    // Watch records nothing of the container: no warning.
+    let codes: Vec<String> = adopt::plan_adopt(&rt, &s, "app", AdoptMode::Watch).unwrap().warnings.into_iter().map(|w| w.code).collect();
+    assert!(!codes.contains(&"args-in-state".to_string()), "{codes:?}");
+}
