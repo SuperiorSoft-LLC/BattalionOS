@@ -8,6 +8,7 @@ description = "Host base: paths, atomic store, locks, journal, app state machine
 [dependencies]
 battalion-app-api.workspace = true
 battalion-fs.workspace = true
+battalion-services-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 minisign-verify = "0.3"

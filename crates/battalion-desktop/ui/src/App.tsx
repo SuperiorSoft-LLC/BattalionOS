@@ -35,6 +35,7 @@ import type { ActionOffer, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 import { remoteAnswerText } from "./remoteApprove";
 import { PcApprovalSheet } from "./PcApprovalSheet";
+import { PcServicesSheet } from "./PcServicesSheet";
 import { allPcsOffline, findPcNotices, loadSeen, noticeTarget, pcNoticeText, saveSeen, startPcPoll, type PcNotice } from "./pcNotices";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
@@ -475,6 +476,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const [noticesState, setNoticesState] = useState<NoticesState | null>(null);
   // REMOTE-APPROVE-1: the approval sheet a tapped "Approve install" notice opens.
   const [approval, setApproval] = useState<{ rid: string; n: number } | null>(null);
+  // CM-B8: the plan sheet a tapped "Approve on <server>" notice opens.
+  const [servicesAsk, setServicesAsk] = useState<{ rid: string; n: number } | null>(null);
   const openRouteRef = useRef<(r: NoticeRoute) => void>(() => {});
   openRouteRef.current = (r: NoticeRoute) => {
     if (r.kind === "pc") {
@@ -482,6 +485,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       openArmoryRef.current();
     } else if (r.kind === "approve") {
       setApproval({ rid: r.rid, n: Date.now() });
+    } else if (r.kind === "services") {
+      setServicesAsk({ rid: r.rid, n: Date.now() });
     } else if (r.kind === "app" && appView(m, r.id).kind === "installed") {
       void open(r.id);
     }
@@ -590,6 +595,9 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionView key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
       {approval && os.pcApprovals && os.pcApprovalAnswer && (
         <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />
+      )}
+      {servicesAsk && os.pcServices && os.pcServicesAnswer && (
+        <PcServicesSheet key={servicesAsk.n} api={{ pcServices: os.pcServices, pcServicesAnswer: os.pcServicesAnswer }} rid={servicesAsk.rid} onClose={() => setServicesAsk(null)} onDone={(t) => setNotice(t, "ok")} />
       )}
       {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>

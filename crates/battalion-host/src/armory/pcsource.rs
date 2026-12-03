@@ -659,6 +659,85 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
     Err(bad(offline_text(&src.name)))
 }
 
+// ---- CM-B8: approve the PC's server changes from this phone ------------------------------------------------------------------
+
+/// One server change a paired PC offers this phone, as the plan sheet shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcServicesRequest {
+    pub pc: String,
+    pub pc_name: String,
+    #[serde(flatten)]
+    pub request: pcrepo::services::ServicesRequest,
+}
+
+/// What the paired PCs offer this phone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PcServices {
+    /// PCs where this phone manages at least one server.
+    pub enabled: Vec<String>,
+    pub requests: Vec<PcServicesRequest>,
+}
+
+/// The server changes every paired PC offers this phone (a PC that is offline, or where the phone manages nothing, gives
+/// none). Registers the phone's key with a PC that has none yet.
+pub fn fetch_pc_services(paths: &Paths) -> PcServices {
+    let mut out = PcServices::default();
+    for src in pc_sources(paths) {
+        let got = each_endpoint(paths, &src, |a, ep, bearer| {
+            let v: serde_json::Value = a.get(&format!("{ep}/v1/services")).set("Authorization", bearer).call()?.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            Ok(v)
+        });
+        let Some(v) = got else { continue };
+        if v.get("enabled").and_then(|e| e.as_bool()) != Some(true) {
+            continue;
+        }
+        if v.get("hasKey").and_then(|k| k.as_bool()) != Some(true) {
+            let _ = register_key(paths, &src);
+        }
+        out.enabled.push(src.id.clone());
+        let list: Vec<pcrepo::services::ServicesRequest> = v.get("requests").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
+        out.requests.extend(list.into_iter().map(|request| PcServicesRequest { pc: src.id.clone(), pc_name: src.name.clone(), request }));
+    }
+    out
+}
+
+/// The person's tap on the plan sheet. On approve the phone first re-hashes the plan it showed (a plan that does not match
+/// its `planSha256` is never signed), then signs the `battalionos-services-v1` message with its own OS device key, as its
+/// device id on that server. The PC checks it and relays it to the server's manager, which checks it again and records
+/// this phone as the signer. A decline is not signed. Answers the PC's words when it refused.
+pub fn answer_pc_services(paths: &Paths, pc: &str, request: &pcrepo::services::ServicesRequest, approve: bool) -> Result<bool> {
+    use pcrepo::services as sv;
+    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| bad(format!("no paired PC '{pc}' (it was unpaired)")))?;
+    let mut a = sv::ServicesAnswer { rid: request.offer.rid.clone(), decision: if approve { sv::APPROVE } else { sv::DECLINE }.into(), at: now_ms(), nonce: pcrepo::approvals::new_nonce(), signature: String::new() };
+    if approve {
+        if battalion_services_api::canonical::plan_sha256(&request.offer.plan) != request.offer.plan_sha256 {
+            return Err(bad("the plan the PC sent does not match its hash; nothing was signed"));
+        }
+        register_key(paths, &src)?;
+        let key = devicekey::DeviceKey::load_or_create(paths)?;
+        let msg = sv::signed_fields(request, a.at, &a.nonce).and_then(|f| f.message()).map_err(|e| bad(e.to_string()))?;
+        a.signature = key.sign(msg.as_bytes(), sv::SIGN_COMMENT);
+    }
+    let body = serde_json::to_string(&a).map_err(|e| bad(e.to_string()))?;
+    let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
+    let settings = PcRepoSettings::load(paths);
+    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000))?;
+    for ep in &src.endpoints {
+        match agent.post(&format!("{ep}/v1/services/answer")).set("Authorization", &format!("Bearer {}.{secret}", src.id)).set("Content-Type", "application/json").send_string(&body) {
+            Ok(_) => return Ok(approve),
+            Err(ureq::Error::Status(_, resp)) => {
+                let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                return Err(bad(why.unwrap_or_else(|| format!("{} refused the answer", src.name))));
+            }
+            Err(e) if is_pin_refusal(&e) => return Err(bad(PAIR_WRONG_PC)),
+            Err(_) => continue,
+        }
+    }
+    Err(bad(offline_text(&src.name)))
+}
+
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
