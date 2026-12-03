@@ -116,8 +116,9 @@ fn t11_without_a_device_approval_no_release_starts_a_takeover() {
     let (k, f) = (DeviceKey::generate().unwrap(), fake());
     let m = manager_with(dir.path(), &f, Some(k.public_line()));
     let text = release_text("0.2.0");
-    // A correctly signed release, but no session and no device signature.
-    assert_eq!(m.handle(&update_req(&text, &sign(&k, &text))).refusal(), Some(Refusal::NoSession));
+    // A correctly signed release, but no device signature over it (`manager.update` is a signed op: a session is not
+    // enough either).
+    assert_eq!(m.handle(&update_req(&text, &sign(&k, &text))).refusal(), Some(Refusal::SignatureRequired));
     assert_eq!(names(&f), vec![NAME.to_string()]);
     assert!(m.handover().is_none());
 }
