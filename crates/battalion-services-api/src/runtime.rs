@@ -327,14 +327,21 @@ pub trait ContainerRuntime: Send + Sync {
     fn inspect(&self, id: &str) -> Result<ContainerInspect>;
     /// Answers the container id.
     fn create(&self, spec: &ContainerSpec) -> Result<String>;
+    /// Refuses (`Conflict`) a container without the managed label, like every call below that acts on a container.
     fn start(&self, id: &str) -> Result<()>;
     fn stop(&self, id: &str, timeout_ms: u64) -> Result<()>;
+    /// Start a container the engine recorded as a `watch` adoption (CLOUD-MANAGER section 6: start, stop and restart
+    /// are offered, nothing else). It has no managed label, so this is the only call that reaches a foreign container;
+    /// the engine calls it only after reading the adoption record.
+    fn start_watched(&self, id: &str) -> Result<()>;
+    /// Stop a `watch` adoption; see [`ContainerRuntime::start_watched`].
+    fn stop_watched(&self, id: &str, timeout_ms: u64) -> Result<()>;
     /// Never removes volumes.
     fn remove(&self, id: &str) -> Result<()>;
     fn rename(&self, id: &str, name: &str) -> Result<()>;
-    /// An argv, never a shell.
+    /// An argv, never a shell. Managed containers only (a `watch` adoption is never exec'd into).
     fn exec(&self, id: &str, cmd: &[String], timeout_ms: u64) -> Result<ExecResult>;
-    /// Extract a tar archive at `path` in the container.
+    /// Extract a tar archive at `path` in the container. Managed containers only.
     fn put_archive(&self, id: &str, path: &str, tar: &[u8]) -> Result<()>;
     fn logs(&self, id: &str, opts: &LogOptions) -> Result<LogStream>;
     /// die, health_status, oom.

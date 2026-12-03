@@ -185,6 +185,11 @@ pub fn endpoint(alias: Option<&str>) -> EndpointSettings {
 /// - a capability outside the manifest allow list ([`battalion_services_api::manifest::CAP_ALLOW`]);
 /// - a volume whose source is not a plain volume name (a path, a drive letter) or whose target is not a clean
 ///   absolute container path.
+/// Whether an engine label map carries `org.battalionos.managed=true` (exactly; `True`, `1` or `false` do not count).
+pub fn is_managed(labels: &HashMap<String, String>) -> bool {
+    labels.get(battalion_services_api::names::LABEL_MANAGED).map(String::as_str) == Some("true")
+}
+
 pub fn refused_spec(spec: &ContainerSpec) -> Option<String> {
     for n in &spec.networks {
         let l = n.to_ascii_lowercase();
@@ -368,6 +373,16 @@ mod tests {
             }),
             stop_timeout_ms: Some(1500),
         }
+    }
+
+    #[test]
+    fn managed_label_must_be_exactly_true() {
+        let m = |v: &str| HashMap::from([(battalion_services_api::names::LABEL_MANAGED.to_string(), v.to_string())]);
+        assert!(is_managed(&m("true")));
+        for v in ["false", "True", "1", "", "true "] {
+            assert!(!is_managed(&m(v)), "{v:?}");
+        }
+        assert!(!is_managed(&HashMap::new()));
     }
 
     #[test]
