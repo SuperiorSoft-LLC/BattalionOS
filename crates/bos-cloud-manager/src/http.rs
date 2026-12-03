@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The loopback HTTP API (design sections 3.1 and 5.1): `GET /v1/hello` and `POST /v1/cmd`.
 //!
-//! Where it listens ([`listen_policy`], [`bind`]):
-//! - A plain process listens on loopback only and refuses any other address.
-//! - In the image (`BOS_MANAGER_NETNS=container`, set by the Dockerfile) the process has its container's own network
-//!   namespace. It listens on `0.0.0.0` there so the host can publish the port, and the host publishes it to its own
-//!   loopback only (`-p 127.0.0.1:18995:18995`, design section 5.3). The only way in is the SSH tunnel's `direct-tcpip`
-//!   channel to `127.0.0.1:18995` on the server.
-//! - If the container was started on the host's network instead (`--network host`), a wildcard address would listen on
-//!   every host interface: the manager sees the host's `docker0` bridge and falls back to loopback only.
+//! The listener binds a loopback address only, and [`bind`] refuses any other. The container runs with
+//! `--network host`, so its loopback is the server's loopback: the only way in is the SSH tunnel's `direct-tcpip`
+//! channel to `127.0.0.1:18995`. No port is published, and no other container (on any Docker network) can reach it.
 //!
 //! Also the small client the image uses as its health check (`bos-cloud-manager hello`): a distroless image has no
 //! curl.
@@ -22,47 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tiny_http::{Header, Method, Response, Server};
 
-/// The env var the image sets to say "this process has its own container network namespace".
-pub const NETNS_ENV: &str = "BOS_MANAGER_NETNS";
-
-/// What the process may listen on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListenPolicy {
-    /// Loopback only (a plain process, or a container on the host network).
-    LoopbackOnly,
-    /// The container's own namespace: any address of it; the host decides what it publishes.
-    ContainerNetns,
-}
-
-impl ListenPolicy {
-    /// The address used when `--addr` is not given.
-    pub fn default_ip(self) -> std::net::IpAddr {
-        match self {
-            ListenPolicy::LoopbackOnly => std::net::Ipv4Addr::LOCALHOST.into(),
-            ListenPolicy::ContainerNetns => std::net::Ipv4Addr::UNSPECIFIED.into(),
-        }
-    }
-}
-
-/// `container_env`: the image's [`NETNS_ENV`] is `container`. `host_net_visible`: the host's `docker0` bridge is
-/// visible, so this is the host's namespace whatever the env says.
-pub fn listen_policy(container_env: bool, host_net_visible: bool) -> ListenPolicy {
-    if container_env && !host_net_visible {
-        ListenPolicy::ContainerNetns
-    } else {
-        ListenPolicy::LoopbackOnly
-    }
-}
-
-/// The policy for this process.
-pub fn detect_listen_policy() -> ListenPolicy {
-    let env = std::env::var(NETNS_ENV).map(|v| v == "container").unwrap_or(false);
-    listen_policy(env, std::path::Path::new("/sys/class/net/docker0").exists())
-}
-
 #[derive(Debug)]
 pub enum BindError {
-    /// Not a loopback address under [`ListenPolicy::LoopbackOnly`]: refused before any socket is opened.
+    /// Not a loopback address: refused before any socket is opened.
     NotLoopback(SocketAddr),
     Io(String),
 }
@@ -76,8 +33,8 @@ impl std::fmt::Display for BindError {
     }
 }
 
-pub fn bind(addr: SocketAddr, policy: ListenPolicy) -> Result<Server, BindError> {
-    if policy == ListenPolicy::LoopbackOnly && !addr.ip().is_loopback() {
+pub fn bind(addr: SocketAddr) -> Result<Server, BindError> {
+    if !addr.ip().is_loopback() {
         return Err(BindError::NotLoopback(addr));
     }
     Server::http(addr).map_err(|e| BindError::Io(e.to_string()))
@@ -171,19 +128,8 @@ mod tests {
     #[test]
     fn bind_refuses_every_non_loopback_address() {
         for a in ["0.0.0.0:0", "[::]:0", "203.0.113.5:0", "198.51.100.1:0"] {
-            assert!(matches!(bind(a.parse().unwrap(), ListenPolicy::LoopbackOnly), Err(BindError::NotLoopback(_))), "{a}");
+            assert!(matches!(bind(a.parse().unwrap()), Err(BindError::NotLoopback(_))), "{a}");
         }
-    }
-
-    #[test]
-    fn the_wildcard_is_only_for_the_containers_own_namespace() {
-        assert_eq!(listen_policy(false, false), ListenPolicy::LoopbackOnly);
-        assert_eq!(listen_policy(true, false), ListenPolicy::ContainerNetns);
-        // --network host: the host's docker0 is visible, so loopback only even inside the image.
-        assert_eq!(listen_policy(true, true), ListenPolicy::LoopbackOnly);
-        assert_eq!(listen_policy(false, true), ListenPolicy::LoopbackOnly);
-        assert!(ListenPolicy::LoopbackOnly.default_ip().is_loopback());
-        assert!(ListenPolicy::ContainerNetns.default_ip().is_unspecified());
     }
 
     #[test]
@@ -210,7 +156,7 @@ mod tests {
     fn hello_over_a_real_loopback_socket() {
         let dir = tempfile::tempdir().unwrap();
         let m = Arc::new(manager(dir.path()));
-        let server = Arc::new(bind("127.0.0.1:0".parse().unwrap(), ListenPolicy::LoopbackOnly).unwrap());
+        let server = Arc::new(bind("127.0.0.1:0".parse().unwrap()).unwrap());
         let addr = server.server_addr().to_ip().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let t = {

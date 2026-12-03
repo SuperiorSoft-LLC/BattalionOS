@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # CM-B2 proof: build the bos-cloud-manager image locally and check it on Docker's Linux engine (Docker Desktop's VM),
-# in the run shape agreed with WebServices:
-#   docker run -d --name battalion-cloud-manager -v battalion-manager-state:/state \
+# in the production run shape (host networking; the manager binds 127.0.0.1:18995 itself, no port is published):
+#   docker run -d --name battalion-cloud-manager --network host -v battalion-manager-state:/state \
 #     -v /var/run/docker.sock:/var/run/docker.sock -v /etc/battalion/manager.json:/config/manager.json:ro \
-#     -p 127.0.0.1:18995:18995 <image> serve --config /config/manager.json
+#     <image> serve --config /config/manager.json
+# On Docker Desktop "the host" is its Linux VM: host networking there is the VM's own network namespace, the same
+# shape as a server's. No dind needed.
 # Touches only objects named bos-test-b2-* (plus busybox:1.36 for inspection, removed if this script pulled it) and
 # removes them on exit (the image too, unless KEEP_IMAGE=1). Run with Git Bash, not WSL 1.
 #
@@ -19,9 +21,7 @@ cd "$(dirname "$0")/.."
 
 P=bos-test-b2
 IMAGE="${IMAGE:-$P-cloud-manager:local}"
-PORT=18995                                # inside the container
-HP=$((20000 + RANDOM % 9000))             # host side; never 18990/8787/8788/8797/8798/9222
-HP2=$((HP + 1))
+PORT=18995                                # the production port (the image's health check probes it)
 KEY="RWQBAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJico" # a well-formed minisign public key, not a real device's
 TOKEN="b2-proof-token-$RANDOM$RANDOM"
 BB=busybox:1.36
@@ -43,13 +43,16 @@ trap cleanup EXIT
 
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
   echo "##infantry progress building $IMAGE"
-  docker build --progress=plain -f crates/bos-cloud-manager/Dockerfile -t "$IMAGE" . || { echo "FAIL build"; exit 1; }
+  docker build --progress=plain --build-arg CARGO_JOBS="${CARGO_BUILD_JOBS:-1}" -f crates/bos-cloud-manager/Dockerfile -t "$IMAGE" . || { echo "FAIL build"; exit 1; }
 fi
 echo "image: $IMAGE $(docker image inspect -f '{{.Size}}' "$IMAGE" | awk '{printf "%.1f MB", $1/1048576}')"
 docker pull -q $BB >/dev/null
 
 SOCK=(-v /var/run/docker.sock:/var/run/docker.sock)
 wait_hello() { for _ in $(seq 1 50); do docker exec "$1" /bos-cloud-manager hello >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+host_listeners() { docker run --rm --network host --name $P-netstat-$RANDOM $BB sh -c "netstat -ltn | grep ':$1 '" 2>&1; }
+BUSY=$(host_listeners $PORT)
+[ -z "$BUSY" ] || { echo "FAIL port $PORT is already in use on the engine host: $BUSY"; exit 1; }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 
 # The config file as cloud-init writes it (mode 0600 on the host). The manager's own helper writes it into a volume
@@ -58,25 +61,20 @@ CONFIG="{\"schema\":1,\"adminKey\":\"$KEY\",\"adminName\":\"B2 File PC\",\"apiUr
 echo "$CONFIG" | docker run -i --rm --name $P-cfg -v $P-config:/config "$IMAGE" helper write-secret --dir /config --name manager.json \
   && pass "config written with the image's own helper (write-secret)" || failc "config write"
 
-# 1. The agreed run shape.
-docker run -d --name $P-mgr "${SOCK[@]}" -v $P-state:/state -v $P-config:/config:ro -p 127.0.0.1:$HP:$PORT \
-  "$IMAGE" serve --config /config/manager.json >/dev/null || { echo "FAIL start"; exit 1; }
+# 1. The production run shape: host network, no -p.
+docker run -d --name $P-mgr --network host "${SOCK[@]}" -v $P-state:/state -v $P-config:/config:ro   "$IMAGE" serve --config /config/manager.json >/dev/null || { echo "FAIL start"; exit 1; }
 wait_hello $P-mgr
-HELLO=$(docker exec $P-mgr /bos-cloud-manager hello 2>&1)
-echo "$HELLO" | grep -q '"pairing":"paired"' && pass "hello on 127.0.0.1:$PORT inside the container, paired from the config's adminKey: $HELLO" || failc "hello inside: $HELLO"
-
-OUT=$(curl -s --max-time 5 "http://127.0.0.1:$HP/v1/hello")
-echo "$OUT" | grep -q '"ok":true' && pass "hello through the publish 127.0.0.1:$HP -> $PORT" || failc "hello through the publish: $OUT"
-
-PORTS=$(docker port $P-mgr | tr '\n' ' ')
-[ "$PORTS" = "$PORT/tcp -> 127.0.0.1:$HP " ] && pass "published to the host's loopback only: $PORTS" || failc "published: $PORTS"
+HELLO=$(docker run --rm --network host --name $P-hostprobe "$IMAGE" hello --addr 127.0.0.1:$PORT 2>&1)
+echo "$HELLO" | grep -q '"pairing":"paired"' && pass "(1) answers on the engine host's 127.0.0.1:$PORT, paired from the config's adminKey: $HELLO" || failc "(1) hello on host loopback: $HELLO"
 
 GW=$(docker network inspect bridge -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
-OUT=$(docker run --rm --name $P-probe "$IMAGE" hello --addr "$GW:$HP" --timeout-ms 1500 2>&1) \
-  && failc "reached the engine host's bridge address $GW:$HP: $OUT" || pass "not reachable on the engine host's bridge address $GW:$HP ($OUT)"
-LISTEN=$(docker run --rm --network host --name $P-netstat $BB sh -c "netstat -ltn | grep ':$HP '" 2>&1)
-echo "$LISTEN" | grep -q "127.0.0.1:$HP" && ! echo "$LISTEN" | grep -qE "0\.0\.0\.0:$HP|:::$HP" \
-  && pass "engine host listens on 127.0.0.1:$HP only: $(echo $LISTEN)" || failc "engine host listeners: $LISTEN"
+HOSTIP=$(docker run --rm --network host --name $P-ip $BB sh -c "ip -4 -o addr show eth0 | awk '{print \$4}' | cut -d/ -f1" 2>/dev/null | tr -d '\r')
+for a in $GW $HOSTIP; do
+  OUT=$(docker run --rm --name $P-probe-$RANDOM "$IMAGE" hello --addr "$a:$PORT" --timeout-ms 1500 2>&1)     && failc "(2) a default-bridge container reached $a:$PORT: $OUT" || pass "(2) a default-bridge container cannot reach the engine host at $a:$PORT ($OUT)"
+done
+LISTEN=$(host_listeners $PORT)
+echo "$LISTEN" | grep -q "127.0.0.1:$PORT" && ! echo "$LISTEN" | grep -qvE "127\.0\.0\.1:$PORT"   && pass "the engine host's only listener on $PORT is 127.0.0.1: $(echo $LISTEN)" || failc "engine host listeners: $LISTEN"
+[ -z "$(docker port $P-mgr)" ] && pass "no published ports" || failc "published: $(docker port $P-mgr)"
 
 LOGS=$(docker logs $P-mgr 2>&1)
 echo "$LOGS" | grep -q "admin device .*(B2 File PC) pinned" && pass "log: $(echo "$LOGS" | grep pinned)" || failc "pin log: $LOGS"
@@ -113,12 +111,11 @@ wait_hello $P-code
 docker logs $P-code 2>&1 | grep -qE "pairing code .*: [0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}" && pass "unpaired start prints a pairing code once" || failc "pair code: $(docker logs $P-code 2>&1)"
 docker exec $P-code /bos-cloud-manager recover --new-pair-code 2>&1 | grep -q "device set cleared; pairing code" && pass "recover --new-pair-code from the host shell" || failc "recover"
 
-# 5. --network host: the manager sees the host's docker0 and keeps to loopback.
-docker run -d --name $P-host --network host -v $P-state-host:/state "$IMAGE" serve --no-docker --port $HP2 >/dev/null
-sleep 2
-docker logs $P-host 2>&1 | grep -q "on http://127.0.0.1:$HP2 (LoopbackOnly" && pass "--network host falls back to 127.0.0.1:$HP2" || failc "host network: $(docker logs $P-host 2>&1)"
-OUT=$(docker exec $P-host /bos-cloud-manager serve --no-docker --state /tmp/x --addr 0.0.0.0 --port $((HP2 + 1)) 2>&1); RC=$?
-[ $RC -ne 0 ] && echo "$OUT" | grep -q "not a loopback address" && pass "on the host network, --addr 0.0.0.0 is refused" || failc "0.0.0.0 on host network (exit $RC): $OUT"
+# 5. A non-loopback listen address is refused, before any socket opens.
+for a in 0.0.0.0:18996 "[::]:18996"; do
+  OUT=$(docker run --rm --name $P-wide-$RANDOM -v $P-state-wide:/state "$IMAGE" serve --no-docker --listen "$a" 2>&1); RC=$?
+  [ $RC -ne 0 ] && echo "$OUT" | grep -q "not a loopback address" && pass "--listen $a refused (exit $RC)" || failc "--listen $a (exit $RC): $OUT"
+done
 
 # 6. Helper modes from the same image.
 OUT=$(docker run --rm --name $P-helper -v $P-state:/data:ro -v $P-backups:/backups "$IMAGE" helper snapshot --out /backups/t1 --volume state=/data --meta '{"version":"test"}' 2>&1)

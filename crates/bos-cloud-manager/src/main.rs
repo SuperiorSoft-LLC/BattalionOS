@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! bos-cloud-manager serve  [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code]
-//!                          [--addr IP] [--port N] [--docker PATH | --no-docker] [--takeover]
+//!                          [--listen IP:PORT] [--docker PATH | --no-docker] [--takeover]
 //! bos-cloud-manager recover --new-pair-code [--state DIR]
 //! bos-cloud-manager hello  [--addr IP:PORT] [--timeout-ms N]
 //! bos-cloud-manager helper snapshot     --out DIR --volume NAME=DIR... [--meta JSON] [--level N]
@@ -118,19 +118,15 @@ fn main() -> ExitCode {
 
 fn serve(raw: &[String]) -> ExitCode {
     const FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code"];
-    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "addr", "port", "docker", "no-docker", "takeover", "new-pair-code"];
+    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code"];
     let args = match Args::parse(raw, FLAGS).and_then(|a| a.check(OPTS).map(|_| a)) {
         Ok(a) => a,
         Err(e) => return usage(&e),
     };
-    let policy = http::detect_listen_policy();
-    let ip: IpAddr = match args.get("addr").map(str::parse).transpose() {
-        Ok(ip) => ip.unwrap_or(policy.default_ip()),
-        Err(_) => return usage("--addr must be an IP address"),
-    };
-    let port_arg: Option<u16> = match args.num("port") {
-        Ok(p) => p,
-        Err(e) => return usage(&e),
+    // `--listen IP:PORT`; default 127.0.0.1 and the `port` setting (18995). A non-loopback address is refused.
+    let listen: Option<SocketAddr> = match args.get("listen").map(str::parse).transpose() {
+        Ok(a) => a,
+        Err(_) => return usage("--listen must be IP:PORT (a loopback address, e.g. 127.0.0.1:18995)"),
     };
     // The install config: the file, then the flags over it. The bootstrap token can only come from the file.
     let file = match args.get("config") {
@@ -161,9 +157,9 @@ fn serve(raw: &[String]) -> ExitCode {
         }
         Err(LockError::Io(e)) => return fail(&format!("cannot take the serving lock: {e}")),
     }
-    let addr = SocketAddr::new(ip, port_arg.unwrap_or(settings.port));
-    // Refuse a forbidden address before touching anything else.
-    let server = match http::bind(addr, policy) {
+    let addr = listen.unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.port));
+    // Refuse a non-loopback address before touching anything else.
+    let server = match http::bind(addr) {
         Ok(s) => s,
         Err(e) => return fail(&e.to_string()),
     };
@@ -222,7 +218,7 @@ fn serve(raw: &[String]) -> ExitCode {
             return fail(&format!("cannot register signal handler: {e}"));
         }
     }
-    log(&format!("serving {} on http://{addr} ({policy:?}; instance {instance}, state {})", manager::VERSION, root.display()));
+    log(&format!("serving {} on http://{addr} (instance {instance}, state {})", manager::VERSION, root.display()));
     http::serve(&server, &mgr, settings.max_body_bytes, Duration::from_millis(settings.poll_ms), &stop);
     drop(bootstrap);
     log("stopped");

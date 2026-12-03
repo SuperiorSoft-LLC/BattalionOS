@@ -33,7 +33,7 @@ pub struct ManagerFile {
 /// the cheapest choice that works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// The loopback port (`port`, default `services.managerPort` 18995).
+    /// The loopback port (`port`, default `services.managerPort` 18995); `--listen` wins.
     pub port: u16,
     /// The largest `POST /v1/cmd` body accepted (`limits.maxBodyBytes`).
     pub max_body_bytes: usize,

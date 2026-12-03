@@ -8,8 +8,8 @@
 # toolchain. ring (rustls) and zstd compile their C parts with Alpine's gcc.
 FROM rust:1.91-alpine AS build
 RUN apk add --no-cache musl-dev gcc
-ARG CARGO_JOBS=2
-ENV RUSTFLAGS="-C target-feature=+crt-static" CARGO_TERM_COLOR=never
+ARG CARGO_JOBS=1
+ENV RUSTFLAGS="-C target-feature=+crt-static" CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_JOBS}
 WORKDIR /src
 COPY . .
 # An explicit --target keeps RUSTFLAGS off host artifacts (proc-macros must stay dynamic libraries).
@@ -26,11 +26,8 @@ LABEL org.opencontainers.image.title="bos-cloud-manager" \
       org.opencontainers.image.description="BattalionOS Cloud Manager (headless)" \
       org.opencontainers.image.licenses="MPL-2.0"
 VOLUME ["/state"]
-# This process has its container's own network namespace: it listens on 0.0.0.0:18995 there, and the host publishes the
-# port to its own loopback only (-p 127.0.0.1:18995:18995). On --network host the manager sees the host's docker0 and
-# listens on loopback only. A plain process (no BOS_MANAGER_NETNS) always listens on loopback only.
-ENV BOS_MANAGER_NETNS=container
-EXPOSE 18995
+# The API listens on loopback only (127.0.0.1:18995 by default; --listen refuses any other address). The container runs
+# with --network host, so that loopback is the server's, reached only through the SSH tunnel; no port is published.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/bos-cloud-manager", "hello"]
 ENTRYPOINT ["/bos-cloud-manager"]
 CMD ["serve"]

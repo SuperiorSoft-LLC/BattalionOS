@@ -8,7 +8,7 @@ volume `battalion-manager-state` at `/state`.
 
 | Command | What it does |
 |---|---|
-| `serve [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code] [--addr IP] [--port N] [--docker PATH \| --no-docker] [--takeover]` | Opens `/state` (makes `manager.json` and its `instanceId` once), takes `/state/serve.lock` (a second manager on the same volume exits 3), pins the admin from `--admin-key` or prints a one-time pairing code (design 4.2), and serves the API on port 18995 (see "Where it listens"). |
+| `serve [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code] [--listen IP:PORT] [--docker PATH \| --no-docker] [--takeover]` | Opens `/state` (makes `manager.json` and its `instanceId` once), takes `/state/serve.lock` (a second manager on the same volume exits 3), pins the admin from `--admin-key` or prints a one-time pairing code (design 4.2), and serves the API on `127.0.0.1:18995` (see "Where it listens"). |
 | `recover --new-pair-code [--state DIR]` | Host shell only: clears the device set and prints a fresh pairing code. Restart the manager afterwards. |
 | `hello [--addr IP:PORT] [--timeout-ms N]` | `GET /v1/hello`; prints the answer, exit 0 on 200. The image's health check. |
 | `helper snapshot --out DIR --volume NAME=DIR... [--meta JSON] [--level N]` | One `NAME.tar.zst` per volume and a `manifest.json` (`--meta` plus each file's sha256 and size). |
@@ -38,16 +38,15 @@ JSON, mode 0600 (a file readable by group or others is refused), camelCase, unkn
 
 ## Where it listens
 
-- A plain process listens on loopback only and refuses any other `--addr`.
-- The image sets `BOS_MANAGER_NETNS=container`: the process has its container's own network namespace, listens on
-  `0.0.0.0:18995` there, and the host publishes the port to its own loopback only (`-p 127.0.0.1:18995:18995`).
-- On `--network host` the manager sees the host's `docker0` bridge and falls back to loopback only.
+Loopback only: `--listen` defaults to `127.0.0.1:<port setting>` (18995) and any non-loopback address is refused before a
+socket opens. The container runs with `--network host`, so its loopback is the server's; no port is published, and no
+container on any Docker network can reach the API. The only way in is the SSH tunnel's `direct-tcpip` channel.
 
 ## Settings (`/state/manager.json` `settings`)
 
 | Key | Default | |
 |---|---|---|
-| `port` | 18995 | `--port` wins |
+| `port` | 18995 | `--listen` wins |
 | `limits.maxBodyBytes` | 1048576 | largest `POST /v1/cmd` body |
 | `limits.takeoverWaitMs` | 60000 | how long `serve --takeover` waits for the serving lock |
 | `limits.pollMs` | 250 | how often the accept loop checks for SIGTERM |
@@ -64,8 +63,13 @@ only way in is the SSH tunnel's `direct-tcpip` channel; no port is published:
 
 ```sh
 docker run -d --name battalion-cloud-manager --network host --restart unless-stopped \
-  -v /var/run/docker.sock:/var/run/docker.sock -v battalion-manager-state:/state <tag>
+  -v battalion-manager-state:/state \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /etc/battalion/manager.json:/config/manager.json:ro \
+  <tag> serve --config /config/manager.json
 ```
+
+`--config` is optional (a manual install runs plain `serve`, which logs a pairing code).
 
 `scripts/cloud-manager-image-proof.sh` builds the image and checks it on Docker's Linux engine with `bos-test-b2-*`
 objects only, then removes them.
