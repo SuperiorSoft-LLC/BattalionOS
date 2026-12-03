@@ -10,15 +10,23 @@
 //! - [`resolver`]: dependencies (section 2.4): version ranges, cycles refused, a shared provider by default, an own
 //!   instance on `shared: false`, topological order.
 //! - [`planner`]: the install plan (section 7.2) and its `planSha256`, including the memory fit check.
+//! - [`executor`] (slice A4): the journaled install and remove of section 7.2, undo on failure, recovery of a crashed
+//!   transaction at the next start, dependency provisioning and secrets. [`spec`] builds a container from a manifest,
+//!   [`caddy`] the edge config, [`tar`] the archives `put_archive` takes.
 //!
-//! The executor (journaled apply), health, rollback, adoption and Caddy come in later slices.
+//! Update and rollback, adoption and backups come in later slices.
 
+pub mod caddy;
+pub mod executor;
 pub mod fake;
 pub mod planner;
 pub mod resolver;
+pub mod spec;
 pub mod state;
+pub mod tar;
 
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
+pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, SignatureVerifier};
 pub use fake::FakeRuntime;
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};
