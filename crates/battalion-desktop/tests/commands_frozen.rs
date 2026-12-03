@@ -360,3 +360,18 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
     }
     assert!(native.contains("allow-os-frame-armory\"") && !native.contains("os-armory-repair"));
 }
+
+#[test]
+fn the_services_calls_need_services_manage() {
+    // CM-A7: the Services app's page reaches the embedded engine only through os_frame_services, which checks the calling window,
+    // then that the frame's app holds services.manage (installed signed by the OS key), before anything runs. Not for app windows.
+    let src = read("src/commands.rs");
+    let body = src.split("pub async fn os_frame_services(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    let gate = body.find("authorize_frame(").expect("checks the calling window");
+    let holds = body.find("holds_privileged(").expect("checks the permission and the key");
+    let run = body.find("services_call(").expect("then runs the call");
+    assert!(gate < holds && holds < run && body.contains("services_calls::require(") && body.contains("PERM_SERVICES_MANAGE"), "window, then holder, then the call");
+    let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
+    assert!(main.contains("allow-os-frame-services\"") && native.contains("allow-os-frame-services\""));
+    assert!(!app.contains("os-frame-services"), "not for app windows");
+}

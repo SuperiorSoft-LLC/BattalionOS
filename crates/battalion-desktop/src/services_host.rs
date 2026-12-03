@@ -1,0 +1,1002 @@
+// SPDX-License-Identifier: MPL-2.0
+//! CM-A7 (CLOUD-MANAGER.md 1.1, 3.3, 8.1): the embedded Cloud Manager engine for the target "This PC". No window here: the
+//! Tauri commands (`os_frame_services`, `commands.rs`) call this, and the tests drive it on the engine's fake runtime.
+//!
+//! - **Docker Desktop.** The runtime is Docker Desktop's named pipe (or `/var/run/docker.sock`), reached through
+//!   `battalion-docker`. Not answering is a normal state: This PC is listed as not reachable with one fixed sentence, and
+//!   when Docker Desktop is installed but not running "Start Docker Desktop" is offered ([`LocalServices::docker_start`]).
+//! - **Reconcile at start** ([`LocalServices::reconcile`]): settle a transaction a crash left open (the engine's journal),
+//!   read every installed service's container and record what it really is, and report containers that carry this
+//!   engine's labels but that no state names (never deleted: the engine removes nothing it cannot prove it made).
+//! - **Events** ([`Events`]): `os://services-progress`, `os://services-done` and `os://services-changed`, which the shell
+//!   passes to the Services app's frame as `os_services_progress` / `os_services_done` / `os_services_changed`. A watcher
+//!   thread follows Docker's events (die, health, oom) for this engine's containers and says "changed".
+//! - **State** (section 3.3): `<home>/services/local/` is This PC's engine state (the `/state` layout), `<home>/services/
+//!   targets.json` the servers (phase B), and `os.json` `"services"` the settings, each with a default.
+//!
+//! Answers have the shapes of the Services app's `apps/services/src/types.ts`; an error is `"<code>: <one sentence>"`.
+
+use crate::services_calls::THIS_PC;
+use battalion_services::executor::{Engine, InstallRequest};
+use battalion_services::planner::Target;
+use battalion_services::resolver::{Catalog as _, MemoryCatalog};
+use battalion_services::state::StateStore;
+use battalion_services_api::catalog::ServiceCatalog;
+use battalion_services_api::command::{AuditLine, ServiceState};
+use battalion_services_api::manifest::PortRef;
+use battalion_services_api::names;
+use battalion_services_api::plan::{BindingAction, ContainerAction, SecretAction, VolumeAction};
+use battalion_services_api::runtime::{ContainerInspect, ContainerStatus, HealthStatus, ListFilter, LogOptions, LogSource};
+use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Where the shell's events go (Tauri's `emit` in the app, a recorder in tests).
+pub trait Events: Send + Sync {
+    fn emit(&self, host_event: &str, payload: Value);
+}
+
+/// Opens a runtime: Docker in the app, the fake in tests.
+pub type Connect = Box<dyn Fn() -> Result<Arc<dyn ContainerRuntime>, String> + Send + Sync>;
+
+/// The `os.json` `"services"` numbers this host reads (missing keys default, unknown keys are ignored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSettings {
+    /// `watchRetryMs`: how long the event watcher waits before it tries Docker again.
+    pub watch_retry_ms: u64,
+    /// `logTailDefault` / `logTailMax`: log lines a read answers.
+    pub log_tail_default: u64,
+    pub log_tail_max: u64,
+    /// `dockerStartWaitMs`: how long after "Start Docker Desktop" the host watches for it to answer.
+    pub docker_start_wait_ms: u64,
+    /// `reserveMb`: memory kept for Docker itself, out of the plan's fit check.
+    pub reserve_mb: u64,
+    /// `dockerDesktopPath`: Docker Desktop's program, when not at its usual place.
+    pub docker_desktop_path: Option<PathBuf>,
+    /// `domain`: This PC's `${target.domain}` (`auto` routes become `<id>.<domain>`); `""` = none.
+    pub domain: Option<String>,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        HostSettings { watch_retry_ms: 5_000, log_tail_default: 200, log_tail_max: 5_000, docker_start_wait_ms: 120_000, reserve_mb: 256, docker_desktop_path: None, domain: Some("localhost".into()) }
+    }
+}
+
+impl HostSettings {
+    pub fn from_section(s: &Map<String, Value>) -> HostSettings {
+        let d = HostSettings::default();
+        let n = |k: &str, def: u64| s.get(k).and_then(Value::as_u64).unwrap_or(def);
+        HostSettings {
+            watch_retry_ms: n("watchRetryMs", d.watch_retry_ms).max(100),
+            log_tail_default: n("logTailDefault", d.log_tail_default).max(1),
+            log_tail_max: n("logTailMax", d.log_tail_max).max(1),
+            docker_start_wait_ms: n("dockerStartWaitMs", d.docker_start_wait_ms),
+            reserve_mb: n("reserveMb", d.reserve_mb),
+            docker_desktop_path: s.get("dockerDesktopPath").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
+            domain: match s.get("domain").and_then(Value::as_str) {
+                Some(d) => (!d.is_empty()).then(|| d.to_string()),
+                None => d.domain,
+            },
+        }
+    }
+}
+
+/// What the start reconcile did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Transactions a crash left open, settled: `(subject, outcome)` (`install-undone`, `remove-finished`).
+    pub recovered: Vec<(String, String)>,
+    /// Services whose recorded state changed to what their container is: `(id, from, to)`.
+    pub updated: Vec<(String, String, String)>,
+    /// Containers with this engine's labels that no installed service names. Reported, never removed.
+    pub orphans: Vec<String>,
+}
+
+const NOT_YET_SERVERS: &str = "not_available: servers are connected in a later version of BattalionOS";
+const DOCKER_DOWN: &str = "Docker Desktop is not running.";
+const DOCKER_MISSING: &str = "Docker Desktop is not installed on this PC.";
+/// The actor this PC's own writes are audited as (the embedded form trusts the OS: `LocalTrust`).
+const ACTOR: &str = "this-pc";
+
+fn refusal(r: Refusal) -> String {
+    format!("{}: {}", r.code(), r.message())
+}
+
+fn io_err<E: std::fmt::Display>(e: E) -> String {
+    eprintln!("services: {e}");
+    refusal(Refusal::Internal)
+}
+
+/// The embedded engine of This PC and what it needs around it.
+pub struct LocalServices {
+    home: PathBuf,
+    state: StateStore,
+    connect: Connect,
+    rt: Mutex<Option<Arc<dyn ContainerRuntime>>>,
+    events: Mutex<Option<Arc<dyn Events>>>,
+    /// The last Docker reachability the watcher reported, so "changed" is said once per change.
+    up: Mutex<Option<bool>>,
+}
+
+impl LocalServices {
+    /// The engine over `<home>/services/local/`, reaching Docker with `connect`.
+    pub fn open(home: &Path, connect: Connect) -> Result<Arc<LocalServices>, String> {
+        let state = StateStore::open(home.join("services").join("local")).map_err(io_err)?;
+        Ok(Arc::new(LocalServices { home: home.to_path_buf(), state, connect, rt: Mutex::new(None), events: Mutex::new(None), up: Mutex::new(None) }))
+    }
+
+    /// Docker Desktop (or the platform's engine) as the runtime.
+    pub fn docker() -> Connect {
+        Box::new(|| battalion_docker::DockerRuntime::connect_local().map(|r| Arc::new(r) as Arc<dyn ContainerRuntime>).map_err(|e| e.to_string()))
+    }
+
+    pub fn set_events(&self, events: Arc<dyn Events>) {
+        *self.events.lock().unwrap_or_else(|p| p.into_inner()) = Some(events);
+    }
+
+    pub fn state(&self) -> &StateStore {
+        &self.state
+    }
+
+    fn emit(&self, host_event: &str, payload: Value) {
+        if let Some(e) = self.events.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            e.emit(host_event, payload);
+        }
+    }
+
+    fn changed(&self) {
+        self.emit(crate::services_calls::HOST_CHANGED, json!({"target": THIS_PC}));
+    }
+
+    fn os_section(&self) -> Map<String, Value> {
+        let v: Option<Value> = battalion_host::store::read_json(&self.home.join("os.json")).ok().flatten();
+        v.and_then(|v| v.get("services").and_then(Value::as_object).cloned()).unwrap_or_default()
+    }
+
+    pub fn settings(&self) -> HostSettings {
+        HostSettings::from_section(&self.os_section())
+    }
+
+    /// Docker Desktop's program when it is installed (the setting, else its usual place).
+    pub fn docker_desktop(&self) -> Option<PathBuf> {
+        if let Some(p) = self.settings().docker_desktop_path {
+            return p.is_file().then_some(p);
+        }
+        docker_desktop_default().filter(|p| p.is_file())
+    }
+
+    /// The runtime when it answers. A dead connection is dropped so the next call connects again.
+    fn runtime(&self) -> Result<Arc<dyn ContainerRuntime>, String> {
+        let mut slot = self.rt.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(rt) = slot.clone() {
+            if rt.info().is_ok() {
+                return Ok(rt);
+            }
+            *slot = None;
+        }
+        let rt = (self.connect)().map_err(|_| format!("runtime-down: {DOCKER_DOWN}"))?;
+        rt.info().map_err(|_| format!("runtime-down: {DOCKER_DOWN}"))?;
+        *slot = Some(rt.clone());
+        Ok(rt)
+    }
+
+    fn engine_target(&self) -> Target {
+        let s = self.settings();
+        Target { domain: s.domain, reserve_mb: s.reserve_mb }
+    }
+
+    /// The engine over `rt`, with the numbers of `os.json` `"services"` (the desktop's form of `manager.json` settings).
+    fn engine<'a>(&'a self, rt: &'a dyn ContainerRuntime) -> Result<Engine<'a>, String> {
+        let settings = battalion_services::EngineSettings::from_settings(&self.os_section());
+        Ok(Engine::new(rt, &self.state, self.engine_target()).map_err(refusal)?.with_settings(settings))
+    }
+
+    fn check_target(target: &str) -> Result<(), String> {
+        if target == THIS_PC {
+            Ok(())
+        } else if target.is_empty() {
+            Err("bad_args: name a target".into())
+        } else {
+            Err(NOT_YET_SERVERS.into())
+        }
+    }
+
+    // ---------------------------------------------------------------- reconcile
+
+    /// The start reconcile (section 1.1): settle what a crash left open, record each service's real state, report orphans.
+    /// Docker not answering is not an error: there is nothing to reconcile against yet, and the watcher runs it again
+    /// when Docker comes up.
+    pub fn reconcile(&self) -> Result<Reconciled, String> {
+        let rt = self.runtime()?;
+        let engine = self.engine(&*rt)?;
+        let mut out = Reconciled { recovered: engine.recover().map_err(refusal)?.into_iter().map(|r| (r.subject, r.outcome)).collect(), ..Reconciled::default() };
+        let _lock = self.state.lock().map_err(refusal)?;
+        let instance = self.state.instance_id().map_err(io_err)?;
+        let installed = self.state.installed_all().map_err(io_err)?;
+        for (id, mut inst, _) in installed.iter().cloned() {
+            let live = inspect_service(&*rt, &id, &inst.container_id);
+            let to = live_state(&inst.state, live.as_ref());
+            if to != inst.state {
+                out.updated.push((id.clone(), state_name(&inst.state), state_name(&to)));
+                inst.state = to;
+                if let Some(c) = &live {
+                    inst.container_id = c.id.clone();
+                }
+                self.state.write_installed(&id, &inst).map_err(io_err)?;
+            }
+        }
+        let known: Vec<String> = installed.iter().map(|(id, _, _)| names::container(id)).collect();
+        let mut labels = battalion_services_api::runtime::Labels::new();
+        labels.insert(names::LABEL_MANAGED.into(), "true".into());
+        labels.insert(names::LABEL_INSTANCE.into(), instance);
+        for c in rt.list(&ListFilter { all: true, labels }).map_err(|e| refusal(e.refusal()))? {
+            let name = c.name.trim_start_matches('/').to_string();
+            // A container a running transaction renames (`-next`, `-prev`) belongs to its service.
+            let base = name.trim_end_matches("-next").trim_end_matches("-prev");
+            if !known.iter().any(|k| k == base) {
+                out.orphans.push(name);
+            }
+        }
+        if !(out.recovered.is_empty() && out.updated.is_empty()) {
+            self.changed();
+        }
+        Ok(out)
+    }
+
+    /// Follow Docker for as long as the process lives: reconcile each time it comes up, say "changed" when it goes or comes
+    /// and on each event of this engine's containers. One thread; it waits `watchRetryMs` between tries.
+    pub fn spawn_watcher(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = std::thread::Builder::new().name("services-watch".into()).spawn(move || loop {
+            match me.runtime() {
+                Ok(rt) => {
+                    if me.set_up(true) {
+                        if let Err(e) = me.reconcile() {
+                            eprintln!("services: reconcile: {e}");
+                        }
+                        me.changed();
+                    }
+                    let instance = me.state.instance_id().unwrap_or_default();
+                    if let Ok(stream) = rt.events() {
+                        for ev in stream {
+                            match ev {
+                                Ok(ev) if names::owned_by(&ev.labels, &instance) => me.changed(),
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    // The stream ended: Docker stopped or the connection dropped. The next turn finds out which.
+                    *me.rt.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                }
+                Err(_) => {
+                    if me.set_up(false) {
+                        me.changed();
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(me.settings().watch_retry_ms));
+        });
+    }
+
+    /// Record Docker's reachability; true when it changed.
+    fn set_up(&self, up: bool) -> bool {
+        let mut slot = self.up.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = *slot != Some(up);
+        *slot = Some(up);
+        changed
+    }
+
+    // ---------------------------------------------------------------- targets
+
+    /// This PC (Docker Desktop's state) and the servers of `targets.json` (listed, not connected yet: phase B).
+    pub fn targets(&self) -> Value {
+        let desktop = self.docker_desktop();
+        let mut local = json!({"id": THIS_PC, "label": "This PC", "kind": "local"});
+        match self.runtime().and_then(|rt| rt.info().map_err(|e| e.to_string())) {
+            Ok(info) => {
+                local["reachable"] = json!(true);
+                local["runtime"] = json!({
+                    "engine": if desktop.is_some() { "Docker Desktop" } else { "Docker Engine" },
+                    "version": info.engine_version, "os": info.os, "arch": info.arch, "memoryMb": info.total_memory_mb,
+                });
+                local["docker"] = json!({"installed": true, "running": true, "canStart": false});
+            }
+            Err(_) => {
+                local["reachable"] = json!(false);
+                local["reason"] = json!(if desktop.is_some() { DOCKER_DOWN } else { DOCKER_MISSING });
+                local["docker"] = json!({"installed": desktop.is_some(), "running": false, "canStart": desktop.is_some()});
+            }
+        }
+        let mut out = vec![local];
+        let saved: Option<Vec<Value>> = battalion_host::store::read_json(&self.home.join("services").join("targets.json")).ok().flatten();
+        for t in saved.unwrap_or_default() {
+            let kind = t.get("kind").and_then(Value::as_str).unwrap_or("ssh");
+            let Some(id) = t.get("id").and_then(Value::as_str).filter(|i| *i != THIS_PC && kind != "local") else { continue };
+            let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            out.push(json!({
+                "id": id, "label": t.get("label").and_then(Value::as_str).unwrap_or(id), "kind": kind, "reachable": false,
+                "reason": "Servers are connected in a later version of BattalionOS.", "comingSoon": kind == "droplet",
+                "server": {"host": s("host"), "port": t.get("port").and_then(Value::as_u64).unwrap_or(22), "user": s("user"),
+                           "hostKeyFingerprint": s("hostKeyPin"), "pairing": "unpaired"},
+            }));
+        }
+        Value::Array(out)
+    }
+
+    /// "Start Docker Desktop": start its program (it shows its own window and asks the person what it needs), then watch
+    /// for it to answer for `dockerStartWaitMs` and say "changed" when it does.
+    pub fn docker_start(self: &Arc<Self>) -> Result<Value, String> {
+        if self.runtime().is_ok() {
+            return Ok(json!({"started": false, "running": true}));
+        }
+        let exe = self.docker_desktop().ok_or_else(|| format!("not_available: {DOCKER_MISSING}"))?;
+        std::process::Command::new(&exe).spawn().map_err(|e| {
+            eprintln!("services: start {}: {e}", exe.display());
+            "upstream: Docker Desktop did not start; start it from the Start menu".to_string()
+        })?;
+        let me = self.clone();
+        let wait = Duration::from_millis(self.settings().docker_start_wait_ms);
+        let poll = Duration::from_millis(self.settings().watch_retry_ms.min(2_000));
+        let _ = std::thread::Builder::new().name("services-docker-start".into()).spawn(move || {
+            let until = Instant::now() + wait;
+            while Instant::now() < until {
+                std::thread::sleep(poll);
+                if me.runtime().is_ok() {
+                    if me.set_up(true) {
+                        let _ = me.reconcile();
+                    }
+                    me.changed();
+                    return;
+                }
+            }
+        });
+        Ok(json!({"started": true, "running": false}))
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    /// `services.list`: each installed service as the page draws it, its state read from its container.
+    pub fn list(&self, target: &str) -> Result<Value, String> {
+        Self::check_target(target)?;
+        let rt = self.runtime()?;
+        let bindings = self.state.bindings().map_err(io_err)?;
+        let catalog = self.load_catalog().1;
+        let mut out = Vec::new();
+        for (id, inst, m) in self.state.installed_all().map_err(io_err)? {
+            let live = inspect_service(&*rt, &id, &inst.container_id);
+            let state = live_state(&inst.state, live.as_ref());
+            let (state_text, reason) = page_state(&state, live.as_ref());
+            let health = live.as_ref().map_or("none", |c| health_name(c.health));
+            let newest = catalog.versions(&m.id).into_iter().map(|v| v.version).filter_map(|v| battalion_app_api::Version::parse(&v).map(|p| (p, v))).max_by(|a, b| a.0.cmp(&b.0));
+            let available = newest.filter(|(p, _)| battalion_app_api::Version::parse(&inst.version).is_some_and(|cur| p > &cur)).map(|(_, v)| v);
+            let mut s = json!({
+                "id": id, "name": m.name, "version": inst.version, "state": state_text, "health": health,
+                "memoryMb": 0, "usedBy": bindings.iter().filter(|b| b.provider == id).map(|b| b.dependent.clone()).collect::<Vec<_>>(),
+                "depends": bindings.iter().filter(|b| b.dependent == id).map(|b| b.provider.clone()).collect::<Vec<_>>(),
+                "image": {"ref": m.image.reference, "digest": inst.image_digest, "signedBy": signed_by(&m)},
+                "settings": settings_of(&m),
+            });
+            let o = s.as_object_mut().expect("object");
+            if let Some(p) = &m.publisher {
+                o.insert("publisher".into(), json!(p));
+            }
+            if let Some(r) = reason {
+                o.insert("reason".into(), json!(r));
+            }
+            if let Some(u) = live.as_ref().and_then(|c| web_url(&m, c)) {
+                o.insert("url".into(), json!(u));
+            }
+            if let Some(mb) = m.resources.as_ref().and_then(|r| r.memory_mb) {
+                o.insert("memoryLimitMb".into(), json!(mb));
+            }
+            if let Some(v) = available {
+                o.insert("available".into(), json!(v));
+            }
+            if let Some(p) = &inst.previous {
+                o.insert("previous".into(), json!(p.version));
+            }
+            out.push(s);
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// A service's last log lines (`tail`, bounded by `logTailMax`).
+    pub fn logs(&self, target: &str, service: &str, tail: Option<u64>) -> Result<Value, String> {
+        Self::check_target(target)?;
+        let s = self.settings();
+        let rt = self.runtime()?;
+        let inst = self.state.installed(service).map_err(io_err)?.ok_or_else(|| refusal(Refusal::UnknownService))?;
+        let id = if inst.container_id.is_empty() { names::container(service) } else { inst.container_id };
+        let opts = LogOptions { since: None, tail: Some(tail.unwrap_or(s.log_tail_default).min(s.log_tail_max)), follow: false };
+        let mut out = Vec::new();
+        for l in rt.logs(&id, &opts).map_err(|e| refusal(e.refusal()))? {
+            let l = l.map_err(|e| refusal(e.refusal()))?;
+            out.push(json!({"at": iso_ms(l.at), "stream": if l.source == LogSource::Stderr { "stderr" } else { "stdout" }, "text": l.text}));
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// The audit log of This PC (both sides: on This PC the device and the engine keep the same log), with its chain check.
+    pub fn audit(&self, target: &str) -> Result<Value, String> {
+        Self::check_target(target)?;
+        let lines = self.state.audit().map_err(io_err)?;
+        let chain = match self.state.audit_verify().map_err(io_err)? {
+            Ok(()) => json!({"ok": true}),
+            Err(seq) => json!({"ok": false, "brokenAt": seq}),
+        };
+        let entries: Vec<Value> = lines.iter().map(audit_entry).collect();
+        Ok(json!({"entries": entries, "chain": chain}))
+    }
+
+    /// Containers on This PC this engine does not manage, read-only (adopting them is a later slice).
+    pub fn adoptable(&self, target: &str) -> Result<Value, String> {
+        Self::check_target(target)?;
+        let rt = self.runtime()?;
+        let instance = self.state.instance_id().map_err(io_err)?;
+        let mut out = Vec::new();
+        for c in rt.list(&ListFilter { all: true, labels: Default::default() }).map_err(|e| refusal(e.refusal()))? {
+            if names::owned_by(&c.labels, &instance) || c.labels.contains_key(names::LABEL_MANAGED) {
+                continue;
+            }
+            let Ok(i) = rt.inspect(&c.id) else { continue };
+            let compose = match (i.labels.get("com.docker.compose.project"), i.labels.get("com.docker.compose.service")) {
+                (Some(p), Some(s)) => json!({"project": p, "service": s}),
+                _ => Value::Null,
+            };
+            let mut v = json!({
+                "id": i.id, "name": i.name.trim_start_matches('/'), "image": {"ref": i.image, "digest": i.image_digest},
+                "state": container_state(i.status), "health": health_name(i.health),
+                "ports": i.ports.iter().map(|p| match (p.host_ip.as_deref(), p.host_port) {
+                    (ip, Some(h)) => format!("{}:{h}->{}/{}", ip.unwrap_or("0.0.0.0"), p.container, p.protocol),
+                    _ => format!("{}/{}", p.container, p.protocol),
+                }).collect::<Vec<_>>(),
+                "mounts": i.mounts.iter().map(|m| json!({"source": m.source, "target": m.target, "bind": m.kind == "bind"})).collect::<Vec<_>>(),
+                "networks": i.networks, "created": "",
+                "envNames": i.env.iter().filter_map(|e| e.split('=').next()).collect::<Vec<_>>(),
+                "watchOnly": "Adopting containers comes in a later version of BattalionOS.",
+            });
+            if !compose.is_null() {
+                v["compose"] = compose;
+            }
+            out.push(v);
+        }
+        Ok(Value::Array(out))
+    }
+
+    // ---------------------------------------------------------------- catalog
+
+    /// The catalog sources of `os.json` `services.sources`.
+    fn sources(&self) -> Vec<String> {
+        self.os_section().get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    }
+
+    /// Every source read: the page's catalog, and the engine's catalog of verified manifests.
+    fn load_catalog(&self) -> (Value, MemoryCatalog) {
+        let mut sources = Vec::new();
+        let mut entries: Vec<Value> = Vec::new();
+        let mut rejected = Vec::new();
+        let mut engine = MemoryCatalog::new();
+        for url in self.sources() {
+            match read_source(&url) {
+                Ok((cat, skipped, dir)) => {
+                    sources.push(json!({"url": url, "ok": true}));
+                    for s in skipped {
+                        rejected.push(json!({"id": s.id.unwrap_or_else(|| format!("entry {}", s.index + 1)), "reason": s.why}));
+                    }
+                    for e in cat.services {
+                        if entries.iter().any(|x| x["id"] == json!(e.id)) {
+                            rejected.push(json!({"id": e.id, "reason": "Listed by an earlier source; the first is kept."}));
+                            continue;
+                        }
+                        match verified_versions(&e, &dir) {
+                            Ok(ms) if !ms.is_empty() => {
+                                entries.push(catalog_entry(&e, &ms));
+                                for m in ms {
+                                    engine.add(m);
+                                }
+                            }
+                            Ok(_) => rejected.push(json!({"id": e.id, "reason": "No version could be read."})),
+                            Err(why) => rejected.push(json!({"id": e.id, "reason": why})),
+                        }
+                    }
+                }
+                Err(why) => sources.push(json!({"url": url, "ok": false, "error": why})),
+            }
+        }
+        (json!({"sources": sources, "entries": entries, "rejected": rejected}), engine)
+    }
+
+    pub fn catalog(&self, target: &str) -> Result<Value, String> {
+        Self::check_target(target)?;
+        Ok(self.load_catalog().0)
+    }
+
+    /// Add a `file:` catalog source (the page picked the file). It must read as a catalog; a repeat is kept once.
+    pub fn catalog_add(&self, url: &str) -> Result<Value, String> {
+        read_source(url).map_err(|why| format!("bad_args: {why}"))?;
+        let path = self.home.join("os.json");
+        let mut os: Value = battalion_host::store::read_json(&path).map_err(io_err)?.unwrap_or_else(|| json!({}));
+        if !os.is_object() {
+            os = json!({});
+        }
+        let services = os.as_object_mut().expect("object").entry("services").or_insert_with(|| json!({}));
+        if !services.is_object() {
+            *services = json!({});
+        }
+        let list = services.as_object_mut().expect("object").entry("sources").or_insert_with(|| json!([]));
+        if !list.is_array() {
+            *list = json!([]);
+        }
+        let arr = list.as_array_mut().expect("array");
+        if !arr.iter().any(|v| v.as_str() == Some(url)) {
+            arr.push(json!(url));
+        }
+        battalion_host::store::write_json(&path, &os).map_err(io_err)?;
+        self.changed();
+        Ok(json!({"url": url}))
+    }
+
+    // ---------------------------------------------------------------- plan and apply
+
+    /// The engine plan of a page request, with the catalog it was made from.
+    fn engine_plan(&self, rt: &dyn ContainerRuntime, req: &Value) -> Result<(Plan, Option<ServiceManifest>, MemoryCatalog), String> {
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+        let service = crate::services_calls::need(req, "service", crate::services_calls::PLAN)?;
+        let engine = self.engine(rt)?;
+        let catalog = self.load_catalog().1;
+        match op {
+            "install" => {
+                let m = pick_version(&catalog, &service, req.get("version").and_then(Value::as_str))?;
+                let asked = asked_of(&m, req);
+                let plan = engine.plan_install(&InstallRequest { manifest: &m, manifest_json: None, catalog: &catalog, asked: &asked }).map_err(refusal)?;
+                Ok((plan, Some(m), catalog))
+            }
+            "remove" => Ok((engine.plan_remove(&service, crate::services_calls::flag(req, "deleteData")).map_err(refusal)?, None, catalog)),
+            "" => Err("bad_args: name an op".into()),
+            other => Err(format!("not_available: '{other}' comes in a later version of BattalionOS")),
+        }
+    }
+
+    /// `plan`: what would happen, as the plan sheet draws it, and its `planSha256` (the engine plan's hash).
+    pub fn plan(&self, req: &Value) -> Result<Value, String> {
+        let target = crate::services_calls::need(req, "target", crate::services_calls::PLAN)?;
+        Self::check_target(&target)?;
+        let rt = self.runtime()?;
+        let (plan, m, _) = self.engine_plan(&*rt, req)?;
+        let service = req.get("service").and_then(Value::as_str).unwrap_or("");
+        let installed = self.state.installed(service).ok().flatten();
+        let name = m.as_ref().map(|m| m.name.clone()).or_else(|| self.state.manifest(service).ok().flatten().map(|m| m.name)).unwrap_or_else(|| service.to_string());
+        let mut page = page_plan(&plan, &target, &name);
+        if let Some(i) = installed {
+            page["fromVersion"] = json!(i.version);
+        }
+        if let Some(m) = &m {
+            page["toVersion"] = json!(m.version);
+        }
+        Ok(json!({"plan": page, "planSha256": plan.sha256()}))
+    }
+
+    /// `apply`: the person allowed the plan. Refused at once when the plan changed (`plan-changed`); otherwise the engine
+    /// runs on its own thread (it re-plans and checks the hash again inside its lock) and the page hears progress and done.
+    pub fn apply(self: &Arc<Self>, req: &Value) -> Result<Value, String> {
+        let target = crate::services_calls::need(req, "target", crate::services_calls::APPLY)?;
+        Self::check_target(&target)?;
+        let signed = crate::services_calls::need(req, "planSha256", crate::services_calls::APPLY)?;
+        let rt = self.runtime()?;
+        let (plan, _, _) = self.engine_plan(&*rt, req)?;
+        if plan.sha256() != signed {
+            return Err(refusal(Refusal::PlanChanged));
+        }
+        let rid = battalion_services::state::new_uuid().map_err(io_err)?;
+        let (me, req, op) = (self.clone(), req.clone(), req.get("op").and_then(Value::as_str).unwrap_or("").to_string());
+        let service = req.get("service").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = rid.clone();
+        std::thread::Builder::new()
+            .name("services-apply".into())
+            .spawn(move || {
+                let word = if op == "remove" { "Removing…" } else { "Installing…" };
+                me.emit(crate::services_calls::HOST_PROGRESS, json!({"target": THIS_PC, "service": service, "op": op, "step": "apply", "text": word, "percent": null, "rid": id}));
+                let r = me.run_apply(&*rt, &req, &signed);
+                let mut done = json!({"target": THIS_PC, "service": service, "op": op, "ok": r.is_ok(), "rid": id});
+                if let Err(e) = r {
+                    done["error"] = json!(e);
+                }
+                me.emit(crate::services_calls::HOST_DONE, done);
+                me.changed();
+            })
+            .map_err(io_err)?;
+        Ok(json!({"rid": rid}))
+    }
+
+    fn run_apply(&self, rt: &dyn ContainerRuntime, req: &Value, signed: &str) -> Result<(), String> {
+        let service = req.get("service").and_then(Value::as_str).unwrap_or("");
+        let engine = self.engine(rt)?;
+        match req.get("op").and_then(Value::as_str) {
+            Some("install") => {
+                let catalog = self.load_catalog().1;
+                let m = pick_version(&catalog, service, req.get("version").and_then(Value::as_str))?;
+                let asked = asked_of(&m, req);
+                engine.install(&InstallRequest { manifest: &m, manifest_json: None, catalog: &catalog, asked: &asked }, signed, ACTOR).map(|_| ()).map_err(refusal)
+            }
+            Some("remove") => engine.remove(service, crate::services_calls::flag(req, "deleteData"), signed, ACTOR).map(|_| ()).map_err(refusal),
+            _ => Err("bad_args: name an op".into()),
+        }
+    }
+
+    /// `start`, `stop`, `restart` (session level: they change no image, data or trust). Recorded and audited.
+    pub fn power(&self, target: &str, service: &str, op: &str) -> Result<Value, String> {
+        Self::check_target(target)?;
+        let rt = self.runtime()?;
+        let _lock = self.state.lock().map_err(refusal)?;
+        let mut inst = self.state.installed(service).map_err(io_err)?.ok_or_else(|| refusal(Refusal::UnknownService))?;
+        let m = self.state.manifest(service).map_err(io_err)?;
+        let id = if inst.container_id.is_empty() { names::container(service) } else { inst.container_id.clone() };
+        let stop_ms = m.as_ref().and_then(|m| m.run.as_ref()).and_then(|r| r.stop_timeout_ms).unwrap_or(10_000);
+        let r = match op {
+            "start" => rt.start(&id),
+            "stop" => rt.stop(&id, stop_ms),
+            _ => rt.stop(&id, stop_ms).and_then(|()| rt.start(&id)),
+        };
+        let outcome = if r.is_ok() { "done" } else { "failed" };
+        let _ = self.state.audit_append(AuditLine {
+            seq: 0, at: 0, actor: ACTOR.into(), op: op.into(), subject: service.into(), rid: None, plan_sha256: None, outcome: outcome.into(),
+            refusal: r.as_ref().err().map(|e| e.refusal().code().to_string()), prev_hash: String::new(), hash: String::new(),
+        });
+        r.map_err(|e| refusal(e.refusal()))?;
+        inst.state = if op == "stop" { ServiceState::Stopped } else { ServiceState::Running };
+        self.state.write_installed(service, &inst).map_err(io_err)?;
+        drop(_lock);
+        self.changed();
+        if op != "stop" {
+            self.emit(crate::services_calls::HOST_DONE, json!({"target": THIS_PC, "service": service, "op": "restart", "ok": true}));
+        }
+        Ok(Value::Null)
+    }
+}
+
+// -------------------------------------------------------------------- helpers (pure)
+
+#[cfg(windows)]
+fn docker_desktop_default() -> Option<PathBuf> {
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    Some(pf.join("Docker").join("Docker").join("Docker Desktop.exe"))
+}
+
+#[cfg(target_os = "macos")]
+fn docker_desktop_default() -> Option<PathBuf> {
+    Some(PathBuf::from("/Applications/Docker.app/Contents/MacOS/Docker"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn docker_desktop_default() -> Option<PathBuf> {
+    Some(PathBuf::from("/opt/docker-desktop/bin/docker-desktop"))
+}
+
+/// The container of service `id`: by its recorded id, else by its name.
+fn inspect_service(rt: &dyn ContainerRuntime, id: &str, container_id: &str) -> Option<ContainerInspect> {
+    (!container_id.is_empty()).then(|| rt.inspect(container_id).ok()).flatten().or_else(|| rt.inspect(&names::container(id)).ok())
+}
+
+/// What a service is, from its container. A transaction's state (installing, updating...) is the journal's business, so a
+/// recorded `failed` stays failed until a person acts, and a missing container is failed.
+fn live_state(recorded: &ServiceState, live: Option<&ContainerInspect>) -> ServiceState {
+    let Some(c) = live else { return ServiceState::Failed };
+    match c.status {
+        ContainerStatus::Running if c.health == HealthStatus::Unhealthy => ServiceState::Unhealthy,
+        ContainerStatus::Running => ServiceState::Running,
+        ContainerStatus::Restarting => ServiceState::Starting,
+        _ if *recorded == ServiceState::Failed => ServiceState::Failed,
+        ContainerStatus::Exited | ContainerStatus::Dead if c.exit_code.is_some_and(|x| x != 0) && *recorded == ServiceState::Running => ServiceState::Failed,
+        _ => ServiceState::Stopped,
+    }
+}
+
+fn state_name(s: &ServiceState) -> String {
+    serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// The page's five states, and the fixed sentence of a failed one.
+fn page_state(s: &ServiceState, live: Option<&ContainerInspect>) -> (&'static str, Option<&'static str>) {
+    match s {
+        ServiceState::Running | ServiceState::Unhealthy => ("running", None),
+        ServiceState::Starting | ServiceState::Installing => ("starting", None),
+        ServiceState::Updating | ServiceState::RollingBack | ServiceState::Removing => ("updating", None),
+        ServiceState::Stopped => ("stopped", None),
+        ServiceState::Failed if live.is_none() => ("failed", Some("Its container is gone; remove the service and install it again.")),
+        ServiceState::Failed => ("failed", Some("It stopped with an error; see its logs.")),
+    }
+}
+
+fn health_name(h: HealthStatus) -> &'static str {
+    match h {
+        HealthStatus::Healthy => "healthy",
+        HealthStatus::Unhealthy => "unhealthy",
+        HealthStatus::Starting => "starting",
+        HealthStatus::None => "none",
+    }
+}
+
+fn container_state(s: ContainerStatus) -> &'static str {
+    match s {
+        ContainerStatus::Running => "running",
+        ContainerStatus::Restarting => "restarting",
+        ContainerStatus::Paused => "paused",
+        ContainerStatus::Created => "created",
+        _ => "exited",
+    }
+}
+
+fn signed_by(m: &ServiceManifest) -> Value {
+    match m.signature.as_ref().and_then(|s| s.cosign.as_ref()) {
+        Some(_) => json!(m.publisher.clone().unwrap_or_else(|| "its publisher".into())),
+        None => Value::Null,
+    }
+}
+
+/// A service's settings as the page lists them: plain env values, and `ask` secrets (never their value).
+fn settings_of(m: &ServiceManifest) -> Vec<Value> {
+    let mut out: Vec<Value> = m.env.iter().filter(|(_, v)| !v.contains("${")).map(|(k, v)| json!({"key": k, "label": k, "value": v})).collect();
+    for s in &m.secrets {
+        if let Some(a) = &s.ask {
+            out.push(json!({"key": s.name, "label": a.label, "value": "", "secret": true, "set": true}));
+        }
+    }
+    out
+}
+
+/// This PC's address of a service with a web part: its published loopback port.
+fn web_url(m: &ServiceManifest, c: &ContainerInspect) -> Option<String> {
+    let web = m.web.as_ref()?;
+    let port = match &web.port {
+        PortRef::Number(n) => *n,
+        PortRef::Name(name) => m.ports.iter().find(|p| &p.name == name)?.container,
+    };
+    let hp = c.ports.iter().find(|p| p.container == port && p.host_port.is_some())?.host_port?;
+    Some(format!("http://127.0.0.1:{hp}{}", web.path))
+}
+
+fn audit_entry(l: &AuditLine) -> Value {
+    let mut v = json!({
+        "seq": l.seq, "at": iso_ms(l.at), "actor": l.actor, "actorName": if l.actor == ACTOR { "This PC".to_string() } else { l.actor.clone() },
+        "op": l.op, "subject": l.subject, "rid": l.rid.clone().unwrap_or_default(),
+        "outcome": if l.refusal.is_some() { "refused" } else { "accepted" }, "target": THIS_PC, "prevHash": l.prev_hash, "hash": l.hash,
+    });
+    if let Some(p) = &l.plan_sha256 {
+        v["planSha256"] = json!(p);
+    }
+    if let Some(r) = &l.refusal {
+        v["refusal"] = json!(match Refusal::from_code(r) {
+            Some(x) => format!("{r}: {}", x.message()),
+            None => r.clone(),
+        });
+    }
+    v
+}
+
+/// Milliseconds since the epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+pub fn iso_ms(ms: u64) -> String {
+    let (secs, milli) = (ms / 1000, ms % 1000);
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+/// A catalog source read: `file:` only in this version (C4 brings the hosted catalog).
+fn read_source(url: &str) -> Result<(ServiceCatalog, Vec<battalion_services_api::catalog::Skipped>, PathBuf), String> {
+    let path = file_url_path(url).ok_or_else(|| "only file: catalog sources are read in this version of BattalionOS".to_string())?;
+    let text = std::fs::read_to_string(&path).map_err(|_| format!("{} cannot be read", path.display()))?;
+    let (cat, skipped) = ServiceCatalog::parse(&text).map_err(|e| e.to_string())?;
+    Ok((cat, skipped, path.parent().map(Path::to_path_buf).unwrap_or_default()))
+}
+
+/// The path of a `file:` url (`file:///C:/x/catalog.json`, `file:///srv/catalog.json`), percent escapes decoded.
+pub fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix('/').filter(|r| r.len() > 2 && r.as_bytes()[1] == b':').map(str::to_string).unwrap_or_else(|| rest.to_string());
+    let mut bytes = Vec::with_capacity(rest.len());
+    let raw = rest.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                bytes.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    let s = String::from_utf8(bytes).ok()?;
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// A manifest or signature location of a catalog entry: a `file:` url, or a path relative to the catalog's folder.
+fn entry_path(dir: &Path, loc: &str) -> Result<PathBuf, String> {
+    if loc.starts_with("file:") {
+        return file_url_path(loc).ok_or_else(|| format!("{loc} is not a file url"));
+    }
+    if loc.contains("://") {
+        return Err("only file: manifests are read in this version of BattalionOS".into());
+    }
+    if loc.split(['/', '\\']).any(|p| p == "..") || Path::new(loc).is_absolute() {
+        return Err(format!("{loc} leaves the catalog's folder"));
+    }
+    Ok(dir.join(loc))
+}
+
+/// Every version of a catalog entry whose `service.json` verifies against the entry's publisher key and parses.
+fn verified_versions(e: &battalion_services_api::catalog::ServiceCatalogEntry, dir: &Path) -> Result<Vec<ServiceManifest>, String> {
+    let line = battalion_host::armory::trust::key_line(&e.public_key).ok_or("its publicKey is empty")?;
+    let key = minisign_verify::PublicKey::from_base64(&line).map_err(|_| "its publicKey is not a minisign key".to_string())?;
+    let mut out = Vec::new();
+    for v in &e.versions {
+        let text = std::fs::read(entry_path(dir, &v.manifest_url)?).map_err(|_| format!("version {}: service.json cannot be read", v.version))?;
+        let sig = std::fs::read_to_string(entry_path(dir, &v.manifest_sig_url)?).map_err(|_| format!("version {}: its signature cannot be read", v.version))?;
+        let sig = minisign_verify::Signature::decode(&sig).map_err(|_| format!("version {}: the signature is not minisign", v.version))?;
+        key.verify(&text, &sig, false).map_err(|_| format!("version {}: service.json is not signed by the entry's publicKey", v.version))?;
+        let m = ServiceManifest::parse(&String::from_utf8_lossy(&text)).map_err(|err| format!("version {}: {err}", v.version))?;
+        if m.id != e.id || m.version != v.version {
+            return Err(format!("version {}: service.json names {} {}", v.version, m.id, m.version));
+        }
+        out.push(m);
+    }
+    Ok(out)
+}
+
+/// A catalog entry as the page lists it: its versions newest first.
+fn catalog_entry(e: &battalion_services_api::catalog::ServiceCatalogEntry, ms: &[ServiceManifest]) -> Value {
+    let mut ms: Vec<&ServiceManifest> = ms.iter().collect();
+    ms.sort_by(|a, b| battalion_app_api::Version::parse(&b.version).cmp(&battalion_app_api::Version::parse(&a.version)));
+    let newest = ms[0];
+    let mut v = json!({
+        "id": e.id, "name": e.name, "publisher": e.publisher.clone().or_else(|| newest.publisher.clone()).unwrap_or_default(),
+        "summary": e.summary.clone().or_else(|| newest.summary.clone()).unwrap_or_default(),
+        "depends": newest.depends.iter().map(|d| d.service.clone()).collect::<Vec<_>>(),
+        "versions": ms.iter().map(|m| json!({
+            "version": m.version, "image": {"ref": m.image.reference, "digest": m.image.digest, "signedBy": signed_by(m)},
+            "memoryMinMb": m.resources.as_ref().and_then(|r| r.memory_min_mb).unwrap_or(0), "summary": m.summary,
+        })).collect::<Vec<_>>(),
+    });
+    if let Some(l) = &newest.license {
+        v["license"] = json!(l);
+    }
+    if let Some(h) = &newest.homepage {
+        v["homepage"] = json!(h);
+    }
+    v
+}
+
+/// The catalog version to install: the one named, else the newest.
+fn pick_version(cat: &MemoryCatalog, service: &str, version: Option<&str>) -> Result<ServiceManifest, String> {
+    let all = cat.versions(service);
+    let m = match version.filter(|v| !v.is_empty()) {
+        Some(v) => all.into_iter().find(|m| m.version == v),
+        None => all.into_iter().filter_map(|m| battalion_app_api::Version::parse(&m.version).map(|p| (p, m))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, m)| m),
+    };
+    m.ok_or_else(|| refusal(Refusal::NotInCatalog))
+}
+
+/// The `ask` secrets the person typed on the plan sheet (`settings`), for the service being installed.
+fn asked_of(m: &ServiceManifest, req: &Value) -> BTreeMap<(String, String), String> {
+    let typed = req.get("settings").and_then(Value::as_object);
+    m.secrets
+        .iter()
+        .filter(|s| s.ask.is_some())
+        .filter_map(|s| typed.and_then(|t| t.get(&s.name)).and_then(Value::as_str).map(|v| ((m.id.clone(), s.name.clone()), v.to_string())))
+        .collect()
+}
+
+/// The engine plan as the plan sheet draws it (types.ts `Plan`). Nothing secret is in either.
+pub fn page_plan(p: &Plan, target: &str, name: &str) -> Value {
+    let mut changes = Vec::new();
+    for i in &p.images {
+        changes.push(json!({"kind": "pull", "text": format!("Download {}", i.reference), "detail": i.digest}));
+    }
+    for n in &p.networks {
+        changes.push(json!({"kind": "network", "text": format!("Network {n}")}));
+    }
+    for v in &p.volumes {
+        changes.push(match v.action {
+            VolumeAction::Create => json!({"kind": "volume", "text": format!("Create volume {}", v.name)}),
+            VolumeAction::Keep => json!({"kind": "volume", "text": format!("Keep volume {}", v.name)}),
+            VolumeAction::Delete => json!({"kind": "volume", "text": format!("Delete volume {} and its data", v.name), "destructive": true}),
+            VolumeAction::Restore => json!({"kind": "restore", "text": format!("Restore volume {}", v.name), "destructive": true}),
+        });
+    }
+    for s in &p.secrets {
+        let text = match s.action {
+            SecretAction::Generate => format!("Make a new {} for {}", s.name, s.service),
+            SecretAction::Ask => format!("Use the {} you typed for {}", s.name, s.service),
+            SecretAction::Keep => format!("Keep {}'s {}", s.service, s.name),
+        };
+        changes.push(json!({"kind": "secret", "text": text}));
+    }
+    for b in &p.bindings {
+        changes.push(match b.action {
+            BindingAction::Provision => json!({"kind": "dependency", "text": format!("{} gets its {} from {}", b.dependent, b.alias, b.provider)}),
+            BindingAction::Keep => json!({"kind": "dependency", "text": format!("{} keeps its {} on {}", b.dependent, b.alias, b.provider)}),
+            BindingAction::Deprovision => json!({"kind": "dependency", "text": format!("Delete {}'s {} on {}", b.dependent, b.alias, b.provider), "destructive": true}),
+        });
+    }
+    for c in &p.containers {
+        let (kind, verb) = match c.action {
+            ContainerAction::Create => ("create", "Create"),
+            ContainerAction::Recreate => ("replace", "Replace"),
+            ContainerAction::Start => ("create", "Start"),
+            ContainerAction::Stop => ("remove", "Stop"),
+            ContainerAction::Rename => ("replace", "Rename"),
+            ContainerAction::Remove => ("remove", "Remove"),
+        };
+        changes.push(json!({"kind": kind, "text": format!("{verb} {} ({} {})", c.name, c.service, c.version)}));
+    }
+    for r in &p.routes {
+        changes.push(json!({"kind": "route", "text": format!("Route {}{} to {}", r.domain, r.path, r.service)}));
+    }
+    if p.backup {
+        changes.push(json!({"kind": "backup", "text": "Back up the data first"}));
+    }
+    let warnings: Vec<Value> = p
+        .warnings
+        .iter()
+        .map(|w| {
+            let level = match w.code.as_str() {
+                "delete-data" => "danger",
+                "unsigned-image" | "low-memory" | "state-schema-up" => "warn",
+                _ => "info",
+            };
+            json!({"level": level, "text": w.message})
+        })
+        .collect();
+    let memory = p.fit.as_ref().map_or(json!({"needMb": 0, "freeMb": 0, "fits": true}), |f| json!({"needMb": f.need_mb, "freeMb": f.free_mb, "fits": f.ok}));
+    json!({
+        "op": p.op, "target": target, "service": p.subject, "serviceName": name, "changes": changes,
+        "images": p.images.iter().map(|i| json!({"ref": i.reference, "digest": i.digest, "signedBy": if i.signed { json!(i.service) } else { Value::Null }})).collect::<Vec<_>>(),
+        "memory": memory, "warnings": warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_dates() {
+        assert_eq!(iso_ms(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_ms(1_764_633_600_123), "2025-12-02T00:00:00.123Z");
+        assert_eq!(iso_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn file_urls() {
+        assert_eq!(file_url_path("file:///C:/My%20Files/catalog.json").unwrap(), PathBuf::from("C:/My Files/catalog.json"));
+        assert_eq!(file_url_path("file:///srv/catalog.json").unwrap(), PathBuf::from("/srv/catalog.json"));
+        assert!(file_url_path("https://example.test/catalog.json").is_none());
+        let d = Path::new("cat");
+        assert!(entry_path(d, "../x/service.json").is_err());
+        assert!(entry_path(d, "https://example.test/service.json").is_err());
+        assert_eq!(entry_path(d, "starbase/1.0.0/service.json").unwrap(), d.join("starbase/1.0.0/service.json"));
+    }
+
+    #[test]
+    fn settings_default_and_read() {
+        assert_eq!(HostSettings::from_section(&Map::new()), HostSettings::default());
+        let s = serde_json::from_str::<Map<String, Value>>(r#"{"watchRetryMs": 7, "logTailMax": 10, "reserveMb": 0}"#).unwrap();
+        let h = HostSettings::from_section(&s);
+        assert_eq!((h.watch_retry_ms, h.log_tail_max, h.reserve_mb), (100, 10, 0), "a retry below 100 ms is raised to it");
+    }
+}

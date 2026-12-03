@@ -6,6 +6,8 @@
 #   release  its repo's latest release (the signed package installed copies update to; made by that repo's release.yml)
 #   build    no release yet: the public repo checked out at the pinned commit `ref`, built, packed and signed here with
 #            the key in $env:BOS_APP_SIGNING_KEY (+ BOS_APP_SIGNING_KEY_PASSWORD): in CI, the OS updater secrets.
+#   path     CM-A7: an app kept IN this repository (`path`, e.g. apps/services, no `repo`): built from this checkout (the OS's
+#            own commit), packed with templates/page-app/scripts/package.mjs and signed with the same key as `build`.
 #            pnpm 11, as the app repos build with (npx pnpm@11), whatever pnpm the OS build uses
 # Every package is then checked against the OS public key (verify-minisig.mjs). An app that cannot be had, or does not
 # verify, stops the script with an error: a release never ships without one of its preinstalled apps.
@@ -56,13 +58,29 @@ function Get-ByBuild($app, $dir) {
     "build $($app.ref.Substring(0, 7))"
 }
 
+function Get-FromPath($app, $dir) {
+    if (-not $env:BOS_APP_SIGNING_KEY) { throw "$($app.id): BOS_APP_SIGNING_KEY is not set to sign the in-repo app $($app.path) (never a throwaway key in a release)" }
+    $src = Join-Path $repo $app.path
+    if (-not (Test-Path (Join-Path $src 'app.json'))) { throw "$($app.id): $($app.path) has no app.json" }
+    $pack = Join-Path $repo 'templates\page-app\scripts\package.mjs'
+    $ErrorActionPreference = 'Continue'
+    Push-Location $src
+    try {
+        npx --yes pnpm@11 install --frozen-lockfile 2>&1 | Select-Object -Last 3 | Out-Host; if ($LASTEXITCODE) { throw "$($app.id): install failed" }
+        npx --yes pnpm@11 build 2>&1 | Select-Object -Last 3 | Out-Host; if ($LASTEXITCODE) { throw "$($app.id): build failed" }
+        node $pack --app dist-app --out $dir --platforms $plat | Out-Host; if ($LASTEXITCODE) { throw "$($app.id): pack failed" }
+    } finally { Pop-Location }
+    "path $($app.path) at $((git -C $repo rev-parse --short HEAD 2>$null))"
+}
+
 try {
     foreach ($app in $list) {
         $dir = Join-Path $WorkDir "$($app.id)-pkg"
         Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force $dir | Out-Null
         $how = $null
-        if ($Route -ne 'build') { $how = Get-FromRelease $app $dir }
+        if ($app.path) { $how = Get-FromPath $app $dir }
+        elseif ($Route -ne 'build') { $how = Get-FromRelease $app $dir }
         if (-not $how) {
             if ($Route -eq 'release') { throw "$($app.id): $($app.repo) has no release" }
             $how = Get-ByBuild $app $dir

@@ -363,7 +363,11 @@ name = "battalion-desktop"
 version = "0.1.0"
 dependencies = [
  "battalion-app-api",
+ "battalion-docker",
  "battalion-host",
+ "battalion-services",
+ "battalion-services-api",
+ "minisign-verify",
  "open",
  "rfd",
  "serde",

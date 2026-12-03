@@ -65,7 +65,7 @@ export interface AppPage { id: string; version: string; origin: string; url: str
 import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
-import type { ArmoryEvent } from "./frames";
+import type { ArmoryEvent, ServicesEvent } from "./frames";
 import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
 import type { ApprovalAudit, PcApprovals, RemoteAnswered } from "./remoteApprove";
 import type { PcServices } from "./remoteServices";
@@ -240,6 +240,10 @@ export interface Os {
   frameArmory?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
   /** BOS-ARMORY-APP-1: the host events the Armory app hears (progress, an app changed, the OS update); returns the unsubscribe. */
   onArmoryEvent?(cb: (event: ArmoryEvent, payload: unknown) => void): () => void;
+  /** CM-A7: a Services call of app `id`'s page (`os_frame_services`); the host checks `services.manage`. */
+  frameServices?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** CM-A7: the host events the Services app hears (progress, done, changed); returns the unsubscribe. */
+  onServicesEvent?(cb: (event: ServicesEvent, payload: unknown) => void): () => void;
   /** BOS-ARMORY-APP-1: "Repair Armory": the apps the OS carries are put back from its own copy (`os_armory_repair`). */
   armoryRepair?(): Promise<unknown>;
 }
@@ -448,6 +452,12 @@ export const hostOs: Os = {
   },
   onArmoryEvent(cb) {
     const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
+    const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
+    return () => subs.forEach((s) => void s.then((off) => off()));
+  },
+  frameServices: (id, cmd, args) => call<unknown>("os_frame_services", { id, cmd, args }),
+  onServicesEvent(cb) {
+    const map: [string, ServicesEvent][] = [["os://services-progress", "os_services_progress"], ["os://services-done", "os_services_done"], ["os://services-changed", "os_services_changed"]];
     const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
     return () => subs.forEach((s) => void s.then((off) => off()));
   },

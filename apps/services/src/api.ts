@@ -48,6 +48,7 @@ export const CMD = {
   audit: "os_services_audit", //                  the target's audit.jsonl, or this device's own
   devices: "os_services_devices", //              devices.json of a server
   devicesKnown: "os_services_devices_known", //   devices this PC knows (PCREPO pairing), offered for devices.add
+  dockerStart: "os_services_docker_start", //     This PC: start Docker Desktop (CM-A7)
 } as const;
 
 export const EVENT = {
@@ -83,6 +84,8 @@ export interface ServicesApi {
   audit(target: string, side: AuditSide): Promise<AuditLog>;
   devices(target: string): Promise<DeviceSet>;
   devicesKnown(): Promise<KnownDevice[]>;
+  /** This PC: "Start Docker Desktop". The OS starts it; `os_services_changed` follows once it answers. */
+  dockerStart(): Promise<{ started: boolean; running: boolean }>;
   onProgress(cb: (p: Progress) => void): () => void;
   onDone(cb: (d: OpDone) => void): () => void;
   /** Something changed on a target (this page, an agent, a health event): read its list again. */
@@ -125,6 +128,7 @@ export function servicesOver(t: Transport, pickFile: (title: string) => Promise<
     audit: (target, side) => call(CMD.audit, { target, side }),
     devices: (target) => call(CMD.devices, { target }),
     devicesKnown: () => call(CMD.devicesKnown),
+    dockerStart: () => call(CMD.dockerStart),
     onProgress: (cb) => on(EVENT.progress, (m) => cb(strip(m) as unknown as Progress)),
     onDone: (cb) => on(EVENT.done, (m) => cb(strip(m) as unknown as OpDone)),
     onChanged: (cb) => on(EVENT.changed, (m) => cb(String(m.target ?? ""))),

@@ -2256,6 +2256,71 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
     }
 }
 
+// ---- CM-A7: the Services app's calls (the embedded Cloud Manager of This PC) -----------------------------------------------
+
+/// The embedded engine's events, as host events the shell passes to the Services app's frame (`os_services_*`).
+#[cfg(not(target_os = "android"))]
+pub struct ServicesEvents(pub AppHandle);
+
+#[cfg(not(target_os = "android"))]
+impl crate::services_host::Events for ServicesEvents {
+    fn emit(&self, host_event: &str, payload: Value) {
+        let _ = self.0.emit(host_event, payload);
+    }
+}
+
+/// A Services page call (`os_services_*`, `services_calls.rs`) of app `id` (the app of the calling frame: the shell names it,
+/// a native window speaks for its own app only). The app must hold `services.manage` and be installed signed by the OS key
+/// (the Armory rule); then the call runs on the embedded engine of This PC (a server's target answers `not_available` until
+/// the tunnel pool, phase B). An error is `"<code>: <sentence>"`.
+#[tauri::command]
+pub async fn os_frame_services(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    crate::access::authorize_frame(window.label(), "os_frame_services", &id).map_err(|e| e.to_string())?;
+    let (a, who) = (host.armory.clone(), id.clone());
+    let holds = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_SERVICES_MANAGE)).await?;
+    crate::services_calls::require(&id, holds, &cmd)?;
+    services_call(&host, cmd, args.unwrap_or(Value::Null)).await
+}
+
+#[cfg(target_os = "android")]
+async fn services_call(_host: &Host, _cmd: String, _args: Value) -> R<Value> {
+    Err("not_available: services run on a PC".into())
+}
+
+/// The dispatch of one checked Services call to the embedded engine (on a blocking thread: Docker calls block).
+#[cfg(not(target_os = "android"))]
+async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
+    use crate::services_calls::{self as c, count, need};
+    let svc = host.services.clone().ok_or("internal: the services state of this PC cannot be opened; see the OS log")?;
+    blocking(move || {
+        let target = || need(&args, "target", &cmd);
+        let service = || need(&args, "service", &cmd);
+        match cmd.as_str() {
+            c::TARGETS => Ok(svc.targets()),
+            c::LIST => svc.list(&target()?),
+            c::CATALOG => svc.catalog(&target()?),
+            c::CATALOG_ADD => svc.catalog_add(&need(&args, "url", &cmd)?),
+            c::LOGS => svc.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
+            c::PLAN => svc.plan(&args),
+            c::APPLY => svc.apply(&args),
+            c::START => svc.power(&target()?, &service()?, "start"),
+            c::STOP => svc.power(&target()?, &service()?, "stop"),
+            c::RESTART => svc.power(&target()?, &service()?, "restart"),
+            c::ADOPTABLE => svc.adoptable(&target()?),
+            c::AUDIT => svc.audit(&target()?),
+            c::DOCKER_START => svc.docker_start(),
+            // This PC has no backups yet (slice A11): none to list.
+            c::BACKUPS => target().and_then(|t| if t == c::THIS_PC { Ok(json!([])) } else { Err("not_available: servers are connected in a later version of BattalionOS".into()) }),
+            c::BACKUP_RUN => Err("not_available: backups come in a later version of BattalionOS".into()),
+            c::DEVICES => Err("not-a-server: This PC has no device set; devices belong to a server".into()),
+            c::DEVICES_KNOWN => Ok(json!([])),
+            c::SERVER_PROBE | c::SERVER_TRUST | c::SERVER_INSTALL | c::SERVER_PAIR => Err("not_available: servers are connected in a later version of BattalionOS".into()),
+            other => Err(format!("bad_args: '{other}' is not a Services call")),
+        }
+    })
+    .await?
+}
+
 /// "Repair Armory" (Start menu, and the shell's notice when no Armory is installed): every app BattalionOS carries in its
 /// install folder (`bundled/`) is put back from that copy, whole or not; its data stays. The OS update and this repair never
 /// need the Armory app, so a broken Armory cannot block either.

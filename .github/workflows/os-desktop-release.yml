@@ -85,7 +85,7 @@ jobs:
         with: { node-version: '22' }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # BOS-PREINSTALL-1: the preinstalled apps (packaging/bundled-apps.json: the Armory, Files). Each from its repo's latest
+      # BOS-PREINSTALL-1: the preinstalled apps (packaging/bundled-apps.json: the Armory, Files, Services). Each from its repo's latest
       # release, or, with none yet, its public repo at the pinned commit built and signed here with the same OS key. All are
       # verified with the OS key; one missing or unverified fails the run, so no release ships without them.
       - name: Gather the preinstalled apps (packaging/fetch-bundled.ps1)

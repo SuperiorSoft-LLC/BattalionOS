@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The desktop layout: targets on the left (This PC, servers, "Add server"), the selected target on the right (its summary
 // and tabs: Installed, Catalog, Adopt, Activity and, on a server, Devices), or the open service page. The phone layout is the sibling Shell.phone.tsx (the platform views rule); both read the same model.
-import { Boxes, MonitorX, RefreshCw } from "lucide-react";
+import { Boxes, MonitorX, Play, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button, EmptyState, Tabs, TabsContent, TabsList, TabsTrigger } from "../vendor/kit";
 import type { ServicesApi } from "./api";
@@ -35,9 +35,16 @@ export function Unreachable({ m, a }: Pick<ShellProps, "m" | "a">) {
           : `Check that ${t?.server?.host ?? "the server"} is on and that SSH answers on port ${t?.server?.port ?? 22}. Its services keep running while it cannot be reached from here.`
       }
       action={
-        <Button size="sm" variant="outline" onClick={a.reload}>
-          <RefreshCw /> Try again
-        </Button>
+        <div className="flex gap-2">
+          {t?.kind === "local" && t.docker?.canStart && (
+            <Button size="sm" onClick={a.dockerStart}>
+              <Play /> Start Docker Desktop
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={a.reload}>
+            <RefreshCw /> Try again
+          </Button>
+        </div>
       }
     />
   );
