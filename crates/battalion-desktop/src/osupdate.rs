@@ -59,6 +59,19 @@ pub fn prerelease_list() -> Option<String> {
     prerelease_list_from(CONFIG)
 }
 
+/// BOS-LOCALREPO-1, test builds only: `BATTALION_OS_UPDATE_POLL_SECS=<n>` makes the OS check its feed every n seconds and install
+/// a newer build at once, with no confirm, so `scripts/local-os-repo.ps1` can run the update scenario (N to N+1) with no clicks.
+/// A release build has no such door: this is always `None` there.
+pub fn test_poll_secs() -> Option<u64> {
+    #[cfg(feature = "test-update")]
+    {
+        if let Some(n) = std::env::var("BATTALION_OS_UPDATE_POLL_SECS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|n| *n > 0) {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// What the Armory shows about the OS.
 #[derive(Default)]
 pub struct OsUpdateState {

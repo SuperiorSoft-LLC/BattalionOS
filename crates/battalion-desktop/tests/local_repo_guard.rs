@@ -90,19 +90,17 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn devtools_come_only_with_the_test_build() {
-    // The local repo drives a test instance over WebView2's loopback debugging port, which needs DevTools. Only the
-    // `test-update` feature (never default, never in the release workflow) turns them on.
-    let toml = read("crates/battalion-desktop/Cargo.toml");
-    let lines: Vec<&str> = toml.lines().filter(|l| l.contains("devtools") && !l.trim_start().starts_with('#')).collect();
-    assert_eq!(lines, vec!["test-update = [\"tauri?/devtools\"]"], "devtools only through test-update");
-    let tauri = toml.lines().find(|l| l.starts_with("tauri = ")).unwrap();
-    assert!(!tauri.contains("devtools"), "the tauri dependency itself never asks for devtools");
-    // The one window builder turns them on only under the test-update feature.
-    let src = read("crates/battalion-desktop/src/os_window.rs");
-    let at = src.find(".devtools(true)").expect("the test build's OS window asks for devtools");
-    assert!(src[..at].rfind("#[cfg(feature = \"test-update\")]").is_some_and(|f| at - f < 120), ".devtools(true) must sit behind test-update");
-    assert_eq!(src.matches(".devtools(").count(), 1, "one devtools call");
+fn the_unattended_update_poll_is_a_test_build_door_only() {
+    // The local repo's scenario installs N+1 with no click: BATTALION_OS_UPDATE_POLL_SECS, read only under `test-update`.
+    let src = read("crates/battalion-desktop/src/osupdate.rs");
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    let at = code.find("\"BATTALION_OS_UPDATE_POLL_SECS\"").expect("the poll door is there");
+    assert!(code[..at].rfind("#[cfg(feature = \"test-update\")]").is_some_and(|f| at - f < 200), "the poll must sit behind test-update");
+    assert_eq!(code.matches("BATTALION_OS_UPDATE_POLL_SECS\")").count(), 1, "read in one place");
+    // Nothing turns WebView2 DevTools on for any build.
+    for f in ["crates/battalion-desktop/Cargo.toml", "crates/battalion-desktop/src/os_window.rs", "crates/battalion-desktop/tauri.conf.json"] {
+        assert!(!read(f).contains("devtools"), "{f} turns devtools on");
+    }
 }
 
 #[test]

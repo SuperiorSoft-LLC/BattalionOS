@@ -17,10 +17,13 @@ pwsh scripts/local-os-repo.ps1 demo -From 0.90.0 -To 0.90.1 -Ref <branch|commit>
 ```
 
 It makes the key if there is none, builds N and N+1 (the first build takes long; the second only rebuilds the desktop
-crate), packs the catalog, starts the server, publishes N, installs N into the instance `test`, starts it, checks that the
-feed offering N shows no update and that the local catalog is listed, publishes N+1, and asks the instance to update. Then
-it checks: the installer ran and exited 0, the OS relaunched, it runs N+1, and after 10 s it is alive, its window is
-loaded and its IPC answers. Each check prints `PASS` or `FAIL`; the result is in `<root>\demo-result.json`, and the update's
+crate), packs the catalog, starts the server, publishes N, installs N into the instance `test` and starts it. The instance
+checks the feed every `-PollSec` seconds (default 5) and installs a newer build itself, with no click (the test build's
+`BATTALION_OS_UPDATE_POLL_SECS`). The demo checks that N runs with its window, that three polls of a feed offering N change
+nothing, and that every package of the local catalog matches its feed (size, sha256). Then it publishes N+1 and checks: the
+installer ran and exited 0, the OS relaunched, the installed product and the exe are N+1, and after 10 s the same new
+process is alive with its window. Everything is read from outside the instance (the installed product's version, the exe's
+version, its process and window, its `os\logs\os-update.log`). Each check prints `PASS` or `FAIL`; the result is in `<root>\demo-result.json`, and the update's
 details in `<root>\instances\test\update-result.json`. `-Cleanup` uninstalls the instance and stops the server afterwards.
 `-SkipCatalog` leaves the apps out.
 
@@ -34,7 +37,7 @@ details in `<root>\instances\test\update-result.json`. `-Cleanup` uninstalls the
 | `catalog [-BuildApps]` | Packs each app of the app list with `bos-pack` (signed with the local key, urls on the local server) and writes `catalog.json` (schema 2, the battalionOS-apps format, with each app's permissions and licence) and `catalog.json.minisig`. The app list is `<root>\apps.json`, else `scripts/local-repo/apps.example.json` (Blog, Calendar, Writer, Files, Armory): each entry names the app's checkout and its built folder, read only. `-BuildApps` exports each checkout's HEAD into `work\apps` and builds it there (`pnpm install`, `pnpm build`), never in the checkout. |
 | `serve [-Foreground]` / `stop` | The static server, `scripts/local-repo/serve.py`, on `127.0.0.1:18981` only. It serves `/os/...`, `/apps/...` and `/catalog.json(.minisig)`; everything else (`keys\`, `work\`, `instances\`, directory listings, `..`) answers 404. Stopped by pid. |
 | `install -Version <v> [-Instance <name>]` | Installs that build's MSI per user, silently, into `instances\<name>\app`, and writes the instance's `os.json` (the local catalog, loopback http allowed). |
-| `start` / `check` / `update` | Starts the installed instance; prints its update state (`os_update_check`); asks it to update now (`os_update_install`) and waits for the relaunch. |
+| `start` / `check` / `update` | Starts the installed instance (sandboxed, polling the feed every `-PollSec` s); prints its installed and exe versions, its process and what the feed offers; waits for it to take the build the feed now offers (old OS exits, installer, relaunch) and writes `update-result.json`. |
 | `status` | Root, key, server, what the feed offers, builds, catalog, instance. |
 | `clean [-Instance <name>] [-Build] [-Everything]` | Stops the instance (by pid and by its own exe path), uninstalls its MSI, deletes the instance folder and the test identity's WebView2 data. `-Build` also stops the server and removes `work\` (the source worktree and the cargo target: several GB). `-Everything` also removes the feed and catalog; the key stays. |
 
@@ -65,21 +68,22 @@ logs\        serve.log
 - **Own data.** The instance runs with `BATTALION_HOME`, `HOME`, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` in its folder
   and every `INFANTRY_*`, `AGENTHQ_*` and `BATTALION_*` variable removed (as `scripts/bos-dev.ps1`). The installer helper and
   the relaunched OS inherit that environment.
-- **Loopback only.** The server binds `127.0.0.1`; the instance's WebView2 debugging port (`-CdpPort`, default 18982, used
-  to ask for the check and the update) is loopback too. Port 18990 is refused.
+- **Loopback only.** The server binds `127.0.0.1`; nothing else listens. Port 18990 is refused.
 - **Nothing from GitHub.** The instance's pre-release list also points at the local server.
 
 ## Why a release never trusts the local key
 
-Only a build with the cargo feature `test-update` reads `BATTALION_OS_UPDATE_FEED`, `BATTALION_OS_UPDATE_PUBKEY` and
-`BATTALION_OS_UPDATE_PRERELEASE_LIST` (`osupdate.rs`); that build also trusts the given key as the OS publisher key (so a
+Only a build with the cargo feature `test-update` reads `BATTALION_OS_UPDATE_FEED`, `BATTALION_OS_UPDATE_PUBKEY`,
+`BATTALION_OS_UPDATE_PRERELEASE_LIST` and `BATTALION_OS_UPDATE_POLL_SECS` (the unattended poll that installs; `osupdate.rs`
+`test_poll_secs`, used by the check loop in `main.rs`); that build also trusts the given key as the OS publisher key (so a
 locally signed Armory may hold `armory.manage` in it). `release-os.ps1` adds the feature for `-TestBuild` only, and
 `-Overlay`, `-NoSign` and a non-https base url are refused without it. The guards:
 
 - `crates/battalion-desktop/tests/commands_frozen.rs`: the overrides sit behind `test-update`; it is not a default feature.
 - `crates/battalion-desktop/tests/local_repo_guard.rs`: the shipped config pins the GitHub feed and key `6F8ADF0B3874237E`
   and the real identifier; no source, config, packaging file or workflow names the local repo's address, key or test
-  identity; the release workflow names no test build; `release-os.ps1` keeps its test-only refusals; the local repo builds
+  identity; the poll sits behind `test-update` and no build turns WebView2 DevTools on; the release workflow names no test
+  build; `release-os.ps1` keeps its test-only refusals; the local repo builds
   only test builds and its server is loopback-only and never serves `keys\`.
 
 Run them with `cargo test -p battalion-desktop --no-default-features --test local_repo_guard --test commands_frozen`.

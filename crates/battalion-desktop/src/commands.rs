@@ -1352,7 +1352,7 @@ pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: Stat
 }
 
 /// The body of `os_update_install` (and `os_armory_os_install`).
-pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
+pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
     let (upd, feed) = {
         let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
         if s.installing {

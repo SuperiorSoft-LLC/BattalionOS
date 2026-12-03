@@ -9,9 +9,8 @@ build = "build.rs"
 [features]
 default = ["gui"]
 # The Tauri part. Without it the crate is the pure logic (labels, access, scheme server), fast to test.
-# BOS-30 test build (never a release): reads BATTALION_OS_UPDATE_* (another feed and key). BOS-LOCALREPO-1: it also turns on
-# WebView2 DevTools, so a script can drive the test instance over its loopback debugging port (a release build has none).
-test-update = ["tauri?/devtools"]
+# BOS-30 test build (never a release): reads BATTALION_OS_UPDATE_* (another feed and key; BOS-LOCALREPO-1: a poll that installs).
+test-update = []
 # BOS-31 developer mode (compile time; never in a release build): an app from a folder, live reload, its own identity.
 dev = ["battalion-host/dev"]
 gui = ["dep:windows", "dep:webview2-com", "dep:windows-core", "dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:rfd", "dep:open"]

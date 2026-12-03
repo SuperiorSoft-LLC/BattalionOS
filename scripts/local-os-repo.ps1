@@ -10,7 +10,8 @@
 #   scripts/local-os-repo.ps1 catalog [-BuildApps]                   pack the apps of apps.json, sign them, write catalog.json
 #   scripts/local-os-repo.ps1 serve [-Foreground] | stop             the loopback server on 127.0.0.1:18981
 #   scripts/local-os-repo.ps1 install -Version 0.90.0 [-Instance t]  install that build into a SANDBOXED test instance
-#   scripts/local-os-repo.ps1 start | update | check [-Instance t]   start it; ask it to update now; print its update state
+#   scripts/local-os-repo.ps1 start | check | update [-Instance t]   start it (it polls the feed every -PollSec s); print what it
+#                                                                    runs and what the feed offers; wait for it to take a newer build
 #   scripts/local-os-repo.ps1 demo [-From 0.90.0] [-To 0.90.1] [-Cleanup]
 #                                                                    the scenario: install N, publish N+1, the instance updates
 #   scripts/local-os-repo.ps1 status | clean [-Instance t] [-Build] [-Everything]
@@ -30,7 +31,7 @@ param(
     [Parameter(Position = 0, Mandatory)][ValidateSet('keys', 'build', 'publish', 'catalog', 'serve', 'stop', 'install', 'start', 'update', 'check', 'demo', 'status', 'clean')][string]$Command,
     [string]$Root = (Join-Path $env:USERPROFILE 'BattalionOS Files\Dev\local-repo'),
     [int]$Port = 18981,
-    [int]$CdpPort = 18982,
+    [int]$PollSec = 5,
     [string]$Version,
     [string]$Ref = 'HEAD',
     [string]$Notes = 'local repo test build',
@@ -53,7 +54,7 @@ $here = Join-Path $PSScriptRoot 'local-repo'
 function Fail([string]$why) { Write-Host "local-os-repo: $why" -ForegroundColor Red; exit 1 }
 function Say([string]$m) { Write-Host "local-os-repo: $m" }
 foreach ($bad in 'battalionos-signing', '.infantry-keys') { if ($Root -like "*$bad*") { Fail "refused: $Root is inside $bad (the real signing keys are the owner's; this repo uses its own test key)" } }
-if ($Port -eq 18990 -or $CdpPort -eq 18990) { Fail 'refused: port 18990 belongs to the owner''s BattalionOS' }
+if ($Port -eq 18990) { Fail 'refused: port 18990 belongs to the owner''s BattalionOS' }
 New-Item -ItemType Directory -Force $Root | Out-Null
 $Root = (Resolve-Path $Root).Path
 $keys = Join-Path $Root 'keys'; $osDir = Join-Path $Root 'os'; $appsDir = Join-Path $Root 'apps'
@@ -227,7 +228,6 @@ function Do-Start {
     $exe = Inst-Exe
     if (-not $exe) { Fail "nothing installed in $inst (install first)" }
     if (Inst-Pids) { Say "the test instance runs already (pid $((Inst-Pids) -join ','))"; return }
-    if (Test-Port $CdpPort) { Fail "port $CdpPort is taken; pass -CdpPort" }
     # The instance's environment is set on THIS (short-lived) script process, then the OS is started through the shell: it
     # inherits the environment but no handle (the caller's output is never held open by it).
     $pubB64 = Pub-B64
@@ -235,80 +235,54 @@ function Do-Start {
     $env:BATTALION_HOME = Join-Path $inst 'os'
     $env:HOME = Join-Path $inst 'home'; $env:USERPROFILE = Join-Path $inst 'home'
     $env:APPDATA = Join-Path $inst 'roaming'; $env:LOCALAPPDATA = Join-Path $inst 'local'
-    # Test build only (cargo feature test-update): the local feed and key. The pre-release list points here too, so the
-    # instance never asks GitHub for anything.
+    # Test build only (cargo feature test-update): the local feed and key, and the poll that installs a newer build with no
+    # click. The pre-release list points here too, so the instance never asks GitHub for anything.
     $env:BATTALION_OS_UPDATE_FEED = "$base/os/latest.json"
     $env:BATTALION_OS_UPDATE_PUBKEY = $pubB64
     $env:BATTALION_OS_UPDATE_PRERELEASE_LIST = "$base/os/releases.json"
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CdpPort"
+    $env:BATTALION_OS_UPDATE_POLL_SECS = "$PollSec"
     $p = Start-Process -FilePath $exe.FullName -WorkingDirectory (Join-Path $inst 'app') -PassThru
     Write-Json (Mark $p) (Join-Path $inst 'pid.json')
     $ok = $false
-    for ($i = 0; $i -lt 120 -and -not $ok; $i++) { Start-Sleep -Milliseconds 500; $ok = [bool](Cdp-Main) }
+    for ($i = 0; $i -lt 120 -and -not $ok; $i++) { Start-Sleep -Milliseconds 500; $ok = Test-Window $p.Id }
     if (-not $ok) { Fail "the test instance did not open its window in 60 s (pid $($p.Id))" }
-    Say "test instance started (pid $($p.Id)); its data is in $inst"
+    Say "test instance started (pid $($p.Id)); it checks $base/os/latest.json every $PollSec s; its data is in $inst"
 }
 
-# CDP into the instance's main window (WebView2 remote debugging on 127.0.0.1:$CdpPort, this instance only).
-function Cdp-Main {
-    try { $all = @(Invoke-RestMethod "http://127.0.0.1:$CdpPort/json" -TimeoutSec 3) } catch { return $null }
-    $all | Where-Object { $_.type -eq 'page' -and $_.url -match '^(https?://tauri\.localhost|tauri://localhost)/?(index\.html)?([?#].*)?$' } | Select-Object -First 1
+# What the instance is, read from outside it: the installed product version, its exe's version, its OS process and window.
+function Test-Window([int]$id) { $x = Get-Process -Id $id -ErrorAction SilentlyContinue; [bool]($x -and $x.MainWindowHandle -ne 0 -and $x.MainWindowTitle -like 'BattalionOS*') }
+function Exe-Version { $e = Inst-Exe; if ($e) { $e.VersionInfo.ProductVersion } }
+function Feed-Version { $l = Join-Path $osDir 'latest.json'; if (Test-Path $l) { (Get-Content $l -Raw | ConvertFrom-Json).version } }
+function Update-Log { $l = Join-Path $inst 'os\logs\os-update.log'; if (Test-Path $l) { @(Get-Content $l) } else { @() } }
+function Do-Check {
+    $s = [ordered]@{ installed = (Get-Installed).DisplayVersion; exe = Exe-Version; running = @(Inst-Pids); window = [bool](@(Inst-Pids) | Where-Object { Test-Window $_ }); feed = Feed-Version; updateLog = @(Update-Log | Select-Object -Last 3) }
+    Say ("installed {0}, exe {1}, running {2}; the feed offers {3}" -f $s.installed, $s.exe, $(if ($s.running) { "pid $($s.running -join ',')" } else { 'no' }), $s.feed)
+    $s
 }
-function Cdp-Eval([string]$expr, [int]$TimeoutMs = 30000, [switch]$NoWait) {
-    $t = Cdp-Main
-    if (-not $t) { throw 'the test instance has no main window to talk to' }
-    $ws = [Net.WebSockets.ClientWebSocket]::new()
-    try {
-        $ws.ConnectAsync([Uri]$t.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
-        $j = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true; awaitPromise = (-not $NoWait) } } | ConvertTo-Json -Depth 6 -Compress
-        $b = [Text.Encoding]::UTF8.GetBytes($j)
-        $ws.SendAsync([ArraySegment[byte]]::new($b), 'Text', $true, [Threading.CancellationToken]::None).Wait()
-        if ($NoWait) { Start-Sleep -Milliseconds 500; return $null }
-        $cts = [Threading.CancellationTokenSource]::new($TimeoutMs); $buf = [byte[]]::new(1MB)
-        while ($true) {
-            $sb = [Text.StringBuilder]::new()
-            do { $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $cts.Token).GetAwaiter().GetResult(); [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $r.Count)) } until ($r.EndOfMessage)
-            $m = $sb.ToString() | ConvertFrom-Json
-            if ($m.id -eq 1) {
-                if ($m.result.exceptionDetails) { throw "page error: $($m.result.exceptionDetails.exception.description)" }
-                return $m.result.result.value
-            }
-        }
-    } finally { $ws.Dispose() }
-}
-function Os-State([switch]$Check) {
-    $cmd = if ($Check) { 'os_update_check' } else { 'os_update_state' }
-    $v = Cdp-Eval "window.__TAURI__.core.invoke('$cmd').then(function (s) { return JSON.stringify(s) }, function (e) { return JSON.stringify({ error: String(e) }) })"
-    $v | ConvertFrom-Json
-}
-function Do-Check { $s = Os-State -Check; Say ("running {0}; feed offers {1}" -f $s.current, $(if ($s.available) { $s.available.version } else { 'nothing newer' })); $s }
 
+# Wait for the instance to take the build the feed offers (its own poll finds it): old OS exits, installer runs, new OS starts.
 function Do-Update {
-    $s = Os-State -Check
-    if (-not $s.available) { Fail "the instance ($($s.current)) sees no newer build on $base/os/latest.json$(if ($s.error) { ": $($s.error)" })" }
-    $from = $s.current; $want = $s.available.version
+    $from = Exe-Version; $want = Feed-Version
+    if (-not $want -or $want -eq $from) { Fail "the feed offers $want and the instance runs ${from}: publish a newer build first" }
     $old = @(Inst-Pids)
-    $log = Join-Path $inst 'os\logs\os-update.log'
-    $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
-    Say "updating $from -> $want (download, signature check with the local key, installer, relaunch)..."
-    Cdp-Eval "window.__TAURI__.core.invoke('os_update_install')" -NoWait | Out-Null
+    if (-not $old) { Fail 'the test instance is not running (start it first)' }
+    $before = (Update-Log).Count
+    Say "waiting for the instance to update $from -> $want (its poll, download, signature check with the local key, installer, relaunch)..."
     $t0 = Get-Date; $gone = $false
     while (((Get-Date) - $t0).TotalSeconds -lt $WaitSec -and -not $gone) { Start-Sleep 1; $gone = -not ($old | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }) }
     if (-not $gone) { Fail "the old OS ($from) did not exit in $WaitSec s" }
     Say "the old OS exited after $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s; waiting for the installer and the relaunch..."
     $new = $null
-    while (((Get-Date) - $t0).TotalSeconds -lt $WaitSec -and -not $new) { Start-Sleep 1; $n = @(Inst-Pids | Where-Object { $old -notcontains $_ }); if ($n -and (Cdp-Main)) { $new = $n } }
+    while (((Get-Date) - $t0).TotalSeconds -lt $WaitSec -and -not $new) { Start-Sleep 1; $n = @(Inst-Pids | Where-Object { $old -notcontains $_ -and (Test-Window $_) }); if ($n) { $new = $n } }
     $res = [ordered]@{ from = $from; to = $want; seconds = [math]::Round(((Get-Date) - $t0).TotalSeconds) }
-    $lines = if (Test-Path $log) { @(Get-Content $log | Select-Object -Skip $before) } else { @() }
-    $res.installerExit = ($lines | Select-String 'msiexec exit (\d+)' | Select-Object -Last 1 | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
+    $res.installerExit = (Update-Log | Select-Object -Skip $before | Select-String 'msiexec exit (\d+)' | Select-Object -Last 1 | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
     $res.relaunched = [bool]$new
     if ($new) {
-        Start-Sleep 10   # healthy = still up after a while, its window answers and its IPC works
-        $after = Os-State
-        $res.running = $after.current
-        $res.alive = [bool](@(Inst-Pids) | Where-Object { $new -contains $_ })
-        $res.windowOk = (Cdp-Eval "document.readyState + ':' + (document.body ? document.body.innerText.length : 0)")
+        Start-Sleep 10   # healthy = the same new process still up after a while, with its window
+        $res.alive = [bool]($new | Where-Object { Test-Window $_ })
+        $res.pid = $new[0]
     }
+    $res.exeVersion = Exe-Version
     $res.installedVersion = (Get-Installed).DisplayVersion
     Write-Json $res (Join-Path $inst 'update-result.json')
     $res
@@ -372,21 +346,29 @@ function Do-Demo {
     Do-Install $From
     Do-Start
     $s = Do-Check
-    Step "N=$From installed and running" ($s.current -eq $From) "running $($s.current)"
-    Step 'feed offering N shows no update' (-not $s.available)
+    Step "N=$From installed and running with its window" ($s.exe -eq $From -and $s.installed -eq $From -and $s.window) "exe $($s.exe), installed $($s.installed)"
+    $pid0 = $s.running
+    Start-Sleep ($PollSec * 3 + 2)   # three polls of a feed that offers N
+    $s = Do-Check
+    Step 'feed offering N: no update after three polls' ((-not (Compare-Object $pid0 $s.running)) -and -not $s.updateLog) "same pid $($s.running -join ',')"
     if (-not $SkipCatalog) {
-        $cat = Cdp-Eval "window.__TAURI__.core.invoke('os_catalog').then(function (c) { return JSON.stringify(c) }, function (e) { return JSON.stringify({ error: String(e) }) })" | ConvertFrom-Json
-        $ids = @($cat.apps | ForEach-Object { if ($_.id) { $_.id } elseif ($_.app) { $_.app.id } })
-        Step 'local catalog lists the local apps' ($ids.Count -gt 0) ($ids -join ', ')
+        # What the Armory checks first on an install from the local catalog: the catalog parses, each app's feed answers and
+        # its package is the size and sha256 the feed says (bos-pack signed each with the local key).
+        $cat = Invoke-RestMethod "$base/catalog.json"; $okApps = @()
+        foreach ($a in $cat.apps) {
+            $f = Invoke-RestMethod $a.channels.stable; $pl = $f.platforms.'windows-x86_64'
+            $tmp = Join-Path $work "pkg-check.bin"; Invoke-WebRequest $pl.url -OutFile $tmp
+            if ((Get-Item $tmp).Length -eq $pl.size -and (Get-FileHash $tmp -Algorithm SHA256).Hash -eq $pl.sha256.ToUpper()) { $okApps += $a.id }
+            Remove-Item $tmp
+        }
+        Step 'local catalog served: every package matches its feed' ($okApps.Count -eq @($cat.apps).Count -and $okApps.Count -gt 0) ($okApps -join ', ')
     }
     Do-Publish $To
-    $s = Do-Check
-    Step "feed offering N+1=$To is seen" ($s.available.version -eq $To)
     $r = Do-Update
     Step 'installer ran and exited 0' ($r.installerExit -eq 0) "msiexec exit $($r.installerExit)"
-    Step 'the OS relaunched' $r.relaunched "$($r.seconds) s from the click"
-    Step "relaunched OS runs N+1=$To" ($r.running -eq $To) "running $($r.running), installed $($r.installedVersion)"
-    Step 'relaunched OS healthy after 10 s (alive, window, IPC)' ($r.alive -and "$($r.windowOk)".StartsWith('complete')) "window $($r.windowOk)"
+    Step 'the OS relaunched' $r.relaunched "$($r.seconds) s from the publish"
+    Step "relaunched OS is N+1=$To" ($r.exeVersion -eq $To -and $r.installedVersion -eq $To) "exe $($r.exeVersion), installed $($r.installedVersion)"
+    Step 'relaunched OS healthy after 10 s (same process alive, window up)' ([bool]$r.alive) "pid $($r.pid)"
     $fail = @($steps.Values | Where-Object { -not $_ }).Count
     Write-Json ([ordered]@{ from = $From; to = $To; steps = $steps; update = $r; at = (Get-Date).ToUniversalTime().ToString('o') }) (Join-Path $Root 'demo-result.json')
     Say "demo: $($steps.Count - $fail)/$($steps.Count) PASS; result in $Root\demo-result.json"
