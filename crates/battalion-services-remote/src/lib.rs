@@ -50,6 +50,9 @@ pub struct RemoteSettings {
     pub status_connect_ms: u64,
     /// `callTimeoutMs`: one call to a manager (open channel, request, answer).
     pub call_timeout_ms: u64,
+    /// `applyTimeoutMs`: one signed write (install, update, rollback, remove), which runs a whole journaled transaction
+    /// on the server: pulls, a pre-update snapshot (CM-BKP-1), health waits and the settle.
+    pub apply_timeout_ms: u64,
     /// The check and run commands over SSH.
     pub exec: ExecLimits,
     /// `managerLoadTimeoutMs`: `docker load` of the manager image on the server.
@@ -69,6 +72,7 @@ impl Default for RemoteSettings {
             pool: PoolSettings::default(),
             status_connect_ms: 5_000,
             call_timeout_ms: 120_000,
+            apply_timeout_ms: 900_000,
             exec: ExecLimits::default(),
             load_timeout_ms: 600_000,
             image_max_bytes: 512 * 1024 * 1024,
@@ -90,6 +94,7 @@ impl RemoteSettings {
             pool,
             status_connect_ms: n("targetCheckConnectMs", d.status_connect_ms).max(100),
             call_timeout_ms: n("callTimeoutMs", d.call_timeout_ms).max(1_000),
+            apply_timeout_ms: n("applyTimeoutMs", d.apply_timeout_ms).max(1_000),
             exec: d.exec,
             load_timeout_ms: n("managerLoadTimeoutMs", d.load_timeout_ms).max(1_000),
             image_max_bytes: n("managerImageMaxBytes", d.image_max_bytes as u64) as usize,
@@ -347,7 +352,7 @@ impl Remote {
         let fields = SignedFields::from_request(&t.manager_instance_id, &req).map_err(|r| format!("{}: {}", r.code(), r.message()))?;
         let signature = self.vault.services_signer().sign_command(&fields).map_err(|e| format!("locked: unlock the BattalionOS keystore first ({e})"))?;
         req.proof = Proof::Signed { device_id: t.device_id.clone(), rid, at, nonce, signature };
-        self.request(&t, Some(&req), Duration::from_millis(self.settings.call_timeout_ms))
+        self.request(&t, Some(&req), Duration::from_millis(self.settings.apply_timeout_ms))
     }
 
     /// Each saved server, with whether its manager answers now (`reachable`), its version and pairing.
@@ -414,6 +419,10 @@ mod tests {
         let m = json!({"managerPort": 19000, "tunnelIdleMs": 5, "managerHelloWaitMs": 7});
         let s = RemoteSettings::from_section(m.as_object().unwrap());
         assert_eq!((s.manager_port, s.pool.idle, s.hello_wait_ms), (19000, Duration::from_millis(1_000), 7));
+        // CM-BKP-1: a signed write (a transaction with a snapshot) gets more time than a read.
+        assert!(d.apply_timeout_ms > d.call_timeout_ms);
+        let s = RemoteSettings::from_section(json!({"applyTimeoutMs": 5}).as_object().unwrap());
+        assert_eq!((s.apply_timeout_ms, s.call_timeout_ms), (1_000, d.call_timeout_ms));
     }
 
     #[test]
