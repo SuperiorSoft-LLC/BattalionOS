@@ -2,7 +2,7 @@
 //! PCREPO-1: the server's TLS identity. One self-signed EC P-256 certificate per PC, kept in
 //! `<home>/pc-repo/tls-{cert,key}.der`. There is no CA and no host name check: the phone pins the certificate by the
 //! lower-case hex SHA-256 of its DER (the `cert=` of the pairing QR), checked inside the handshake. Same pin format as
-//! Infantry's runner link. TLS 1.3 only, rustls on `ring`.
+//! the first app's runner link. TLS 1.3 only, rustls on `ring`.
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};

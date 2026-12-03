@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// OS-WINDOWS-1 (owner 12-02): "If I click on Infantry AI, it still hides behind other windows." A click inside an app's frame (a
+// OS-WINDOWS-1 (owner 12-02): "If I click on the fill app, it still hides behind other windows." A click inside an app's frame (a
 // cross-origin iframe) tells the shell nothing: the shell's window gets `blur` only the first time focus goes into a frame, and nothing
 // at all when focus moves from one frame to another (measured in Chromium). So the frame holding focus (`document.activeElement`) is
 // checked on blur and on a steady beat, and a frame newly holding it is reported. The shell then raises the window that frame belongs
