@@ -333,7 +333,7 @@ fn release_of_an_installed_service_is_refused_and_an_install_cannot_take_an_adop
     }))
     .unwrap();
     let catalog = MemoryCatalog::default();
-    let target = Target { domain: None, reserve_mb: 0 };
+    let target = Target { domain: None, reserve_mb: 0, edge_network: None };
     let r = plan_install(&rt, &s, &PlanInput { manifest: &m, catalog: &catalog, target: &target, asked: &Default::default() });
     assert_eq!(r.unwrap_err(), Refusal::AlreadyInstalled);
 

@@ -381,6 +381,14 @@ impl ContainerRuntime for FakeRuntime {
         Ok(())
     }
 
+    fn start_watched(&self, id: &str) -> Result<()> {
+        self.start(id)
+    }
+
+    fn stop_watched(&self, id: &str, timeout_ms: u64) -> Result<()> {
+        self.stop(id, timeout_ms)
+    }
+
     fn remove(&self, id: &str) -> Result<()> {
         let mut g = self.lock();
         self.enter(&mut g, "remove", id)?;

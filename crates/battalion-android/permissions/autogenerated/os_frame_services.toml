@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-frame-services"
+description = "Enables the os_frame_services command without any pre-configured scope."
+commands.allow = ["os_frame_services"]
+
+[[permission]]
+identifier = "deny-os-frame-services"
+description = "Denies the os_frame_services command without any pre-configured scope."
+commands.deny = ["os_frame_services"]

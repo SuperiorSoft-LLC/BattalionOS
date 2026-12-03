@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-win-maximize"
+description = "Enables the os_win_maximize command without any pre-configured scope."
+commands.allow = ["os_win_maximize"]
+
+[[permission]]
+identifier = "deny-os-win-maximize"
+description = "Denies the os_win_maximize command without any pre-configured scope."
+commands.deny = ["os_win_maximize"]

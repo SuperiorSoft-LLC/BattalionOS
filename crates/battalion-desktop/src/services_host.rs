@@ -186,7 +186,7 @@ impl LocalServices {
 
     fn engine_target(&self) -> Target {
         let s = self.settings();
-        Target { domain: s.domain, reserve_mb: s.reserve_mb }
+        Target { domain: s.domain, reserve_mb: s.reserve_mb, edge_network: None }
     }
 
     /// The engine over `rt`, with the numbers of `os.json` `"services"` (the desktop's form of `manager.json` settings).
