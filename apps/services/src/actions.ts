@@ -3,6 +3,9 @@
 // `bos.onAction` (CAL-AGENT-1). The OS asks the person to Allow a `write` action BEFORE it hands the call to this page, so a
 // handler below runs only after an Allow. A write still goes plan -> apply with the plan's hash, so what runs is exactly the
 // plan returned to the agent; a refused plan never applies. Agents never see a credential: `services_resolve` answers a url.
+// CM-A7b: install, update, rollback and remove name `services_plan_preview` (app.json `preview`): the OS asks it first, with
+// the same arguments and `call.previewOf` = the write, and shows the plan it answers on the Allow prompt.
+import type { PlanPreview } from "@battalionos/app-api";
 import type { ServicesApi } from "./api";
 import type { OpDone, PlanOp, PlanRequest, Target } from "./types";
 
@@ -60,7 +63,27 @@ async function write(api: ServicesApi, op: PlanOp, a: Args) {
   }
 }
 
-type Handler = (args: unknown) => Promise<unknown>;
+type Handler = (args: unknown, call: { previewOf?: string }) => Promise<unknown>;
+
+/** The write actions that have a plan, and the op each plans. */
+export const PREVIEW_OPS: Record<string, PlanOp> = { services_install: "install", services_update: "update", services_rollback: "rollback", services_remove: "remove" };
+
+/** The plan of the write `previewOf` with `args`, as the OS Allow prompt draws it (`PlanPreview`). Changes nothing. */
+async function preview(api: ServicesApi, previewOf: string | undefined, a: Args): Promise<PlanPreview> {
+  const op = previewOf ? PREVIEW_OPS[previewOf] : undefined;
+  if (!op) throw new Error(`there is no plan for '${previewOf ?? ""}'`);
+  const { plan } = await api.plan(await request(api, op, a));
+  const versions = plan.fromVersion && plan.toVersion ? ` ${plan.fromVersion} → ${plan.toVersion}` : plan.toVersion ? ` ${plan.toVersion}` : "";
+  const out: PlanPreview = {
+    summary: `${op[0]!.toUpperCase()}${op.slice(1)} ${plan.serviceName}${versions} on ${plan.target}`,
+    changes: plan.changes.map((c) => ({ text: c.text, kind: c.kind, ...(c.detail ? { detail: c.detail } : {}), ...(c.destructive ? { destructive: true } : {}) })),
+    warnings: plan.warnings.map((w) => ({ level: w.level, text: w.text })),
+    images: plan.images.map((i) => ({ ref: i.ref, ...(i.digest ? { digest: i.digest } : {}), ...(i.signedBy ? { signedBy: i.signedBy } : {}) })),
+    memory: plan.memory,
+  };
+  if (plan.refused) out.refused = plan.refused;
+  return out;
+}
 
 export function serviceActions(api: ServicesApi) {
   const handlers = {
@@ -86,6 +109,7 @@ export function serviceActions(api: ServicesApi) {
       if (!["install", "update", "remove", "rollback"].includes(op)) throw new Error("op is install, update, remove or rollback");
       return (await api.plan(await request(api, op, a))).plan;
     },
+    services_plan_preview: (x, call) => preview(api, call?.previewOf, obj(x)),
     services_install: (x) => write(api, "install", obj(x)),
     services_update: (x) => write(api, "update", obj(x)),
     services_rollback: (x) => write(api, "rollback", obj(x)),

@@ -13,6 +13,12 @@ pub const TARGETS: &str = "os_services_targets";
 pub const LIST: &str = "os_services_list";
 pub const CATALOG: &str = "os_services_catalog";
 pub const CATALOG_ADD: &str = "os_services_catalog_add";
+/// CM-A7b: read a catalog source and answer who signed it (saves nothing).
+pub const CATALOG_PROBE: &str = "os_services_catalog_probe";
+/// CM-A7b: trust a catalog signer's key, after the person compared its fingerprint.
+pub const CATALOG_TRUST: &str = "os_services_catalog_trust";
+/// CM-A7b: `settings.set` of one engine setting (`edgeTls`, `managerReleaseKey`), audited.
+pub const SETTINGS_SET: &str = "os_services_settings_set";
 pub const LOGS: &str = "os_services_logs";
 pub const BACKUPS: &str = "os_services_backups";
 pub const BACKUP_RUN: &str = "os_services_backup_run";
@@ -34,8 +40,8 @@ pub const DOCKER_START: &str = "os_services_docker_start";
 
 /// Every page call, in the order docs/commands.md lists them.
 pub const COMMANDS: &[&str] = &[
-    TARGETS, LIST, CATALOG, CATALOG_ADD, LOGS, BACKUPS, BACKUP_RUN, PLAN, APPLY, RESTART, START, STOP, SERVER_PROBE, SERVER_TRUST, SERVER_INSTALL, SERVER_PAIR, ADOPTABLE, AUDIT, DEVICES,
-    DEVICES_KNOWN, DOCKER_START,
+    TARGETS, LIST, CATALOG, CATALOG_ADD, CATALOG_PROBE, CATALOG_TRUST, LOGS, BACKUPS, BACKUP_RUN, PLAN, APPLY, RESTART, START, STOP, SERVER_PROBE, SERVER_TRUST, SERVER_INSTALL, SERVER_PAIR, ADOPTABLE, AUDIT, DEVICES,
+    DEVICES_KNOWN, DOCKER_START, SETTINGS_SET,
 ];
 
 /// The events to the page (`{bos: 1, event, ...}`), and the host event each rides on.

@@ -14,14 +14,23 @@
 //! - **State** (section 3.3): `<home>/services/local/` is This PC's engine state (the `/state` layout), `<home>/services/
 //!   targets.json` the servers (phase B), and `os.json` `"services"` the settings, each with a default.
 //!
+//! - **Catalogs** (CM-A7b, design 7.5): sources are read through `battalion_services::catalogs`: signed by a key in the
+//!   trust list `<home>/trust/catalog-keys.json`, minisign-verified, the last good copy kept under
+//!   `<home>/services/local/catalog/`. An unsigned local file is read only when the person added it with the warning
+//!   (`os.json` `services.unsignedSources`).
+//! - **Update and rollback** (CM-A7b): `update` (automatic rollback inside the engine) and the manual `rollback` go
+//!   through plan, then apply with the plan's hash, like install and remove.
+//! - **Settings** (CM-A7b): `settings.set` of `battalion_services_api::settings::SETTABLE` keys into `os.json`
+//!   `"services"`, audited. Only the Services app (the admin of This PC) can call it.
+//!
 //! Answers have the shapes of the Services app's `apps/services/src/types.ts`; an error is `"<code>: <one sentence>"`.
 
 use crate::services_calls::THIS_PC;
-use battalion_services::executor::{Engine, InstallRequest};
+use battalion_services::catalogs::{self, AutoFetch, CatalogRefusal, CatalogStore, LoadOpts, Signer, TrustList};
+use battalion_services::executor::{Engine, InstallRequest, UpdateOutcome, UpdateRequest};
 use battalion_services::planner::Target;
 use battalion_services::resolver::{Catalog as _, MemoryCatalog};
 use battalion_services::state::StateStore;
-use battalion_services_api::catalog::ServiceCatalog;
 use battalion_services_api::command::{AuditLine, ServiceState};
 use battalion_services_api::manifest::PortRef;
 use battalion_services_api::names;
@@ -470,9 +479,35 @@ impl LocalServices {
 
     // ---------------------------------------------------------------- catalog
 
+    /// A text list of `os.json` `"services"` (`sources`, `unsignedSources`).
+    fn os_list(&self, key: &str) -> Vec<String> {
+        self.os_section().get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    }
+
     /// The catalog sources of `os.json` `services.sources`.
     fn sources(&self) -> Vec<String> {
-        self.os_section().get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+        self.os_list("sources")
+    }
+
+    /// The catalog sources of This PC: the trust list under the BattalionOS dir, the last good copies in the state.
+    fn catalog_store(&self) -> Result<CatalogStore, String> {
+        let trust = TrustList::load(TrustList::default_path(&self.home)).map_err(io_err)?;
+        Ok(CatalogStore::new(self.home.join("services").join("local").join("catalog"), trust, Box::new(AutoFetch)))
+    }
+
+    /// Change `os.json` `"services"` with `f` and save it.
+    fn edit_os_section(&self, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+        let path = self.home.join("os.json");
+        let mut os: Value = battalion_host::store::read_json(&path).map_err(io_err)?.unwrap_or_else(|| json!({}));
+        if !os.is_object() {
+            os = json!({});
+        }
+        let services = os.as_object_mut().expect("object").entry("services").or_insert_with(|| json!({}));
+        if !services.is_object() {
+            *services = json!({});
+        }
+        f(services.as_object_mut().expect("object"));
+        battalion_host::store::write_json(&path, &os).map_err(io_err)
     }
 
     /// Every source read: the page's catalog, and the engine's catalog of verified manifests.
@@ -481,10 +516,28 @@ impl LocalServices {
         let mut entries: Vec<Value> = Vec::new();
         let mut rejected = Vec::new();
         let mut engine = MemoryCatalog::new();
-        for url in self.sources() {
-            match read_source(&url) {
-                Ok((cat, skipped, dir)) => {
-                    sources.push(json!({"url": url, "ok": true}));
+        let store = match self.catalog_store() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                rejected.push(json!({"id": "catalogs", "reason": e}));
+                None
+            }
+        };
+        let unsigned = self.os_list("unsignedSources");
+        for url in store.as_ref().map(|_| self.sources()).unwrap_or_default() {
+            let opts = LoadOpts { allow_unsigned_local: unsigned.contains(&url) };
+            match store.as_ref().expect("store").load(&url, opts) {
+                Ok(l) => {
+                    let dir = catalogs::local_path(&url).and_then(|p| p.parent().map(Path::to_path_buf));
+                    let mut src = json!({"url": url, "ok": true, "signer": signer_json(&l.signer)});
+                    if l.from_cache {
+                        src["fromCache"] = json!(true);
+                    }
+                    if let Some(w) = &l.warning {
+                        src["warning"] = json!(w);
+                    }
+                    sources.push(src);
+                    let (cat, skipped) = (l.catalog, l.skipped);
                     for s in skipped {
                         rejected.push(json!({"id": s.id.unwrap_or_else(|| format!("entry {}", s.index + 1)), "reason": s.why}));
                     }
@@ -493,7 +546,11 @@ impl LocalServices {
                             rejected.push(json!({"id": e.id, "reason": "Listed by an earlier source; the first is kept."}));
                             continue;
                         }
-                        match verified_versions(&e, &dir) {
+                        let Some(dir) = dir.as_deref() else {
+                            rejected.push(json!({"id": e.id, "reason": "The manifests of a hosted catalog are read in a later version of BattalionOS."}));
+                            continue;
+                        };
+                        match verified_versions(&e, dir) {
                             Ok(ms) if !ms.is_empty() => {
                                 entries.push(catalog_entry(&e, &ms));
                                 for m in ms {
@@ -505,7 +562,7 @@ impl LocalServices {
                         }
                     }
                 }
-                Err(why) => sources.push(json!({"url": url, "ok": false, "error": why})),
+                Err(why) => sources.push(json!({"url": url, "ok": false, "error": catalog_refusal(&why)})),
             }
         }
         (json!({"sources": sources, "entries": entries, "rejected": rejected}), engine)
@@ -516,29 +573,93 @@ impl LocalServices {
         Ok(self.load_catalog().0)
     }
 
-    /// Add a `file:` catalog source (the page picked the file). It must read as a catalog; a repeat is kept once.
-    pub fn catalog_add(&self, url: &str) -> Result<Value, String> {
-        read_source(url).map_err(|why| format!("bad_args: {why}"))?;
-        let path = self.home.join("os.json");
-        let mut os: Value = battalion_host::store::read_json(&path).map_err(io_err)?.unwrap_or_else(|| json!({}));
-        if !os.is_object() {
-            os = json!({});
+    /// `catalog_probe`: read a source and answer who signed it (types.ts `CatalogProbe`). Nothing is saved: no source, no
+    /// trust, no last good copy.
+    pub fn catalog_probe(&self, url: &str) -> Result<Value, String> {
+        let store = self.catalog_store()?;
+        Ok(match store.check(url, LoadOpts { allow_unsigned_local: true }) {
+            Ok(l) => match &l.signer {
+                Signer::UnsignedLocal => json!({"state": "unsigned", "url": url, "fromFile": true, "services": l.catalog.services.len(), "warning": catalogs::UNSIGNED_WARNING}),
+                Signer::Trusted { .. } => {
+                    let mut v = json!({"state": "trusted", "url": url, "signer": signer_json(&l.signer), "services": l.catalog.services.len(), "skipped": l.skipped.len()});
+                    if l.from_cache {
+                        v["fromCache"] = json!(true);
+                    }
+                    v
+                }
+            },
+            Err(CatalogRefusal::UntrustedKey(o)) => {
+                let mut v = json!({"state": "untrusted", "url": url, "keyId": o.key_id});
+                for (k, x) in [("fingerprint", &o.fingerprint), ("publicKey", &o.public_key), ("name", &o.name)] {
+                    if let Some(x) = x {
+                        v[k] = json!(x);
+                    }
+                }
+                v
+            }
+            Err(r) => json!({"state": "refused", "url": url, "code": r.code(), "error": catalog_refusal(&r)}),
+        })
+    }
+
+    /// `catalog_trust`: the person compared the fingerprint and trusts this signer. `publicKey` must be the key `keyId`
+    /// names (the probe answered both); the key is added to the trust list once.
+    pub fn catalog_trust(&self, key_id: &str, public_key: &str, label: &str) -> Result<Value, String> {
+        let info = catalogs::key_info(public_key).ok_or("bad_args: that is not a minisign public key")?;
+        if !info.key_id.eq_ignore_ascii_case(key_id.trim()) {
+            return Err(format!("bad_args: the public key is {}, not {key_id}", info.key_id));
         }
-        let services = os.as_object_mut().expect("object").entry("services").or_insert_with(|| json!({}));
-        if !services.is_object() {
-            *services = json!({});
-        }
-        let list = services.as_object_mut().expect("object").entry("sources").or_insert_with(|| json!([]));
-        if !list.is_array() {
-            *list = json!([]);
-        }
-        let arr = list.as_array_mut().expect("array");
-        if !arr.iter().any(|v| v.as_str() == Some(url)) {
-            arr.push(json!(url));
-        }
-        battalion_host::store::write_json(&path, &os).map_err(io_err)?;
+        let label = if label.trim().is_empty() { format!("Catalog key {}", info.key_id) } else { label.trim().to_string() };
+        let mut store = self.catalog_store()?;
+        store.trust.trust(&label, public_key).map_err(|e| format!("internal: {e}"))?;
         self.changed();
-        Ok(json!({"url": url}))
+        Ok(json!({"keyId": info.key_id, "fingerprint": info.fingerprint, "label": label}))
+    }
+
+    /// `catalog_add`: a source (`https:` or `file:`) that loads: signed by a trusted key, or an unsigned local file the
+    /// person allowed (`allow_unsigned`, they saw the warning). Its last good copy is kept; a repeat is kept once.
+    pub fn catalog_add(&self, url: &str, allow_unsigned: bool) -> Result<Value, String> {
+        let store = self.catalog_store()?;
+        let l = store.load(url, LoadOpts { allow_unsigned_local: allow_unsigned }).map_err(|r| catalog_refusal(&r))?;
+        let unsigned = l.signer == Signer::UnsignedLocal;
+        self.edit_os_section(|services| {
+            for (key, want) in [("sources", true), ("unsignedSources", unsigned)] {
+                let list = services.entry(key).or_insert_with(|| json!([]));
+                if !list.is_array() {
+                    *list = json!([]);
+                }
+                let arr = list.as_array_mut().expect("array");
+                arr.retain(|v| v.as_str() != Some(url));
+                if want {
+                    arr.push(json!(url));
+                }
+            }
+        })?;
+        self.changed();
+        let mut v = json!({"url": url, "signer": signer_json(&l.signer), "services": l.catalog.services.len()});
+        if let Some(w) = &l.warning {
+            v["warning"] = json!(w);
+        }
+        Ok(v)
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    /// `settings_set`: one `settings.set` key of This PC's engine (`os.json` `"services"`), validated by the same rule
+    /// the headless manager uses, and audited. `value: null` takes the default again.
+    pub fn settings_set(&self, target: &str, key: &str, value: &Value) -> Result<Value, String> {
+        Self::check_target(target)?;
+        let v = battalion_services_api::settings::validate(key, value).map_err(|r| format!("bad_args: {key} cannot be set to that value: {}", r.message()))?;
+        let _lock = self.state.lock().map_err(refusal)?;
+        let r = self.edit_os_section(|services| battalion_services_api::settings::apply(services, key, v.clone()));
+        let plan = battalion_services_api::settings::SettingsSetArgs { key: key.to_string(), value: value.clone() }.plan_sha256();
+        let _ = self.state.audit_append(AuditLine {
+            seq: 0, at: 0, actor: ACTOR.into(), op: battalion_services_api::Op::SettingsSet.name().into(), subject: key.into(), rid: None, plan_sha256: Some(plan),
+            outcome: if r.is_ok() { "done".into() } else { "failed".into() }, refusal: r.as_ref().err().map(|_| Refusal::Internal.code().to_string()), prev_hash: String::new(), hash: String::new(),
+        });
+        r?;
+        drop(_lock);
+        self.changed();
+        Ok(json!({"key": key, "value": v}))
     }
 
     // ---------------------------------------------------------------- plan and apply
@@ -557,6 +678,17 @@ impl LocalServices {
                 Ok((plan, Some(m), catalog))
             }
             "remove" => Ok((engine.plan_remove(&service, crate::services_calls::flag(req, "deleteData")).map_err(refusal)?, None, catalog)),
+            "update" => {
+                let m = update_version(&catalog, &self.state, &service, req.get("version").and_then(Value::as_str))?;
+                let plan = engine.plan_update(&UpdateRequest { manifest: &m, manifest_json: None }).map_err(refusal)?;
+                Ok((plan, Some(m), catalog))
+            }
+            "rollback" => {
+                let plan = engine.plan_rollback(&service).map_err(refusal)?;
+                let to = self.state.installed(&service).ok().flatten().and_then(|i| i.previous).map(|p| p.version);
+                let m = to.and_then(|v| catalog.versions(&service).into_iter().find(|m| m.version == v));
+                Ok((plan, m, catalog))
+            }
             "" => Err("bad_args: name an op".into()),
             other => Err(format!("not_available: '{other}' comes in a later version of BattalionOS")),
         }
@@ -577,6 +709,10 @@ impl LocalServices {
         }
         if let Some(m) = &m {
             page["toVersion"] = json!(m.version);
+        } else if req.get("op").and_then(Value::as_str) == Some("rollback") {
+            if let Some(p) = self.state.installed(service).ok().flatten().and_then(|i| i.previous) {
+                page["toVersion"] = json!(p.version);
+            }
         }
         Ok(json!({"plan": page, "planSha256": plan.sha256()}))
     }
@@ -599,12 +735,23 @@ impl LocalServices {
         std::thread::Builder::new()
             .name("services-apply".into())
             .spawn(move || {
-                let word = if op == "remove" { "Removing…" } else { "Installing…" };
+                let word = match op.as_str() {
+                    "remove" => "Removing…",
+                    "update" => "Updating…",
+                    "rollback" => "Rolling back…",
+                    _ => "Installing…",
+                };
                 me.emit(crate::services_calls::HOST_PROGRESS, json!({"target": THIS_PC, "service": service, "op": op, "step": "apply", "text": word, "percent": null, "rid": id}));
                 let r = me.run_apply(&*rt, &req, &signed);
                 let mut done = json!({"target": THIS_PC, "service": service, "op": op, "ok": r.is_ok(), "rid": id});
-                if let Err(e) = r {
-                    done["error"] = json!(e);
+                match r {
+                    Ok(Applied::Done) => {}
+                    Ok(Applied::RolledBack(why)) => {
+                        done["ok"] = json!(false);
+                        done["rolledBack"] = json!(true);
+                        done["error"] = json!(why);
+                    }
+                    Err(e) => done["error"] = json!(e),
                 }
                 me.emit(crate::services_calls::HOST_DONE, done);
                 me.changed();
@@ -613,7 +760,7 @@ impl LocalServices {
         Ok(json!({"rid": rid}))
     }
 
-    fn run_apply(&self, rt: &dyn ContainerRuntime, req: &Value, signed: &str) -> Result<(), String> {
+    fn run_apply(&self, rt: &dyn ContainerRuntime, req: &Value, signed: &str) -> Result<Applied, String> {
         let service = req.get("service").and_then(Value::as_str).unwrap_or("");
         let engine = self.engine(rt)?;
         match req.get("op").and_then(Value::as_str) {
@@ -621,9 +768,26 @@ impl LocalServices {
                 let catalog = self.load_catalog().1;
                 let m = pick_version(&catalog, service, req.get("version").and_then(Value::as_str))?;
                 let asked = asked_of(&m, req);
-                engine.install(&InstallRequest { manifest: &m, manifest_json: None, catalog: &catalog, asked: &asked }, signed, ACTOR).map(|_| ()).map_err(refusal)
+                engine.install(&InstallRequest { manifest: &m, manifest_json: None, catalog: &catalog, asked: &asked }, signed, ACTOR).map(|_| Applied::Done).map_err(refusal)
             }
-            Some("remove") => engine.remove(service, crate::services_calls::flag(req, "deleteData"), signed, ACTOR).map(|_| ()).map_err(refusal),
+            Some("remove") => engine.remove(service, crate::services_calls::flag(req, "deleteData"), signed, ACTOR).map(|_| Applied::Done).map_err(refusal),
+            Some("update") => {
+                let catalog = self.load_catalog().1;
+                let m = update_version(&catalog, &self.state, service, req.get("version").and_then(Value::as_str))?;
+                let r = engine.update(&UpdateRequest { manifest: &m, manifest_json: None }, signed, ACTOR).map_err(refusal)?;
+                Ok(match r.outcome {
+                    UpdateOutcome::Updated => Applied::Done,
+                    other => {
+                        let why = r.reason.map(refusal).unwrap_or_else(|| "update-failed: the new version did not settle".into());
+                        let step = r.failed_step.map(|s| format!(" (at {s})")).unwrap_or_default();
+                        match other {
+                            UpdateOutcome::RolledBack | UpdateOutcome::RolledBackRestored => Applied::RolledBack(format!("{why}{step}; the previous version runs again")),
+                            _ => return Err(format!("{why}{step}; the previous version could not be started again")),
+                        }
+                    }
+                })
+            }
+            Some("rollback") => engine.rollback(service, signed, ACTOR).map(|_| Applied::Done).map_err(refusal),
             _ => Err("bad_args: name an op".into()),
         }
     }
@@ -659,7 +823,46 @@ impl LocalServices {
     }
 }
 
+/// How an apply ended when it did not fail outright.
+enum Applied {
+    Done,
+    /// An update whose new version failed: the engine put the old one back (`why` says what failed).
+    RolledBack(String),
+}
+
 // -------------------------------------------------------------------- helpers (pure)
+
+/// A catalog refusal as a page error, `"<code>: <sentence>"`.
+fn catalog_refusal(r: &CatalogRefusal) -> String {
+    format!("{}: {r}", r.code())
+}
+
+/// Who vouched for a catalog, as the page draws it (types.ts `CatalogSigner`, or `{unsigned: true}`).
+fn signer_json(s: &Signer) -> Value {
+    match s {
+        Signer::Trusted { label, key_id, fingerprint } => json!({"label": label, "keyId": key_id, "fingerprint": fingerprint}),
+        Signer::UnsignedLocal => json!({"unsigned": true}),
+    }
+}
+
+/// The catalog version an update goes to: the one named, else the newest newer than the installed one.
+fn update_version(cat: &MemoryCatalog, state: &StateStore, service: &str, version: Option<&str>) -> Result<ServiceManifest, String> {
+    if !battalion_services_api::ids::valid_service_id(service) {
+        return Err(refusal(Refusal::BadRequest));
+    }
+    if version.is_some_and(|v| !v.is_empty()) {
+        return pick_version(cat, service, version);
+    }
+    let cur = state.installed(service).map_err(io_err)?.ok_or_else(|| refusal(Refusal::NotInstalled))?;
+    let cur = battalion_app_api::Version::parse(&cur.version);
+    cat.versions(service)
+        .into_iter()
+        .filter_map(|m| battalion_app_api::Version::parse(&m.version).map(|p| (p, m)))
+        .filter(|(p, _)| cur.as_ref().is_none_or(|c| p > c))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, m)| m)
+        .ok_or_else(|| "up-to-date: there is no newer version in the catalog".to_string())
+}
 
 #[cfg(windows)]
 fn docker_desktop_default() -> Option<PathBuf> {
@@ -793,14 +996,6 @@ pub fn iso_ms(ms: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
-}
-
-/// A catalog source read: `file:` only in this version (C4 brings the hosted catalog).
-fn read_source(url: &str) -> Result<(ServiceCatalog, Vec<battalion_services_api::catalog::Skipped>, PathBuf), String> {
-    let path = file_url_path(url).ok_or_else(|| "only file: catalog sources are read in this version of BattalionOS".to_string())?;
-    let text = std::fs::read_to_string(&path).map_err(|_| format!("{} cannot be read", path.display()))?;
-    let (cat, skipped) = ServiceCatalog::parse(&text).map_err(|e| e.to_string())?;
-    Ok((cat, skipped, path.parent().map(Path::to_path_buf).unwrap_or_default()))
 }
 
 /// The path of a `file:` url (`file:///C:/x/catalog.json`, `file:///srv/catalog.json`), percent escapes decoded.

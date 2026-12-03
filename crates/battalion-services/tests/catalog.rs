@@ -209,3 +209,18 @@ fn the_signing_tool_never_touches_the_real_key_folders_and_refuses_a_non_catalog
     verify_one(&public, SAMPLE.as_bytes(), &sig).unwrap();
     assert!(verify_one(&public, b"other", &sig).is_err());
 }
+
+#[test]
+fn a_check_verifies_like_a_load_but_keeps_no_copy() {
+    let r = rig(true);
+    publish(&r, SAMPLE);
+    let l = r.store.check(SRC, LoadOpts::default()).unwrap();
+    assert!(matches!(l.signer, Signer::Trusted { .. }) && !l.from_cache);
+    // Nothing was kept: with the source down there is no last good copy.
+    r.net.down();
+    assert!(matches!(r.store.check(SRC, LoadOpts::default()).unwrap_err(), CatalogRefusal::SourceDown(_)));
+    // A tampered file is refused by a check too.
+    publish(&r, SAMPLE);
+    r.net.put(SRC, SAMPLE.replace("PostgreSQL", "EvilSQL").as_bytes());
+    assert!(matches!(r.store.check(SRC, LoadOpts::default()).unwrap_err(), CatalogRefusal::BadSignature(_)));
+}
