@@ -234,6 +234,7 @@ class PcWatchService : Service() {
 class PcNoticesBootReceiver : BroadcastReceiver() {
   override fun onReceive(ctx: Context, i: Intent) {
     if (i.action != Intent.ACTION_BOOT_COMPLETED && i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-    PcNotices.schedule(ctx)
+    // BOS-AND-SAFE-1: WorkManager starts on demand; a broken one must not crash the process at boot.
+    try { PcNotices.schedule(ctx) } catch (e: Throwable) { Log.w(PcNotices.TAG, "schedule after ${i.action}: $e") }
   }
 }

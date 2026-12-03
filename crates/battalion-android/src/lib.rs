@@ -11,8 +11,18 @@ pub mod selfupdate;
 mod notices_jni;
 
 use battalion_desktop::{commands::*, host::Host};
-use battalion_host::Paths;
+use battalion_host::{boot, oslog, Paths};
 use tauri::{Manager, WebviewUrl};
+
+/// BOS-AND-SAFE-1 proof builds only (cargo feature `crash-test`): `BOS_CRASH_TEST=<layer>` at build time makes that layer fail
+/// on every start. A release build has no such door: without the feature this is empty.
+#[allow(unused_variables)]
+fn crash_test(layer: &str) {
+    #[cfg(feature = "crash-test")]
+    if option_env!("BOS_CRASH_TEST") == Some(layer) {
+        panic!("BOS-AND-SAFE-1 crash test: a Rust panic in the {layer} setup");
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -80,6 +90,17 @@ pub fn run() {
             // The OS home is the app's own private storage (`<data>/os`); nothing outside it.
             let paths = Paths::new(app.path().app_data_dir()?.join("os"));
             paths.ensure()?;
+            // BOS-AND-SAFE-1: the OS log (<data>/os/logs/os.log) with its panic hook first, so a start that fails leaves evidence the
+            // recovery screen can send. The Kotlin crash guard (CrashGuard.kt) already counted this start in boot.json before the
+            // library loaded; this side only reads its plan (safe mode when the person chose it on the recovery screen).
+            let _ = oslog::init(&paths);
+            oslog::line(format!("start: BattalionOS {} on Android, home {}", app.package_info().version, paths.root().display()));
+            crash_test("rust");
+            let plan = boot::adopt(&paths);
+            if plan.safe_mode {
+                oslog::line(format!("start: SAFE MODE after {} failed starts in a row; no app starts on its own; held: {:?}", plan.failed_before, plan.hold));
+            }
+            let safe_mode = plan.safe_mode;
             // AND-2: the same public catalog as the Windows installer's first-run.json (data, carried in the build; a
             // phone has no folder beside an exe). Seeded only while os.json names no source; a source set by hand stays.
             const PLAN: &str = include_str!("../../../packaging/first-run.json");
@@ -88,7 +109,11 @@ pub fn run() {
                 eprintln!("catalog sources: {e}");
             }
             // BOS-DEFAULT-INF: the plan's apps are installed on the first open, as on the desktop (once; a removed app stays removed).
-            app.manage(Host::new(paths).with_first_run_plan(PLAN));
+            let host = Host::new(paths).with_first_run_plan(PLAN);
+            if let Some(id) = &plan.hold {
+                host.sup.hold(id);
+            }
+            app.manage(host);
             for (id, r) in app.state::<Host>().sup.recover_all() {
                 if let Err(e) = r {
                     eprintln!("recover {id}: {e:?}");
@@ -99,17 +124,28 @@ pub fn run() {
                 let _ = tauri::Emitter::emit(&handle, battalion_desktop::events::ARMORY_PROGRESS, p);
             });
             app.state::<Host>().armory.set_progress_sink(Some(sink));
-            let h2 = app.handle().clone();
-            std::thread::spawn(move || {
-                battalion_desktop::host::run_first_run(&h2, &h2.state::<Host>());
-            });
+            // BOS-AND-SAFE-1: safe mode installs nothing on its own (as on the desktop).
+            if !safe_mode {
+                let h2 = app.handle().clone();
+                std::thread::spawn(move || {
+                    battalion_desktop::host::run_first_run(&h2, &h2.state::<Host>());
+                });
+            }
             // BOS-AND-SELFUPDATE-1: an OS update stopped the apps and wrote what ran; this start (the new version, or the old one
             // when Android's install did not happen) starts them again. Then the OS reads its own feed, and every few hours after.
             let h3 = app.handle().clone();
             std::thread::spawn(move || {
                 let host = h3.state::<Host>();
-                for (id, e) in host.armory.os_resume_apps() {
-                    eprintln!("start {id} after the update: {e}");
+                // BOS-AND-SAFE-1: safe mode starts no app on its own; the update check below still runs (the way out of a bad build).
+                if safe_mode {
+                    let dropped = host.armory.os_drop_resume();
+                    if !dropped.is_empty() {
+                        oslog::line(format!("safe mode: not starting {dropped:?} (they ran before the update)"));
+                    }
+                } else {
+                    for (id, e) in host.armory.os_resume_apps() {
+                        oslog::line(format!("start {id} after the update: {e}"));
+                    }
                 }
                 let every = selfupdate::feed().map(|f| f.every_secs).unwrap_or(4 * 60 * 60);
                 loop {
@@ -120,6 +156,7 @@ pub fn run() {
             // WINDOW-MODEL-2: the shell window is built by the one OS window builder (os_window.rs), like every desktop window.
             // On a phone the builder sets no icon (a desktop-only call), so the window is the same as before.
             battalion_desktop::os_window::builder(app, battalion_desktop::access::MAIN, WebviewUrl::App("index.html".into()), None)?.build()?;
+            oslog::line("start: setup done, the shell window is built");
             Ok(())
         })
         .run(tauri::generate_context!())

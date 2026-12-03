@@ -33,3 +33,6 @@
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
 -keep class * extends androidx.work.InputMerger { public <init>(); }
 -keep class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+# BOS-AND-SAFE-1: BosComponentFactory builds RecoveryTrampoline by name (in MainActivity's place when too many starts failed); no
+# manifest entry names it, so R8 does not keep its constructor on its own. Without it the recovery path itself would crash.
+-keep class org.battalionos.os.RecoveryTrampoline { public <init>(); }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- AND-4: an app's notices (os_notify, permission `notifications` in its app.json); asked at the first notice. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -26,7 +27,12 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- BOS-AND-SAFE-1: BosApp installs the crash guard before any provider runs (CrashGuard.kt); BosComponentFactory opens the
+         recovery screen instead of the OS after too many failed starts (it extends androidx.core's factory, named here before). -->
     <application
+        android:name=".BosApp"
+        android:appComponentFactory="org.battalionos.os.BosComponentFactory"
+        tools:replace="android:appComponentFactory"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.battalion_android"
@@ -46,6 +52,9 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- BOS-AND-SAFE-1: the launcher icon's long-press "Recovery" opens the recovery screen in its own process, even when the
+                 OS's process cannot start at all. -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <!-- PCREPO-5: the PC's pairing QR (`battalion://pair?v=1&...`) read by the camera app opens BattalionOS: the link goes to
                  Armory > Your PC as an untrusted payload (the host's checks, then the person's confirm; MainActivity.kt `bosPair`). -->
             <intent-filter>
@@ -56,6 +65,28 @@
             </intent-filter>
         </activity>
 
+
+        <!-- BOS-AND-SAFE-1: the recovery screen (RecoveryActivity.kt): its own process, so no provider of the OS's process, no Tauri
+             and no Rust code runs there. -->
+        <activity
+            android:name=".RecoveryActivity"
+            android:process=":recovery"
+            android:taskAffinity="${applicationId}.recovery"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:exported="false" />
+
+        <!-- BOS-AND-SAFE-1 (layer 3): WorkManager no longer starts from androidx.startup at process start; it starts on demand (BosApp is
+             its Configuration.Provider), so a broken WorkManager (BOS-P0-3) cannot kill every start. The other initializers stay. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data android:name="androidx.work.WorkManagerInitializer" android:value="androidx.startup" tools:node="remove" />
+        </provider>
 
         <!-- AND-3: app slot 0: one app's page in its own process (created and ended by the OS's hub, SlotHub.kt). -->
         <activity
