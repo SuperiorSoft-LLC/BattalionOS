@@ -414,6 +414,12 @@ impl Engine<'_> {
         }
         let new_route = route_for(id, m, &self.target)?;
         let route_changed = new_route != route_for(id, &old, &self.target)?;
+        // CM-SEC4 M5: the new version may not move onto a route another installed service serves.
+        if let Some(r) = new_route.as_ref().filter(|_| route_changed) {
+            let all = self.state.installed_all().map_err(io_internal)?;
+            let others: Vec<(&str, &ServiceManifest)> = all.iter().filter(|(oid, _, _)| oid != id).map(|(oid, _, om)| (oid.as_str(), om)).collect();
+            crate::planner::check_routes_free(std::slice::from_ref(r), &others, &self.target)?;
+        }
         plan.routes = new_route.into_iter().collect();
 
         // Fit: a recreate swaps the old version's memory for the new one's; a parallel update needs both at once.

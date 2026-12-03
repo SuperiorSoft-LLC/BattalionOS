@@ -9,6 +9,7 @@
 //!   differs is refused with the old version untouched.
 //! - **CM-SEC4 M2** downgrade: an older signed release is refused unless the plan says `downgrade: true`, which the
 //!   signature then covers.
+//! - **CM-SEC4 M5** routes: no service may claim a (domain, path) another serves, on install or on update.
 //! - **CM-SEC4 M3** image key: an update that drops or swaps the cosign key is refused unless acknowledged, and the
 //!   plan names which of the two it is.
 use battalion_services::executor::{Engine, EngineSettings, InstallRequest, SignatureVerifier, UpdateAllow, UpdateOutcome, UpdateRequest};
@@ -307,4 +308,39 @@ fn m3_a_first_key_on_an_unsigned_image_needs_no_acknowledgement() {
     install(&e, &signed_web("1.0.0", 'a', None)).unwrap();
     let p = plan_with(&e, &signed_web("1.1.0", 'b', Some(KEY_A)), UpdateAllow::default()).unwrap();
     assert!(!p.warnings.iter().any(|w| w.code == "key-changed" || w.code == "signature-removed"), "{:?}", p.warnings);
+}
+
+// ---- CM-SEC4 M5: two services on one (domain, path) ----
+
+fn on(id: &str, version: &str, d: char, domain: &str, path: &str) -> ServiceManifest {
+    let mut v = web(id, version, d, path);
+    v["web"]["domain"] = json!(domain);
+    ServiceManifest::from_value(v).unwrap()
+}
+
+#[test]
+fn m5_a_route_another_service_serves_is_refused_on_install_and_on_update() {
+    let (_d, s) = store();
+    let rt = FakeRuntime::with_memory(8192);
+    let e = engine(&rt, &s);
+    install(&e, &on("shop", "1.0.0", 'a', "shop.example.test", "/")).unwrap();
+    install(&e, &on("api", "1.0.0", 'b', "shop.example.test", "/api")).unwrap();
+
+    // The same domain and path as an installed service: refused, nothing made.
+    assert_eq!(install(&e, &on("evil", "1.0.0", 'c', "shop.example.test", "/")), Err(Refusal::RouteInUse));
+    // `/api/` is the same Caddy matcher as `/api`.
+    assert_eq!(install(&e, &on("evil", "1.0.0", 'c', "shop.example.test", "/api/")), Err(Refusal::RouteInUse));
+    // `auto` lands on `<id>.<domain>`: an explicit domain cannot take that host's root either.
+    install(&e, &ServiceManifest::from_value(web("blog", "1.0.0", 'd', "/")).unwrap()).unwrap();
+    assert_eq!(install(&e, &on("evil", "1.0.0", 'c', "blog.example.test", "/")), Err(Refusal::RouteInUse));
+    assert!(rt.container("bos-evil").is_none());
+
+    // An update may not move a service onto another's route.
+    assert_eq!(update(&e, &on("api", "1.1.0", 'e', "shop.example.test", "/")).map(|_| ()), Err(Refusal::RouteInUse));
+    assert_eq!(s.installed("api").unwrap().unwrap().version, "1.0.0");
+    assert!(caddyfile(&s).contains("/api*"), "{}", caddyfile(&s));
+
+    // A free path on the shared domain, and a service keeping its own route on update, are fine.
+    install(&e, &on("docs", "1.0.0", 'f', "shop.example.test", "/docs")).unwrap();
+    update(&e, &on("api", "1.2.0", '1', "shop.example.test", "/api")).unwrap();
 }
