@@ -21,11 +21,11 @@ $Exe = (Resolve-Path $Exe).Path
 if ($Exe -ieq $installed) { throw 'refused: that is the installed BattalionOS; build a test copy with its own identifier.' }
 Get-ChildItem Env: | Where-Object { $_.Name -match '^(INFANTRY_|AGENTHQ_|BATTALION_)' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 if (Test-Path $Root) { Remove-Item $Root -Recurse -Force }
-$dirs = @{}; foreach ($d in 'os', 'home', 'roaming', 'local', 'install', 'new', 'tmp') { $dirs[$d] = Join-Path $Root $d; New-Item -ItemType Directory -Force $dirs[$d] | Out-Null }
+$dirs = @{}; foreach ($d in 'os', 'home', 'roaming', 'localdata', 'install', 'new', 'tmp') { $dirs[$d] = Join-Path $Root $d; New-Item -ItemType Directory -Force $dirs[$d] | Out-Null }
 $os = $dirs.os
 $bin = Join-Path $dirs.install 'battalion-desktop.exe'
 Copy-Item $Exe $bin
-$env:BATTALION_HOME = $os; $env:HOME = $dirs.home; $env:USERPROFILE = $dirs.home; $env:APPDATA = $dirs.roaming; $env:LOCALAPPDATA = $dirs.local; $env:TEMP = $dirs.tmp; $env:TMP = $dirs.tmp
+$env:BATTALION_HOME = $os; $env:HOME = $dirs.home; $env:USERPROFILE = $dirs.home; $env:APPDATA = $dirs.roaming; $env:LOCALAPPDATA = $dirs.localdata; $env:TEMP = $dirs.tmp; $env:TMP = $dirs.tmp
 $osLog = Join-Path $os 'logs\os.log'; $updLog = Join-Path $os 'logs\os-update.log'; $bootJson = Join-Path $os 'boot.json'
 $fail = 0
 function Check($name, $ok, $detail = '') { if ($ok) { Write-Host "PASS $name" } else { Write-Host "FAIL $name $detail" -ForegroundColor Red; $script:fail++ } }
