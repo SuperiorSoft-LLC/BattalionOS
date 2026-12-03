@@ -14,8 +14,11 @@
 //!   transaction at the next start, dependency provisioning and secrets. [`spec`] builds a container from a manifest,
 //!   [`caddy`] the edge config, [`tar`] the archives `put_archive` takes.
 //!
-//! Update and rollback, adoption and backups come in later slices.
+//! - [`backup`]: `backup.run`, `backup.restore`, retention (slice A11), by a helper container.
+//!
+//! Update and rollback and adoption come in later slices.
 
+pub mod backup;
 pub mod caddy;
 pub mod executor;
 pub mod fake;
@@ -26,6 +29,7 @@ pub mod state;
 pub mod tar;
 
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
+pub use backup::{backup_list, backup_restore, backup_run, BackupConfig, BackupEntry, BackupKind, BackupSubject};
 pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, SignatureVerifier};
 pub use fake::FakeRuntime;
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
