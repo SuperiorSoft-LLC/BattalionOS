@@ -49,7 +49,7 @@ describe("add catalog", () => {
     const url = (await api.pickCatalogFile())!;
     expect(url).toBe("file:///C:/mine/catalog.json");
     const p = await api.catalogProbe(url);
-    expect(p).toMatchObject({ state: "unsigned", local: true, services: 1 });
+    expect(p).toMatchObject({ state: "unsigned", fromFile: true, services: 1 });
     expect((p as { warning: string }).warning).toMatch(/not signed/);
     await expect(api.catalogAdd(url)).rejects.toThrow(/catalog-unsigned/);
     await api.catalogAdd(url, true);

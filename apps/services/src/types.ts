@@ -143,7 +143,7 @@ export interface CatalogSigner {
 export type CatalogProbe =
   | { state: "trusted"; url: string; signer: CatalogSigner; services: number; skipped: number }
   | { state: "untrusted"; url: string; keyId: string; fingerprint?: string; publicKey?: string; name?: string }
-  | { state: "unsigned"; url: string; local: boolean; services: number; warning: string }
+  | { state: "unsigned"; url: string; fromFile: boolean; services: number; warning: string }
   | { state: "refused"; url: string; code: string; error: string };
 
 /** Writes that go through plan, then apply (section 3.1). restart / start / stop are session-level and run at once. */

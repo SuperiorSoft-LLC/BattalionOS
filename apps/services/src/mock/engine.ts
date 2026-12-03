@@ -228,7 +228,7 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
     if (src.unsigned) {
       if (read.entries.length === 0) return refused("bad-catalog", "bad-catalog: That file lists no service this OS can read.");
       return url.startsWith("file:")
-        ? { state: "unsigned", url, local: true, services: read.entries.length, warning: "This catalog is not signed. Nothing proves who wrote it; only add a file you made or trust." }
+        ? { state: "unsigned", url, fromFile: true, services: read.entries.length, warning: "This catalog is not signed. Nothing proves who wrote it; only add a file you made or trust." }
         : refused("catalog-unsigned", "catalog-unsigned: This catalog has no signature (.minisig), so it was not added.");
     }
     if (src.tampered) return refused("catalog-bad-signature", "catalog-bad-signature: This catalog does not match its signature (it was changed, or the signature is wrong).");

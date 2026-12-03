@@ -121,7 +121,7 @@ export function AddCatalogDialog({ m, a, api }: { m: Model; a: Actions; api: Ser
           <TriangleAlert className="size-4 text-danger" /> This catalog is not signed
         </div>
         <p className="text-xs">{probe.warning}</p>
-        {probe.local ? (
+        {probe.fromFile ? (
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> I made this file, or I trust where it came from.
           </label>
@@ -130,7 +130,7 @@ export function AddCatalogDialog({ m, a, api }: { m: Model; a: Actions; api: Ser
         )}
       </div>
     );
-    primary = probe.local ? (
+    primary = probe.fromFile ? (
       <Button variant="destructive" onClick={() => void add(true)} disabled={busy || !ack}>Add unsigned</Button>
     ) : null;
   } else if (probe?.state === "refused") {
