@@ -9,12 +9,14 @@
 FROM rust:1.91-alpine AS build
 RUN apk add --no-cache musl-dev gcc
 ARG CARGO_JOBS=1
+# Test images only (bos-test-c5-*): FEATURES="crash-points test-client". Release images build with none.
+ARG FEATURES=""
 ENV RUSTFLAGS="-C target-feature=+crt-static" CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_JOBS}
 WORKDIR /src
 COPY . .
 # An explicit --target keeps RUSTFLAGS off host artifacts (proc-macros must stay dynamic libraries).
 RUN T="$(rustc -vV | sed -n 's/^host: //p')" \
- && cargo build --release --locked -j ${CARGO_JOBS} -p bos-cloud-manager --target "$T" \
+ && cargo build --release --locked -j ${CARGO_JOBS} -p bos-cloud-manager --target "$T" ${FEATURES:+--features "$FEATURES"} \
  && cp "target/$T/release/bos-cloud-manager" /bos-cloud-manager \
  && rm -rf target
 

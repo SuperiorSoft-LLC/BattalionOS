@@ -8,15 +8,20 @@
 //! - Every other op asks the [`Authorizer`] first (in production the same [`DeviceSigned`]). After that, `status` is
 //!   served (runtime info and this manager's containers). The engine ops (plan, install, ...) arrive with the engine
 //!   crate (CM-A2 and on): until then an authorized engine op answers `unknown-op`.
+//! - `manager.update` (signed; the plan is the release manifest's sha256) verifies the release and starts the
+//!   takeover of section 7.6 ([`crate::takeover`]); the accept loop then ends and `serve` lets go.
 
+use crate::release::UpdateArgs;
 use crate::state::StateDir;
+use crate::takeover::{self, PrepareError, SelfRuntime};
 use battalion_services_api::command::{Auth, CommandRequest, CommandResult, Hello, Op, PairArgs, SessionArgs};
 use battalion_services_api::names::{LABEL_INSTANCE, LABEL_MANAGED};
 use battalion_services_api::runtime::ListFilter;
 use battalion_services_api::{Authorizer, ContainerRuntime, Principal, Refusal};
 use battalion_services_auth::DeviceSigned;
 use serde_json::json;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,13 +30,57 @@ pub struct Manager {
     runtime: Option<Box<dyn ContainerRuntime>>,
     devices: Arc<DeviceSigned>,
     authorizer: Arc<dyn Authorizer>,
+    updater: Option<Updater>,
+}
+
+/// What `manager.update` needs: the manager's own containers and the release key.
+pub struct Updater {
+    pub root: PathBuf,
+    /// The manager's container name.
+    pub name: String,
+    /// `--state` as the containers see it (handed to the watchdog).
+    pub state_arg: String,
+    pub rt: Box<dyn SelfRuntime>,
+    pub settings: takeover::Settings,
+    pub release_key: Option<String>,
+    /// The takeover this manager started and must let go for.
+    pub pending: Mutex<Option<String>>,
+}
+
+impl Updater {
+    pub fn ctx(&self) -> takeover::Ctx<'_> {
+        takeover::Ctx { root: self.root.clone(), name: self.name.clone(), rt: &*self.rt, settings: self.settings.clone() }
+    }
 }
 
 impl Manager {
     /// The production shape: `DeviceSigned` both holds the device set and authorizes.
     pub fn new(state: StateDir, runtime: Option<Box<dyn ContainerRuntime>>, devices: Arc<DeviceSigned>) -> Manager {
         let authorizer: Arc<dyn Authorizer> = devices.clone();
-        Manager { state, runtime, devices, authorizer }
+        Manager { state, runtime, devices, authorizer, updater: None }
+    }
+
+    pub fn with_updater(mut self, u: Updater) -> Manager {
+        self.updater = Some(u);
+        self
+    }
+
+    pub fn updater(&self) -> Option<&Updater> {
+        self.updater.as_ref()
+    }
+
+    /// The takeover this manager must let go for, once `manager.update` started one.
+    pub fn handover(&self) -> Option<String> {
+        self.updater.as_ref().and_then(|u| u.pending.lock().ok().and_then(|p| p.clone()))
+    }
+
+    /// The takeover was given up (`release` said no): serve on.
+    pub fn clear_handover(&self) {
+        if let Some(u) = &self.updater {
+            if let Ok(mut p) = u.pending.lock() {
+                *p = None;
+            }
+        }
     }
 
     /// Tests: another authorizer in front of the same device set.
@@ -81,13 +130,61 @@ impl Manager {
             }
             _ => {}
         }
-        let principal = match self.authorizer.authorize(req, &req.proof, None) {
+        // The plan a signed op is checked against: for `manager.update`, the release manifest's sha256.
+        let update = if op == Op::ManagerUpdate {
+            match serde_json::from_value::<UpdateArgs>(req.args.clone()) {
+                Ok(a) => Some(a),
+                Err(_) => return CommandResult::refused(Refusal::BadRequest, None),
+            }
+        } else {
+            None
+        };
+        let fresh_plan = update.as_ref().map(UpdateArgs::plan_sha256);
+        let principal = match self.authorizer.authorize(req, &req.proof, fresh_plan.as_deref()) {
             Ok(p) => p,
             Err(r) => return CommandResult::refused(r, None),
         };
         match op {
             Op::Status => self.status(&principal),
+            Op::ManagerUpdate => match update {
+                Some(a) => self.manager_update(&a),
+                None => CommandResult::refused(Refusal::BadRequest, None),
+            },
             _ => CommandResult::refused(Refusal::UnknownOp, None),
+        }
+    }
+
+    /// Verify the release, then start the takeover. The handover itself happens after this answer is sent.
+    fn manager_update(&self, args: &UpdateArgs) -> CommandResult {
+        let Some(u) = self.updater.as_ref() else { return CommandResult::refused(Refusal::RuntimeUnavailable, None) };
+        let release = match crate::release::verify(args, u.release_key.as_deref()) {
+            Ok(r) => r,
+            Err(r) => {
+                crate::log(&format!("manager.update refused: {}", r.code()));
+                return CommandResult::refused(r, None);
+            }
+        };
+        if self.handover().is_some() {
+            return CommandResult::refused(Refusal::Busy, None);
+        }
+        match takeover::prepare(&u.ctx(), &release, &u.state_arg) {
+            Ok(rec) => {
+                crate::log(&format!("manager.update {}: takeover {} started (image {}, commit by {})", rec.version, rec.tx, rec.next_image, rec.deadline));
+                if let Ok(mut p) = u.pending.lock() {
+                    *p = Some(rec.tx.clone());
+                }
+                CommandResult::ok(None, Some(json!({"phase": "handover", "tx": rec.tx, "version": rec.version, "deadline": rec.deadline})))
+            }
+            Err(e) => {
+                crate::log(&format!("manager.update {}: {e}", release.version));
+                let r = match e {
+                    PrepareError::Busy => Refusal::Busy,
+                    PrepareError::Image(_) => Refusal::DigestMismatch,
+                    PrepareError::SameImage => Refusal::AlreadyInstalled,
+                    PrepareError::NoSelf | PrepareError::Failed(_) => Refusal::Internal,
+                };
+                CommandResult::refused(r, None)
+            }
         }
     }
 
