@@ -30,7 +30,7 @@ fn key(path: &str) -> Result<DeviceKey, String> {
 
 pub fn run(raw: &[String]) -> ExitCode {
     let Some((cmd, rest)) = raw.split_first() else { return crate::usage("client needs keygen, manifest, sign or update") };
-    let args = match crate::Args::parse(rest, &[]) {
+    let args = match crate::Args::parse(rest, &["downgrade"]) {
         Ok(a) => a,
         Err(e) => return crate::usage(&e),
     };
@@ -60,7 +60,7 @@ pub fn run(raw: &[String]) -> ExitCode {
             let timeout = Duration::from_millis(args.num::<u64>("timeout-ms")?.unwrap_or(30_000));
             let hello: serde_json::Value = serde_json::from_str(&crate::http::probe_hello(addr, timeout)?).map_err(|e| e.to_string())?;
             let instance = hello["state"]["instanceId"].as_str().ok_or("hello has no instanceId")?.to_string();
-            let ua = UpdateArgs { manifest, minisig };
+            let ua = UpdateArgs { manifest, minisig, downgrade: args.flag("downgrade") };
             let (rid, nonce, at) = (format!("c5-{}", rand_hex(8)), rand_hex(16), crate::takeover::now_ms());
             let f = SignedFields { instance_id: instance, device_id: device.clone(), rid: rid.clone(), op: Op::ManagerUpdate, subject: MANAGER_ID.into(), plan_sha256: ua.plan_sha256(), at, nonce: nonce.clone() };
             let msg = f.message().map_err(|e| format!("{e:?}"))?;

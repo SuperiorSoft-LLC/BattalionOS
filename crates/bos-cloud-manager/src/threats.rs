@@ -3,6 +3,8 @@
 //!
 //! - **T11** a bad manager release: only a release signed by the pinned release key, named as the manager, and
 //!   approved by a device starts a takeover; a forged or stale watchdog touches nothing; a commit is final.
+//! - **CM-SEC4 M2** downgrade: a correctly signed release older than the running manager is refused unless the args
+//!   approve a downgrade, and that approval changes the plan the device signs.
 //! - **T12** the bootstrap token: no command-line option can carry it, and it never reaches the state volume or a log.
 //! - **T14** DoS on the API: a body over the limit is refused after at most `max + 1` bytes, a lying length at once;
 //!   a client that stalls or drips its body is cut off by the socket read timeout and the request deadline (CM-SEC4 M1).
@@ -95,6 +97,10 @@ fn manager_with(dir: &Path, f: &Arc<Fake>, release_key: Option<String>) -> Manag
         pending: Mutex::new(None),
     };
     crate::manager::tests::manager(dir).with_updater(u)
+}
+
+fn update_req_down(manifest: &str, minisig: &str) -> CommandRequest {
+    CommandRequest { op: "manager.update".into(), subject: String::new(), args: json!({"manifest": manifest, "minisig": minisig, "downgrade": true}), plan_sha256: None, proof: Proof::None }
 }
 
 fn update_req(manifest: &str, minisig: &str) -> CommandRequest {
@@ -348,4 +354,38 @@ fn t14_a_client_that_drips_the_body_under_the_read_timeout_is_cut_off_at_the_dea
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     t.join().unwrap();
     dripper.join().unwrap();
+}
+
+// ---- CM-SEC4 M2 ----
+
+#[test]
+fn m2_an_older_signed_manager_release_is_refused_unless_a_downgrade_is_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (k, f) = (DeviceKey::generate().unwrap(), fake());
+    let m = manager_with(dir.path(), &f, Some(k.public_line())).with_authorizer(Arc::new(Approved));
+    // One patch below the running manager.
+    let running = battalion_app_api::Version::parse(crate::manager::VERSION).unwrap();
+    assert!(running.parts != [0, 0, 0], "the test needs a version to go below");
+    let below = if running.parts[2] > 0 {
+        format!("{}.{}.{}", running.parts[0], running.parts[1], running.parts[2] - 1)
+    } else if running.parts[1] > 0 {
+        format!("{}.{}.99", running.parts[0], running.parts[1] - 1)
+    } else {
+        format!("{}.99.99", running.parts[0] - 1)
+    };
+    let text = release_text(&below);
+    let sig = sign(&k, &text);
+    assert_eq!(m.handle(&update_req(&text, &sig)).refusal(), Some(Refusal::Downgrade));
+    assert!(m.handover().is_none());
+    assert_eq!(names(&f), vec![NAME.to_string()], "a refused downgrade made no container");
+
+    // The approval is part of the signed plan: the same release with and without it hashes differently.
+    let plain = crate::release::UpdateArgs { manifest: text.clone(), minisig: sig.clone(), downgrade: false };
+    let down = crate::release::UpdateArgs { downgrade: true, ..plain.clone() };
+    assert_ne!(plain.plan_sha256(), down.plan_sha256());
+    assert_eq!(plain.plan_sha256(), battalion_services_api::sha256_hex(text.as_bytes()), "an upgrade's plan is unchanged");
+
+    let r = m.handle(&update_req_down(&text, &sig));
+    assert!(r.ok, "{r:?}");
+    assert!(m.handover().is_some());
 }

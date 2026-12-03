@@ -729,6 +729,7 @@ dependencies = [
 name = "bos-cloud-manager"
 version = "0.1.0"
 dependencies = [
+ "battalion-app-api",
  "battalion-docker",
  "battalion-host",
  "battalion-services",

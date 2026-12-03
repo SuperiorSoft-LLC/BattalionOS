@@ -27,7 +27,7 @@
 
 use crate::services_calls::THIS_PC;
 use battalion_services::catalogs::{self, AutoFetch, CatalogRefusal, CatalogStore, LoadOpts, Signer, TrustList};
-use battalion_services::executor::{Engine, InstallRequest, UpdateOutcome, UpdateRequest};
+use battalion_services::executor::{Engine, InstallRequest, UpdateAllow, UpdateOutcome, UpdateRequest};
 use battalion_services::planner::Target;
 use battalion_services::resolver::{Catalog as _, MemoryCatalog};
 use battalion_services::state::StateStore;
@@ -690,7 +690,7 @@ impl LocalServices {
             "remove" => Ok((engine.plan_remove(&service, crate::services_calls::flag(req, "deleteData")).map_err(refusal)?, None, catalog)),
             "update" => {
                 let m = update_version(&catalog, &self.state, &service, req.get("version").and_then(Value::as_str))?;
-                let plan = engine.plan_update(&UpdateRequest { manifest: &m, manifest_json: None }).map_err(refusal)?;
+                let plan = engine.plan_update(&UpdateRequest { manifest: &m, manifest_json: None, allow: update_allow(req) }).map_err(refusal)?;
                 Ok((plan, Some(m), catalog))
             }
             "rollback" => {
@@ -784,7 +784,7 @@ impl LocalServices {
             Some("update") => {
                 let catalog = self.load_catalog().1;
                 let m = update_version(&catalog, &self.state, service, req.get("version").and_then(Value::as_str))?;
-                let r = engine.update(&UpdateRequest { manifest: &m, manifest_json: None }, signed, ACTOR).map_err(refusal)?;
+                let r = engine.update(&UpdateRequest { manifest: &m, manifest_json: None, allow: update_allow(req) }, signed, ACTOR).map_err(refusal)?;
                 Ok(match r.outcome {
                     UpdateOutcome::Updated => Applied::Done,
                     other => {
@@ -1094,6 +1094,12 @@ pub(crate) fn pick_version(cat: &MemoryCatalog, service: &str, version: Option<&
         None => all.into_iter().filter_map(|m| battalion_app_api::Version::parse(&m.version).map(|p| (p, m))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, m)| m),
     };
     m.ok_or_else(|| refusal(Refusal::NotInCatalog))
+}
+
+/// CM-SEC4 M2, M3: what an update request explicitly accepts (`downgrade`, `acceptKeyChange`). The plan shows both, so
+/// the approval covers them; without them the engine refuses `downgrade` and `image-key-changed`.
+fn update_allow(req: &Value) -> UpdateAllow {
+    UpdateAllow { downgrade: crate::services_calls::flag(req, "downgrade"), key_change: crate::services_calls::flag(req, "acceptKeyChange") }
 }
 
 /// The `ask` secrets the person typed on the plan sheet (`settings`), for the service being installed.

@@ -7,7 +7,11 @@
 //!   new version rolls back onto the old container with every volume kept.
 //! - **T5 on update**: an update whose manifest names a cosign key never runs unverified, and a pulled digest that
 //!   differs is refused with the old version untouched.
-use battalion_services::executor::{Engine, EngineSettings, InstallRequest, SignatureVerifier, UpdateOutcome, UpdateRequest};
+//! - **CM-SEC4 M2** downgrade: an older signed release is refused unless the plan says `downgrade: true`, which the
+//!   signature then covers.
+//! - **CM-SEC4 M3** image key: an update that drops or swaps the cosign key is refused unless acknowledged, and the
+//!   plan names which of the two it is.
+use battalion_services::executor::{Engine, EngineSettings, InstallRequest, SignatureVerifier, UpdateAllow, UpdateOutcome, UpdateRequest};
 use battalion_services::planner::Target;
 use battalion_services::resolver::MemoryCatalog;
 use battalion_services::state::StateStore;
@@ -74,7 +78,7 @@ fn install(e: &Engine, man: &ServiceManifest) -> Result<(), Refusal> {
 }
 
 fn update(e: &Engine, man: &ServiceManifest) -> Result<battalion_services::UpdateReport, Refusal> {
-    let req = UpdateRequest { manifest: man, manifest_json: None };
+    let req = UpdateRequest { manifest: man, manifest_json: None, allow: Default::default() };
     let sha = e.plan_update(&req)?.sha256();
     e.update(&req, &sha, "device-1")
 }
@@ -135,7 +139,7 @@ fn t15_one_site_block_and_so_one_certificate_per_service_host() {
 
 // ---- T16 ----
 
-/// Postgres (a `backup: true` volume) installed, running as v16.
+/// Postgres (a `backup: true` volume) installed, running as the fixture's 17.2.0.
 fn postgres_installed(rt: &FakeRuntime, s: &StateStore) -> (String, Vec<String>) {
     install(&engine(rt, s), &fixture("postgres")).unwrap();
     let cid = rt.container("bos-postgres").unwrap().id;
@@ -148,7 +152,7 @@ fn t16_a_schema_bump_with_no_snapshot_is_refused_before_anything_stops() {
     let rt = FakeRuntime::with_memory(4096);
     let (cid, vols) = postgres_installed(&rt, &s);
     let mut v: Value = serde_json::to_value(fixture("postgres")).unwrap();
-    v["version"] = json!("17.0.0");
+    v["version"] = json!("18.0.0");
     v["stateSchema"] = json!(v["stateSchema"].as_u64().unwrap_or(1) + 1);
     v["image"]["digest"] = json!(digest('e'));
     let from = rt.calls().len();
@@ -164,7 +168,7 @@ fn t16_a_broken_new_version_rolls_back_onto_the_old_container_with_every_volume_
     let rt = FakeRuntime::with_memory(4096);
     let (cid, vols) = postgres_installed(&rt, &s);
     let mut v: Value = serde_json::to_value(fixture("postgres")).unwrap();
-    v["version"] = json!("16.9.0");
+    v["version"] = json!("17.3.0");
     v["image"]["digest"] = json!(digest('e'));
     let e = engine(&rt, &s);
     // A `backup: true` volume means a snapshot before every update by default: with no backups configured, refused.
@@ -172,7 +176,7 @@ fn t16_a_broken_new_version_rolls_back_onto_the_old_container_with_every_volume_
     // The publisher turned the pre-update snapshot off: the update runs, breaks, and must not cost the data.
     v["update"] = json!({ "backup": false });
     let next = ServiceManifest::from_value(v).unwrap();
-    let req = UpdateRequest { manifest: &next, manifest_json: None };
+    let req = UpdateRequest { manifest: &next, manifest_json: None, allow: Default::default() };
     let sha = e.plan_update(&req).unwrap().sha256();
     rt.fail_next("start", RuntimeErrorKind::Other);
     let r = e.update(&req, &sha, "device-1").unwrap();
@@ -208,4 +212,99 @@ fn t5_an_update_never_runs_unverified_or_on_another_digest() {
     assert_eq!(update(&e, &next).map(|_| ()), Err(Refusal::DigestMismatch));
     assert_eq!(rt.container("bos-web").unwrap().id, v1);
     assert!(!rt.calls().iter().any(|c| c.starts_with("stop ")), "the old version was never stopped");
+}
+
+// ---- CM-SEC4 M2: downgrade ----
+
+fn plan_with(e: &Engine, man: &ServiceManifest, allow: UpdateAllow) -> Result<battalion_services::Plan, Refusal> {
+    e.plan_update(&UpdateRequest { manifest: man, manifest_json: None, allow })
+}
+
+#[test]
+fn m2_an_older_signed_release_is_refused_unless_the_signed_plan_says_downgrade() {
+    let (_d, s) = store();
+    let rt = FakeRuntime::with_memory(4096);
+    let e = engine(&rt, &s);
+    install(&e, &ServiceManifest::from_value(web("web", "2.0.0", 'a', "/")).unwrap()).unwrap();
+    let v2 = rt.container("bos-web").unwrap().id;
+    let older = ServiceManifest::from_value(web("web", "1.9.9", 'b', "/")).unwrap();
+
+    // Not asked for: refused at plan and at apply, nothing touched.
+    assert_eq!(plan_with(&e, &older, UpdateAllow::default()).map(|_| ()), Err(Refusal::Downgrade));
+    assert_eq!(update(&e, &older).map(|_| ()), Err(Refusal::Downgrade));
+    assert_eq!(rt.container("bos-web").unwrap().id, v2);
+
+    // Asked for: the plan says so (field and warning), so its hash differs from any upgrade plan.
+    let allow = UpdateAllow { downgrade: true, ..Default::default() };
+    let p = plan_with(&e, &older, allow).unwrap();
+    assert!(p.downgrade);
+    assert!(p.warnings.iter().any(|w| w.code == "downgrade"), "{:?}", p.warnings);
+    assert_eq!(serde_json::to_value(&p).unwrap()["downgrade"], json!(true));
+    // A signature over that plan does not carry an apply that does not ask for the downgrade.
+    let req_no = UpdateRequest { manifest: &older, manifest_json: None, allow: UpdateAllow::default() };
+    assert_eq!(e.update(&req_no, &p.sha256(), "device-1").map(|_| ()), Err(Refusal::Downgrade));
+    let req = UpdateRequest { manifest: &older, manifest_json: None, allow };
+    assert_eq!(e.update(&req, &p.sha256(), "device-1").unwrap().outcome, UpdateOutcome::Updated);
+    assert_eq!(s.installed("web").unwrap().unwrap().version, "1.9.9");
+
+    // An upgrade plan never carries the field (the hash of every other plan is unchanged).
+    let newer = ServiceManifest::from_value(web("web", "3.0.0", 'c', "/")).unwrap();
+    let up = plan_with(&e, &newer, UpdateAllow::default()).unwrap();
+    assert!(!up.downgrade && serde_json::to_value(&up).unwrap().get("downgrade").is_none());
+}
+
+// ---- CM-SEC4 M3: the image key ----
+
+const KEY_A: &str = "-----BEGIN PUBLIC KEY-----\nMFkwAAAA\n-----END PUBLIC KEY-----";
+const KEY_B: &str = "-----BEGIN PUBLIC KEY-----\nMFkwBBBB\n-----END PUBLIC KEY-----";
+
+fn signed_web(version: &str, d: char, key: Option<&str>) -> ServiceManifest {
+    let mut v = web("web", version, d, "/");
+    if let Some(k) = key {
+        v["signature"] = json!({ "cosign": { "key": k } });
+    }
+    ServiceManifest::from_value(v).unwrap()
+}
+
+#[test]
+fn m3_dropping_or_swapping_the_image_key_is_refused_unless_acknowledged_and_named_in_the_plan() {
+    let (_d, s) = store();
+    let rt = FakeRuntime::with_memory(4096);
+    let e = engine(&rt, &s);
+    install(&e, &signed_web("1.0.0", 'a', Some(KEY_A))).unwrap();
+    let v1 = rt.container("bos-web").unwrap().id;
+
+    let dropped = signed_web("1.1.0", 'b', None);
+    let swapped = signed_web("1.1.0", 'c', Some(KEY_B));
+    for m in [&dropped, &swapped] {
+        assert_eq!(plan_with(&e, m, UpdateAllow::default()).map(|_| ()), Err(Refusal::ImageKeyChanged));
+        assert_eq!(update(&e, m).map(|_| ()), Err(Refusal::ImageKeyChanged));
+    }
+    assert_eq!(rt.container("bos-web").unwrap().id, v1, "nothing ran");
+
+    let ack = UpdateAllow { key_change: true, ..Default::default() };
+    let codes = |m: &ServiceManifest| plan_with(&e, m, ack).unwrap().warnings.into_iter().map(|w| w.code).collect::<Vec<_>>();
+    let d = codes(&dropped);
+    assert!(d.contains(&"signature-removed".to_string()) && !d.contains(&"key-changed".to_string()), "{d:?}");
+    let w = codes(&swapped);
+    assert!(w.contains(&"key-changed".to_string()) && !w.contains(&"signature-removed".to_string()), "{w:?}");
+
+    // The same key (whitespace aside) is no change; neither is a first key on an unsigned image.
+    let same = signed_web("1.1.0", 'd', Some("-----BEGIN PUBLIC KEY-----\r\nMFkwAAAA\r\n-----END PUBLIC KEY-----\n"));
+    assert!(plan_with(&e, &same, UpdateAllow::default()).is_ok());
+
+    // Acknowledged: the update goes through.
+    let req = UpdateRequest { manifest: &swapped, manifest_json: None, allow: ack };
+    let sha = e.plan_update(&req).unwrap().sha256();
+    assert_eq!(e.update(&req, &sha, "device-1").unwrap().outcome, UpdateOutcome::Updated);
+}
+
+#[test]
+fn m3_a_first_key_on_an_unsigned_image_needs_no_acknowledgement() {
+    let (_d, s) = store();
+    let rt = FakeRuntime::with_memory(4096);
+    let e = engine(&rt, &s);
+    install(&e, &signed_web("1.0.0", 'a', None)).unwrap();
+    let p = plan_with(&e, &signed_web("1.1.0", 'b', Some(KEY_A)), UpdateAllow::default()).unwrap();
+    assert!(!p.warnings.iter().any(|w| w.code == "key-changed" || w.code == "signature-removed"), "{:?}", p.warnings);
 }

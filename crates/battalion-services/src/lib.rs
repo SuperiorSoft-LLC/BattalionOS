@@ -42,7 +42,7 @@ pub mod tar;
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
 pub use backup::{backup_list, backup_restore, backup_run, BackupConfig, BackupEntry, BackupKind, BackupSubject};
 pub use cosign::CosignVerifier;
-pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, RollbackReport, SignatureVerifier, UpdateOutcome, UpdateReport, UpdateRequest};
+pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, RollbackReport, SignatureVerifier, UpdateAllow, UpdateOutcome, UpdateReport, UpdateRequest};
 pub use fake::{FakeRuntime, Foreign};
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};
