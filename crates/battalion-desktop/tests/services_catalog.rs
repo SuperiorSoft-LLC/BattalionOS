@@ -30,10 +30,11 @@ impl Events for Recorder {
 fn manifest(id: &str, version: &str, image: &str, digest: &str) -> String {
     serde_json::to_string_pretty(&json!({
         "schema": 1, "id": id, "name": "BOS test web", "version": version, "publisher": "bos-test",
-        "summary": "A throwaway web server for the CM-A7b check.",
+        "summary": "A throwaway container for the CM-A7b check.",
         "image": {"ref": image, "digest": digest, "platforms": ["linux/amd64"]},
-        "health": {"exec": ["true"], "intervalMs": 250, "timeoutMs": 250, "retries": 1, "startPeriodMs": 0},
+        "health": {"exec": ["true"], "intervalMs": 1000, "timeoutMs": 3000, "retries": 3, "startPeriodMs": 0},
         "update": {"strategy": "recreate", "settleMs": 1000},
+        "run": {"command": ["sleep", "86400"], "stopTimeoutMs": 1000},
         "resources": {"memoryMb": 64, "memoryMinMb": 16},
     }))
     .unwrap()
@@ -232,4 +233,65 @@ fn make_signed_catalog() {
     let (d1, d2) = (std::env::var("BOS_TEST_DIGEST_1").expect("BOS_TEST_DIGEST_1"), std::env::var("BOS_TEST_DIGEST_2").expect("BOS_TEST_DIGEST_2"));
     let public = write_signed_catalog(Path::new(&out), "test-web", &image, &[("1.0.0", &d1), ("1.1.0", &d2)]);
     println!("catalog key: {public}");
+}
+
+/// CM-A7b on the REAL engine: Docker Desktop, a sandboxed home, only `bos-test-*` objects (the service `test-a7b` is the
+/// container `bos-test-a7b`, and `bos-test-a7b-prev` during an update). Run with `BOS_TEST_DOCKER=1` and
+/// `--ignored --nocapture`; prints each step as text proof. Removes what it made.
+#[test]
+#[ignore]
+fn real_docker_signed_catalog_install_update_rollback() {
+    if std::env::var("BOS_TEST_DOCKER").as_deref() != Ok("1") {
+        eprintln!("skipped: set BOS_TEST_DOCKER=1");
+        return;
+    }
+    let image = std::env::var("BOS_TEST_IMAGE").unwrap_or_else(|_| "alpine".into());
+    let d1 = std::env::var("BOS_TEST_DIGEST_1").unwrap_or_else(|_| "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc".into()); // alpine:3.20
+    let d2 = std::env::var("BOS_TEST_DIGEST_2").unwrap_or_else(|_| "sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf".into()); // alpine:3
+    let home = tempfile::tempdir().unwrap();
+    println!("sandboxed home: {}", home.path().display());
+    std::fs::write(home.path().join("os.json"), r#"{"services": {"healthPollMs": 250}}"#).unwrap();
+    let svc = LocalServices::open(home.path(), LocalServices::docker()).unwrap();
+    let events = Arc::new(Recorder::default());
+    svc.set_events(events.clone());
+    let t = svc.targets();
+    println!("targets: {}", t[0]);
+    assert_eq!(t[0]["reachable"], true, "Docker Desktop must be running");
+
+    let cat = home.path().join("catalog");
+    let public = write_signed_catalog(&cat, "test-a7b", &image, &[("1.0.0", &d1), ("1.1.0", &d2)]);
+    let url = file_url(&cat.join("catalog.json"));
+    let p = svc.catalog_probe(&url).unwrap();
+    println!("probe (before trust): {p}");
+    assert_eq!(p["state"], "untrusted");
+    let info = catalogs::key_info(&public).unwrap();
+    println!("trust: {}", svc.catalog_trust(&info.key_id, &public, "bos-test catalog").unwrap());
+    println!("add: {}", svc.catalog_add(&url, false).unwrap());
+    let c = svc.catalog("this-pc").unwrap();
+    println!("catalog: sources={} entries={}", c["sources"], c["entries"].as_array().unwrap().iter().map(|e| e["id"].to_string()).collect::<Vec<_>>().join(","));
+
+    let step = |name: &str, req: Value| {
+        let (plan, done) = run(&svc, &events, req);
+        let changes: Vec<&str> = plan["changes"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
+        println!("{name}: plan {} {:?} -> {:?}; changes {changes:?}; done {done}", plan["op"], plan["fromVersion"].as_str(), plan["toVersion"].as_str());
+        assert_eq!(done["ok"], true, "{name}: {done}");
+    };
+    let show = |when: &str| {
+        let l = svc.list("this-pc").unwrap();
+        let s = &l[0];
+        println!("{when}: list {} {} state={} health={} image={} previous={:?}", s["id"], s["version"], s["state"], s["health"], s["image"]["digest"], s["previous"].as_str());
+        s["version"].as_str().unwrap().to_string()
+    };
+    step("install", json!({"target": "this-pc", "op": "install", "service": "test-a7b", "version": "1.0.0"}));
+    assert_eq!(show("after install"), "1.0.0");
+    step("update", json!({"target": "this-pc", "op": "update", "service": "test-a7b"}));
+    assert_eq!(show("after update"), "1.1.0");
+    step("rollback", json!({"target": "this-pc", "op": "rollback", "service": "test-a7b"}));
+    assert_eq!(show("after rollback"), "1.0.0");
+    let audit = svc.audit("this-pc").unwrap();
+    let lines: Vec<String> = audit["entries"].as_array().unwrap().iter().map(|e| format!("{} {} {}", e["op"], e["subject"], e["outcome"])).collect();
+    println!("audit (chain ok={}): {lines:?}", audit["chain"]["ok"]);
+    step("remove", json!({"target": "this-pc", "op": "remove", "service": "test-a7b", "deleteData": true}));
+    assert!(svc.list("this-pc").unwrap().as_array().unwrap().is_empty());
+    println!("removed: nothing of test-a7b is left");
 }
