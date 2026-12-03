@@ -90,12 +90,27 @@ impl KdfJson {
 
 /// Argon2id of the passphrase into a 32-byte wrapping key. `max_kib` stops a planted vault.json from asking for any
 /// amount of memory.
-pub(crate) fn derive(pass: &str, kdf: &KdfJson, max_kib: u32) -> Result<Zeroizing<[u8; 32]>, Error> {
+/// The most an existing `vault.json` may ask of the KDF (the `max_kdf_*` options).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KdfBounds {
+    pub memory_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+}
+
+pub(crate) fn derive(pass: &str, kdf: &KdfJson, max: KdfBounds) -> Result<Zeroizing<[u8; 32]>, Error> {
     if kdf.alg != "argon2id" {
         return Err(Error::Corrupt(format!("unknown KDF {}", kdf.alg)));
     }
-    if kdf.m > max_kib {
-        return Err(Error::Corrupt(format!("KDF memory {} KiB is over the limit of {max_kib} KiB", kdf.m)));
+    if kdf.m > max.memory_kib {
+        return Err(Error::Corrupt(format!("KDF memory {} KiB is over the limit of {} KiB", kdf.m, max.memory_kib)));
+    }
+    // CM-SEC2: the passes and lanes too, so a planted vault.json cannot make every unlock spin.
+    if kdf.t > max.iterations {
+        return Err(Error::Corrupt(format!("KDF passes {} are over the limit of {}", kdf.t, max.iterations)));
+    }
+    if kdf.p > max.parallelism {
+        return Err(Error::Corrupt(format!("KDF lanes {} are over the limit of {}", kdf.p, max.parallelism)));
     }
     let salt = B64.decode(&kdf.salt).map_err(|_| Error::Corrupt("bad KDF salt".into()))?;
     let params = argon2::Params::new(kdf.m, kdf.t, kdf.p, Some(32)).map_err(|e| Error::Corrupt(format!("bad KDF parameters: {e}")))?;
@@ -150,15 +165,15 @@ impl VaultJson {
         a
     }
 
-    pub fn wrap_passphrase(&mut self, pass: &str, vmk: &[u8; VMK_LEN], max_kib: u32) -> Result<(), Error> {
-        let kek = derive(pass, &self.kdf, max_kib)?;
+    pub fn wrap_passphrase(&mut self, pass: &str, vmk: &[u8; VMK_LEN], max: KdfBounds) -> Result<(), Error> {
+        let kek = derive(pass, &self.kdf, max)?;
         let (nonce, ct) = seal(&kek, &self.passphrase_aad(), vmk)?;
         self.wraps.passphrase = Sealed { nonce: B64.encode(nonce), ct: B64.encode(ct) };
         Ok(())
     }
 
-    pub fn unwrap_passphrase(&self, pass: &str, max_kib: u32) -> Result<Zeroizing<[u8; VMK_LEN]>, Error> {
-        let kek = derive(pass, &self.kdf, max_kib)?;
+    pub fn unwrap_passphrase(&self, pass: &str, max: KdfBounds) -> Result<Zeroizing<[u8; VMK_LEN]>, Error> {
+        let kek = derive(pass, &self.kdf, max)?;
         let s = &self.wraps.passphrase;
         let nonce = B64.decode(&s.nonce).map_err(|_| Error::Corrupt("bad passphrase wrap".into()))?;
         let ct = B64.decode(&s.ct).map_err(|_| Error::Corrupt("bad passphrase wrap".into()))?;

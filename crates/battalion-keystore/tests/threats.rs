@@ -106,11 +106,9 @@ fn t1_a_planted_kdf_memory_cost_is_bounded() {
     assert!(matches!(ks.unlock(PASS), Err(Error::Corrupt(_))));
 }
 
-/// FINDING (low): only the KDF MEMORY of an existing `vault.json` is bounded (`max_kdf_memory_kib`). A planted
-/// `t` (passes) of u32::MAX makes every unlock spin for days on one core; `p` is unbounded too. Whoever can write the
-/// folder can also delete it, so this is a nuisance, not a key leak. Fix: bound `t` and `p` like `m` (settings).
+/// CM-SEC1 finding, fixed in CM-SEC2: the KDF passes (`t`) and lanes (`p`) of an existing `vault.json` are bounded like
+/// its memory (`max_kdf_iterations`, `max_kdf_parallelism`), so a planted `t` of u32::MAX is refused at once.
 #[test]
-#[ignore = "CM-SEC1 finding: KDF iterations/parallelism of an existing vault.json are not bounded"]
 fn t1_a_planted_kdf_time_cost_is_bounded() {
     let home = tempfile::tempdir().unwrap();
     let (ks, _) = open(home.path());
@@ -126,6 +124,18 @@ fn t1_a_planted_kdf_time_cost_is_bounded() {
     });
     let r = rx.recv_timeout(Duration::from_secs(10)).expect("unlock still running after 10 s: the planted cost is not bounded");
     assert!(matches!(r, Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn t1_a_planted_kdf_lane_count_is_bounded() {
+    let home = tempfile::tempdir().unwrap();
+    let (ks, _) = open(home.path());
+    ks.create(PASS).unwrap();
+    let mut v = vault_json(home.path());
+    v["kdf"]["p"] = 0xFF_FFFFu32.into();
+    write_vault_json(home.path(), &v);
+    let (ks, _) = open(home.path());
+    assert!(matches!(ks.unlock(PASS), Err(Error::Corrupt(_))));
 }
 
 #[test]
