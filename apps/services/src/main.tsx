@@ -32,7 +32,7 @@ function mockFrom(search: string) {
   });
 }
 
-/** Under BattalionOS: the OS's engine when it serves `os_services_targets`; until slice A7 it does not, so the mock. */
+/** Under BattalionOS: the OS's engine when it serves `os_services_targets` (CM-A7); an OS without it, or `?mock`, runs the mock. */
 async function pick(): Promise<{ api: ServicesApi; preview: boolean }> {
   const os = osServices();
   if (os && !new URLSearchParams(location.search).has("mock")) {

@@ -27,6 +27,8 @@ export interface Target {
   comingSoon?: boolean;
   /** A server (kind `ssh`): where it is and what runs there (section 8.1, Targets list). */
   server?: ServerInfo;
+  /** This PC only (CM-A7): Docker Desktop's state. `canStart`: installed but not running, so "Start Docker Desktop" is offered. */
+  docker?: { installed: boolean; running: boolean; canStart: boolean };
 }
 
 export interface ServerInfo {

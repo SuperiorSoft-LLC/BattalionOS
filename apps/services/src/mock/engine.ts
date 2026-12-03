@@ -362,7 +362,8 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
     const list: Target[] = [...T.values()].map((ts) => {
       const { online: _o, runtime, ...t } = ts.target;
       const reason = reasonOf(ts);
-      return reason ? { ...t, reachable: false, reason } : { ...t, reachable: true, runtime };
+      const docker = ts.target.kind === "local" ? { docker: { installed: true, running: !dockerOff, canStart: dockerOff } } : {};
+      return reason ? { ...t, ...docker, reachable: false, reason } : { ...t, ...docker, reachable: true, runtime };
     });
     list.push({ id: "droplets", label: "Droplets", kind: "droplet", reachable: false, comingSoon: true });
     return list;
@@ -783,6 +784,15 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
     switch (cmd) {
       case CMD.targets:
         return targets();
+      case CMD.dockerStart: {
+        // CM-A7: the OS starts Docker Desktop; it answers a moment later and the page hears "changed".
+        if (!dockerOff) return { started: false, running: true };
+        setTimeout(() => {
+          dockerOff = false;
+          emit(EVENT.changed, { target: LOCAL });
+        }, stepMs);
+        return { started: true, running: false };
+      }
       case CMD.list:
         return need(target).svcs.map(view);
       case CMD.catalog: {

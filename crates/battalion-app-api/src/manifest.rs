@@ -323,11 +323,13 @@ impl std::error::Error for ManifestError {}
 /// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
 /// ([`PRIVILEGED_PERMISSIONS`]).
 /// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL];
+/// CM-A7 adds `services.manage` (install, run and remove services on This PC and the servers: the Services app); it is
+/// privileged ([`PRIVILEGED_PERMISSIONS`]).
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_SERVICES_MANAGE];
 
 /// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
 /// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
-pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE, PERM_SERVICES_MANAGE];
 
 // REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
 pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
@@ -341,6 +343,8 @@ pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 pub const PERM_PHONE_CALL: &str = "phone.call";
+/// CM-A7 (CLOUD-MANAGER 8.1): the Services app's `os_services_*` calls (`os_frame_services`). Privileged.
+pub const PERM_SERVICES_MANAGE: &str = "services.manage";
 
 /// CM-A9 (CLOUD-MANAGER 8.3): a permission with a service name after the colon, `services.connect:<name>` (the page may reach
 /// service `<name>` through the OS proxy: `bos.services.resolve` and `bos.services.fetch`; it never holds the credential) and

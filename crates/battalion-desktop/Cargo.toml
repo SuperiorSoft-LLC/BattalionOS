@@ -27,6 +27,11 @@ tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", optional = true }
 rfd = { version = "0.17", optional = true }
+# CM-A7: the embedded Cloud Manager engine for This PC (Docker Desktop). Not on a phone: it has no Docker.
+battalion-services = { path = "../battalion-services" }
+battalion-services-api = { path = "../battalion-services-api" }
+battalion-docker = { path = "../battalion-docker" }
+minisign-verify = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
@@ -41,3 +46,5 @@ tauri-build = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# CM-A7: the reconcile test leaves a transaction open with the engine's crash points.
+battalion-services = { path = "../battalion-services", features = ["crash-points"] }

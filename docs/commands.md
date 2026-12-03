@@ -578,6 +578,61 @@ argument. `<name>` is the service's `discover.name`.
 Codes: `permission`, `not_found`, `choose_target`, `bad_args`, `not_available` (a server's service before the tunnel is
 wired), `upstream`.
 
+### The Services app's calls (CM-A7)
+
+Design: `docs/plans/CLOUD-MANAGER.md` 1.1, 3.3 and 8.1. The OS embeds the Cloud Manager engine for the target **This PC**
+(`crates/battalion-desktop/src/services_host.rs`; the call names and gate in `services_calls.rs`). Docker is Docker Desktop's
+named pipe (`/var/run/docker.sock` elsewhere). The Services app (`apps/services`, preinstalled like the Armory) reaches it
+through `os_frame_services`, behind the manifest permission **`services.manage`**. Like `armory.manage` it is privileged: only
+an app whose package verified against the OS publisher key may hold it, refused at install on every path otherwise, and
+checked again at every call. The calls' names are the app's `apps/services/src/api.ts` `CMD`. A server's target (phase B)
+answers `not_available` until the tunnel pool lands. An error is `"<code>: <one sentence>"` (the engine's refusal codes, plus
+`runtime-down`, `bad_args`, `not_available`, `permission`, `not-a-server`, `internal`). Nothing internal (paths, stack traces,
+secrets) is returned.
+
+| Page message `cmd` | Args | Engine | Result |
+|---|---|---|---|
+| `os_services_targets` | | `targets.json` + Docker | `[{id: "this-pc", label, kind: "local", reachable, reason?, runtime?: {engine, version, os, arch, memoryMb}, docker: {installed, running, canStart}}, ...servers]`. Docker not answering is not an error: `reachable: false`, `reason` "Docker Desktop is not running." (or "... is not installed on this PC."), `canStart` when its program is there |
+| `os_services_docker_start` | | | "Start Docker Desktop": starts its program (it shows its own window). `{started, running}`; when it answers (within `services.dockerStartWaitMs`) the page hears `os_services_changed` |
+| `os_services_list` | `target` | `services.list` | the installed services (`InstalledService`): state and health read from each container, `url` = its published loopback port, `usedBy` / `depends` from the bindings, `available` = a newer catalog version. No secret value |
+| `os_services_catalog` | `target` | `catalog.list` | `{sources, entries, rejected}` from the `file:` sources of `os.json` `services.sources`. Each `service.json` is verified against its entry's minisign `publicKey`; an entry that does not verify is listed in `rejected` with the reason |
+| `os_services_catalog_add` | `url` | settings | adds a `file:` catalog source (it must read as a catalog); `{url}` |
+| `os_services_logs` | `target`, `service`, `tail?` | `logs` | `[{at, stream, text}]`; `tail` defaults to `services.logTailDefault`, at most `services.logTailMax` |
+| `os_services_plan` | `target`, `op`, `service`, `version?`, `deleteData?`, `settings?` | `plan` | `{plan, planSha256}`: the plan sheet's `Plan` and the engine plan's hash. `install` (the named catalog version, else the newest; `settings` carries the `ask` secrets typed) and `remove` (`deleteData` default false). Other ops answer `not_available` until their slice |
+| `os_services_apply` | the plan's args, `planSha256` | `install` / `remove` | `{rid}` at once; refused with `plan-changed` when a fresh plan hashes differently. The engine runs on its own thread (it re-plans inside its lock and runs only when the hash still matches) and the page hears `os_services_progress`, then `os_services_done` |
+| `os_services_start` / `os_services_stop` / `os_services_restart` | `target`, `service` | `start` / `stop` / `restart` | nothing; recorded in `installed.json` and the audit log |
+| `os_services_adoptable` | `target` | `adoptable.list` | containers this engine does not manage, read-only (`AdoptableContainer`); env names only, never values. Adopting is phase B |
+| `os_services_audit` | `target`, `side` | `audit.list` | `{entries, chain: {ok, brokenAt?}}`: This PC's hash-chained `audit.jsonl` (on This PC both sides are the same log) |
+| `os_services_backups` | `target`, `service` | | `[]` (backups: slice A11) |
+| `os_services_backup_run` | `target`, `service` | | `not_available` until slice A11 |
+| `os_services_devices` | `target` | `devices.list` | `not-a-server` on This PC |
+| `os_services_devices_known` | | | `[]` |
+| `os_services_server_probe` / `os_services_server_trust` / `os_services_server_install` / `os_services_server_pair` | see `api.ts` | | `not_available` until phase B |
+
+Events to the page (only to the frame of an app whose `os_services_*` call the host answered): `{bos: 1, event:
+"os_services_progress", target, service, op, step, text, percent, rid}` (`os://services-progress`), `{bos: 1, event:
+"os_services_done", target, service, op, ok, error?, rid?}` (`os://services-done`) and `{bos: 1, event: "os_services_changed",
+target}` (`os://services-changed`: a page call changed something, Docker Desktop came up or went away, or Docker reported
+die / health / oom for one of this engine's containers).
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_frame_services` | `id` (the calling frame's app), `cmd` (one of the `os_services_*` above), `args?` | main, `win-<id>-<n>` | the call's result; refused unless app `id` holds `services.manage` and is installed signed by the OS key |
+
+**Reconcile at start.** Containers run under Docker's restart policy (`unless-stopped`), so they keep running while
+BattalionOS is closed. Each time Docker answers (the first time at start, again after Docker Desktop restarts) the engine:
+settles a transaction a crash left open (an install is undone, a remove finished: the journal of `<home>/services/local/`);
+reads each installed service's container and records what it is (`running`, `stopped`, `unhealthy`, `failed` when its
+container is gone); and reports containers that carry its labels but that no state names (never removed). The page then hears
+`os_services_changed`.
+
+**State and settings** (section 3.3). `<home>/services/local/` is This PC's engine state (the `/state` layout minus devices,
+pairing and nonces), `<home>/services/targets.json` the servers. `os.json` `"services"`: `sources` (catalog urls),
+`domain` (This PC's `${target.domain}`, default `localhost`; `""` = none), `reserveMb` (256, memory kept out of the fit
+check), `watchRetryMs` (5000), `logTailDefault` (200), `logTailMax` (5000), `dockerStartWaitMs` (120000),
+`dockerDesktopPath` (default: its usual place), and the engine's own (`healthPollMs`, `healthGraceMs`, `execTimeoutMs`,
+`stopTimeoutMs`, `bindingPasswordBytes`).
+
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
 The Armory is an app of its own (its repo: battalionos-armory), preinstalled with the OS. The OS keeps the engine (catalog,

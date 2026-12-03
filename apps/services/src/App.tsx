@@ -26,7 +26,7 @@ export function App({ api, preview }: { api: ServicesApi; preview?: boolean }) {
       )}
       {notice && (
         <div className="px-4 pt-3">
-          <RefusalBanner text={notice} tone={notice.startsWith("Not added") ? "danger" : "ok"} onDismiss={a.dismissNotice} />
+          <RefusalBanner text={notice} tone={notice.startsWith("Not added") || notice.startsWith("Not started") ? "danger" : "ok"} onDismiss={a.dismissNotice} />
         </div>
       )}
     </>

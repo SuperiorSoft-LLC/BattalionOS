@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, SERVICES_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -177,6 +177,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     actionDone: os.frameActionDone ? (id, args) => os.frameActionDone!(id, args) : undefined,
     // BOS-ARMORY-APP-1: the Armory app's calls (desktop; the phone keeps its Armory panel for now).
     armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => os.frameArmory!(id, cmd, args),
+    // CM-A7: the Services app's calls (desktop only: a phone has no Docker).
+    services: phone || !os.frameServices ? undefined : (id, cmd, args) => os.frameServices!(id, cmd, args),
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
     refusal: slots ? (id, cmd) => os.framePhoneCall(id, cmd).then(() => undefined) : undefined,
   };
@@ -328,6 +330,17 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       os.onArmoryEvent?.((event, payload) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         for (const r of armoryEventsFor(frames, ARMORY_HOLDERS, event, payload)) (r.to as Window).postMessage(r.message, r.origin);
+      }),
+    [os],
+  );
+
+  // CM-A7: the embedded engine's progress, done and changed: told only to the frames of apps whose Services call the host
+  // answered (they hold services.manage).
+  useEffect(
+    () =>
+      os.onServicesEvent?.((event, payload) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
+        for (const r of armoryEventsFor(frames, SERVICES_HOLDERS, event, payload)) (r.to as Window).postMessage(r.message, r.origin);
       }),
     [os],
   );

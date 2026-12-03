@@ -12,6 +12,8 @@ import { isTrustOp, type PlanRequest, type Progress, type ServerAddress } from "
 export interface Actions {
   selectTarget(id: string): void;
   reload(): void;
+  /** This PC: "Start Docker Desktop" (CM-A7); the page reads again when the OS says it answers. */
+  dockerStart(): void;
   tab(t: MainTab): void;
   openService(id: string, tab?: ServiceTab): void;
   serviceTab(t: ServiceTab): void;
@@ -88,9 +90,13 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
     () =>
       api.onChanged((t) => {
         dispatch({ type: "changed", target: t });
-        if (!t || t === m.target) void (m.target && loadTarget(m.target));
+        // CM-A7: a target's reachability changes too (Docker Desktop started or stopped): read the targets again.
+        if (!t || t === m.target) {
+          void loadTargets();
+          void (m.target && loadTarget(m.target));
+        }
       }),
-    [api, m.target, loadTarget],
+    [api, m.target, loadTarget, loadTargets],
   );
 
   const target = m.target;
@@ -104,6 +110,11 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
     };
     return {
       selectTarget: (id) => dispatch({ type: "select-target", id }),
+      dockerStart: () =>
+        void api.dockerStart().then(
+          (r) => setNotice(r.running ? "Docker Desktop is running." : "Starting Docker Desktop… This PC appears here once it answers."),
+          (e) => setNotice(`Not started: ${refusalText(errText(e))}`),
+        ),
       reload: () => {
         void loadTargets();
         if (target) void loadTarget(target);

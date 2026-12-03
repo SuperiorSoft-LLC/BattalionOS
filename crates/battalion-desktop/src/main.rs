@@ -154,6 +154,7 @@ fn main() {
             os_shell_win_main,
             os_shell_win,
             os_frame_armory,
+            os_frame_services,
             os_armory_repair
         ])
         .setup(move |app| {
@@ -213,6 +214,13 @@ fn main() {
                     eprintln!("pc repo: {e}");
                 }
             });
+            // CM-A7: the embedded Cloud Manager for This PC: its events go to the shell, and its watcher reconciles each time Docker
+            // Desktop answers (the first time at start) and follows Docker's events for its containers.
+            #[cfg(not(target_os = "android"))]
+            if let Some(s) = app.state::<Host>().services.clone() {
+                s.set_events(std::sync::Arc::new(battalion_desktop::commands::ServicesEvents(app.handle().clone())));
+                s.spawn_watcher();
+            }
             // First open: install what the installer asked for (its checkbox), in the background, with progress events.
             let h2 = app.handle().clone();
             std::thread::spawn(move || {
