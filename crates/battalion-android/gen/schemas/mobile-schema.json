@@ -357,6 +357,12 @@
           "markdownDescription": "Enables the os_update_install command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_update_later command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-update-later",
+          "markdownDescription": "Enables the os_update_later command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_update_state command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-update-state",
@@ -547,6 +553,12 @@
           "type": "string",
           "const": "deny-os-update-install",
           "markdownDescription": "Denies the os_update_install command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_update_later command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-update-later",
+          "markdownDescription": "Denies the os_update_later command without any pre-configured scope."
         },
         {
           "description": "Denies the os_update_state command without any pre-configured scope.",
