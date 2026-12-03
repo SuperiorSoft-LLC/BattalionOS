@@ -177,6 +177,11 @@ pub fn endpoint(alias: Option<&str>) -> EndpointSettings {
     EndpointSettings { aliases: alias.map(|a| vec![a.to_string()]), ..Default::default() }
 }
 
+/// Whether an engine label map carries `org.battalionos.managed=true` (exactly; `True`, `1` or `false` do not count).
+pub fn is_managed(labels: &HashMap<String, String>) -> bool {
+    labels.get(battalion_services_api::names::LABEL_MANAGED).map(String::as_str) == Some("true")
+}
+
 /// The create body. Hardening is not optional: ALL capabilities dropped (only `cap_add` comes back),
 /// `no-new-privileges`, never privileged, named volumes and tmpfs only.
 /// CM-SEC1: the runtime's own last check of a spec (the manifest checks come first; this holds even when a spec is built
@@ -185,11 +190,6 @@ pub fn endpoint(alias: Option<&str>) -> EndpointSettings {
 /// - a capability outside the manifest allow list ([`battalion_services_api::manifest::CAP_ALLOW`]);
 /// - a volume whose source is not a plain volume name (a path, a drive letter) or whose target is not a clean
 ///   absolute container path.
-/// Whether an engine label map carries `org.battalionos.managed=true` (exactly; `True`, `1` or `false` do not count).
-pub fn is_managed(labels: &HashMap<String, String>) -> bool {
-    labels.get(battalion_services_api::names::LABEL_MANAGED).map(String::as_str) == Some("true")
-}
-
 pub fn refused_spec(spec: &ContainerSpec) -> Option<String> {
     for n in &spec.networks {
         let l = n.to_ascii_lowercase();

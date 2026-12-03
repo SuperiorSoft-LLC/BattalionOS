@@ -119,3 +119,98 @@ fn t5_a_digest_has_one_spelling() {
     assert!(verify(&m, &b, &pem(&k), &format!("sha256:{}", "AB".repeat(32))).is_err());
     assert!(matches!(verify(&m, &b, &pem(&k), "sha512:ab"), Err(VerifyError::BadDigest(_))));
 }
+
+// ---------------------------------------------------------------- the fetch (CM-SEC2)
+
+use battalion_cosign::{registry_base, sig_tag, valid_registry, valid_repo, verify_image_with, FetchLimits};
+use std::sync::{Arc, Mutex};
+
+/// A registry v2 stand-in on loopback: `routes` maps a url path to its body; every requested path is logged.
+fn registry(routes: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let addr = format!("127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for rq in server.incoming_requests() {
+            let url = rq.url().to_string();
+            log.lock().unwrap().push(url.clone());
+            let r = match routes.iter().find(|(p, _)| *p == url) {
+                Some((_, b)) => tiny_http::Response::from_data(b.clone()),
+                None => tiny_http::Response::from_data(Vec::new()).with_status_code(404),
+            };
+            let _ = rq.respond(r);
+        }
+    });
+    (addr, seen)
+}
+
+fn served(repo: &str, image: &str, m: Vec<u8>, blobs: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    let mut r = vec![(format!("/v2/{repo}/manifests/{}", sig_tag(image).unwrap()), m)];
+    r.extend(blobs.into_iter().map(|(d, b)| (format!("/v2/{repo}/blobs/{d}"), b)));
+    r
+}
+
+#[test]
+fn fetch_baseline_a_signed_image_on_a_loopback_registry_verifies() {
+    let k = key();
+    let image = digest('a');
+    let (m, blobs) = manifest(&[(payload("cosign container image signature", &image), &k)]);
+    let (addr, _) = registry(served("x/web", &image, m, blobs));
+    verify_image_with(&addr, "x/web", &image, &pem(&k), &FetchLimits::default()).unwrap();
+}
+
+#[test]
+fn fetch_reads_are_bounded() {
+    let k = key();
+    let image = digest('a');
+    let (m, blobs) = manifest(&[(payload("cosign container image signature", &image), &k)]);
+    let (addr, _) = registry(served("x/web", &image, m.clone(), blobs));
+    let small = FetchLimits { max_manifest_bytes: m.len() as u64 - 1, ..FetchLimits::default() };
+    assert!(matches!(verify_image_with(&addr, "x/web", &image, &pem(&k), &small), Err(VerifyError::Fetch(_))), "manifest over the bound");
+    let tiny_blob = FetchLimits { max_blob_bytes: 8, ..FetchLimits::default() };
+    assert!(matches!(verify_image_with(&addr, "x/web", &image, &pem(&k), &tiny_blob), Err(VerifyError::Rejected(_))), "blob over the bound is not used");
+}
+
+#[test]
+fn fetch_never_follows_a_layer_digest_that_is_not_a_digest() {
+    let k = key();
+    let image = digest('a');
+    let evil = serde_json::json!({"schemaVersion": 2, "layers": [
+        {"mediaType": PAYLOAD_TYPE, "digest": "../../../other/repo/manifests/latest", "annotations": {SIG_ANNOTATION: "AA=="}},
+        {"mediaType": PAYLOAD_TYPE, "digest": "sha256:zz?x=1", "annotations": {SIG_ANNOTATION: "AA=="}},
+    ]});
+    let (addr, seen) = registry(served("x/web", &image, serde_json::to_vec(&evil).unwrap(), vec![]));
+    assert!(matches!(verify_image_with(&addr, "x/web", &image, &pem(&k), &FetchLimits::default()), Err(VerifyError::Rejected(_))));
+    assert_eq!(seen.lock().unwrap().len(), 1, "only the manifest was fetched: {:?}", seen.lock().unwrap());
+}
+
+#[test]
+fn fetch_tries_at_most_max_layers_blobs() {
+    let k = key();
+    let image = digest('a');
+    let layers: Vec<_> = (0..50).map(|i| serde_json::json!({"mediaType": PAYLOAD_TYPE, "digest": format!("sha256:{:064x}", i), "annotations": {SIG_ANNOTATION: "AA=="}})).collect();
+    let m = serde_json::to_vec(&serde_json::json!({"schemaVersion": 2, "layers": layers})).unwrap();
+    let (addr, seen) = registry(served("x/web", &image, m, vec![]));
+    let _ = verify_image_with(&addr, "x/web", &image, &pem(&k), &FetchLimits { max_layers: 3, ..FetchLimits::default() });
+    assert_eq!(seen.lock().unwrap().len(), 1 + 3);
+}
+
+#[test]
+fn registry_and_repo_are_validated_and_https_is_the_default() {
+    for ok in ["ghcr.io", "registry-1.docker.io:443", "127.0.0.1:5000", "localhost:5000", "[::1]:5000"] {
+        assert!(valid_registry(ok), "{ok}");
+    }
+    for bad in ["", "evil.example/x", "user@evil", "a b", "http://ghcr.io", "ghcr.io:", "ghcr.io:99999x", ".ghcr.io", "ghcr..io", "[::1", "ghcr.io?x", "ghcr.io#x", "[::1]x"] {
+        assert!(!valid_registry(bad), "{bad:?}");
+    }
+    for ok in ["x/web", "library/busybox", "a/b_c/d-e", "a/b__c", "a.b/c"] {
+        assert!(valid_repo(ok), "{ok}");
+    }
+    for bad in ["", "X/web", "x/../y", "x//y", "/x", "x/", "x/web?x", "x/web#x", "x/%2e%2e", "x/web/manifests/../../", "x/-a", "x/a-", "x/a..b", "x/a___b"] {
+        assert!(!valid_repo(bad), "{bad:?}");
+    }
+    assert_eq!(registry_base("ghcr.io", "x/web").unwrap(), "https://ghcr.io/v2/x/web");
+    assert_eq!(registry_base("127.0.0.1:5000", "x/web").unwrap(), "http://127.0.0.1:5000/v2/x/web");
+    assert!(registry_base("ghcr.io/evil", "x").is_err() && registry_base("ghcr.io", "../x").is_err());
+}
