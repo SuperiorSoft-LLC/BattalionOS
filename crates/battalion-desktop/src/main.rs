@@ -8,16 +8,52 @@ fn main() {
     if let Some(code) = battalion_host::worker::run_if_worker() {
         std::process::exit(code);
     }
-    use battalion_desktop::{commands::*, host::Host};
-    use battalion_host::Paths;
+    // BOS-P0-1: the OS update helper (this program, run from its copy in <home>/staging): no window code either.
+    if let Some(code) = battalion_desktop::update_helper::run_if_helper() {
+        std::process::exit(code);
+    }
+    use battalion_desktop::{commands::*, host::Host, instance};
+    use battalion_host::{boot, oslog, Paths};
     use tauri::Manager;
 
-    // A stale WebView2 registration (Windows Sandbox's image has one) would leave the window blank white.
-    if let Some(dir) = battalion_desktop::webview2::apply_fallback() {
-        eprintln!("webview2: registered runtime folder is missing; using {}", dir.display());
-    }
     let paths = Paths::from_env().unwrap_or_else(|| Paths::new(std::env::temp_dir().join("battalion-os")));
     let _ = paths.ensure();
+    // BOS-P0-1: the OS log first (<home>/logs/os.log; stderr too when this GUI program has none), so a start that fails leaves evidence.
+    let _ = oslog::init(&paths);
+    let context = tauri::generate_context!();
+    let (identifier, version) = (context.config().identifier.clone(), context.package_info().version.to_string());
+    let exe = std::env::current_exe().unwrap_or_default();
+    let full_argv: Vec<String> = std::env::args().collect();
+    oslog::line(format!("start: BattalionOS {version} ({identifier}) {} {:?} home {}", exe.display(), &full_argv[full_argv.len().min(1)..], paths.root().display()));
+    // A stale WebView2 registration (Windows Sandbox's image has one) would leave the window blank white.
+    if let Some(dir) = battalion_desktop::webview2::apply_fallback() {
+        oslog::line(format!("webview2: registered runtime folder is missing; using {}", dir.display()));
+    }
+    // BOS-P0-1: a second start hands over to the running OS and checks it shows a working window; a stale one is ended (this
+    // program file only) and this start goes on as the first. Before anything of the OS is opened.
+    let launch = boot::LaunchSettings::load(&paths);
+    match instance::guard(&identifier, &launch, &exe, &full_argv) {
+        instance::Outcome::Primary => {}
+        instance::Outcome::TookOver { killed } => oslog::line(format!("start: took over from a stale BattalionOS ({killed:?})")),
+        instance::Outcome::HandedOff => std::process::exit(0),
+        instance::Outcome::Refused(msg) => {
+            oslog::line(format!("start: refused: {msg}"));
+            instance::refuse_box(&msg);
+            std::process::exit(1);
+        }
+    }
+    // BOS-P0-1: the startup crash guard. This start counts as failed until its window's page loaded and it ran on a while.
+    let pid = std::process::id();
+    let boot_plan = boot::begin(&paths, &launch, &version, pid, &battalion_host::process::start_token_of(pid).unwrap_or_default()).unwrap_or_else(|e| {
+        oslog::line(format!("start: boot record not written: {e}"));
+        boot::BootPlan { safe_mode: false, hold: None, failed_before: 0 }
+    });
+    if boot_plan.safe_mode {
+        oslog::line(format!("start: SAFE MODE after {} failed starts in a row; no app starts on its own; held: {:?}", boot_plan.failed_before, boot_plan.hold));
+    }
+    // The helper copy of an earlier OS update is no longer running.
+    let _ = std::fs::remove_file(paths.staging().join(battalion_desktop::update_helper::HELPER_EXE));
+    let notices: Vec<String> = [boot_plan.safe_mode.then(|| boot::safe_mode_notice(&boot_plan, &paths.logs())), battalion_desktop::update_helper::take_rollback_notice(paths.root())].into_iter().flatten().collect();
     // The installer's first-run.json may name the catalog; seed it before the Armory reads os.json.
     if let Some(plan) = battalion_host::firstrun::plan_path_beside_exe() {
         if let Err(e) = battalion_host::firstrun::seed_sources(&paths, &plan) {
@@ -27,23 +63,66 @@ fn main() {
     // BOS-31, developer builds only: `--dev-app <folder> [--dev-url <loopback url>]` (repeatable) takes an app from its folder.
     #[cfg(feature = "dev")]
     let dev_ids = battalion_desktop::devmode::register_from_args(&paths, &std::env::args().skip(1).collect::<Vec<_>>());
+    let boot_paths = paths.clone();
     let host = Host::new(paths);
+    if let Some(id) = &boot_plan.hold {
+        host.sup.hold(id);
+    }
+    let safe_mode = boot_plan.safe_mode;
     // Started with `--open <app-id>` (a shortcut, the command line): the shell opens that app when it has loaded.
     let argv: Vec<String> = std::env::args().skip(1).collect();
     *host.open_request.lock().unwrap() = battalion_desktop::launch::open_request(&argv);
     // BOS-34: a second start is the process Windows lets take the foreground; it hands that right on before the
     // single-instance plugin signals the running OS, so the running one may bring its window to the front.
     battalion_desktop::front::allow_any_to_take_foreground();
+    let handoff_id = identifier.clone();
+    let probe_ms = launch.handoff_timeout_ms.saturating_sub(1_000).max(1_000);
+    let healthy_after = std::time::Duration::from_millis(launch.healthy_after_ms);
+    let (health_paths, exit_paths) = (boot_paths.clone(), boot_paths.clone());
+    let page_loaded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app = tauri::Builder::default()
         // Single instance: a second launch focuses the first one's main window.
         // `--open <app-id>` of that second start is handed to this run (BOS-19); the rest of its line is ignored.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            battalion_desktop::front::bring_main_to_front(app);
+        // BOS-P0-1: a start that waits (`--bos-handoff <nonce>`) is told "busy" at once (this event loop runs) and "ack" once the
+        // window is shown and its page answered.
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
+            let nonce = instance::handoff_nonce(&args);
+            if let Some(n) = &nonce {
+                instance::signal(&handoff_id, n, instance::Signal::Busy);
+            }
+            let id = handoff_id.clone();
+            battalion_desktop::front::bring_main_to_front_then(app, move |a| {
+                #[cfg(windows)]
+                if let Some(n) = nonce {
+                    instance::ack_when_alive(a, id, n, probe_ms, true);
+                }
+                #[cfg(not(windows))]
+                let _ = (a, id, nonce);
+            });
             if let Some(id) = battalion_desktop::launch::open_request(&args[args.len().min(1)..]) {
                 *app.state::<Host>().open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
                 let _ = tauri::Emitter::emit(app, battalion_desktop::events::OPEN_REQUEST, ());
             }
         }))
+        // BOS-P0-1: the start is healthy once the desktop page has loaded and the OS ran on for `launch.healthyAfterMs`.
+        .on_page_load(move |webview, payload| {
+            if webview.label() != battalion_desktop::access::MAIN || !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                return;
+            }
+            if page_loaded.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            oslog::line("start: the desktop page loaded");
+            let p = health_paths.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(healthy_after);
+                match boot::mark_healthy(&p, std::process::id()) {
+                    Ok(true) => oslog::line("start: healthy"),
+                    Ok(false) => {}
+                    Err(e) => oslog::line(format!("start: could not record the healthy start: {e}")),
+                }
+            });
+        })
         .manage(host)
         // Closing the window hides it: apps and agents keep working. A new start (single instance) or
         // the next launch shows it again. Exit (os_exit) is the only way the OS ends.
@@ -182,20 +261,31 @@ fn main() {
             app.state::<Host>().armory.set_progress_sink(Some(sink));
             // BOS-30: an OS update stopped the apps and wrote the list of what ran; this start (the new version, or the old one
             // after an installer that was cancelled) starts them again. Then the OS checks its own feed, and once a day after that.
+            // BOS-P0-1: safe mode starts no app on its own: the resume list is dropped (one of its apps may be what failed).
             let h3 = app.handle().clone();
             std::thread::spawn(move || {
                 let host = h3.state::<Host>();
-                for (id, e) in host.armory.os_resume_apps() {
-                    eprintln!("start {id} after the update: {e}");
+                if safe_mode {
+                    let dropped = host.armory.os_drop_resume();
+                    if !dropped.is_empty() {
+                        oslog::line(format!("safe mode: not starting {dropped:?} (they ran before the update)"));
+                    }
+                } else {
+                    for (id, e) in host.armory.os_resume_apps() {
+                        eprintln!("start {id} after the update: {e}");
+                    }
                 }
                 loop {
                     tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(&h3, &host));
                     std::thread::sleep(std::time::Duration::from_secs(battalion_desktop::osupdate::CHECK_EVERY_SECS));
                 }
             });
-            // UPDATE-LIVE-1: an update "Later" was chosen for applies by itself the next moment its app is idle.
+            // UPDATE-LIVE-1: an update "Later" was chosen for applies by itself the next moment its app is idle (not in safe mode).
             let h4 = app.handle().clone();
             std::thread::spawn(move || {
+                if safe_mode {
+                    return;
+                }
                 let host = h4.state::<Host>();
                 let every = std::time::Duration::from_millis(host.armory.settings().pending_check_ms.max(1000));
                 loop {
@@ -203,9 +293,13 @@ fn main() {
                     tauri::async_runtime::block_on(battalion_desktop::commands::apply_pending_updates(&h4, &host));
                 }
             });
-            // PERSONAL-APPS-1: the inbox an agent writes requests into (a personal app waits for the person's click).
+            // PERSONAL-APPS-1: the inbox an agent writes requests into (a personal app waits for the person's click). Not in safe mode:
+            // a request may install, update or start an app.
             let h5 = app.handle().clone();
             std::thread::spawn(move || {
+                if safe_mode {
+                    return;
+                }
                 let host = h5.state::<Host>();
                 let every = std::time::Duration::from_millis(host.armory.settings().inbox_poll_ms.max(200));
                 loop {
@@ -232,8 +326,11 @@ fn main() {
             std::thread::spawn(move || {
                 let host = h2.state::<Host>();
                 // BOS-ARMORY-APP-1: the apps the OS carries (the Armory) first, so they are there before anything else runs.
-                tauri::async_runtime::block_on(battalion_desktop::commands::ensure_bundled(&h2, &host));
-                battalion_desktop::host::run_first_run(&h2, &host);
+                // BOS-P0-1: safe mode installs nothing on its own.
+                if !safe_mode {
+                    tauri::async_runtime::block_on(battalion_desktop::commands::ensure_bundled(&h2, &host));
+                    battalion_desktop::host::run_first_run(&h2, &host);
+                }
                 // Start menu: one shortcut per installed app (after first run, which may have installed some).
                 tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(&host));
             });
@@ -241,11 +338,30 @@ fn main() {
             battalion_desktop::front::build_main(app.handle())?;
             // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
             battalion_desktop::front::tray(app.handle())?;
+            oslog::line("start: setup done, the desktop window is built");
+            // BOS-P0-1: the "recovered" notices (safe mode, an OS update rolled back), as a Windows notice and in the log.
+            #[cfg(not(target_os = "android"))]
+            if !notices.is_empty() {
+                let app_id = if tauri::is_dev() { battalion_desktop::toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
+                let h6 = app.handle().clone();
+                std::thread::spawn(move || {
+                    for n in notices {
+                        oslog::line(format!("notice: {n}"));
+                        let h = h6.clone();
+                        if let Err(e) = battalion_desktop::toast::show(&app_id, "os", "BattalionOS", "BattalionOS recovered", &n, Some("bos-recovered"), move || battalion_desktop::front::bring_main_to_front(&h)) {
+                            oslog::line(format!("notice not shown: {e}"));
+                        }
+                    }
+                });
+            }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("build battalion-desktop");
-    app.run(|handle, ev| match ev {
+        .build(context)
+        .unwrap_or_else(|e| {
+            oslog::line(format!("start: the OS could not be built: {e}"));
+            panic!("build battalion-desktop: {e}")
+        });
+    app.run(move |handle, ev| match ev {
         // No window left is not an exit: the OS runs on for its apps until Exit.
         tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         // Exit: every app is stopped cleanly (its stop, the timeout, then its job); then the OS goes.
@@ -257,6 +373,9 @@ fn main() {
                     eprintln!("stop {id} at exit: {e}");
                 }
             }
+            // BOS-P0-1: a clean end is not a failed start.
+            let _ = boot::mark_clean_exit(&exit_paths, std::process::id());
+            oslog::line("exit: BattalionOS ended cleanly");
         }
         _ => {}
     });

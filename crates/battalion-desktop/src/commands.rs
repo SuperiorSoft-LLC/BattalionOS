@@ -1392,8 +1392,9 @@ pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> 
     // Every app is stopped. Hand over: a hidden helper outlives this process, waits for it to end, runs the installer and
     // starts the OS again. When it cannot even start, the apps start again here and the OS goes on as it was.
     // BOS-UPDATE-1: the OS ends only once the helper has said it runs; otherwise the apps start again and the error is shown.
-    let logs = host.armory.paths().logs();
-    let started = match blocking(move || spawn_installer(&msi, &logs)).await {
+    let paths = host.armory.paths().clone();
+    let (from, to) = (app.package_info().version.to_string(), upd.version.clone());
+    let started = match blocking(move || spawn_installer(&msi, &paths, &from, &to)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(e) => Err(e),
@@ -1409,21 +1410,33 @@ pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> 
     Ok(json!({"ok": true}))
 }
 
+/// BOS-P0-1: the helper is this program, run from a copy in `<home>/staging` (the installer replaces the installed one), with
+/// `--bos-os-update` and its inputs in `BOS_UPD_*` (see `update_helper`).
 #[cfg(windows)]
-fn spawn_installer(msi: &std::path::Path, logs: &std::path::Path) -> std::io::Result<()> {
+fn spawn_installer(msi: &std::path::Path, paths: &battalion_host::Paths, from: &str, to: &str) -> std::io::Result<()> {
     use crate::osupdate::{helper_flags, HELPER_START_TIMEOUT_SECS};
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe()?;
-    let _ = std::fs::create_dir_all(logs);
+    let logs = paths.logs();
+    let _ = std::fs::create_dir_all(&logs);
+    let helper = paths.staging().join(crate::update_helper::HELPER_EXE);
+    std::fs::copy(&exe, &helper)?;
     let ready = logs.join("os-update-helper.ready");
     let _ = std::fs::remove_file(&ready);
-    let mut c = std::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &crate::osupdate::installer_script()])
+    let s = battalion_host::boot::LaunchSettings::load(paths);
+    let mut c = std::process::Command::new(&helper);
+    c.arg(crate::update_helper::ARG)
         .env("BOS_UPD_PID", std::process::id().to_string())
         .env("BOS_UPD_MSI", msi)
-        .env("BOS_UPD_EXE", exe)
+        .env("BOS_UPD_EXE", &exe)
         .env("BOS_UPD_READY", &ready)
-        .env("BOS_UPD_LOG", logs.join("os-update.log"));
+        .env("BOS_UPD_LOG", logs.join("os-update.log"))
+        .env("BOS_UPD_HOME", paths.root())
+        .env("BOS_UPD_FROM", from)
+        .env("BOS_UPD_TO", to)
+        .env("BOS_UPD_WAIT_MS", s.update_wait_os_ms.to_string())
+        .env("BOS_UPD_HEALTH_MS", s.update_health_ms.to_string());
+    battalion_host::oslog::line(format!("update: handing over to the installer helper for {from} -> {to}"));
     // A hidden console, its own group, out of any job; a job that forbids breakaway refuses the first try.
     let mut child = match c.creation_flags(helper_flags(true)).spawn() {
         Ok(ch) => ch,
@@ -1445,7 +1458,7 @@ fn spawn_installer(msi: &std::path::Path, logs: &std::path::Path) -> std::io::Re
 }
 
 #[cfg(not(windows))]
-fn spawn_installer(_msi: &std::path::Path, _logs: &std::path::Path) -> std::io::Result<()> {
+fn spawn_installer(_msi: &std::path::Path, _paths: &battalion_host::Paths, _from: &str, _to: &str) -> std::io::Result<()> {
     Err(std::io::Error::other("updating BattalionOS in place is only done on Windows for now"))
 }
 

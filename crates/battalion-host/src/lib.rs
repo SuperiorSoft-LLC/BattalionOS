@@ -6,6 +6,7 @@
 pub mod applog;
 pub mod appstore;
 pub mod armory;
+pub mod boot;
 pub mod dev;
 pub mod firstrun;
 pub mod fs;
@@ -14,6 +15,7 @@ pub mod journal;
 pub mod keyvault;
 pub mod lock;
 pub mod openwith;
+pub mod oslog;
 pub mod paths;
 pub mod process;
 pub mod roots;
