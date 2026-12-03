@@ -538,7 +538,9 @@ impl Engine<'_> {
                 tx.step(&format!("rename-prev:{id}"))?;
                 self.rt.rename(&rec.old_cid, &names::container_prev(id)).map_err(rt_err)?;
                 let cid = create_start(tx, &names::container(id))?;
-                if rec.route_changed {
+                // The edge's Caddyfile lives in its container (put there by the engine), so a new edge container starts
+                // with none of the routes: it gets them all again (CM-E2E-1: a Caddy update left every site unrouted).
+                if rec.route_changed || m.is_edge() {
                     tx.step("route")?;
                     self.apply_routes_with(&[], Some((id, &m, &names::container(id))))?;
                 }
@@ -885,7 +887,8 @@ impl Engine<'_> {
         step(&format!("remove:{id}"))?;
         gone_ok(self.rt.stop(&rec.cur_cid, self.stop_ms(&cm)))?;
         gone_ok(self.rt.remove(&rec.cur_cid))?;
-        if rec.route_changed {
+        // An edge that is back serves the Caddyfile it had then: it gets today's routes (CM-E2E-1).
+        if rec.route_changed || pm.is_edge() {
             step("route")?;
             self.apply_routes(&[])?;
         }

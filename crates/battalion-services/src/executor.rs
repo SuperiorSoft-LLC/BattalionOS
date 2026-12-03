@@ -23,7 +23,8 @@
 //!   pulled images (cheap to keep, the next try is faster); audit "install-failed: <step>".
 //!
 //! remove (signed, journaled; `deleteData` defaults to false):
-//!   deprovision:<dependent>.<alias> (deleteData only; a failure here aborts the remove with the service left running)
+//!   deprovision:<dependent>.<alias> (deleteData only; the service's containers are stopped first so it lets go of
+//!                                   its bindings; a failure here starts them again and aborts the remove)
 //!   route  stop:<container>  remove:<container>
 //!   volume:<name>  secrets:<id>     (deleteData only)
 //!   forget:<id>
@@ -782,7 +783,25 @@ impl<'a> Engine<'a> {
             inst.state = ServiceState::Removing;
             self.state.write_installed(id, &inst).map_err(io_internal)?;
         }
-        if let Err(r) = self.deprovision_all(&rec, Some(&tx), true) {
+        // The service must let go of what its bindings hold before they are deprovisioned: a real PostgreSQL refuses to
+        // drop a database that has open sessions (CM-E2E-1, reproduced on the simulated server). So its containers stop
+        // first; a failed deprovision starts them again, and the service stays as it was.
+        let quiesce = !rec.deprovision.is_empty();
+        let stop_ms = self.state.manifest(id).ok().flatten().and_then(|m| m.run.and_then(|r| r.stop_timeout_ms)).unwrap_or(self.settings.stop_timeout_ms);
+        let deprovisioned = (|| {
+            if quiesce {
+                for c in &rec.plan.containers {
+                    gone_ok(self.rt.stop(&c.name, stop_ms))?;
+                }
+            }
+            self.deprovision_all(&rec, Some(&tx), true)
+        })();
+        if let Err(r) = deprovisioned {
+            if quiesce {
+                for c in &rec.plan.containers {
+                    let _ = self.rt.start(&c.name);
+                }
+            }
             // Nothing past the deprovision steps happened: the service stays.
             if let Some(inst) = &rec.before {
                 self.state.write_installed(id, inst).map_err(io_internal)?;

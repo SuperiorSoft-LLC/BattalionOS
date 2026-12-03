@@ -11,7 +11,8 @@
 # catalog and test keys in <local repo>\test-catalog\local and test-keys\local-pipeline (read only), scripts/image-publish.sh.
 # What it makes, all removed at the end by name (no prune):
 #   - images pushed to the local registry under test tags (bos/cloud-manager:bos-test-e2e-1 and -2, the manager and its
-#     re-signed N+1 build; bos/starbase:0.1.1-bos-test-e2e and bos/mirror/caddy:2.9.2-bos-test-e2e, trivial N+1 retags)
+#     re-signed N+1 build; bos/starbase:0.1.0-bos-test-e2e (starbase plus a wget probe), bos/starbase:0.1.1-bos-test-e2e
+#     and bos/mirror/caddy:2.9.2-bos-test-e2e, trivial N+1 retags)
 #     and their local tags;
 #     registry:2 keeps no delete API on, so the registry's copies stay under those test tags;
 #   - a run folder %TEMP%\bos-test-e2e-run: a sandboxed copy of the catalog with starbase 0.1.1 added, re-signed with the
@@ -34,7 +35,7 @@ $KeyDir = Join-Path $LocalRepo 'test-keys\local-pipeline'
 $Run = Join-Path $env:TEMP 'bos-test-e2e-run'
 $Reg = '127.0.0.1:18980'
 $KeyId = '72B6A8F666FC55DD'
-$Tags = @("$Reg/bos/cloud-manager:bos-test-e2e-1", "$Reg/bos/cloud-manager:bos-test-e2e-2", "$Reg/bos/starbase:0.1.1-bos-test-e2e", "$Reg/bos/mirror/caddy:2.9.2-bos-test-e2e")
+$Tags = @("$Reg/bos/cloud-manager:bos-test-e2e-1", "$Reg/bos/cloud-manager:bos-test-e2e-2", "$Reg/bos/starbase:0.1.0-bos-test-e2e", "$Reg/bos/starbase:0.1.1-bos-test-e2e", "$Reg/bos/mirror/caddy:2.9.2-bos-test-e2e")
 $bash = Join-Path ${env:ProgramFiles} 'Git\bin\bash.exe'
 if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $Root 'target' }
 
@@ -83,13 +84,18 @@ $Mgr = Publish @('--repo', 'bos/cloud-manager', '--tag', 'bos-test-e2e-1', '--do
 Write-Host '##infantry progress 2/4 the re-signed manager build (N+1) and starbase 0.1.1 (a trivial retag)'
 "FROM $Mgr`nLABEL org.battalionos.test=bos-test-e2e-2`n" | Set-Content -NoNewline "$Run\ctx\manager-next.Dockerfile"
 $MgrNext = Publish @('--repo', 'bos/cloud-manager', '--tag', 'bos-test-e2e-2', '--dockerfile', "$Run\ctx\manager-next.Dockerfile", '--context', "$Run\ctx")
+# Starbase's image is distroless with no wget, so its manifest's `health.http` (a wget probe inside the container, see
+# battalion-services spec.rs) can never pass and the engine undoes the install. Until the starbase image ships a probe (see
+# the CM-E2E-1 report), the test images add a static busybox as /bin/wget on top of the catalog's image: starbase
+# 0.1.0-bos-test-e2e (pinned in the sandboxed 0.1.0 manifest) and 0.1.1-bos-test-e2e (one more label, the N+1).
 $sb0 = Get-Content "$Cat\manifests\starbase-0.1.0.json" -Raw | ConvertFrom-Json
-"FROM $($sb0.image.ref)@$($sb0.image.digest)`nLABEL org.battalionos.test=bos-test-e2e-starbase-0.1.1`n" | Set-Content -NoNewline "$Run\ctx\starbase-next.Dockerfile"
-$sb1 = Get-Content "$Cat\manifests\starbase-0.1.0.json" -Raw | ConvertFrom-Json
-$sb1.version = '0.1.1'
-$sb1 | ConvertTo-Json -Depth 20 | Set-Content "$Cat\manifests\starbase-0.1.1.json"
+"FROM busybox:1.36-musl AS bb`nFROM $($sb0.image.ref)@$($sb0.image.digest)`nCOPY --from=bb /bin/busybox /bin/wget`nLABEL org.battalionos.test=bos-test-e2e-starbase-probe`n" | Set-Content -NoNewline "$Run\ctx\starbase-probe.Dockerfile"
+$null = Publish @('--repo', 'bos/starbase', '--tag', '0.1.0-bos-test-e2e', '--dockerfile', "$Run\ctx\starbase-probe.Dockerfile", '--context', "$Run\ctx", '--manifest', "$Cat\manifests\starbase-0.1.0.json")
+$sbp = Get-Content "$Cat\manifests\starbase-0.1.0.json" -Raw | ConvertFrom-Json
+"FROM $($sbp.image.ref)@$($sbp.image.digest)`nLABEL org.battalionos.test=bos-test-e2e-starbase-0.1.1`n" | Set-Content -NoNewline "$Run\ctx\starbase-next.Dockerfile"
+$sbp.version = '0.1.1'
+$sbp | ConvertTo-Json -Depth 20 | Set-Content "$Cat\manifests\starbase-0.1.1.json"
 $null = Publish @('--repo', 'bos/starbase', '--tag', '0.1.1-bos-test-e2e', '--dockerfile', "$Run\ctx\starbase-next.Dockerfile", '--context', "$Run\ctx", '--manifest', "$Cat\manifests\starbase-0.1.1.json")
-
 $cd0 = Get-Content "$Cat\manifests\caddy-2.9.1.json" -Raw | ConvertFrom-Json
 "FROM $($cd0.image.ref)@$($cd0.image.digest)`nLABEL org.battalionos.test=bos-test-e2e-caddy-2.9.2`n" | Set-Content -NoNewline "$Run\ctx\caddy-next.Dockerfile"
 $cd0.version = '2.9.2'

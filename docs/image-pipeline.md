@@ -84,3 +84,15 @@ the number of failures.
 
 Loopback registries are allowed over plain http by Docker Desktop, so the pulls need no daemon setting. The catalog only
 works on this PC: the image addresses are its loopback.
+
+## The whole prototype, end to end: `scripts/cm-e2e.ps1` (CM-E2E-1)
+
+One command re-runs the Cloud Manager scenario on a **simulated server** (`bos-test-e2e-srv`, the `scripts/test-server`
+image) and on This PC, through the desktop's own Services calls (`crates/battalion-desktop/tests/cm_e2e.rs`): add server
+(TOFU pin, checks, the manager from this pipeline's signed image), the local catalog (probe, trust key 72B6A8F666FC55DD,
+add), `settings.set` (`domain`, `edgeTls internal`), StarbaseCMS + PostgreSQL behind Caddy (`/healthz` through Caddy),
+update and rollback, `manager.update` by takeover, remove everything and the server; then one service on This PC.
+It publishes its own test tags (`*-bos-test-e2e*`), works on a sandboxed copy of the catalog in `%TEMP%os-test-e2e-run`,
+prints a PASS/FAIL table and removes what it made by name (`-Keep` leaves it, `-CleanOnly` removes it). The sim reaches this
+PC's registry through a pull-through `registry:2` on its own loopback `127.0.0.1:18980`, so the catalog's addresses hold
+there unchanged. Set `CARGO_TARGET_DIR` outside the checkout: the manager's Docker build sends the repository root.

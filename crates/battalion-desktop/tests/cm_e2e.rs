@@ -224,7 +224,10 @@ fn all_running(rs: &RemoteServices, target: &str, want: &[(&str, Option<&str>)],
         want.iter().all(|(id, v)| service_state(&last, id).is_some_and(|(s, ver)| s == "running" && v.is_none_or(|v| ver.as_deref() == Some(v)))).then_some(())
     })
     .map(|_| format!("{}", want.iter().map(|(id, v)| format!("{id}{}", v.map(|v| format!("@{v}")).unwrap_or_default())).collect::<Vec<_>>().join(", ")))
-    .ok_or_else(|| format!("not all running: {last}"))
+    .ok_or_else(|| {
+        let brief: Vec<String> = last.as_array().into_iter().flatten().map(|s| format!("{}={}/{}@{}", s["id"].as_str().unwrap_or("?"), s["state"].as_str().unwrap_or("?"), s["health"].as_str().unwrap_or("?"), s["version"].as_str().unwrap_or("?"))).collect();
+        format!("not all running: [{}] (raw: {})", brief.join(", "), last.to_string().chars().take(200).collect::<String>())
+    })
 }
 
 /// Starbase `/healthz` through Caddy on the sim, by its routed name (internal TLS: Caddy's own CA, so `-k`).
@@ -382,8 +385,8 @@ fn server_part(t: &mut Table, home: &Path, vault: KeyVault, pc: Arc<LocalService
     let installed = catalog_ok
         && settings_ok
         && t.record("3 install caddy + starbase(+postgres), healthz via Caddy", (|| {
-            plan_apply(&rs, &pc, rec, json!({"target": id, "op": "install", "service": "caddy"}), 300_000)?;
-            let plan = plan_apply(&rs, &pc, rec, json!({"target": id, "op": "install", "service": "starbase"}), 600_000)?;
+            plan_apply(&rs, &pc, rec, json!({"target": id, "op": "install", "service": "caddy", "version": "2.9.1"}), 300_000)?;
+            let plan = plan_apply(&rs, &pc, rec, json!({"target": id, "op": "install", "service": "starbase", "version": "0.1.0"}), 600_000)?;
             let running = all_running(&rs, &id, &[("caddy", None), ("postgres", None), ("starbase", Some("0.1.0"))], 180_000)?;
             let h = healthz_through_caddy()?;
             Ok(format!("{running}; {h}; plan changes {}", plan["changes"].as_array().map(|a| a.len()).unwrap_or(0)))
@@ -441,7 +444,7 @@ fn server_part(t: &mut Table, home: &Path, vault: KeyVault, pc: Arc<LocalService
         let mut last = String::new();
         wait(240_000, || {
             last = sim_exec("docker inspect battalion-cloud-manager --format '{{.Image}} {{.State.Running}}'").unwrap_or_default();
-            (!last.starts_with(&before) && last.ends_with("true") && sim_exec("docker ps -a --format '{{.Names}}' | grep -c -- '-prev\\|watchdog' || true").ok()? == "0").then_some(())
+            (!last.starts_with(&before) && last.ends_with("true") && sim_exec("docker ps -a --format '{{.Names}}' | grep -c -x -e battalion-cloud-manager-prev -e battalion-cloud-manager-watchdog || true").ok()? == "0").then_some(())
         })
         .ok_or(format!("no committed takeover: manager {last}; answer {r}"))?;
         let tg = wait(60_000, || targets_of(&rs, &id).filter(|t| t["reachable"] == true && t["server"]["pairing"] == "paired")).ok_or("not online after the takeover")?;
