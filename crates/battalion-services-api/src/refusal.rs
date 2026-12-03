@@ -100,6 +100,9 @@ refusals! {
     Unhealthy = "unhealthy", 502, "the service did not become healthy in time; the install was undone";
     /// A provider's `provision` or `deprovision` step failed.
     ProvisionFailed = "provision-failed", 502, "a dependency could not be set up or cleaned up for this service; the change was undone or will be finished at the next start";
+    /// The edge (Caddy) refused the regenerated routes: `caddy validate` or `caddy reload` failed, or the config it
+    /// reports as loaded does not serve exactly the installed routes.
+    EdgeReload = "edge-reload", 502, "the edge (Caddy) did not accept the new routes; the change was undone or will be finished at the next start";
     Suspended = "suspended", 409, "this server is suspended; services cannot start until it is resumed";
     Busy = "busy", 409, "another change is in progress on this server; try again when it finishes";
     RuntimeUnavailable = "runtime-unavailable", 503, "Docker is not reachable on this server";

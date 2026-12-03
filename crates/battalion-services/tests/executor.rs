@@ -27,7 +27,7 @@ impl SignatureVerifier for AcceptAll {
 static ACCEPT: AcceptAll = AcceptAll;
 
 fn target() -> Target {
-    Target { domain: Some("example.test".into()), reserve_mb: 0 }
+    Target { domain: Some("example.test".into()), reserve_mb: 0, edge_network: None }
 }
 
 fn fast() -> EngineSettings {

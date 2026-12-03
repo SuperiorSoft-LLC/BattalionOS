@@ -12,7 +12,8 @@
 //!   provision:<dependent>.<alias>   a binding password into the provider's secrets, then `provides.<cap>.provision`
 //!                                   with exec (argv, never a shell), then the binding record
 //!   create:<id>  secret-files:<id>  start:<id>  health:<id>  record:<id>
-//!   route                           regenerate the Caddyfile (only when a new service has a route)
+//!   route                           regenerate the Caddyfile, validate, reload, read back (when a new service has a
+//!                                   route, or the new service is the edge)
 //!   commit                          audit "installed", journal commit
 //! undo (on any failure, and at the next start for a crashed install), each part idempotent:
 //!   forget the new instances' state; regenerate the routes; stop and remove every container labelled with this
@@ -75,11 +76,13 @@ pub struct EngineSettings {
     pub stop_timeout_ms: u64,
     /// `bindingPasswordBytes`: random bytes in a binding password (hex encoded).
     pub binding_password_bytes: u32,
+    /// `edgeTls`: `auto` (default, public certificates) or `internal` (Caddy's local CA, no public DNS needed).
+    pub edge_tls: caddy::EdgeTls,
 }
 
 impl Default for EngineSettings {
     fn default() -> Self {
-        EngineSettings { health_poll_ms: 1_000, health_grace_ms: 10_000, exec_timeout_ms: 60_000, stop_timeout_ms: 10_000, binding_password_bytes: 24 }
+        EngineSettings { health_poll_ms: 1_000, health_grace_ms: 10_000, exec_timeout_ms: 60_000, stop_timeout_ms: 10_000, binding_password_bytes: 24, edge_tls: caddy::EdgeTls::Auto }
     }
 }
 
@@ -93,6 +96,7 @@ impl EngineSettings {
             exec_timeout_ms: n("execTimeoutMs", d.exec_timeout_ms).max(1),
             stop_timeout_ms: n("stopTimeoutMs", d.stop_timeout_ms),
             binding_password_bytes: n("bindingPasswordBytes", d.binding_password_bytes as u64).clamp(16, 1024) as u32,
+            edge_tls: caddy::EdgeTls::from_setting(s.get("edgeTls").and_then(Value::as_str)),
         }
     }
 }
@@ -444,7 +448,7 @@ impl<'a> Engine<'a> {
             tx.step(&format!("create:{}", n.id))?;
             let route = plan.routes.iter().find(|r| r.service == n.id);
             let values = ServiceValues { id: &n.id, manifest: m, secrets: &secrets, deps: &deps, domain: self.target.domain.as_deref(), route };
-            let cspec = spec::container_spec(&values, labels.clone(), spec::networks(&n.id, m, &res_bindings), self.settings.stop_timeout_ms)?;
+            let cspec = spec::container_spec(&values, labels.clone(), spec::networks(&n.id, m, &res_bindings, self.target.edge_network()), self.settings.stop_timeout_ms)?;
             let cid = self.rt.create(&cspec).map_err(rt_err)?;
 
             let files = spec::secret_files(m, &secrets)?;
@@ -482,7 +486,8 @@ impl<'a> Engine<'a> {
             made.push((n.id.clone(), cid));
         }
 
-        if !plan.routes.is_empty() {
+        // A new edge picks up the routes of the services installed before it.
+        if !plan.routes.is_empty() || new.iter().any(|n| n.manifest.is_edge()) {
             tx.step("route")?;
             self.apply_routes(&[])?;
         }
@@ -543,7 +548,8 @@ impl<'a> Engine<'a> {
     }
 
     /// Regenerate the Caddyfile from every installed service with a route (minus `exclude`), keep it in the state
-    /// and, when an edge service is installed, put it into that container and reload Caddy.
+    /// and, when an edge service is installed, put it into that container and reload Caddy (see [`caddy`]: the staged
+    /// file is validated first, and the loaded config is read back and must serve exactly these routes).
     fn apply_routes(&self, exclude: &[&str]) -> Result<(), Refusal> {
         let all = self.state.installed_all().map_err(io_internal)?;
         let mut routes = Vec::new();
@@ -556,18 +562,30 @@ impl<'a> Engine<'a> {
                 edge = Some(id.clone());
             }
         }
-        let text = caddy::caddyfile(&routes);
+        let text = caddy::caddyfile(&routes, self.settings.edge_tls);
         battalion_host::store::write_atomic(&self.state.caddyfile_path(), text.as_bytes()).map_err(io_internal)?;
-        if let Some(edge) = edge {
-            let archive = tar::archive(&[tar::TarFile { name: caddy::CADDYFILE, body: text.as_bytes(), mode: 0o644, uid: 0, gid: 0 }]).ok_or(Refusal::Internal)?;
-            let c = names::container(&edge);
-            self.rt.put_archive(&c, caddy::CADDY_DIR, &archive).map_err(rt_err)?;
-            let r = self.rt.exec(&c, &caddy::reload_argv(), self.settings.exec_timeout_ms).map_err(rt_err)?;
+        let Some(edge) = edge else { return Ok(()) };
+        let c = names::container(&edge);
+        let put = |name: &str| -> Result<(), Refusal> {
+            let archive = tar::archive(&[tar::TarFile { name, body: text.as_bytes(), mode: 0o644, uid: 0, gid: 0 }]).ok_or(Refusal::Internal)?;
+            self.rt.put_archive(&c, caddy::CADDY_DIR, &archive).map_err(rt_err)
+        };
+        let exec = |argv: Vec<String>| -> Result<Vec<u8>, Refusal> {
+            let r = self.rt.exec(&c, &argv, self.settings.exec_timeout_ms).map_err(|e| match e.kind {
+                RuntimeErrorKind::Unavailable => Refusal::RuntimeUnavailable,
+                _ => Refusal::EdgeReload,
+            })?;
             if r.exit_code != 0 {
-                return Err(Refusal::Internal);
+                return Err(Refusal::EdgeReload);
             }
-        }
-        Ok(())
+            Ok(r.stdout)
+        };
+        put(caddy::CADDYFILE_NEXT)?;
+        exec(caddy::validate_argv())?;
+        put(caddy::CADDYFILE)?;
+        exec(caddy::reload_argv())?;
+        let loaded = exec(caddy::loaded_config_argv())?;
+        caddy::verify_loaded(&loaded, &routes).map_err(|_| Refusal::EdgeReload)
     }
 
     /// Undo an install (on failure, and at the next start). Idempotent: every part tolerates "already gone". Fails
@@ -581,7 +599,14 @@ impl<'a> Engine<'a> {
             self.state.remove_service(id).map_err(io_internal)?;
         }
         if began("route") {
-            self.apply_routes(&new)?;
+            // The state's Caddyfile is rewritten before the edge is touched. An edge that refuses it (the failure
+            // that brought us here, often) must not keep the containers below from being cleaned up: it is audited.
+            match self.apply_routes(&new) {
+                Err(Refusal::EdgeReload) => {
+                    self.audit(ACTOR_ENGINE, OP_INSTALL, &rec.subject, &rec.rid, Some(&rec.plan_sha256), "undo-incomplete: route", Some(Refusal::EdgeReload))?;
+                }
+                r => r?,
+            }
         }
 
         // Every container this transaction made carries its rid (the service containers and a secrets helper).

@@ -55,7 +55,7 @@ fn store() -> (tempfile::TempDir, StateStore) {
 }
 
 fn target() -> Target {
-    Target { domain: Some("example.test".into()), reserve_mb: 0 }
+    Target { domain: Some("example.test".into()), reserve_mb: 0, edge_network: None }
 }
 
 fn plan(rt: &FakeRuntime, s: &StateStore, m: &ServiceManifest, cat: &MemoryCatalog, t: &Target) -> Result<Plan, Refusal> {
@@ -279,7 +279,7 @@ fn fit_check_ok_warn_and_refuse() {
     let run = |mem: u64, reserve: u64| {
         let (_d, s) = store();
         let rt = FakeRuntime::with_memory(mem);
-        plan(&rt, &s, &fixture("starbase"), &cat, &Target { domain: Some("example.test".into()), reserve_mb: reserve })
+        plan(&rt, &s, &fixture("starbase"), &cat, &Target { domain: Some("example.test".into()), reserve_mb: reserve, edge_network: None })
     };
     let ok = run(1024, 0).unwrap();
     assert!(ok.fit.as_ref().unwrap().ok);
