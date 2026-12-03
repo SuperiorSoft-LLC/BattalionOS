@@ -184,11 +184,11 @@ fn warning((code, message): (&str, &str)) -> PlanWarning {
     PlanWarning { code: code.into(), message: message.into() }
 }
 
-fn min_mb(m: &ServiceManifest) -> u64 {
+pub(crate) fn min_mb(m: &ServiceManifest) -> u64 {
     m.resources.as_ref().and_then(|r| r.memory_min_mb.or(r.memory_mb)).unwrap_or(0)
 }
 
-fn max_mb(m: &ServiceManifest) -> u64 {
+pub(crate) fn max_mb(m: &ServiceManifest) -> u64 {
     m.resources.as_ref().and_then(|r| r.memory_mb.or(r.memory_min_mb)).unwrap_or(0)
 }
 

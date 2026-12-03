@@ -770,6 +770,33 @@ version that a device signed earlier.
   - Status summaries for the phone and offline devices.
 - **The relay is not trusted.** The manager verifies device signatures exactly as over SSH. A relay that drops or delays messages
   can only cause commands to time out (`expired`).
+- **Contract v1 additions (CM-A1c, agreed with WebServices for D5/D7).** The code and vectors are the authority:
+  `crates/battalion-services-api/src/dialhome.rs`, `schemas/dialhome.schema.json`, `fixtures/dialhome/` (a test keeps every
+  vector equal to the code).
+  - **`ack {v, type:"ack", rid}`**, manager to API, sent on receipt of a `command` or `relay`, before any work. `result` is
+    `{v, type, rid, ok, data?, error?{code, message?}}`; `data` is free-form JSON, at most 64 KiB as compact JSON.
+    **Redelivery rule:** a rid seen before gets its stored ack (and result, if done) sent again and is never executed again.
+  - **`audit {v, type, lines}`**, manager to API, up to 100 lines of `/state/audit.jsonl`: the same `AuditLine` type and hash
+    chain as `battalion-services-auth` (`hash = sha256_hex(prevHash || canonical_json(line without hash))`, the log's first
+    `prevHash` is empty). A batch is consecutive and chained; the API links its first line to the last one it stored.
+    The API answers **`audit-ack {v, type:"audit-ack", upTo}`** with the highest stored `seq`; the manager resends from
+    `upTo + 1`.
+  - **`registry {v, type, host, username, token, expiresAt?}`**, API to manager, and the clear form `{v, type, host, clear:true}`.
+    Held in memory only (W9); never logged (`Debug` hides the token).
+  - **Identity key.** The manager has an ed25519 identity key in `/state`, an `ssh-ed25519 <base64>` line (no comment) on the
+    wire. Its fingerprint (lower-case hex sha256 of the line, the `devices.list` rule) is in the `hello` answer
+    (`identityKey`, `identityFingerprint`) and in the pairing answer (the device, flattened, plus the same two fields); the
+    device pins the fingerprint.
+  - **`sealKey {v, type:"sealKey", x25519, at, sig}`**, manager to device through the relay: the X25519 key that seals `ask`
+    secrets (section 4.5). `sig` is plain ed25519 by the identity key over
+    `battalionos-manager-sealkey-v1
+<instanceId>
+<x25519 b64>
+<at>
+` (standard base64 throughout). `SealKey::build`
+    signs through a closure; `SealKey::verify` is the device's check (pinned fingerprint, then signature).
+  - **Expiry rule:** the API stops delivering a relay at its device-signed `proof.at + services.applyWindowMs`
+    (`relay_deliverable`); the manager would refuse it as `expired` past that point anyway.
 
 ### 5.3 Installing the manager on an existing server (phase B)
 

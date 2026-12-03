@@ -1,0 +1,20 @@
+[package]
+name = "battalion-services-remote"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "CM-B4: remote targets of the Cloud Manager: the \"Add server\" flow (TOFU host key, key login, checks, manager install over SSH with this device as pinned admin), targets.json, and the remote calls over the tunnel pool"
+
+[dependencies]
+battalion-services-api.workspace = true
+battalion-ssh = { path = "../battalion-ssh", features = ["keystore"] }
+battalion-host = { path = "../battalion-host" }
+battalion-docker = { path = "../battalion-docker" }
+battalion-services-auth = { path = "../battalion-services-auth" }
+serde.workspace = true
+serde_json.workspace = true
+getrandom = "0.2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

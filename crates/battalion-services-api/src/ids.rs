@@ -57,6 +57,23 @@ pub fn valid_subject(s: &str) -> bool {
 }
 
 /// An absolute container path with no `..`, no NUL, no empty segment, not `/` itself.
+/// The longest `web.path`.
+pub const MAX_WEB_PATH: usize = 256;
+
+/// A `web.path` (the edge route's path prefix, written into the Caddyfile): `/`, or `/` and segments of `A-Za-z0-9-._~`
+/// with no empty or `..` segment. No space, brace, quote, `#`, `*` or newline, so the value can never end the
+/// Caddyfile token it sits in and open a directive or a site block of its own (CM-SEC3).
+pub fn valid_web_path(p: &str) -> bool {
+    if p == "/" {
+        return true;
+    }
+    let p = p.strip_suffix('/').unwrap_or(p);
+    p.len() > 1
+        && p.len() <= MAX_WEB_PATH
+        && p.starts_with('/')
+        && p[1..].split('/').all(|s| !s.is_empty() && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')))
+}
+
 pub fn valid_container_path(p: &str) -> bool {
     p.len() > 1 && p.starts_with('/') && !p.contains('\0') && !p.contains('\\') && !p[1..].split('/').any(|s| s.is_empty() || s == "..")
 }

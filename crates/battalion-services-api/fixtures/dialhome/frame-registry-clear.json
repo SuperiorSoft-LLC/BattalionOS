@@ -1,0 +1,11 @@
+{
+  "about": "Drops the credential for host.",
+  "direction": "api->manager",
+  "frame": {
+    "clear": true,
+    "host": "ghcr.io",
+    "type": "registry",
+    "v": 1
+  },
+  "type": "registry"
+}

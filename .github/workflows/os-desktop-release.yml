@@ -95,6 +95,8 @@ jobs:
           BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
           & ./packaging/fetch-bundled.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled')
+      # BOS-P0-2: each MSI build is packaging/release-os.ps1, which installs the UI's packages AND apps/services' (the UI typecheck
+      # reads the Services sources and @battalionos/app-api; without them a clean build fails with TS2307). No separate step here.
       - name: Build and sign one MSI per suite, write latest.json (packaging/release-suites.ps1)
         shell: pwsh
         env:

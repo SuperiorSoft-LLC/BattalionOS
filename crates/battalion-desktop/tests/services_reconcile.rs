@@ -143,8 +143,9 @@ fn page_calls_on_this_pc_and_refusals() {
     assert_eq!(svc.list("this-pc").unwrap(), json!([]));
     assert_eq!(svc.catalog("this-pc").unwrap(), json!({"sources": [], "entries": [], "rejected": []}));
     assert!(svc.list("home-server").unwrap_err().starts_with("not_available:"), "servers are phase B");
-    assert!(svc.plan(&json!({"target": "this-pc", "op": "update", "service": "x"})).unwrap_err().starts_with("not_available:"));
+    assert!(svc.plan(&json!({"target": "this-pc", "op": "update", "service": "absent"})).unwrap_err().starts_with("not-installed:"), "CM-A7b: update is served");
+    assert!(svc.plan(&json!({"target": "this-pc", "op": "update", "service": "x"})).unwrap_err().starts_with("bad-request:"));
     assert!(svc.plan(&json!({"target": "this-pc", "op": "install", "service": "starbase"})).unwrap_err().starts_with("not-in-catalog:"), "not in a catalog");
-    assert!(svc.catalog_add("https://example.test/catalog.json").unwrap_err().starts_with("bad_args:"));
+    assert!(svc.catalog_add("https://example.test/catalog.json", false).unwrap_err().starts_with("catalog-source-down:"), "CM-A7b: https sources are read; this one does not answer");
     assert!(svc.power("this-pc", "nothing", "start").unwrap_err().starts_with("unknown-service:"));
 }

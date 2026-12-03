@@ -40,9 +40,10 @@ pub fn bind(addr: SocketAddr) -> Result<Server, BindError> {
     Server::http(addr).map_err(|e| BindError::Io(e.to_string()))
 }
 
-/// Serve until `stop` is set. One request at a time: the manager is a controller, its calls are short.
+/// Serve until `stop` is set, or until a `manager.update` asks this manager to let go (after its answer is sent: the
+/// in-flight work is finished). One request at a time: the manager is a controller, its calls are short.
 pub fn serve(server: &Server, manager: &Manager, max_body_bytes: usize, poll: Duration, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && manager.handover().is_none() {
         let mut rq = match server.recv_timeout(poll) {
             Ok(Some(rq)) => rq,
             Ok(None) => continue,
@@ -98,6 +99,22 @@ pub fn route(manager: &Manager, method: &Method, url: &str, len: Option<usize>, 
         (_, "/v1/hello") | (_, "/v1/cmd") => (405, CommandResult::refused(Refusal::BadRequest, None)),
         _ => (404, CommandResult::refused(Refusal::BadRequest, None)),
     }
+}
+
+/// `POST /v1/cmd` with a JSON body; answers (status, body). The test client's transport.
+#[cfg(feature = "test-client")]
+pub fn post_cmd(addr: SocketAddr, body: &[u8], timeout: Duration) -> Result<(u16, String), String> {
+    let mut s = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot connect to {addr}: {e}"))?;
+    s.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    write!(s, "POST /v1/cmd HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|e| e.to_string())?;
+    s.write_all(body).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).map_err(|e| format!("read failed: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("no HTTP answer")?;
+    let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    Ok((status, body.trim().to_string()))
 }
 
 /// `GET /v1/hello` against `addr`. Ok with the body on 200; Err with a one-line reason otherwise.

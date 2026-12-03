@@ -87,6 +87,41 @@ struct OsChannel {
 }
 const MAX_OS_PACKAGE: u64 = 1 << 30;
 
+/// BOS-P0-2: the versions an update was rolled back from (or that never came up on the installed program), in
+/// `<home>/os-update-skip.json`. A check never offers one of them again, so a rolled-back OS does not install the same broken
+/// version every poll; a newer version (any other version string) is offered as usual. Written by the OS update helper.
+pub const OS_SKIP_FILE: &str = "os-update-skip.json";
+/// The list keeps the newest this many versions (older entries can no longer be offered: the feed has moved past them).
+pub const OS_SKIP_KEEP: usize = 20;
+
+#[derive(Serialize, Deserialize, Default)]
+struct OsSkip {
+    versions: Vec<String>,
+}
+
+fn os_skip_path(paths: &Paths) -> PathBuf {
+    paths.root().join(OS_SKIP_FILE)
+}
+
+/// The versions a check skips (an unreadable file reads as none: it must never stop an update check).
+pub fn os_skipped_versions(paths: &Paths) -> Vec<String> {
+    store::read_json::<OsSkip>(&os_skip_path(paths)).ok().flatten().map(|s| s.versions).unwrap_or_default()
+}
+
+/// Never offer `version` again (the helper rolled it back, or the installer left another version in place).
+pub fn os_skip_version(paths: &Paths, version: &str) -> std::io::Result<()> {
+    let v = version.trim().trim_start_matches('v');
+    if v.is_empty() {
+        return Ok(());
+    }
+    let mut list = os_skipped_versions(paths);
+    list.retain(|x| x != v);
+    list.push(v.to_string());
+    let drop = list.len().saturating_sub(OS_SKIP_KEEP);
+    list.drain(..drop);
+    store::write_json(&os_skip_path(paths), &OsSkip { versions: list })
+}
+
 fn decode_text(b64: &str, what: &str) -> Result<String> {
     use base64::Engine;
     let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| ArmoryError::BadSignature(format!("{what} is not base64: {e}")))?;
@@ -98,7 +133,7 @@ impl Armory {
     /// keep quiet about: the Armory works without it.
     pub fn os_check(&self, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
         let latest = self.os_read_latest(&feed.url)?;
-        Self::os_offer(latest, feed, current)
+        Self::os_offer(latest, feed, current, &os_skipped_versions(&self.paths))
     }
 
     fn os_read_latest(&self, url: &str) -> Result<Latest> {
@@ -106,9 +141,13 @@ impl Armory {
         serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))
     }
 
-    fn os_offer(latest: Latest, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
+    fn os_offer(latest: Latest, feed: &OsFeed, current: &str, skipped: &[String]) -> Result<Option<OsUpdate>> {
         let newer = net::os_newer(&latest.version, current)?;
         if !newer {
+            return Ok(None);
+        }
+        // BOS-P0-2: a version this OS rolled back from is not offered again.
+        if skipped.iter().any(|v| v == latest.version.trim().trim_start_matches('v')) {
             return Ok(None);
         }
         let plat = latest.platforms.get(&format!("{}-msi", feed.platform)).or_else(|| latest.platforms.get(&feed.platform)).ok_or_else(|| ArmoryError::NoPlatform(feed.platform.clone()))?;
@@ -135,7 +174,7 @@ impl Armory {
             (Err(_), Ok(p)) => p,
             (Err(e), Err(_)) => return Err(e),
         };
-        Self::os_offer(latest, feed, current)
+        Self::os_offer(latest, feed, current, &os_skipped_versions(&self.paths))
     }
 
     /// The `latest.json` URL of the newest non-draft pre-release `v<major.minor.patch[-pre]>` in the release list.
@@ -328,6 +367,15 @@ impl Armory {
         let Ok(Some(r)) = store::read_json::<Resume>(&path) else { return Vec::new() };
         let _ = std::fs::remove_file(&path);
         r.apps.into_iter().filter_map(|id| self.sup.start(&id).err().map(|e| (id, e.to_string()))).collect()
+    }
+
+    /// BOS-P0-1, safe mode: drop the resume list without starting anything (an app on it may be what stopped the OS from
+    /// starting). Returns the ids it held, for the log.
+    pub fn os_drop_resume(&self) -> Vec<String> {
+        let path = self.resume_path();
+        let Ok(Some(r)) = store::read_json::<Resume>(&path) else { return Vec::new() };
+        let _ = std::fs::remove_file(&path);
+        r.apps
     }
 
     /// Is there a resume list waiting?

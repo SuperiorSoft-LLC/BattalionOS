@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "BattalionOS LOCAL test catalog (images in bos-local-registry, signed by the local test keys)",
+  "services": [
+    {
+      "id": "starbase",
+      "name": "StarbaseCMS",
+      "publisher": "SuperiorSoft",
+      "summary": "JSON collections served as a REST API on PostgreSQL.",
+      "publicKey": "SET-BY-scripts/local-catalog",
+      "versions": [
+        { "version": "0.1.0", "manifestUrl": "manifests/starbase-0.1.0.json", "manifestSigUrl": "manifests/starbase-0.1.0.json.minisig" }
+      ]
+    },
+    {
+      "id": "postgres",
+      "name": "PostgreSQL",
+      "publisher": "SuperiorSoft (mirror of postgres:17.2-alpine)",
+      "summary": "The database Starbase uses.",
+      "publicKey": "SET-BY-scripts/local-catalog",
+      "versions": [
+        { "version": "17.2.0", "manifestUrl": "manifests/postgres-17.2.0.json", "manifestSigUrl": "manifests/postgres-17.2.0.json.minisig" }
+      ]
+    },
+    {
+      "id": "caddy",
+      "name": "Caddy",
+      "publisher": "SuperiorSoft (mirror of caddy:2.9.1-alpine)",
+      "summary": "The web server that gives your services https addresses.",
+      "publicKey": "SET-BY-scripts/local-catalog",
+      "versions": [
+        { "version": "2.9.1", "manifestUrl": "manifests/caddy-2.9.1.json", "manifestSigUrl": "manifests/caddy-2.9.1.json.minisig" }
+      ]
+    }
+  ]
+}

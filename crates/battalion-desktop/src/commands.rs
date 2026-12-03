@@ -1352,7 +1352,7 @@ pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: Stat
 }
 
 /// The body of `os_update_install` (and `os_armory_os_install`).
-pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
+pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
     let (upd, feed) = {
         let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
         if s.installing {
@@ -1392,8 +1392,9 @@ pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> 
     // Every app is stopped. Hand over: a hidden helper outlives this process, waits for it to end, runs the installer and
     // starts the OS again. When it cannot even start, the apps start again here and the OS goes on as it was.
     // BOS-UPDATE-1: the OS ends only once the helper has said it runs; otherwise the apps start again and the error is shown.
-    let logs = host.armory.paths().logs();
-    let started = match blocking(move || spawn_installer(&msi, &logs)).await {
+    let paths = host.armory.paths().clone();
+    let (from, to) = (app.package_info().version.to_string(), upd.version.clone());
+    let started = match blocking(move || spawn_installer(&msi, &paths, &from, &to)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(e) => Err(e),
@@ -1409,21 +1410,33 @@ pub(crate) async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> 
     Ok(json!({"ok": true}))
 }
 
+/// BOS-P0-1: the helper is this program, run from a copy in `<home>/staging` (the installer replaces the installed one), with
+/// `--bos-os-update` and its inputs in `BOS_UPD_*` (see `update_helper`).
 #[cfg(windows)]
-fn spawn_installer(msi: &std::path::Path, logs: &std::path::Path) -> std::io::Result<()> {
+fn spawn_installer(msi: &std::path::Path, paths: &battalion_host::Paths, from: &str, to: &str) -> std::io::Result<()> {
     use crate::osupdate::{helper_flags, HELPER_START_TIMEOUT_SECS};
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe()?;
-    let _ = std::fs::create_dir_all(logs);
+    let logs = paths.logs();
+    let _ = std::fs::create_dir_all(&logs);
+    let helper = paths.staging().join(crate::update_helper::HELPER_EXE);
+    std::fs::copy(&exe, &helper)?;
     let ready = logs.join("os-update-helper.ready");
     let _ = std::fs::remove_file(&ready);
-    let mut c = std::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &crate::osupdate::installer_script()])
+    let s = battalion_host::boot::LaunchSettings::load(paths);
+    let mut c = std::process::Command::new(&helper);
+    c.arg(crate::update_helper::ARG)
         .env("BOS_UPD_PID", std::process::id().to_string())
         .env("BOS_UPD_MSI", msi)
-        .env("BOS_UPD_EXE", exe)
+        .env("BOS_UPD_EXE", &exe)
         .env("BOS_UPD_READY", &ready)
-        .env("BOS_UPD_LOG", logs.join("os-update.log"));
+        .env("BOS_UPD_LOG", logs.join("os-update.log"))
+        .env("BOS_UPD_HOME", paths.root())
+        .env("BOS_UPD_FROM", from)
+        .env("BOS_UPD_TO", to)
+        .env("BOS_UPD_WAIT_MS", s.update_wait_os_ms.to_string())
+        .env("BOS_UPD_HEALTH_MS", s.update_health_ms.to_string());
+    battalion_host::oslog::line(format!("update: handing over to the installer helper for {from} -> {to}"));
     // A hidden console, its own group, out of any job; a job that forbids breakaway refuses the first try.
     let mut child = match c.creation_flags(helper_flags(true)).spawn() {
         Ok(ch) => ch,
@@ -1445,7 +1458,7 @@ fn spawn_installer(msi: &std::path::Path, logs: &std::path::Path) -> std::io::Re
 }
 
 #[cfg(not(windows))]
-fn spawn_installer(_msi: &std::path::Path, _logs: &std::path::Path) -> std::io::Result<()> {
+fn spawn_installer(_msi: &std::path::Path, _paths: &battalion_host::Paths, _from: &str, _to: &str) -> std::io::Result<()> {
     Err(std::io::Error::other("updating BattalionOS in place is only done on Windows for now"))
 }
 
@@ -2271,8 +2284,8 @@ impl crate::services_host::Events for ServicesEvents {
 
 /// A Services page call (`os_services_*`, `services_calls.rs`) of app `id` (the app of the calling frame: the shell names it,
 /// a native window speaks for its own app only). The app must hold `services.manage` and be installed signed by the OS key
-/// (the Armory rule); then the call runs on the embedded engine of This PC (a server's target answers `not_available` until
-/// the tunnel pool, phase B). An error is `"<code>: <sentence>"`.
+/// (the Armory rule); then the call runs on the embedded engine of This PC, or for a server's target over the SSH tunnel to
+/// its manager (CM-B4, `services_remote.rs`). An error is `"<code>: <sentence>"`.
 #[tauri::command]
 pub async fn os_frame_services(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
     crate::access::authorize_frame(window.label(), "os_frame_services", &id).map_err(|e| e.to_string())?;
@@ -2292,14 +2305,34 @@ async fn services_call(_host: &Host, _cmd: String, _args: Value) -> R<Value> {
 async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
     use crate::services_calls::{self as c, count, need};
     let svc = host.services.clone().ok_or("internal: the services state of this PC cannot be opened; see the OS log")?;
+    let remote = host.remote_services.clone();
     blocking(move || {
         let target = || need(&args, "target", &cmd);
         let service = || need(&args, "service", &cmd);
+        // CM-B4: a server target goes over the tunnel; Add server is the remote side's.
+        if let Some(r) = &remote {
+            let on_server = args.get("target").and_then(Value::as_str).is_some_and(crate::services_remote::is_server);
+            match cmd.as_str() {
+                c::TARGETS => return Ok(r.targets()),
+                c::SERVER_PROBE => return r.server_probe(&args),
+                c::SERVER_TRUST => return r.server_trust(&args),
+                c::SERVER_INSTALL => return r.server_install(&args),
+                c::SERVER_PAIR => return r.server_pair(&args),
+                c::LIST if on_server => return r.list(&target()?),
+                c::LOGS if on_server => return r.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
+                c::PLAN if on_server => return r.plan(&args),
+                c::APPLY if on_server => return r.apply(&args),
+                _ => {}
+            }
+        }
         match cmd.as_str() {
             c::TARGETS => Ok(svc.targets()),
             c::LIST => svc.list(&target()?),
             c::CATALOG => svc.catalog(&target()?),
-            c::CATALOG_ADD => svc.catalog_add(&need(&args, "url", &cmd)?),
+            c::CATALOG_ADD => svc.catalog_add(&need(&args, "url", &cmd)?, c::flag(&args, "allowUnsigned")),
+            c::CATALOG_PROBE => svc.catalog_probe(&need(&args, "url", &cmd)?),
+            c::CATALOG_TRUST => svc.catalog_trust(&need(&args, "keyId", &cmd)?, &need(&args, "publicKey", &cmd)?, &c::text(&args, "label").unwrap_or_default()),
+            c::SETTINGS_SET => svc.settings_set(&target()?, &need(&args, "key", &cmd)?, args.get("value").unwrap_or(&Value::Null)),
             c::LOGS => svc.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
             c::PLAN => svc.plan(&args),
             c::APPLY => svc.apply(&args),

@@ -10,10 +10,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 battalion-app-api.workspace = true
+# The sealKey verifier (dialhome::SealKey::verify) only. Both already in the workspace lock.
+ed25519-dalek = "2"
+base64 = "0.22"
 
 [dev-dependencies]
-# Only the vector tests sign and verify (the crate itself has no crypto). All already in the workspace lock.
-ed25519-dalek = "2"
+# Only the vector tests sign minisig proofs and verify them. All already in the workspace lock.
 blake2 = "0.10"
-base64 = "0.22"
 minisign-verify = "0.3"
+curve25519-dalek = "4"

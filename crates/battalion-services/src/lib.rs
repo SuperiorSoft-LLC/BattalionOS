@@ -23,7 +23,8 @@
 //! - [`adopt`]: adoption of existing containers (section 6, slice B5): `adoptable.list`, `adopt` watch/manage,
 //!   compose groups, `release`, and start/stop/restart/logs of an adopted container.
 //!
-//! Update and rollback come in later slices.
+//! - update, automatic rollback and manual rollback (slice A5): `executor/update.rs`, section 7.3; snapshots and
+//!   restores through the [`backup`] helper run.
 
 pub mod adopt;
 pub mod backup;
@@ -41,7 +42,7 @@ pub mod tar;
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
 pub use backup::{backup_list, backup_restore, backup_run, BackupConfig, BackupEntry, BackupKind, BackupSubject};
 pub use cosign::CosignVerifier;
-pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, SignatureVerifier};
+pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, RollbackReport, SignatureVerifier, UpdateOutcome, UpdateReport, UpdateRequest};
 pub use fake::{FakeRuntime, Foreign};
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};

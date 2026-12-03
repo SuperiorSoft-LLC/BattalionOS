@@ -587,9 +587,13 @@ Design: `docs/plans/CLOUD-MANAGER.md` 1.1, 3.3 and 8.1. The OS embeds the Cloud 
 named pipe (`/var/run/docker.sock` elsewhere). The Services app (`apps/services`, preinstalled like the Armory) reaches it
 through `os_frame_services`, behind the manifest permission **`services.manage`**. Like `armory.manage` it is privileged: only
 an app whose package verified against the OS publisher key may hold it, refused at install on every path otherwise, and
-checked again at every call. The calls' names are the app's `apps/services/src/api.ts` `CMD`. A server's target (phase B)
-answers `not_available` until the tunnel pool lands. An error is `"<code>: <one sentence>"` (the engine's refusal codes, plus
-`runtime-down`, `bad_args`, `not_available`, `permission`, `not-a-server`, `internal`). Nothing internal (paths, stack traces,
+checked again at every call. The calls' names are the app's `apps/services/src/api.ts` `CMD`. A server's target (CM-B4,
+`battalion-services-remote`) goes over the SSH tunnel to its manager: `os_services_list`, `_logs`, `_plan` and `_apply`
+are served there (reads and plans on a session, `install` / `remove` signed by the vault's services key over the plan hash
+shown); the other calls answer `not_available` for a server until their slice. An error is `"<code>: <one sentence>"` (the engine's refusal codes, plus
+`runtime-down`, `bad_args`, `not_available`, `permission`, `not-a-server`, `internal`; for a server also `unreachable`,
+`host-key-changed`, `host-key-rejected`, `auth-rejected`, `forwarding`, `locked`, `check-failed`, `manager-exists`,
+`install-failed`, `unknown-target`). Nothing internal (paths, stack traces,
 secrets) is returned.
 
 | Page message `cmd` | Args | Engine | Result |
@@ -597,11 +601,14 @@ secrets) is returned.
 | `os_services_targets` | | `targets.json` + Docker | `[{id: "this-pc", label, kind: "local", reachable, reason?, runtime?: {engine, version, os, arch, memoryMb}, docker: {installed, running, canStart}}, ...servers]`. Docker not answering is not an error: `reachable: false`, `reason` "Docker Desktop is not running." (or "... is not installed on this PC."), `canStart` when its program is there |
 | `os_services_docker_start` | | | "Start Docker Desktop": starts its program (it shows its own window). `{started, running}`; when it answers (within `services.dockerStartWaitMs`) the page hears `os_services_changed` |
 | `os_services_list` | `target` | `services.list` | the installed services (`InstalledService`): state and health read from each container, `url` = its published loopback port, `usedBy` / `depends` from the bindings, `available` = a newer catalog version. No secret value |
-| `os_services_catalog` | `target` | `catalog.list` | `{sources, entries, rejected}` from the `file:` sources of `os.json` `services.sources`. Each `service.json` is verified against its entry's minisign `publicKey`; an entry that does not verify is listed in `rejected` with the reason |
-| `os_services_catalog_add` | `url` | settings | adds a `file:` catalog source (it must read as a catalog); `{url}` |
+| `os_services_catalog` | `target` | `catalog.list` | `{sources, entries, rejected}` from the sources of `os.json` `services.sources`, each read through `battalion_services::catalogs` (CM-A7b): minisign-signed by a key in `<home>/trust/catalog-keys.json`, the last good copy under `<home>/services/local/catalog/` served (`fromCache`) while the source is down. A source answers `{url, ok, signer?, fromCache?, warning?, error?}`. Each `service.json` is verified against its entry's minisign `publicKey`; an entry that does not verify is listed in `rejected` with the reason. The manifests of an `https:` catalog are not read yet (its entries are `rejected`) |
+| `os_services_catalog_probe` | `url` | | who signed a source, nothing saved (types.ts `CatalogProbe`): `{state: "trusted", signer: {label, keyId, fingerprint}, services, skipped}`, `{state: "untrusted", keyId, fingerprint?, publicKey?, name?}` (the key is offered only when the catalog names it and it verified the file), `{state: "unsigned", fromFile, services, warning}` (a local file with no `.minisig`), or `{state: "refused", code, error}` (`catalog-bad-signature`, `catalog-unsigned`, `bad-catalog`, `catalog-source-down`) |
+| `os_services_catalog_trust` | `keyId`, `publicKey`, `label?` | | adds the key to the trust list (once); `publicKey` must be the key `keyId` names. `{keyId, fingerprint, label}` |
+| `os_services_catalog_add` | `url`, `allowUnsigned?` | settings | adds an `https:` or `file:` source that loads by the rules above (an unsigned local file only with `allowUnsigned`, kept in `services.unsignedSources`); its last good copy is kept. `{url, signer, services, warning?}`; a refusal is `"<catalog code>: <sentence>"` |
+| `os_services_settings_set` | `target`, `key`, `value` | `settings.set` | one engine setting of `battalion_services_api::settings::SETTABLE` (`edgeTls`: `auto` / `internal`; `managerReleaseKey`: a minisign key line) into `os.json` `"services"`; `value: null` takes the default again. Audited (`settings.set`). The headless manager takes the same command signed by an admin device (`DeviceSigned`; the plan is the sha256 of `{key, value}`). `{key, value}` |
 | `os_services_logs` | `target`, `service`, `tail?` | `logs` | `[{at, stream, text}]`; `tail` defaults to `services.logTailDefault`, at most `services.logTailMax` |
-| `os_services_plan` | `target`, `op`, `service`, `version?`, `deleteData?`, `settings?` | `plan` | `{plan, planSha256}`: the plan sheet's `Plan` and the engine plan's hash. `install` (the named catalog version, else the newest; `settings` carries the `ask` secrets typed) and `remove` (`deleteData` default false). Other ops answer `not_available` until their slice |
-| `os_services_apply` | the plan's args, `planSha256` | `install` / `remove` | `{rid}` at once; refused with `plan-changed` when a fresh plan hashes differently. The engine runs on its own thread (it re-plans inside its lock and runs only when the hash still matches) and the page hears `os_services_progress`, then `os_services_done` |
+| `os_services_plan` | `target`, `op`, `service`, `version?`, `deleteData?`, `settings?` | `plan` | `{plan, planSha256}`: the plan sheet's `Plan` and the engine plan's hash. `install` (the named catalog version, else the newest; `settings` carries the `ask` secrets typed), `update` (the named catalog version, else the newest newer than the installed one; `up-to-date` when there is none), `rollback` (manual, back to `previous` while its container is kept) and `remove` (`deleteData` default false). Other ops answer `not_available` until their slice |
+| `os_services_apply` | the plan's args, `planSha256` | `install` / `update` / `rollback` / `remove` | `{rid}` at once; refused with `plan-changed` when a fresh plan hashes differently. The engine runs on its own thread (it re-plans inside its lock and runs only when the hash still matches) and the page hears `os_services_progress`, then `os_services_done` |
 | `os_services_start` / `os_services_stop` / `os_services_restart` | `target`, `service` | `start` / `stop` / `restart` | nothing; recorded in `installed.json` and the audit log |
 | `os_services_adoptable` | `target` | `adoptable.list` | containers this engine does not manage, read-only (`AdoptableContainer`); env names only, never values. Adopting is phase B |
 | `os_services_audit` | `target`, `side` | `audit.list` | `{entries, chain: {ok, brokenAt?}}`: This PC's hash-chained `audit.jsonl` (on This PC both sides are the same log) |
@@ -609,11 +616,14 @@ secrets) is returned.
 | `os_services_backup_run` | `target`, `service` | | `not_available` until slice A11 |
 | `os_services_devices` | `target` | `devices.list` | `not-a-server` on This PC |
 | `os_services_devices_known` | | | `[]` |
-| `os_services_server_probe` / `os_services_server_trust` / `os_services_server_install` / `os_services_server_pair` | see `api.ts` | | `not_available` until phase B |
+| `os_services_server_probe` | `host`, `port`, `user` | | "Add server" step 1 (CM-B4): connects and reads the host key against a throwaway `known_hosts` (nothing trusted, nothing sent). `{host, port, user, probeId, hostKey: {alg, fingerprint}, deviceSshKey}`; `deviceSshKey` is the vault's SSH public line for the server's `authorized_keys` |
+| `os_services_server_trust` | `probeId`, `fingerprint` | | the person confirmed: TOFU pin in `<home>/ssh/known_hosts` (exactly that key; a different pinned key is `host-key-changed`, a hard stop), key login with the vault's SSH key, the checks of design 5.3: `{os, arch, memoryMb, diskFreeGb, docker, dockerAccess, forwarding, manager: "none" \| "unpaired", problems}` |
+| `os_services_server_install` | `probeId`, `name` | `hello`, `session` | installs the manager: the image `os.json` `services.managerImage` (default `bos-cloud-manager:local`) from this PC's Docker, `docker save` here and `docker load` on the server (no registry), run as `docker run -d --name battalion-cloud-manager --restart unless-stopped --network host -v /var/run/docker.sock:/var/run/docker.sock -v battalion-manager-state:/state <image id> serve --admin-key '<this device's services public line>' --admin-name '<name>'`; then `hello` through a `direct-tcpip` channel must say `paired` and a session signed by this device must open. Saved in `targets.json`. `ServerAdded` `{target, admin: {deviceId, name, fingerprint}, setVersion, via: "install"}` |
+| `os_services_server_pair` | `probeId`, `name`, `code` | `pair` | a manager already runs unpaired: pairs with its one-time code (design 4.2 B). `ServerAdded` with `via: "code"` |
 
 Events to the page (only to the frame of an app whose `os_services_*` call the host answered): `{bos: 1, event:
 "os_services_progress", target, service, op, step, text, percent, rid}` (`os://services-progress`), `{bos: 1, event:
-"os_services_done", target, service, op, ok, error?, rid?}` (`os://services-done`) and `{bos: 1, event: "os_services_changed",
+"os_services_done", target, service, op, ok, error?, rolledBack?, rid?}` (`rolledBack`: an update whose new version failed and the engine put the old one back) (`os://services-done`) and `{bos: 1, event: "os_services_changed",
 target}` (`os://services-changed`: a page call changed something, Docker Desktop came up or went away, or Docker reported
 die / health / oom for one of this engine's containers).
 
@@ -794,6 +804,33 @@ the Armory shows it as one row in Installed, with no Open and no Remove, and it 
 Event `os://os-update` (`{current, available}`): a check finished (when the Armory opens, and once a day). Progress of the install is
 `os://armory-progress` with `id` `battalionos`, `op` `update`. Test builds only (cargo feature `test-update`): `BATTALION_OS_UPDATE_FEED`
 and `BATTALION_OS_UPDATE_PUBKEY` replace the feed address and the key.
+
+## It always opens again (BOS-P0-1)
+
+No commands; what a start, an update and a crash do, so nobody ever needs a reinstall.
+
+- **A second start checks the answer.** It hands its command line to the running OS and waits for a named event that says the
+  desktop window is shown and its page answered a script. No answer within `launch.handoffTimeoutMs` (plus
+  `launch.handoffRebuildMs` once the running OS said it is alive and is building its window again): the running OS is stale; every
+  process of the same program file and what it started (its WebView2, app workers) is ended, never by image name, and this start
+  goes on as the first. A lock held by a BattalionOS in another folder is reported in a message, not ended.
+- **The update helper** is the OS's own program run from a copy in `<home>/staging` (`--bos-os-update`, inputs in `BOS_UPD_*`).
+  It ends what is left of the old OS before the installer runs, copies the installed folder to `<home>/staging/rollback`, runs
+  the installer (`/passive`) and starts the new version. A new version that does not start healthy within
+  `launch.updateHealthMs` is rolled back (its tree ended, the folder put back, the old version started) and the next start shows
+  a notice. Test builds only (`test-update`): `BATTALION_OS_UPDATE_INSTALLER` names a stand-in installer.
+- **Startup crash guard** (`<home>/boot.json`): a start counts as failed until its desktop page loaded and it ran on for
+  `launch.healthyAfterMs`, or it ended cleanly. After `launch.safeModeAfter` failed starts in a row the next start is **safe
+  mode**: no app is started, updated or installed on its own (the update's resume list is dropped; pending updates, the agent
+  inbox, bundled and first-run installs are skipped), the app installed or updated last (the journal) is held for that run
+  (`os_start_app` refuses it), and a "BattalionOS recovered" Windows notice says so. A healthy safe-mode start makes the next
+  start normal.
+- **The OS log** is `<home>/logs/os.log` (capped with the `logs` settings): start steps, hand-offs, takeovers, safe mode,
+  notices, exit, and every panic with a backtrace. A GUI start has no stderr, so stderr goes there too.
+
+`launch` in os.json (defaults): `handoffTimeoutMs` 5000 (0 = no check, the single-instance plugin alone), `handoffRebuildMs`
+20000, `takeoverWaitMs` 10000, `safeModeAfter` 2 (0 = never), `healthyAfterMs` 10000, `updateWaitOsMs` 60000,
+`updateHealthMs` 120000. End to end in a sandbox: `scripts/bos-p0-1-e2e.ps1`.
 
 ## Developer builds (BOS-31)
 

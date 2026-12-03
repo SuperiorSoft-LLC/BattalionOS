@@ -48,13 +48,19 @@ pub struct Settings {
     pub max_body_bytes: usize,
     /// How long `serve --takeover` waits for the serving lock (`limits.takeoverWaitMs`).
     pub takeover_wait_ms: u64,
-    /// How often the accept loop checks for a stop signal (`limits.pollMs`).
+    /// How often the accept loop checks for a stop signal (`limits.pollMs`); also the takeover's poll.
     pub poll_ms: u64,
+    /// How long a new manager has to commit a takeover before the watchdog rolls back (`limits.takeoverWindowMs`).
+    pub takeover_window_ms: u64,
+    /// How long a takeover transition waits for `takeover.lock` (`limits.takeoverLockMs`).
+    pub takeover_lock_ms: u64,
+    /// The minisign public key manager releases must be signed with (`managerReleaseKey`); none: no self-update.
+    pub release_key: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { port: battalion_services_api::names::DEFAULT_MANAGER_PORT, max_body_bytes: 1024 * 1024, takeover_wait_ms: 60_000, poll_ms: 250 }
+        Settings { port: battalion_services_api::names::DEFAULT_MANAGER_PORT, max_body_bytes: 1024 * 1024, takeover_wait_ms: 60_000, poll_ms: 250, takeover_window_ms: 60_000, takeover_lock_ms: 30_000, release_key: None }
     }
 }
 
@@ -68,6 +74,9 @@ impl Settings {
             max_body_bytes: lim("maxBodyBytes").map(|v| v as usize).filter(|v| *v > 0).unwrap_or(d.max_body_bytes),
             takeover_wait_ms: lim("takeoverWaitMs").unwrap_or(d.takeover_wait_ms),
             poll_ms: lim("pollMs").filter(|v| *v > 0).unwrap_or(d.poll_ms),
+            takeover_window_ms: lim("takeoverWindowMs").filter(|v| *v > 0).unwrap_or(d.takeover_window_ms),
+            takeover_lock_ms: lim("takeoverLockMs").filter(|v| *v > 0).unwrap_or(d.takeover_lock_ms),
+            release_key: m.get(crate::release::RELEASE_KEY).and_then(Value::as_str).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
         }
     }
 }
@@ -87,13 +96,33 @@ pub fn new_uuid() -> io::Result<String> {
     Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
 }
 
+/// `store::sweep_temp`, skipping temp files whose name starts with `keep`.
+pub fn sweep_except(dir: &std::path::Path, keep: &str) -> io::Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && name.ends_with(".tmp") && !name.starts_with(keep) && std::fs::remove_file(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// The settings of a state root without opening it (the watchdog: it never writes `manager.json`).
+pub fn read_settings(root: &std::path::Path) -> io::Result<Settings> {
+    let m: Option<ManagerFile> = store::read_json(&root.join("manager.json"))?;
+    Ok(m.map(|m| Settings::from_map(&m.settings)).unwrap_or_default())
+}
+
 impl StateDir {
-    /// Open (and create) the state root. Sweeps temp files a crashed writer left; makes `manager.json` with a fresh
-    /// `instanceId` the first time and never changes it after.
+    /// Open (and create) the state root; makes `manager.json` with a fresh `instanceId` the first time and never
+    /// changes it after. Temp files a crashed writer left are swept by [`StateDir::sweep`] once the serving lock is
+    /// held: before that another manager (the one being taken over) may be writing.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<StateDir> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        store::sweep_temp(&root)?;
         let s = StateDir { root, serve_lock: None };
         if s.read_manager()?.is_none() {
             store::write_json(&s.path("manager.json"), &ManagerFile { schema: MANAGER_SCHEMA, instance_id: new_uuid()?, settings: Default::default() })?;
@@ -101,8 +130,20 @@ impl StateDir {
         Ok(s)
     }
 
+    /// Remove temp files a crashed writer left. Call it holding the serving lock. The takeover record's temp files
+    /// are left alone: the watchdog writes that record from another container (under `takeover.lock`), and the
+    /// takeover sweeps its own under that lock.
+    pub fn sweep(&self) -> io::Result<usize> {
+        sweep_except(&self.root, ".takeover.")
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+
+    /// The state root (the engine's `StateStore` opens the same folder).
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     fn read_manager(&self) -> io::Result<Option<ManagerFile>> {
@@ -137,6 +178,14 @@ impl StateDir {
         m.settings.insert(CONTROL_KEY.into(), Value::String(key.into()));
         store::write_json(&self.path("manager.json"), &m).map_err(PinError::Io)?;
         Ok(key.to_string())
+    }
+
+    /// CM-A7b `settings.set`: store one validated setting (`None` removes it, so it takes its default). Keys outside
+    /// `battalion_services_api::settings::SETTABLE` never reach here: the caller validated them.
+    pub fn set_setting(&self, key: &str, value: Option<Value>) -> io::Result<()> {
+        let mut m = self.manager()?;
+        battalion_services_api::settings::apply(&mut m.settings, key, value);
+        store::write_json(&self.path("manager.json"), &m)
     }
 
     /// The pinned control key, if any.

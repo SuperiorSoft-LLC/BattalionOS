@@ -1,0 +1,395 @@
+# SPDX-License-Identifier: MPL-2.0
+#Requires -Version 7
+# BOS-LOCALREPO-1: a LOCAL repo for BattalionOS itself: an OS update feed and an app catalog served from this PC, so an OS
+# update and an app install can be tested end to end with no GitHub release. See docs/local-repo.md.
+#
+#   scripts/local-os-repo.ps1 keys                                   make the LOCAL TEST key (once; never a real signing key)
+#   scripts/local-os-repo.ps1 build -Version 0.90.1 [-Ref <branch|commit>] [-NoPublish] [-Notes '...']
+#                                                                    build the OS MSI from a ref, sign it, write os\<v>\latest.json
+#   scripts/local-os-repo.ps1 publish -Version 0.90.1                os\latest.json now offers that build
+#   scripts/local-os-repo.ps1 catalog [-BuildApps]                   pack the apps of apps.json, sign them, write catalog.json
+#   scripts/local-os-repo.ps1 serve [-Foreground] | stop             the loopback server on 127.0.0.1:18981
+#   scripts/local-os-repo.ps1 install -Version 0.90.0 [-Instance t]  install that build into a SANDBOXED test instance
+#   scripts/local-os-repo.ps1 start | check | update [-Instance t]   start it (it polls the feed every -PollSec s); print what it
+#                                                                    runs and what the feed offers; wait for it to take a newer build
+#   scripts/local-os-repo.ps1 demo [-From 0.90.0] [-To 0.90.1] [-Cleanup]
+#                                                                    the scenario: install N, publish N+1, the instance updates
+#   scripts/local-os-repo.ps1 status | clean [-Instance t] [-Build] [-Everything]
+#
+# Layout (<Root>, default %USERPROFILE%\BattalionOS Files\Dev\local-repo):
+#   keys\        local-test.key (+ .pub): the local test key (minisign, no password). It signs the OS MSI and every app. NEVER served.
+#   os\          latest.json (what the feed offers now) and <version>\ (MSI, .sig, latest.json, build.json)
+#   apps\<id>\   each app's .bosapp, .minisig and feed.json;   catalog.json (+ .minisig) at the root
+#   work\        src (a throwaway worktree of the ref being built) and target (its cargo target). instances\: test instances.
+#
+# Safety: the test MSI has its OWN identity (scripts/local-repo/identity.json: product name, identifier, upgrade code), so it
+# never upgrades, replaces or shares a shortcut with an installed BattalionOS. The test instance runs with HOME, USERPROFILE,
+# APPDATA, LOCALAPPDATA and BATTALION_HOME in its own folder and INFANTRY_*, AGENTHQ_* and BATTALION_* removed. Only a test
+# build (cargo feature `test-update`) reads the local feed and trusts the local key; a release build has no such door
+# (crates/battalion-desktop/tests/local_repo_guard.rs). Loopback only. Processes are stopped by pid, never by image name.
+param(
+    [Parameter(Position = 0, Mandatory)][ValidateSet('keys', 'build', 'publish', 'catalog', 'serve', 'stop', 'install', 'start', 'update', 'check', 'demo', 'status', 'clean')][string]$Command,
+    [string]$Root = (Join-Path $env:USERPROFILE 'BattalionOS Files\Dev\local-repo'),
+    [int]$Port = 18981,
+    [int]$PollSec = 5,
+    [string]$Version,
+    [string]$Ref = 'HEAD',
+    [string]$Notes = 'local repo test build',
+    [switch]$NoPublish,
+    [switch]$BuildApps,
+    [switch]$Foreground,
+    [string]$Instance = 'test',
+    [string]$From = '0.90.0',
+    [string]$To = '0.90.1',
+    [switch]$SkipCatalog,
+    [switch]$Cleanup,
+    [switch]$Build,
+    [switch]$Everything,
+    [int]$MinFreeGb = 10,
+    [int]$WaitSec = 240
+)
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$here = Join-Path $PSScriptRoot 'local-repo'
+function Fail([string]$why) { Write-Host "local-os-repo: $why" -ForegroundColor Red; exit 1 }
+function Say([string]$m) { Write-Host "local-os-repo: $m" }
+foreach ($bad in 'battalionos-signing', '.infantry-keys') { if ($Root -like "*$bad*") { Fail "refused: $Root is inside $bad (the real signing keys are the owner's; this repo uses its own test key)" } }
+if ($Port -eq 18990) { Fail 'refused: port 18990 belongs to the owner''s BattalionOS' }
+New-Item -ItemType Directory -Force $Root | Out-Null
+$Root = (Resolve-Path $Root).Path
+$keys = Join-Path $Root 'keys'; $osDir = Join-Path $Root 'os'; $appsDir = Join-Path $Root 'apps'
+$work = Join-Path $Root 'work'; $target = Join-Path $work 'target'; $src = Join-Path $work 'src'; $logs = Join-Path $Root 'logs'
+$key = Join-Path $keys 'local-test.key'; $pub = "$key.pub"
+$base = "http://127.0.0.1:$Port"
+$identity = Get-Content (Join-Path $here 'identity.json') -Raw | ConvertFrom-Json
+$product = $identity.productName
+$inst = Join-Path $Root "instances\$Instance"
+if ($Instance -notmatch '^[A-Za-z0-9_-]{1,32}$') { Fail "-Instance '$Instance': letters, digits, - and _ only" }
+
+# REF-SH-1 (as scripts/bos-dev.ps1): a pid is ours only with the start time we recorded.
+function Mark($p) { [pscustomobject]@{ id = $p.Id; start = (Get-Process -Id $p.Id).StartTime.Ticks } }
+function Test-Ours($m) { if (-not $m) { return $false }; $x = Get-Process -Id $m.id -ErrorAction SilentlyContinue; [bool]($x -and $x.StartTime.Ticks -eq [int64]$m.start) }
+function Stop-Tree($id) { $ErrorActionPreference = 'Continue'; & taskkill.exe /PID $id /T /F 2>&1 | Out-Null }
+function Invoke-Native([string]$exe) { $ErrorActionPreference = 'Continue'; & $exe @args; if ($LASTEXITCODE) { throw "$exe exited $LASTEXITCODE" } }
+function Write-Json($obj, [string]$path) { $t = "$path.tmp"; $obj | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $t -Encoding utf8NoBOM; Move-Item -LiteralPath $t $path -Force }
+function Test-Port([int]$p) { try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $p); $c.Close(); $true } catch { $false } }
+function Pub-B64 { if (-not (Test-Path $pub)) { Fail "no local test key yet: run 'scripts/local-os-repo.ps1 keys' first" }; [Convert]::ToBase64String([IO.File]::ReadAllBytes($pub)) }
+function Check-Disk { $free = [math]::Floor((Get-Item $Root).PSDrive.Free / 1GB); if ($free -lt $MinFreeGb) { Fail "only $free GB free; this needs $MinFreeGb GB (clean with: scripts/local-os-repo.ps1 clean -Build)" } }
+
+function Get-BosPack {
+    $exe = Join-Path $target 'debug\bos-pack.exe'
+    if (-not (Test-Path $exe)) {
+        Check-Disk
+        Say 'building bos-pack (once)...'
+        $env:CARGO_TARGET_DIR = $target
+        Push-Location $repo
+        try { Invoke-Native cargo build -q -p battalion-host --bin bos-pack } finally { Pop-Location; Remove-Item Env:CARGO_TARGET_DIR }
+    }
+    $exe
+}
+
+function Do-Keys {
+    New-Item -ItemType Directory -Force $keys | Out-Null
+    if (-not (Test-Path $key)) { Invoke-Native (Get-BosPack) --new-key $key } else { Say "the local test key is there already ($key)" }    Say "public key line: $((Get-Content $pub)[1])"
+}
+
+function Do-Publish([string]$v) {
+    $l = Join-Path $osDir "$v\latest.json"
+    if (-not (Test-Path $l)) { Fail "no build $v in $osDir (build it first)" }
+    Copy-Item -LiteralPath $l "$osDir\latest.json.tmp" -Force; Move-Item "$osDir\latest.json.tmp" (Join-Path $osDir 'latest.json') -Force
+    Say "published $v : $base/os/latest.json now offers it"
+}
+
+function Do-Build([string]$v) {
+    if ($v -notmatch '^\d+\.\d+\.\d+$') { Fail '-Version must be major.minor.patch' }
+    if (-not (Test-Path $key)) { Do-Keys }
+    Check-Disk
+    $sha = (& git -C $repo rev-parse --verify "$Ref^{commit}").Trim()
+    if ($LASTEXITCODE -or -not $sha) { Fail "no such ref: $Ref" }
+    New-Item -ItemType Directory -Force $work, $osDir, $logs | Out-Null
+    # The source is the ref's, in a throwaway worktree; the build tooling (release-os.ps1, the identity) is this checkout's.
+    if (-not (Test-Path (Join-Path $src '.git'))) { Invoke-Native git -C $repo worktree add --detach $src $sha }
+    else { Invoke-Native git -C $src reset -q --hard; Invoke-Native git -C $src clean -q -fd; Invoke-Native git -C $src checkout -q --detach $sha }
+    Copy-Item (Join-Path $repo 'packaging\release-os.ps1') (Join-Path $src 'packaging\release-os.ps1') -Force
+    $plan = Join-Path $work 'first-run.json'
+    Write-Json ([ordered]@{ sources = @("$base/catalog.json"); apps = @() }) $plan
+    $out = Join-Path $osDir $v
+    Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+    Say "building BattalionOS $v from $Ref ($($sha.Substring(0, 12))) as $product (a test identity)..."
+    foreach ($n in 'BATTALION_UPDATER_KEY_FILE', 'BATTALION_UPDATER_KEY_PASSWORD', 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PATH') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+    $env:CARGO_TARGET_DIR = $target
+    try {
+        Invoke-Native pwsh -NoProfile -File (Join-Path $src 'packaging\release-os.ps1') -Version $v -OutDir $out -Notes $Notes `
+            -BaseUrl "$base/os/$v/" -TestBuild -NoSign -FirstRun $plan -Overlay (Join-Path $here 'identity.json')
+    } finally { Remove-Item Env:CARGO_TARGET_DIR; Invoke-Native git -C $src reset -q --hard }
+    # Sign with the local test key and write latest.json in the feed's format (what release-os.ps1 writes for a release):
+    # the signature is the base64 of the .minisig text, as the Tauri signer's .sig is.
+    $msiName = "${product}_${v}_x64_en-US.msi"; $msi = Join-Path $out $msiName
+    if (-not (Test-Path $msi)) { Fail "the build made no $msiName" }
+    Invoke-Native node (Join-Path $here 'sign-file.mjs') $msi $key | Out-Null
+    $sig = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$msi.minisig"))
+    [IO.File]::WriteAllText("$msi.sig", $sig)
+    Write-Json ([ordered]@{ version = $v; notes = $Notes; pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{ 'windows-x86_64' = [ordered]@{ signature = $sig; url = "$base/os/$v/$msiName" } } }) (Join-Path $out 'latest.json')
+    Write-Json ([ordered]@{ version = $v; ref = $Ref; commit = $sha; product = $product; builtAt = (Get-Date).ToUniversalTime().ToString('o') }) (Join-Path $out 'build.json')
+    Say "built $v into $out"
+    if (-not $NoPublish) { Do-Publish $v }
+}
+
+function Read-AppList {
+    $f = Join-Path $Root 'apps.json'
+    if (-not (Test-Path $f)) { $f = Join-Path $here 'apps.example.json' }
+    (Get-Content $f -Raw | ConvertFrom-Json).apps
+}
+
+function Do-Catalog {
+    if (-not (Test-Path $key)) { Do-Keys }
+    $bosPack = Get-BosPack
+    New-Item -ItemType Directory -Force $appsDir | Out-Null
+    $entries = @()
+    foreach ($a in Read-AppList) {
+        $r = $a.repo -replace '^~', $env:USERPROFILE
+        if (-not (Test-Path $r)) { Write-Warning "skipped: no checkout at $r"; continue }
+        $dist = Join-Path $r $a.dist
+        $commit = (& git -C $r rev-parse HEAD 2>$null)
+        if ($BuildApps) {
+            # Built from the checkout's HEAD in an export under work\apps, never in the checkout itself.
+            $exp = Join-Path $work ("apps\" + (Split-Path $r -Leaf))
+            Remove-Item -Recurse -Force $exp -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $exp | Out-Null
+            $tar = Join-Path $work 'app-export.tar'
+            Invoke-Native git -C $r archive -o $tar HEAD; Invoke-Native tar -xf $tar -C $exp; Remove-Item $tar
+            Push-Location $exp
+            try { Invoke-Native pnpm install --frozen-lockfile --silent; Invoke-Native pnpm build } finally { Pop-Location }
+            $dist = Join-Path $exp $a.dist
+        }
+        if (-not (Test-Path (Join-Path $dist 'app.json'))) { Write-Warning "skipped: no built app at $dist (build it, or pass -BuildApps)"; continue }
+        $m = Get-Content (Join-Path $dist 'app.json') -Raw | ConvertFrom-Json
+        $out = Join-Path $appsDir $m.id
+        Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms windows-x86_64 --channel stable | Out-Null
+        $e = Get-Content (Join-Path $out 'catalog-entry.json') -Raw | ConvertFrom-Json
+        if ($m.permissions -and -not $e.permissions) { $e | Add-Member -NotePropertyName permissions -NotePropertyValue @($m.permissions) }
+        if ($m.license -and -not $e.license) { $e | Add-Member -NotePropertyName license -NotePropertyValue $m.license }
+        $entries += $e
+        Write-Json ([ordered]@{ repo = $r; commit = "$commit".Trim(); dist = $dist; version = $m.version; built = [bool]$BuildApps }) (Join-Path $out 'source.json')
+        Say "packed $($m.id) $($m.version)"
+    }
+    if (-not $entries) { Fail 'no app was packed' }
+    $cat = Join-Path $Root 'catalog.json'
+    Write-Json ([ordered]@{ schema = 2; apps = $entries }) $cat
+    Invoke-Native node (Join-Path $here 'sign-file.mjs') $cat $key | Out-Null
+    Say "catalog: $base/catalog.json ($($entries.Count) apps, signed with the local test key)"
+}
+
+$serveFile = Join-Path $Root 'serve.json'
+function Do-Serve {
+    if ((Test-Path $serveFile) -and (Test-Ours (Get-Content $serveFile -Raw | ConvertFrom-Json))) { Say "already serving on $base/"; return }
+    if (Test-Port $Port) { Fail "port $Port is taken by something else; pass -Port" }
+    New-Item -ItemType Directory -Force $logs, $osDir, $appsDir | Out-Null
+    $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $py) { Fail 'python is not on PATH (the server is scripts/local-repo/serve.py)' }
+    $args_ = @('-I', (Join-Path $here 'serve.py'), $Root, "$Port")
+    if ($Foreground) { & $py @args_; return }
+    # Started through the shell (no handle inheritance) with cmd writing the output to a log file: the caller's own output (a
+    # terminal, or a pipe reading this script) is never inherited and held open by the server.
+    $q = { param($s) '"' + $s + '"' }
+    $line = (@($py) + $args_ | ForEach-Object { & $q $_ }) -join ' '
+    $p = Start-Process -FilePath cmd.exe -ArgumentList ('/c "' + $line + ' > ' + (& $q (Join-Path $logs 'serve.log')) + ' 2>&1"') -WindowStyle Hidden -PassThru
+    for ($i = 0; $i -lt 50 -and -not (Test-Port $Port); $i++) { Start-Sleep -Milliseconds 100 }
+    if (-not (Test-Port $Port)) { Stop-Tree $p.Id; Fail "the server did not start; see $logs\serve.log" }
+    Write-Json (Mark $p) $serveFile
+    Say "serving $Root on $base/ (pid $($p.Id); os/, apps/ and catalog.json only; keys are never served)"
+}
+function Do-Stop {
+    if ((Test-Path $serveFile) -and (Test-Ours (Get-Content $serveFile -Raw | ConvertFrom-Json))) { Stop-Tree (Get-Content $serveFile -Raw | ConvertFrom-Json).id; Say 'server stopped' } else { Say 'no server of ours was running' }
+    Remove-Item $serveFile -ErrorAction SilentlyContinue
+}
+
+# ---- the sandboxed test instance ----
+# The MSI's uninstall entry: Windows Installer writes it under HKLM even for this per-user, no-admin MSI (HKCU checked too).
+# Matched by the TEST product name only, never the installed BattalionOS.
+function Get-Installed { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ChildItem $_ -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $product } } | Select-Object -First 1 }
+function Inst-Exe { Get-ChildItem (Join-Path $inst 'app') -Filter *.exe -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^unins' } | Select-Object -First 1 }
+function Inst-Pids { $dir = (Join-Path $inst 'app') + '\'; @(Get-CimInstance Win32_Process -Filter "Name LIKE '%.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine -notmatch 'bos-app-worker' } | ForEach-Object { $_.ProcessId }) }
+
+function Do-Install([string]$v) {
+    $msi = Join-Path $osDir "$v\${product}_${v}_x64_en-US.msi"
+    if (-not (Test-Path $msi)) { Fail "no build $v ($msi); build it first" }
+    $have = Get-Installed
+    if ($have) { Fail "$product $($have.DisplayVersion) is installed already (clean first: scripts/local-os-repo.ps1 clean -Instance $Instance)" }
+    foreach ($d in 'home', 'os', 'roaming', 'local', 'app', 'logs') { New-Item -ItemType Directory -Force (Join-Path $inst $d) | Out-Null }
+    # The instance's OS settings: the local catalog, and loopback http allowed (AND-2's developer setting) for it and the feed.
+    Write-Json ([ordered]@{ armory = [ordered]@{ sources = @("$base/catalog.json"); devAllowLoopbackHttp = $true } }) (Join-Path $inst 'os\os.json')
+    Say "installing $product $v into $inst\app (per user, no admin)..."
+    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'INSTALL_INFANTRY=0', "INSTALLDIR=`"$(Join-Path $inst 'app')`"", '/l*v', "`"$(Join-Path $inst "logs\msi-install-$v.log")`"") -Wait -PassThru
+    if ($p.ExitCode) { Fail "msiexec exited $($p.ExitCode); see $inst\logs\msi-install-$v.log" }
+    Say "installed $v ($((Inst-Exe).FullName))"
+}
+
+function Do-Start {
+    $exe = Inst-Exe
+    if (-not $exe) { Fail "nothing installed in $inst (install first)" }
+    if (Inst-Pids) { Say "the test instance runs already (pid $((Inst-Pids) -join ','))"; return }
+    # The instance's environment is set on THIS (short-lived) script process, then the OS is started through the shell: it
+    # inherits the environment but no handle (the caller's output is never held open by it).
+    $pubB64 = Pub-B64
+    Get-ChildItem Env: | Where-Object { $_.Name -match '^(INFANTRY_|AGENTHQ_|BATTALION_)' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+    $env:BATTALION_HOME = Join-Path $inst 'os'
+    $env:HOME = Join-Path $inst 'home'; $env:USERPROFILE = Join-Path $inst 'home'
+    $env:APPDATA = Join-Path $inst 'roaming'; $env:LOCALAPPDATA = Join-Path $inst 'local'
+    # Test build only (cargo feature test-update): the local feed and key, and the poll that installs a newer build with no
+    # click. The pre-release list points here too, so the instance never asks GitHub for anything.
+    $env:BATTALION_OS_UPDATE_FEED = "$base/os/latest.json"
+    $env:BATTALION_OS_UPDATE_PUBKEY = $pubB64
+    $env:BATTALION_OS_UPDATE_PRERELEASE_LIST = "$base/os/releases.json"
+    $env:BATTALION_OS_UPDATE_POLL_SECS = "$PollSec"
+    $p = Start-Process -FilePath $exe.FullName -WorkingDirectory (Join-Path $inst 'app') -PassThru
+    Write-Json (Mark $p) (Join-Path $inst 'pid.json')
+    $ok = $false
+    for ($i = 0; $i -lt 120 -and -not $ok; $i++) { Start-Sleep -Milliseconds 500; $ok = Test-Window $p.Id }
+    if (-not $ok) { Fail "the test instance did not open its window in 60 s (pid $($p.Id))" }
+    Say "test instance started (pid $($p.Id)); it checks $base/os/latest.json every $PollSec s; its data is in $inst"
+}
+
+# What the instance is, read from outside it: the installed product version, its exe's version, its OS process and window.
+function Test-Window([int]$id) { $x = Get-Process -Id $id -ErrorAction SilentlyContinue; [bool]($x -and $x.MainWindowHandle -ne 0 -and $x.MainWindowTitle -like 'BattalionOS*') }
+function Exe-Version { $e = Inst-Exe; if ($e) { $e.VersionInfo.ProductVersion } }
+function Feed-Version { $l = Join-Path $osDir 'latest.json'; if (Test-Path $l) { (Get-Content $l -Raw | ConvertFrom-Json).version } }
+function Update-Log { $l = Join-Path $inst 'os\logs\os-update.log'; if (Test-Path $l) { @(Get-Content $l) } else { @() } }
+function Do-Check {
+    $s = [ordered]@{ installed = (Get-Installed).DisplayVersion; exe = Exe-Version; running = @(Inst-Pids); window = [bool](@(Inst-Pids) | Where-Object { Test-Window $_ }); feed = Feed-Version; updateLog = @(Update-Log | Select-Object -Last 3) }
+    Say ("installed {0}, exe {1}, running {2}; the feed offers {3}" -f $s.installed, $s.exe, $(if ($s.running) { "pid $($s.running -join ',')" } else { 'no' }), $s.feed)
+    $s
+}
+
+# Wait for the instance to take the build the feed offers (its own poll finds it): old OS exits, installer runs, new OS starts.
+function Do-Update {
+    $from = Exe-Version; $want = Feed-Version
+    if (-not $want -or $want -eq $from) { Fail "the feed offers $want and the instance runs ${from}: publish a newer build first" }
+    $old = @(Inst-Pids)
+    if (-not $old) { Fail 'the test instance is not running (start it first)' }
+    $before = (Update-Log).Count
+    Say "waiting for the instance to update $from -> $want (its poll, download, signature check with the local key, installer, relaunch)..."
+    $t0 = Get-Date; $gone = $false
+    while (((Get-Date) - $t0).TotalSeconds -lt $WaitSec -and -not $gone) { Start-Sleep 1; $gone = -not ($old | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }) }
+    if (-not $gone) { Fail "the old OS ($from) did not exit in $WaitSec s" }
+    Say "the old OS exited after $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s; waiting for the installer and the relaunch..."
+    $new = $null
+    while (((Get-Date) - $t0).TotalSeconds -lt $WaitSec -and -not $new) { Start-Sleep 1; $n = @(Inst-Pids | Where-Object { $old -notcontains $_ -and (Test-Window $_) }); if ($n) { $new = $n } }
+    $res = [ordered]@{ from = $from; to = $want; seconds = [math]::Round(((Get-Date) - $t0).TotalSeconds) }
+    $res.installerExit = (Update-Log | Select-Object -Skip $before | Select-String 'msiexec exit (\d+)' | Select-Object -Last 1 | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
+    $res.relaunched = [bool]$new
+    if ($new) {
+        Start-Sleep 10   # healthy = the same new process still up after a while, with its window
+        $res.alive = [bool]($new | Where-Object { Test-Window $_ })
+        $res.pid = $new[0]
+    }
+    $res.exeVersion = Exe-Version
+    $res.installedVersion = (Get-Installed).DisplayVersion
+    Write-Json $res (Join-Path $inst 'update-result.json')
+    $res
+}
+
+function Do-StopInstance {
+    $pf = Join-Path $inst 'pid.json'
+    if ((Test-Path $pf) -and (Test-Ours (Get-Content $pf -Raw | ConvertFrom-Json))) { Stop-Tree (Get-Content $pf -Raw | ConvertFrom-Json).id }
+    # The relaunched OS (started by the installer helper) is ours too: matched by its own executable path under the instance.
+    foreach ($id in Inst-Pids) { Stop-Tree $id }
+    $dir = (Join-Path $inst 'app') + '\'
+    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Tree $_.ProcessId }
+}
+
+function Do-Clean {
+    Do-StopInstance
+    $have = Get-Installed
+    if ($have) {
+        $code = Split-Path $have.PSPath -Leaf
+        $p = Start-Process msiexec.exe -ArgumentList @('/x', $code, '/qn') -Wait -PassThru
+        Say "uninstalled $product $($have.DisplayVersion) (msiexec exit $($p.ExitCode))"
+    }
+    Remove-Item -Recurse -Force $inst -ErrorAction SilentlyContinue
+    # Tauri's own data folders of the TEST identifier only (WebView2 profile); never the installed BattalionOS's.
+    foreach ($d in $env:LOCALAPPDATA, $env:APPDATA) { Remove-Item -Recurse -Force (Join-Path $d $identity.identifier) -ErrorAction SilentlyContinue }
+    Say "instance '$Instance' removed"
+    if ($Build -or $Everything) {
+        Do-Stop
+        if (Test-Path $src) { & git -C $repo worktree remove --force $src 2>$null; Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue; & git -C $repo worktree prune }
+        Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+        Say "build folders removed ($work)"
+    }
+    if ($Everything) {
+        foreach ($d in $osDir, $appsDir, $logs, (Join-Path $Root 'catalog.json'), (Join-Path $Root 'catalog.json.minisig')) { Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue }
+        Say "feed and catalog removed; the local test key stays in $keys (delete it by hand if you want a new one)"
+    }
+}
+
+function Do-Status {
+    $srv = (Test-Path $serveFile) -and (Test-Ours (Get-Content $serveFile -Raw | ConvertFrom-Json))
+    $l = Join-Path $osDir 'latest.json'
+    Say ("root      {0}" -f $Root)
+    Say ("key       {0}" -f $(if (Test-Path $pub) { (Get-Content $pub)[1] } else { 'none (run keys)' }))
+    Say ("server    {0}" -f $(if ($srv) { "$base/ (running)" } else { 'stopped' }))
+    Say ("feed      {0}" -f $(if (Test-Path $l) { "offers $((Get-Content $l -Raw | ConvertFrom-Json).version)" } else { 'nothing published' }))
+    Say ("builds    {0}" -f ((Get-ChildItem $osDir -Directory -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', '))
+    Say ("catalog   {0}" -f $(if (Test-Path (Join-Path $Root 'catalog.json')) { ((Get-Content (Join-Path $Root 'catalog.json') -Raw | ConvertFrom-Json).apps.id -join ', ') } else { 'none' }))
+    $have = Get-Installed
+    Say ("instance  {0}" -f $(if ($have) { "$product $($have.DisplayVersion) in $inst; running: $(if (Inst-Pids) { 'yes' } else { 'no' })" } else { 'none installed' }))
+}
+
+function Do-Demo {
+    $steps = [ordered]@{}
+    function Step([string]$name, [bool]$ok, [string]$detail = '') { $steps[$name] = $ok; Write-Host ("{0} {1}{2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $(if ($detail) { " - $detail" } else { '' })) -ForegroundColor $(if ($ok) { 'Green' } else { 'Red' }) }
+    if (-not (Test-Path $key)) { Do-Keys }
+    foreach ($v in $From, $To) { if (-not (Test-Path (Join-Path $osDir "$v\latest.json"))) { $script:Version = $v; $script:NoPublish = $true; Do-Build $v } }
+    if (-not $SkipCatalog) { Do-Catalog }
+    Do-Serve
+    Do-Publish $From
+    if (Get-Installed) { Do-Clean }
+    Do-Install $From
+    Do-Start
+    $s = Do-Check
+    Step "N=$From installed and running with its window" ($s.exe -eq $From -and $s.installed -eq $From -and $s.window) "exe $($s.exe), installed $($s.installed)"
+    $pid0 = $s.running
+    Start-Sleep ($PollSec * 3 + 2)   # three polls of a feed that offers N
+    $s = Do-Check
+    Step 'feed offering N: no update after three polls' ((-not (Compare-Object $pid0 $s.running)) -and -not $s.updateLog) "same pid $($s.running -join ',')"
+    if (-not $SkipCatalog) {
+        # What the Armory checks first on an install from the local catalog: the catalog parses, each app's feed answers and
+        # its package is the size and sha256 the feed says (bos-pack signed each with the local key).
+        $cat = Invoke-RestMethod "$base/catalog.json"; $okApps = @()
+        foreach ($a in $cat.apps) {
+            $f = Invoke-RestMethod $a.channels.stable; $pl = $f.platforms.'windows-x86_64'
+            $tmp = Join-Path $work "pkg-check.bin"; Invoke-WebRequest $pl.url -OutFile $tmp
+            if ((Get-Item $tmp).Length -eq $pl.size -and (Get-FileHash $tmp -Algorithm SHA256).Hash -eq $pl.sha256.ToUpper()) { $okApps += $a.id }
+            Remove-Item $tmp
+        }
+        Step 'local catalog served: every package matches its feed' ($okApps.Count -eq @($cat.apps).Count -and $okApps.Count -gt 0) ($okApps -join ', ')
+    }
+    Do-Publish $To
+    $r = Do-Update
+    Step 'installer ran and exited 0' ($r.installerExit -eq 0) "msiexec exit $($r.installerExit)"
+    Step 'the OS relaunched' $r.relaunched "$($r.seconds) s from the publish"
+    Step "relaunched OS is N+1=$To" ($r.exeVersion -eq $To -and $r.installedVersion -eq $To) "exe $($r.exeVersion), installed $($r.installedVersion)"
+    Step 'relaunched OS healthy after 10 s (same process alive, window up)' ([bool]$r.alive) "pid $($r.pid)"
+    $fail = @($steps.Values | Where-Object { -not $_ }).Count
+    Write-Json ([ordered]@{ from = $From; to = $To; steps = $steps; update = $r; at = (Get-Date).ToUniversalTime().ToString('o') }) (Join-Path $Root 'demo-result.json')
+    Say "demo: $($steps.Count - $fail)/$($steps.Count) PASS; result in $Root\demo-result.json"
+    if ($Cleanup) { Do-Clean; Do-Stop }
+    if ($fail) { exit 1 }
+}
+
+switch ($Command) {
+    'keys' { Do-Keys }
+    'build' { if (-not $Version) { Fail 'build needs -Version' }; Do-Build $Version }
+    'publish' { if (-not $Version) { Fail 'publish needs -Version' }; Do-Publish $Version }
+    'catalog' { Do-Catalog }
+    'serve' { Do-Serve }
+    'stop' { Do-Stop }
+    'install' { if (-not $Version) { Fail 'install needs -Version' }; Do-Install $Version }
+    'start' { Do-Start }
+    'check' { Do-Check | ConvertTo-Json -Depth 5 }
+    'update' { Do-Update | ConvertTo-Json -Depth 5 }
+    'demo' { Do-Demo }
+    'status' { Do-Status }
+    'clean' { Do-Clean }
+}
