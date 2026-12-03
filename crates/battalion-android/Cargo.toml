@@ -24,6 +24,8 @@ jni = "0.21"
 [features]
 # BOS-AND-SELFUPDATE-1 proof builds only: read the OS feed named at build time by BOS_ANDROID_TEST_FEED (loopback http).
 test-update = []
+# BOS-AND-SAFE-1 proof builds only: BOS_CRASH_TEST=rust at build time panics in the setup on every start (the crash guard's test).
+crash-test = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -24,6 +24,12 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        // BOS-AND-SAFE-1: the recovery screen reads the same APK feed as the OS (os-feed.json beside the crate, data, not code).
+        val feedUrl = ((groovy.json.JsonSlurper().parse(file("../../../os-feed.json")) as Map<*, *>)["url"] as String?).orEmpty()
+        buildConfigField("String", "OS_FEED_URL", "\"$feedUrl\"")
+        // BOS-AND-SAFE-1 proof builds only: -PbosCrashTest=<kotlin|app|workmanager> forces that layer to fail on every start.
+        // Empty in every release build: the release workflow never sets it.
+        buildConfigField("String", "CRASH_TEST", "\"${(findProperty("bosCrashTest") as String?).orEmpty()}\"")
     }
     buildTypes {
         getByName("debug") {

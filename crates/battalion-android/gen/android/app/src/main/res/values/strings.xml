@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">"BattalionOS"</string>
     <string name="main_activity_title">"BattalionOS"</string>
+    <!-- BOS-AND-SAFE-1: the launcher shortcut to the recovery screen. -->
+    <string name="recovery_short">Recovery</string>
+    <string name="recovery_long">BattalionOS recovery</string>
 </resources>

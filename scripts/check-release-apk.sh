@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BOS-SCAN-CRASH-1 guard: every class a release APK's manifest names for reflection by Firebase ComponentDiscovery
+# BOS-SCAN-CRASH-1 guard (and BOS-P0-3, BOS-AND-SAFE-1 below): every class a release APK's manifest names for reflection by Firebase ComponentDiscovery
 # ("com.google.firebase.components:<class>" meta-data, e.g. ML Kit's registrars behind os_scan_code) must survive R8
 # with its no-argument constructor and the ComponentRegistrar interface. Usage: check-release-apk.sh <apk> [build-tools dir]
 set -euo pipefail
@@ -40,3 +40,22 @@ while read -r c sig; do
   if awk -v s="'$sig'" '/name *: .<init>./{getline; if (index($0, s)) f=1} END{exit !f}' <<<"$block"; then echo "ok       $c $sig"; else echo "BROKEN   $c lost its constructor $sig"; bad=1; fi
 done <<<"$reflected"
 [ $bad = 0 ] || { echo "check-release-apk: R8 stripped a constructor WorkManager builds by reflection; see proguard-rules.pro (BOS-P0-3)"; exit 1; }
+# BOS-AND-SAFE-1 guard: the crash guard and recovery screen. Android builds the Application, the component factory and the recovery
+# screen by reflection (no-argument constructor); WorkManager must not start from androidx.startup at process start (a broken
+# WorkManager killed every start in BOS-P0-3), and the recovery screen runs in its own process.
+grep -q 'android:name.*org.battalionos.os.BosApp' <<<"$man" || { echo "check-release-apk: the Application is not BosApp in $apk (BOS-AND-SAFE-1)"; exit 1; }
+grep -q 'appComponentFactory.*org.battalionos.os.BosComponentFactory' <<<"$man" || { echo "check-release-apk: appComponentFactory is not BosComponentFactory in $apk (BOS-AND-SAFE-1)"; exit 1; }
+if grep -q 'androidx.work.WorkManagerInitializer' <<<"$man"; then echo "check-release-apk: WorkManager starts from androidx.startup again in $apk (BOS-AND-SAFE-1)"; exit 1; fi
+grep -A3 'org.battalionos.os.RecoveryActivity' <<<"$man" | grep -q ':recovery' || { echo "check-release-apk: RecoveryActivity is not in its own process (:recovery) in $apk (BOS-AND-SAFE-1)"; exit 1; }
+echo "ok       crash guard in the manifest (BosApp, BosComponentFactory, WorkManager on demand, RecoveryActivity in :recovery)"
+guard='org.battalionos.os.BosApp ()V
+org.battalionos.os.BosComponentFactory ()V
+org.battalionos.os.RecoveryActivity ()V
+org.battalionos.os.RecoveryTrampoline ()V'
+while read -r c sig; do
+  desc="L$(echo "$c" | tr . /);"
+  block="$(awk -v d="  Class descriptor  : '$desc'" '$0==d{on=1;print;next} on&&/^  Class descriptor/{exit} on{print}' "$tmp/dump.txt")"
+  if [ -z "$block" ]; then echo "MISSING  $c (removed by R8)"; bad=1; continue; fi
+  if awk -v s="'$sig'" '/name *: .<init>./{getline; if (index($0, s)) f=1} END{exit !f}' <<<"$block"; then echo "ok       $c $sig"; else echo "BROKEN   $c lost its constructor $sig"; bad=1; fi
+done <<<"$guard"
+[ $bad = 0 ] || { echo "check-release-apk: R8 stripped a class of the crash guard; see proguard-rules.pro (BOS-AND-SAFE-1)"; exit 1; }

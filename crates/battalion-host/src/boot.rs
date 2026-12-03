@@ -102,6 +102,15 @@ pub fn begin(paths: &Paths, s: &LaunchSettings, version: &str, pid: u32, start: 
     Ok(BootPlan { safe_mode, hold, failed_before })
 }
 
+/// BOS-AND-SAFE-1: a start whose record the platform's own shell already wrote (Android: its Kotlin crash guard counts every
+/// start before the library loads, so it also sees crashes this code never runs for). Nothing is counted again here: the plan
+/// is the record's, and safe mode holds the app changed last, as `begin` does.
+pub fn adopt(paths: &Paths) -> BootPlan {
+    let rec = read(paths).unwrap_or_default();
+    let hold = if rec.safe_mode { Journal::open(paths.journal()).ok().and_then(|j| j.last_change().ok().flatten()) } else { None };
+    BootPlan { safe_mode: rec.safe_mode, hold, failed_before: rec.failures.saturating_sub(1) }
+}
+
 /// The run `pid` reached healthy: the count goes back to 0. A record of another run is left alone.
 pub fn mark_healthy(paths: &Paths, pid: u32) -> std::io::Result<bool> {
     settle(paths, pid, true)
@@ -208,6 +217,23 @@ mod tests {
         // safeModeAfter 0: never.
         let off = LaunchSettings { safe_mode_after: 0, ..Default::default() };
         assert!(!begin(&p, &off, "1", 4, "").unwrap().safe_mode);
+    }
+
+    #[test]
+    fn adopt_reads_the_shells_record_without_counting_again() {
+        let (_d, p) = home();
+        // No record (or a torn one): a normal start.
+        assert_eq!(adopt(&p), BootPlan { safe_mode: false, hold: None, failed_before: 0 });
+        let mut j = Journal::open(p.journal()).unwrap();
+        let t = j.begin("blog-app", "update", "0.1.0|0.2.0").unwrap();
+        j.commit(t).unwrap();
+        // The Android shell wrote this start: the third in a row, the person chose safe mode.
+        let rec = BootRecord { failures: 3, pid: 9, safe_mode: true, ..Default::default() };
+        store::write_json(&boot_json(&p), &rec).unwrap();
+        assert_eq!(adopt(&p), BootPlan { safe_mode: true, hold: Some("blog-app".into()), failed_before: 2 });
+        assert_eq!(read(&p).unwrap(), rec, "adopt never writes the record");
+        store::write_json(&boot_json(&p), &BootRecord { failures: 1, ..Default::default() }).unwrap();
+        assert_eq!(adopt(&p), BootPlan { safe_mode: false, hold: None, failed_before: 0 });
     }
 
     #[test]

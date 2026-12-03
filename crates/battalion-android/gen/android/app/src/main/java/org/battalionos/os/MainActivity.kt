@@ -33,8 +33,21 @@ class MainActivity : TauriActivity() {
     }
     statusOf(intent)
     // PUSH-1: the background job for the paired PC's notices (kept when already scheduled), and "Check every minute" when on.
+    // BOS-AND-SAFE-1: WorkManager starts here on demand (BosApp); a broken one costs the PC's notices, never the start.
     val ctx = applicationContext
-    Thread { try { PcNotices.schedule(ctx) } catch (e: Exception) { android.util.Log.w(PcNotices.TAG, "schedule: ${e.message}") } }.start()
+    Thread { try { PcNotices.schedule(ctx) } catch (e: Throwable) { CrashGuard.line(ctx, "PcNotices.schedule failed (WorkManager): $e") } }.start()
+    // BOS-AND-SAFE-1: the person chose safe mode on the recovery screen: say so (the Rust side starts no app on its own).
+    CrashGuard.started?.takeIf { it.safeMode }?.let { s ->
+      CrashGuard.notifySafeMode(ctx, s.failedBefore)
+      if (!PcNotices.permitted(ctx)) android.widget.Toast.makeText(this, "BattalionOS started in safe mode after a problem: no app was started on its own.", android.widget.Toast.LENGTH_LONG).show()
+    }
+    CrashGuard.crashTest("kotlin")
+  }
+
+  // BOS-AND-SAFE-1: the person left the OS before it counted as healthy: not a failed start.
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) CrashGuard.left(applicationContext)
   }
 
   // BOS-AND-SELFUPDATE-1: Android's installer answers here (OsUpdate.kt): its confirm, a failure, or, after the update, success,
@@ -114,6 +127,7 @@ class MainActivity : TauriActivity() {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
     WebViewCompat.addWebMessageListener(webView, "bosBoot", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
       if (!isMainFrame || message.data?.contains("\"taps\"") != true) return@addWebMessageListener
+      if (!shellReady) CrashGuard.shellDrew(applicationContext)
       shellReady = true
       val taps = synchronized(earlyTaps) { earlyTaps.toString().also { while (earlyTaps.length() > 0) earlyTaps.remove(0) } }
       reply.postMessage("{\"taps\":$taps}")

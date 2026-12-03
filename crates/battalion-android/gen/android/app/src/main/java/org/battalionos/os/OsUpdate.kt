@@ -82,7 +82,8 @@ object OsUpdate {
     return null
   }
 
-  fun install(ctx: Context, apkPath: String, sha: String) {
+  /** `statusTo`: the activity Android's installer answers (MainActivity; RecoveryActivity while recovering, BOS-AND-SAFE-1). */
+  fun install(ctx: Context, apkPath: String, sha: String, statusTo: Class<out android.app.Activity> = MainActivity::class.java) {
     val apk = File(apkPath)
     val why = try { refusal(ctx, apk, sha) } catch (e: Exception) { "The update could not be checked: ${e.message}" }
     if (why != null) return answer(false, why)
@@ -104,7 +105,7 @@ object OsUpdate {
           apk.inputStream().use { it.copyTo(out) }
           s.fsync(out)
         }
-        val i = Intent(ctx, MainActivity::class.java).setAction(ACTION_STATUS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val i = Intent(ctx, statusTo).setAction(ACTION_STATUS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
         val opts = if (Build.VERSION.SDK_INT >= 34) {
           android.app.ActivityOptions.makeBasic().setPendingIntentCreatorBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle()
