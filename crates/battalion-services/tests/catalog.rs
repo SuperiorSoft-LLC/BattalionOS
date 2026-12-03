@@ -201,7 +201,7 @@ fn sources_are_remembered_once() {
 #[test]
 fn the_signing_tool_never_touches_the_real_key_folders_and_refuses_a_non_catalog() {
     assert!(refuse_real_key_path(std::path::Path::new("C:\\Users\\x\\battalionos-signing\\k.key")).is_err());
-    assert!(refuse_real_key_path(std::path::Path::new("/home/x/.infantry-keys/k")).is_err());
+    assert!(refuse_real_key_path(std::path::Path::new("/srv/keys/.infantry-keys/k")).is_err());
     assert!(refuse_real_key_path(std::path::Path::new("/tmp/throwaway/k.key")).is_ok());
     let (secret, public) = new_key("t").unwrap();
     assert!(sign_catalog(&secret, b"{\"schema\": 9}", "x").is_err());
