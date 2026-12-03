@@ -6,12 +6,20 @@ use russh::keys::ssh_encoding::Encode;
 use std::fmt;
 
 /// Why a signer refused.
-#[derive(Debug, Clone)]
-pub struct SignError(pub String);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignError {
+    /// The vault is locked (CM-K1). The caller turns this into an unlock prompt; it is never retried.
+    Locked,
+    /// Any other refusal (unsupported key, damaged vault).
+    Failed(String),
+}
 
 impl fmt::Display for SignError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            SignError::Locked => f.write_str("locked"),
+            SignError::Failed(m) => f.write_str(m),
+        }
     }
 }
 
@@ -44,7 +52,10 @@ impl russh::Signer for RusshSigner<'_> {
     ) -> impl std::future::Future<Output = Result<Vec<u8>, Self::Error>> + Send {
         let signed = self.0.ssh_sign(&to_sign);
         async move {
-            let blob = signed.map_err(|e| crate::SshError::Sign(e.0))?;
+            let blob = signed.map_err(|e| match e {
+                SignError::Locked => crate::SshError::Locked,
+                SignError::Failed(m) => crate::SshError::Sign(m),
+            })?;
             blob.as_slice().encode(&mut to_sign).map_err(|e| crate::SshError::Sign(e.to_string()))?;
             Ok(to_sign)
         }
@@ -83,7 +94,39 @@ impl SshSigner for MemorySigner {
 
     fn ssh_sign(&self, data: &[u8]) -> Result<Vec<u8>, SignError> {
         use russh::keys::signature::Signer;
-        let sig: russh::keys::ssh_key::Signature = self.key.try_sign(data).map_err(|e| SignError(e.to_string()))?;
-        sig.encode_vec().map_err(|e| SignError(e.to_string()))
+        let sig: russh::keys::ssh_key::Signature = self.key.try_sign(data).map_err(|e| SignError::Failed(e.to_string()))?;
+        sig.encode_vec().map_err(|e| SignError::Failed(e.to_string()))
+    }
+}
+
+/// CM-K1: the device's SSH identity in the BattalionOS vault (`KeyRef::SshDevice`). It signs inside the vault; this
+/// type never sees key bytes. While the vault is locked a login fails with [`crate::SshError::Locked`].
+#[cfg(feature = "keystore")]
+pub struct VaultSshSigner {
+    vault: std::sync::Arc<battalion_keystore::Keystore>,
+    public: String,
+}
+
+#[cfg(feature = "keystore")]
+impl VaultSshSigner {
+    /// The signer of `vault`. Works while the vault is locked (the public key is not secret); fails when there is no
+    /// vault yet.
+    pub fn new(vault: std::sync::Arc<battalion_keystore::Keystore>) -> Result<Self, SignError> {
+        let public = vault.public(battalion_keystore::KeyRef::SshDevice).map_err(|e| SignError::Failed(e.to_string()))?;
+        Ok(VaultSshSigner { vault, public })
+    }
+}
+
+#[cfg(feature = "keystore")]
+impl SshSigner for VaultSshSigner {
+    fn public_key_openssh(&self) -> String {
+        self.public.clone()
+    }
+
+    fn ssh_sign(&self, data: &[u8]) -> Result<Vec<u8>, SignError> {
+        self.vault.ssh_sign(battalion_keystore::KeyRef::SshDevice, data).map_err(|e| match e {
+            battalion_keystore::Error::Locked => SignError::Locked,
+            e => SignError::Failed(e.to_string()),
+        })
     }
 }

@@ -2458,3 +2458,38 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
     }
     Ok(json!(r))
 }
+
+/// CM-K1: the key vault's state: `{exists, unlocked, lockAfterMs, servicesPublic?, sshPublic?}`. Public keys only. Main only.
+#[tauri::command]
+pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_status").map_err(|e| e.to_string())?;
+    let vault = host.vault.clone();
+    blocking(move || vault.status()).await
+}
+
+/// CM-K1: first use: make the vault with fresh keys, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked.
+/// Refused when one exists (`already-exists`). Main only.
+#[tauri::command]
+pub async fn os_keystore_create(window: WebviewWindow, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_create").map_err(|e| e.to_string())?;
+    let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
+    let vault = host.vault.clone();
+    blocking(move || vault.create(&pass)).await?.map_err(|e| e.to_string())
+}
+
+/// CM-K1: unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`). Main only.
+#[tauri::command]
+pub async fn os_keystore_unlock(window: WebviewWindow, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_unlock").map_err(|e| e.to_string())?;
+    let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
+    let vault = host.vault.clone();
+    blocking(move || vault.unlock(&pass)).await?.map_err(|e| e.to_string())
+}
+
+/// CM-K1: "Lock now": the keys are wiped from memory. Main only.
+#[tauri::command]
+pub async fn os_keystore_lock(window: WebviewWindow, host: State<'_, Host>) -> R<()> {
+    authorize_shell(window.label(), "os_keystore_lock").map_err(|e| e.to_string())?;
+    host.vault.lock();
+    Ok(())
+}
