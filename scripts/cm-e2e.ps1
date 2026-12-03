@@ -11,8 +11,8 @@
 # catalog and test keys in <local repo>\test-catalog\local and test-keys\local-pipeline (read only), scripts/image-publish.sh.
 # What it makes, all removed at the end by name (no prune):
 #   - images pushed to the local registry under test tags (bos/cloud-manager:bos-test-e2e-1 and -2, the manager and its
-#     re-signed N+1 build; bos/starbase:0.1.1-bos-test-e2e and bos/mirror/caddy:2.9.2-bos-test-e2e, trivial N+1 retags;
-#     starbase 0.1.1's manifest says stateSchema 2, a data migration, so step 5 snapshots and restores)
+#     re-signed N+1 build; bos/starbase:0.1.1-bos-test-e2e, the C6f image (starbase-c6f.tar: migration V3 beyond C6c,
+#     manifest stateSchema 2, so step 5 snapshots and restores); bos/mirror/caddy:2.9.2-bos-test-e2e, a trivial N+1 retag)
 #     and their local tags;
 #     registry:2 keeps no delete API on, so the registry's copies stay under those test tags;
 #   - the backup helper (CM-BKP-1) is the catalog's own signed bos/backup image (images.txt `backup`), not a test tag;
@@ -35,6 +35,8 @@ $LocalRepo = if ($env:BOS_LOCAL_REPO) { $env:BOS_LOCAL_REPO } else { Join-Path $
 $CatalogSrc = Join-Path $LocalRepo 'test-catalog\local'
 $KeyDir = Join-Path $LocalRepo 'test-keys\local-pipeline'
 $Run = Join-Path $env:TEMP 'bos-test-e2e-run'
+# CM-BKP-1: starbase's update target, C6f (forward-only migration V3 beyond C6c). Override with BOS_E2E_STARBASE_NEXT_TAR.
+$StarbaseNextTar = if ($env:BOS_E2E_STARBASE_NEXT_TAR) { $env:BOS_E2E_STARBASE_NEXT_TAR } else { Join-Path $env:USERPROFILE 'BattalionOS Files\Dev\proposals\cloud-manager\starbase-c6f.tar' }
 $Reg = '127.0.0.1:18980'
 $KeyId = '72B6A8F666FC55DD'
 $Tags = @("$Reg/bos/cloud-manager:bos-test-e2e-1", "$Reg/bos/cloud-manager:bos-test-e2e-2","$Reg/bos/starbase:0.1.1-bos-test-e2e", "$Reg/bos/mirror/caddy:2.9.2-bos-test-e2e")
@@ -86,18 +88,19 @@ $Cat = "$Run\catalog"
 Write-Host '##infantry progress 1/4 the manager image (build, push, cosign sign)'
 $Mgr = Publish @('--repo', 'bos/cloud-manager', '--tag', 'bos-test-e2e-1', '--dockerfile', 'crates/bos-cloud-manager/Dockerfile', '--build-arg', 'CARGO_JOBS=2')
 
-Write-Host '##infantry progress 2/4 the re-signed manager build (N+1) and starbase 0.1.1 (a trivial retag)'
+Write-Host '##infantry progress 2/4 the re-signed manager build (N+1), starbase 0.1.1 (C6f) and caddy N+1'
 "FROM $Mgr`nLABEL org.battalionos.test=bos-test-e2e-2`n" | Set-Content -NoNewline "$Run\ctx\manager-next.Dockerfile"
 $MgrNext = Publish @('--repo', 'bos/cloud-manager', '--tag', 'bos-test-e2e-2', '--dockerfile', "$Run\ctx\manager-next.Dockerfile", '--context', "$Run\ctx")
-# Starbase C6c ships its own probe (health.exec /starbase-server healthcheck) and web block, so the catalog's 0.1.0 runs
-# as published (no test overlay). 0.1.1 is a retag with one more label; its manifest says stateSchema 2 (a data
-# migration; Starbase's are forward-only), so the update snapshots the database first and the rollback restores it.
+# Starbase C6c (catalog 0.1.0) ships its own probe (health.exec /starbase-server healthcheck) and web block, so it runs as
+# published (no test overlay). 0.1.1 is the real next build, C6f (`$StarbaseNextTar`): it adds the forward-only
+# migration V3__collection_write_only. Its manifest says stateSchema 2, so the update snapshots the database first
+# and the rollback restores it over a real schema change.
+if (-not (Test-Path $StarbaseNextTar)) { throw "cm-e2e: $StarbaseNextTar is missing (WebServices C6f image)" }
 $sbp = Get-Content "$Cat\manifests\starbase-0.1.0.json" -Raw | ConvertFrom-Json
-"FROM $($sbp.image.ref)@$($sbp.image.digest)`nLABEL org.battalionos.test=bos-test-e2e-starbase-0.1.1`n" | Set-Content -NoNewline "$Run\ctx\starbase-next.Dockerfile"
 $sbp.version = '0.1.1'
 $sbp.stateSchema = 2
 $sbp | ConvertTo-Json -Depth 20 | Set-Content "$Cat\manifests\starbase-0.1.1.json"
-$null = Publish @('--repo', 'bos/starbase', '--tag', '0.1.1-bos-test-e2e', '--dockerfile', "$Run\ctx\starbase-next.Dockerfile", '--context', "$Run\ctx", '--manifest', "$Cat\manifests\starbase-0.1.1.json")
+$null = Publish @('--repo', 'bos/starbase', '--tag', '0.1.1-bos-test-e2e', '--tar', $StarbaseNextTar, '--manifest', "$Cat\manifests\starbase-0.1.1.json")
 $cd0 = Get-Content "$Cat\manifests\caddy-2.9.1.json" -Raw | ConvertFrom-Json
 "FROM $($cd0.image.ref)@$($cd0.image.digest)`nLABEL org.battalionos.test=bos-test-e2e-caddy-2.9.2`n" | Set-Content -NoNewline "$Run\ctx\caddy-next.Dockerfile"
 $cd0.version = '2.9.2'

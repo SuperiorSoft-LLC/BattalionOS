@@ -95,9 +95,10 @@ One command re-runs the Cloud Manager scenario on a **simulated server** (`bos-t
 image) and on This PC, through the desktop's own Services calls (`crates/battalion-desktop/tests/cm_e2e.rs`): add server
 (TOFU pin, checks, the manager from this pipeline's signed image), the local catalog (probe, trust key 72B6A8F666FC55DD,
 add), `settings.set` (`domain`, `edgeTls internal`, `backupImage` + `backupCosignKey`), StarbaseCMS + PostgreSQL behind
-Caddy (`/healthz` through Caddy), update and rollback (CM-BKP-1, step 5: starbase 0.1.1 says `stateSchema: 2`, so the
-update takes a `pg_dump` snapshot first and the rollback restores it; a row written before the update is there after
-the rollback, a row written after the update is gone), `manager.update` by takeover, remove everything and the server; then one service on This PC.
+Caddy (`/healthz` through Caddy), update and rollback (CM-BKP-1, step 5: C6c -> C6f, `starbase-c6f.tar` with the forward-only
+migration V3 `collection_write_only`, manifest `stateSchema: 2`; the update takes a `pg_dump` snapshot first and the
+rollback restores it: a row written before the update is there after the rollback, a row written after it is gone, and
+the schema history is back at C6c's level with no V3 table), `manager.update` by takeover, remove everything and the server; then one service on This PC.
 It publishes its own test tags (`*-bos-test-e2e*`), works on a sandboxed copy of the catalog in `%TEMP%os-test-e2e-run`,
 prints a PASS/FAIL table and removes what it made by name (`-Keep` leaves it, `-CleanOnly` removes it). The sim reaches this
 PC's registry through a pull-through `registry:2` on its own loopback `127.0.0.1:18980`, so the catalog's addresses hold
