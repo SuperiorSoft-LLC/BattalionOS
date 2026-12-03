@@ -34,9 +34,10 @@ pub const MAIN_KEY: &str = "bos:main";
 pub const OS_KEY_PREFIX: &str = "bos:";
 
 /// BOS-EXIT-TASKBAR-2: closing an app's MAIN window is Exit for that app (it stops; its taskbar button goes). Closing any other
-/// window of it, and minimizing, leave the app running. `before` is the window as it was before `cmd`.
+/// window of it, and minimizing, leave the app running. `before` is the window as it was before `cmd`. BOS-ARMORY-WINDOW-1: the OS's
+/// own main window (the Armory, app `battalionos`) has no process: closing it only closes it.
 pub fn closing_exits_app(cmd: &str, before: Option<&Window>) -> bool {
-    cmd == crate::win_calls::CLOSE && before.is_some_and(|w| w.main)
+    cmd == crate::win_calls::CLOSE && before.is_some_and(|w| w.main && w.app != crate::osupdate::OS_ROW)
 }
 
 pub use battalion_app_api::windows::{Size, WindowChrome as Chrome};

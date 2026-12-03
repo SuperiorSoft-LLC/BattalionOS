@@ -54,10 +54,30 @@ pub fn app_label(id: &str) -> Result<String, Denied> {
     }
 }
 
+/// BOS-ARMORY-WINDOW-1: the WM owner of an OS window: an app id ([app_label]), or the OS itself (`battalionos`, the Armory row),
+/// whose main window is the Armory. Only the window calls take it; no app command (start, remove, open) does.
+pub fn window_owner(id: &str) -> Result<(), Denied> {
+    if id == crate::osupdate::OS_ROW {
+        return Ok(());
+    }
+    app_label(id).map(|_| ())
+}
+
+/// BOS-ARMORY-WINDOW-1: a native window of the OS itself (`win-battalionos-<n>`: the Armory popped out). It shows the OS's own
+/// bundled screens, never an app's page, so it speaks as the shell (capabilities/os-windows.json bounds what it may call).
+pub fn is_os_window(label: &str) -> bool {
+    label
+        .strip_prefix(WIN_PREFIX)
+        .and_then(|r| r.strip_prefix(crate::osupdate::OS_ROW))
+        .and_then(|r| r.strip_prefix('-'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub fn caller_of(label: &str) -> Result<Caller, Denied> {
     match label {
         MAIN => Ok(Caller::Main),
         LOGIN => Ok(Caller::Login),
+        l if is_os_window(l) => Ok(Caller::Main),
         l => match l.strip_prefix(APP_PREFIX) {
             Some(id) if valid_id(id) => Ok(Caller::App(id.to_string())),
             _ => Err(Denied::UnknownLabel(l.to_string())),
@@ -237,4 +257,22 @@ mod tests {
         assert!(authorize_app("main", "../x").is_err());
         assert_eq!(app_label("aa-b").unwrap(), "app-aa-b");
     }
+
+    #[test]
+    fn the_os_own_native_window_speaks_as_the_shell_and_nothing_else_does() {
+        assert!(is_os_window("win-battalionos-1") && is_os_window("win-battalionos-12"));
+        for l in ["win-battalionos-", "win-battalionos-x", "win-battalionosx-1", "win-aa-1", "app-battalionos", "main"] {
+            assert!(!is_os_window(l), "{l}");
+        }
+        assert_eq!(authorize_shell("win-battalionos-1", "os_list_apps"), Ok(()));
+        assert!(authorize_shell("win-aa-1", "os_list_apps").is_err());
+        // Its own window calls speak for the OS row, and it gets no app's frame calls.
+        assert_eq!(authorize_win_caller("win-battalionos-1", "os_win_close").unwrap(), crate::osupdate::OS_ROW);
+        assert!(authorize_frame("win-battalionos-1", "os_frame_fs", "aa").is_err());
+        // The OS row owns windows, but is still no app.
+        assert_eq!(window_owner(crate::osupdate::OS_ROW), Ok(()));
+        assert!(app_label(crate::osupdate::OS_ROW).is_err());
+        assert!(window_owner("../x").is_err());
+    }
 }
+

@@ -2,6 +2,7 @@
 // The shell's state, pure so every app state, offline and failed install are tested without a window. One owner: the model; the views
 // only read it through the selectors below. Nothing here names an app.
 import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady } from "./os";
+import { OS_ROW } from "./osUpdate";
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
@@ -53,7 +54,9 @@ const drawn = (w: Win) => w.kind === "fill" || w.kind === "float";
  *  the active view is the topmost `fill` main window that is not minimized (minimizing it shows the one below, or the desktop). */
 export function projectViews(m: Model): Model {
   if (!m.wm) return m;
-  const mains = Object.values(m.wins ?? {}).flatMap((ws) => ws.filter((w) => w.main === true && drawn(w)));
+  // BOS-ARMORY-WINDOW-1: the OS's own main window (the Armory) is a window like any, but no app view: the shell draws the Armory
+  // in its slot, not an app's frame.
+  const mains = Object.values(m.wins ?? {}).flatMap((ws) => ws.filter((w) => w.main === true && drawn(w) && w.app !== ARMORY_APP));
   const ids = new Set(mains.map((w) => w.app));
   const views = [...m.views.filter((id) => ids.has(id)), ...[...ids].filter((id) => !m.views.includes(id))];
   const top = mains.filter((w) => w.kind === "fill" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1);
@@ -404,5 +407,11 @@ export const runOp = runAppOp;
 
 /** BOS-29: the Armory is part of the OS, not an app. Its desktop icon has this fixed id (a colon never occurs in an app id); nothing about it is stored in app.json or the catalog. */
 export const ARMORY_ICON = "os:armory";
+/** BOS-ARMORY-WINDOW-1: the window owner of the Armory's window. The Armory is the main window of the OS itself (the WM row of the
+ *  OS row id `battalionos`, key `bos:main`, a windowed main window): it moves, resizes, minimizes to its taskbar button, maximizes,
+ *  closes and pops out through the same window calls, float layer and taskbar as any app's main window. */
+export const ARMORY_APP = OS_ROW;
+/** The Armory's main window, when it is open (in the OS window, minimized or popped out). */
+export const armoryWin = (m: Model): Win | undefined => mainOf(m, ARMORY_APP);
 /** The desktop's icons: the Armory first, then one per installed app. It is always there (no app installed, offline) and is not in the installed list. */
 export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];

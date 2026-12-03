@@ -25,7 +25,26 @@ export interface ArmoryActions {
   dismiss(id: string): void;
   open(id: string): void;
   reload(): void;
-  close(): void;
+}
+
+export interface ArmoryProps { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions }
+
+/** AND-1: the phone's Armory screen (a phone has no OS windows): the Armory over the desktop with its own close. On the desktop the
+ *  Armory is a window (BOS-ARMORY-WINDOW-1): the window's frame (the float layer, or a native window's bar) is all its chrome. */
+export function ArmoryPanel({ close, ...p }: ArmoryProps & { close: () => void }) {
+  return (
+    <section role="dialog" aria-label="Armory" className="absolute inset-4 z-10 mx-auto flex max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl">
+      <header className="flex items-center justify-between border-b px-4 py-2">
+        <span className="flex items-center gap-2 font-medium">
+          <Boxes className="size-4" /> Armory
+        </span>
+        <Button variant="ghost" size="icon-sm" aria-label="Close Armory" onClick={close}>
+          <X />
+        </Button>
+      </header>
+      <Armory {...p} />
+    </section>
+  );
 }
 
 const VERB: Record<ArmoryOp, string> = { install: "Install", update: "Update", rollback: "Roll back", remove: "Remove" };
@@ -349,7 +368,8 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
   );
 }
 
-export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions }) {
+/** The Armory itself: what a window of it (or the phone's screen) holds. It fills its box. */
+export function Armory({ m, a, osRow, repos, folder }: ArmoryProps) {
   const [page, setPage] = useState<string | null>(null);
   const off = offline(m);
   const browse = browseIds(m);
@@ -413,15 +433,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
   };
 
   return (
-    <section role="dialog" aria-label="Armory" className="absolute inset-4 z-10 mx-auto flex max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl">
-      <header className="flex items-center justify-between border-b px-4 py-2">
-        <span className="flex items-center gap-2 font-medium">
-          <Boxes className="size-4" /> Armory
-        </span>
-        <Button variant="ghost" size="icon-sm" aria-label="Close Armory" onClick={a.close}>
-          <X />
-        </Button>
-      </header>
+    <div data-armory className="flex size-full min-h-0 flex-col overflow-hidden bg-background">
       {off.offline && (
         <div role="status" className="flex items-center justify-between gap-2 border-b bg-warn/10 px-4 py-2 text-xs text-warn">
           <span className="flex items-center gap-2">
@@ -468,7 +480,7 @@ export function Armory({ m, a, osRow, repos, folder }: { m: Model; a: ArmoryActi
           </Tabs>
         )}
       </div>
-    </section>
+    </div>
   );
 }
 

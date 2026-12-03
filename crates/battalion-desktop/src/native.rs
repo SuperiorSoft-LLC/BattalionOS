@@ -145,6 +145,18 @@ pub fn host_script(app: &str, wid: &str, title: &str, origin: &str, route: &str)
     format!("window.__BOS_WIN={};", serde_json::json!({"app": app, "wid": wid, "title": title, "origin": origin, "src": src}))
 }
 
+/// BOS-ARMORY-WINDOW-1: the OS screen a native window of the OS itself (app `battalionos`) shows in the host page, in place of an
+/// app's frame (ui `window.tsx` reads it from `window.__BOS_WIN.view`).
+pub const OS_VIEW_ARMORY: &str = "armory";
+/// The web data folder (under the OS root) of the OS's own native windows; never an app's folder.
+pub const OS_WINDOWS_WEBVIEW_DIR: &str = "webview-os-windows";
+
+/// BOS-ARMORY-WINDOW-1: [host_script] for a native window of the OS itself: its wid, its title and the OS screen it shows. No origin
+/// and no src: it holds no app page.
+pub fn os_host_script(wid: &str, title: &str, view: &str) -> String {
+    format!("window.__BOS_WIN={};", serde_json::json!({"app": crate::osupdate::OS_ROW, "wid": wid, "title": title, "view": view}))
+}
+
 /// The query flag every OS frame's url carries (ui `AppFrames.tsx` FRAME_FLAG, `floats.ts` floatUrl).
 pub const FRAME_FLAG: &str = "bos-app";
 

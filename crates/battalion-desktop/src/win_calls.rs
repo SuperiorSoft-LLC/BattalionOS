@@ -165,6 +165,21 @@ pub fn main_open_args(ui: &battalion_app_api::manifest::UiSpec, name: &str) -> V
     a
 }
 
+/// BOS-ARMORY-WINDOW-1: the Armory's default box (a windowed main window; saved geometry for its `bos:main` wins, as for any app).
+pub const ARMORY_W: u32 = 960;
+pub const ARMORY_H: u32 = 680;
+pub const ARMORY_MIN_W: u32 = 560;
+pub const ARMORY_MIN_H: u32 = 400;
+
+/// BOS-ARMORY-WINDOW-1: the `os_win_open` arguments of the OS's own main window, the Armory (app `battalionos`): the same main window
+/// an app with `ui.window.mode` `windowed` gets (key `bos:main`, a float with every control and a taskbar entry), with no route
+/// (the shell draws the Armory in the window's slot, not a page).
+pub fn armory_open_args() -> Value {
+    json!({"key": MAIN_KEY, "main": true, "kind": Kind::Float, "title": "Armory",
+        "bounds": {"x": MAIN_DEFAULT_XY as f64, "y": MAIN_DEFAULT_XY as f64, "w": ARMORY_W as f64, "h": ARMORY_H as f64},
+        "minSize": {"w": ARMORY_MIN_W as f64, "h": ARMORY_MIN_H as f64}})
+}
+
 async fn call_inner(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool, os: bool) -> Result<Done, String> {
     let e = |e: crate::windows::WinError| e.to_string();
     let empty = json!({});
@@ -607,5 +622,31 @@ mod tests {
         call(&wm, "bb", &win(), OPEN, &json!({"key": "k", "kind": "float"}), BIG).await.unwrap();
         let second = wm.list(Some("bb")).await.unwrap().into_iter().find(|w| !w.main).unwrap();
         assert!(!crate::windows::closing_exits_app(CLOSE, Some(&second)));
+    }
+
+    // BOS-ARMORY-WINDOW-1: the Armory is the OS's own main window (app `battalionos`): a windowed main window like an app's, with every
+    // control and a taskbar entry; it pops out as a native main window, and closing it is no Exit (there is no process).
+    #[tokio::test]
+    async fn the_armory_is_the_os_main_window_like_a_windowed_apps() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let os = crate::osupdate::OS_ROW;
+        call_os(&wm, os, OPEN, &armory_open_args(), BIG, true).await.unwrap();
+        let w = wm.list(Some(os)).await.unwrap().remove(0);
+        assert_eq!((w.kind, w.main, w.key.as_str(), w.title.as_str(), w.taskbar), (Kind::Float, true, MAIN_KEY, "Armory", true));
+        assert_eq!((w.bounds.w, w.bounds.h), (ARMORY_W as f64, ARMORY_H as f64));
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(true), Some(true), Some(true), Some(true)));
+        assert!(!crate::windows::closing_exits_app(CLOSE, Some(&w)), "closing the Armory just closes it");
+        // The same key focuses it instead of a second Armory.
+        call_os(&wm, os, OPEN, &armory_open_args(), BIG, true).await.unwrap();
+        assert_eq!(wm.list(Some(os)).await.unwrap().len(), 1);
+        call_os(&wm, os, MINIMIZE, &json!({"wid": w.wid}), BIG, true).await.unwrap();
+        assert_eq!(wm.list(Some(os)).await.unwrap()[0].state, WinState::Minimized);
+        let (args, _) = pop_out(&wm, os, &w.wid).await.unwrap();
+        assert_eq!((args["kind"].as_str(), args["key"].as_str(), args["main"].as_bool()), (Some("native"), Some(MAIN_KEY), Some(true)));
+        call_os(&wm, os, OPEN, &args, BIG, true).await.unwrap();
+        let n = wm.list(Some(os)).await.unwrap().remove(0);
+        assert_eq!((n.kind, n.main), (Kind::Native, true));
+        assert!(!crate::windows::closing_exits_app(CLOSE, Some(&n)));
     }
 }

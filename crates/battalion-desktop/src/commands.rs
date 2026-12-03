@@ -1402,7 +1402,9 @@ async fn win_run(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args
 /// acting on any window of the app, its main window included, from the OS's own taskbar and chrome).
 async fn win_run_as(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args: Value, os: bool) -> R<Value> {
     use crate::native::{self, NativeWindows, Step};
-    crate::access::app_label(id).map_err(|e| e.to_string())?;
+    crate::access::window_owner(id).map_err(|e| e.to_string())?;
+    // BOS-ARMORY-WINDOW-1: the OS's own windows (the Armory, popped out or not) always act as the OS: there is no manifest to ask.
+    let os = os || id == crate::osupdate::OS_ROW;
     let perms = if os {
         Vec::new()
     } else {
@@ -1491,6 +1493,15 @@ async fn open_native(engine: &crate::native_tauri::TauriNative, host: &Host, id:
     let w = host.windows.list(Some(id)).await.map_err(|e| e.to_string())?.into_iter().find(|w| w.wid == wid).ok_or_else(|| format!("no window {wid}"))?;
     let label = native::label_of(wid).ok_or_else(|| format!("no window {wid}"))?;
     let made: R<native::NativeId> = async {
+        if id == crate::osupdate::OS_ROW {
+            // BOS-ARMORY-WINDOW-1: the OS's own window popped out: the same host page and bar, showing the OS's screen (the Armory)
+            // in place of an app's frame. No app origin and no app data: its web data is the OS's own folder for its windows.
+            let title = if w.title.is_empty() { "Armory".to_string() } else { w.title.clone() };
+            let script = native::os_host_script(wid, &title, native::OS_VIEW_ARMORY);
+            let data_dir = host.paths.root().join(native::OS_WINDOWS_WEBVIEW_DIR);
+            let spec = native::NativeSpec { id: label, app: id.into(), wid: wid.into(), title, script, bounds: w.bounds, state: w.state, data_dir, icon: None };
+            return engine.create(&spec);
+        }
         let (paths, sup, pages, id2) = (host.paths.clone(), host.sup.clone(), host.pages.clone(), id.to_string());
         let page = blocking(move || crate::host::page_of(&paths, &sup, &pages, &id2)).await??;
         let data_dir = host.paths.webview_dir(id).map_err(|e| e.0)?;
@@ -1677,7 +1688,7 @@ pub async fn os_frame_win_list(window: WebviewWindow, app: AppHandle, host: Stat
 #[tauri::command]
 pub async fn os_shell_win_bounds(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, wid: String, bounds: battalion_app_api::geometry::Rect) -> R<Value> {
     authorize_shell(window.label(), "os_shell_win_bounds").map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    crate::access::window_owner(&id).map_err(|e| e.to_string())?;
     let done = crate::win_calls::shell_bounds(&host.windows, &id, &wid, bounds, win_surface(&app)).await?;
     if let Some(ev) = done.event {
         emit_win(&app, &id, ev);
@@ -1690,7 +1701,7 @@ pub async fn os_shell_win_bounds(window: WebviewWindow, app: AppHandle, host: St
 #[tauri::command]
 pub async fn os_shell_win_pop_out(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, wid: String) -> R<Value> {
     authorize_shell(window.label(), "os_shell_win_pop_out").map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    crate::access::window_owner(&id).map_err(|e| e.to_string())?;
     if !OS_WINDOWS {
         return Err("this device has no windows of its own".into());
     }
@@ -1704,16 +1715,21 @@ pub async fn os_shell_win_pop_out(window: WebviewWindow, app: AppHandle, host: S
 }
 
 /// WINDOW-MODEL-1: open app `id`'s main window from its installed `ui.window` (mode `fill` | `windowed` | `external`, size, chrome,
-/// taskbar), or bring the open one forward (a minimized one is restored). Main only; the OS owns every app's main window, so no
+/// taskbar), or bring the open one forward (a minimized one is restored). `id` `battalionos` is the OS itself: its main window is
+/// the Armory (BOS-ARMORY-WINDOW-1, `win_calls::armory_open_args`). Main only; the OS owns every app's main window, so no
 /// `window` permission is asked. Answers the window row.
 #[tauri::command]
 pub async fn os_shell_win_main(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_shell_win_main").map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    crate::access::window_owner(&id).map_err(|e| e.to_string())?;
     let open = host.windows.list(Some(&id)).await.map_err(|e| e.to_string())?.into_iter().find(|w| w.main);
     match open {
         Some(w) => {
             win_run_as(&app, &host, &id, crate::win_calls::FOCUS, json!({"wid": w.wid}), true).await?;
+        }
+        // BOS-ARMORY-WINDOW-1: the OS's own main window, the Armory: a windowed (float) main window like any app's.
+        None if id == crate::osupdate::OS_ROW => {
+            win_run_as(&app, &host, &id, crate::win_calls::OPEN, crate::win_calls::armory_open_args(), true).await?;
         }
         None => {
             let (paths, id2) = (host.paths.clone(), id.clone());
