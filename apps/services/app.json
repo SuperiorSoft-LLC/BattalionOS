@@ -47,21 +47,28 @@
     "services_plan": {
       "title": "Plan an install, update or remove"
     },
+    "services_plan_preview": {
+      "title": "Show the plan of a change"
+    },
     "services_install": {
       "title": "Install a service",
-      "write": true
+      "write": true,
+      "preview": "services_plan_preview"
     },
     "services_update": {
       "title": "Update a service",
-      "write": true
+      "write": true,
+      "preview": "services_plan_preview"
     },
     "services_rollback": {
       "title": "Roll a service back",
-      "write": true
+      "write": true,
+      "preview": "services_plan_preview"
     },
     "services_remove": {
       "title": "Remove a service",
-      "write": true
+      "write": true,
+      "preview": "services_plan_preview"
     },
     "services_restart": {
       "title": "Restart a service",

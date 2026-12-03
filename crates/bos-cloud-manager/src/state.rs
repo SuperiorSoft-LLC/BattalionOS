@@ -175,6 +175,14 @@ impl StateDir {
         Ok(key.to_string())
     }
 
+    /// CM-A7b `settings.set`: store one validated setting (`None` removes it, so it takes its default). Keys outside
+    /// `battalion_services_api::settings::SETTABLE` never reach here: the caller validated them.
+    pub fn set_setting(&self, key: &str, value: Option<Value>) -> io::Result<()> {
+        let mut m = self.manager()?;
+        battalion_services_api::settings::apply(&mut m.settings, key, value);
+        store::write_json(&self.path("manager.json"), &m)
+    }
+
     /// The pinned control key, if any.
     pub fn control_key(&self) -> io::Result<Option<String>> {
         Ok(self.manager()?.settings.get(CONTROL_KEY).and_then(Value::as_str).map(str::to_string))

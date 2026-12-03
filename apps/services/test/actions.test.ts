@@ -9,7 +9,7 @@ import { servicesOver } from "../src/api";
 import { mockEngine } from "../src/mock/engine";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
-const manifest = JSON.parse(readFileSync("app.json", "utf8")) as { actions: Record<string, { title: string; write?: boolean }> };
+const manifest = JSON.parse(readFileSync("app.json", "utf8")) as { actions: Record<string, { title: string; write?: boolean; preview?: string }> };
 
 function rig() {
   const engine = mockEngine({ stepMs: 0, empty: true });
@@ -46,7 +46,7 @@ function rig() {
 describe("app.json declares the services_* actions", () => {
   it("every tool of CLOUD-MANAGER 8.2 is declared, and writes are marked write", () => {
     const writes = ["services_install", "services_update", "services_rollback", "services_remove", "services_restart"];
-    const reads = ["services_targets", "services_list", "services_status", "services_catalog", "services_logs", "services_plan", "services_resolve"];
+    const reads = ["services_targets", "services_list", "services_status", "services_catalog", "services_logs", "services_plan", "services_plan_preview", "services_resolve"];
     for (const n of writes) expect(manifest.actions[n]?.write, n).toBe(true);
     for (const n of reads) expect(manifest.actions[n], n).toBeDefined(), expect(manifest.actions[n]!.write, n).toBeUndefined();
     expect(Object.keys(manifest.actions).sort()).toEqual([...writes, ...reads].sort());
@@ -135,5 +135,32 @@ describe("the read actions", () => {
     expect(Object.keys(found).sort()).toEqual(["target", "url"]);
     await expect(h.services_resolve({ name: "nope" })).rejects.toThrow(/not installed/);
     await expect(h.services_status({ service: "nope" })).rejects.toThrow(/not installed/);
+  });
+});
+
+describe("CM-A7b: the Allow prompt shows the plan (app.json preview)", () => {
+  it("install, update, rollback and remove name services_plan_preview, a read; restart has no plan", () => {
+    for (const w of ["services_install", "services_update", "services_rollback", "services_remove"]) expect(manifest.actions[w]!.preview, w).toBe("services_plan_preview");
+    expect(manifest.actions.services_plan_preview!.write).toBeUndefined();
+    expect(manifest.actions.services_restart!.preview).toBeUndefined();
+  });
+
+  it("answers the PlanPreview of call.previewOf with the write's arguments, and changes nothing", async () => {
+    const r = rig();
+    const h = serviceActions(r.api);
+    const p = (await h.services_plan_preview({ service: "starbase" }, { previewOf: "services_install" })) as {
+      summary: string; changes: { text: string; kind?: string }[]; memory: { fits: boolean }; refused?: string;
+    };
+    expect(p.summary).toMatch(/^Install /);
+    expect(p.changes.length).toBeGreaterThan(0);
+    expect(p.changes.every((c) => typeof c.text === "string")).toBe(true);
+    expect(p.memory).toBeDefined();
+    expect(p.refused).toBeUndefined();
+    expect(await r.api.list("this-pc")).toEqual([]); // a preview installs nothing
+  });
+
+  it("an op with no plan is refused", async () => {
+    const h = serviceActions(rig().api);
+    await expect(h.services_plan_preview({ service: "caddy" }, { previewOf: "services_restart" })).rejects.toThrow(/no plan/);
   });
 });

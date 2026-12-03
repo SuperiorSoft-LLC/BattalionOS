@@ -34,6 +34,7 @@ pub mod range;
 pub mod refusal;
 pub mod runtime;
 pub mod schemas;
+pub mod settings;
 
 pub use authorizer::{Authorizer, Principal};
 pub use canonical::{canonical_json, plan_sha256, sha256_hex};

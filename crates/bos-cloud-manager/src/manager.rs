@@ -10,6 +10,9 @@
 //!   crate (CM-A2 and on): until then an authorized engine op answers `unknown-op`.
 //! - `manager.update` (signed; the plan is the release manifest's sha256) verifies the release and starts the
 //!   takeover of section 7.6 ([`crate::takeover`]); the accept loop then ends and `serve` lets go.
+//! - `settings.set` (signed, admin only; the plan is the sha256 of `{key, value}`, CM-A7b) changes one manager setting
+//!   of `battalion_services_api::settings::SETTABLE` in `manager.json` and audits the outcome. A new
+//!   `managerReleaseKey` is used by the next `manager.update` without a restart.
 
 use crate::release::UpdateArgs;
 use crate::state::StateDir;
@@ -17,6 +20,7 @@ use crate::takeover::{self, PrepareError, SelfRuntime};
 use battalion_services_api::command::{Auth, CommandRequest, CommandResult, Hello, Op, PairArgs, SessionArgs};
 use battalion_services_api::names::{LABEL_INSTANCE, LABEL_MANAGED};
 use battalion_services_api::runtime::ListFilter;
+use battalion_services_api::settings::SettingsSetArgs;
 use battalion_services_api::{Authorizer, ContainerRuntime, Principal, Refusal};
 use battalion_services_auth::DeviceSigned;
 use serde_json::json;
@@ -170,7 +174,20 @@ impl Manager {
         } else {
             None
         };
-        let fresh_plan = update.as_ref().map(UpdateArgs::plan_sha256);
+        // `settings.set`: the plan is the sha256 of `{key, value}`; a key or value that can never be set is refused before
+        // the signature is checked, so no nonce is spent on it.
+        let setting = if op == Op::SettingsSet {
+            match serde_json::from_value::<SettingsSetArgs>(req.args.clone()) {
+                Ok(a) => match a.validate() {
+                    Ok(v) => Some((a, v)),
+                    Err(r) => return CommandResult::refused(r, None),
+                },
+                Err(_) => return CommandResult::refused(Refusal::BadRequest, None),
+            }
+        } else {
+            None
+        };
+        let fresh_plan = update.as_ref().map(UpdateArgs::plan_sha256).or_else(|| setting.as_ref().map(|(a, _)| a.plan_sha256()));
         let principal = match self.authorizer.authorize(req, &req.proof, fresh_plan.as_deref()) {
             Ok(p) => p,
             Err(r) => return CommandResult::refused(r, None),
@@ -181,14 +198,57 @@ impl Manager {
                 Some(a) => self.manager_update(&a),
                 None => CommandResult::refused(Refusal::BadRequest, None),
             },
+            Op::SettingsSet => match setting {
+                Some((a, v)) => self.settings_set(&principal, req, &a, v),
+                None => CommandResult::refused(Refusal::BadRequest, None),
+            },
             _ => CommandResult::refused(Refusal::UnknownOp, None),
         }
+    }
+
+    /// Store the setting (already validated and authorized; the authorizer wrote the `authorized` line) and audit the
+    /// outcome.
+    fn settings_set(&self, principal: &Principal, req: &CommandRequest, args: &SettingsSetArgs, value: Option<serde_json::Value>) -> CommandResult {
+        let r = self.state.set_setting(&args.key, value.clone());
+        let rid = match &req.proof {
+            battalion_services_api::Proof::Signed { rid, .. } => Some(rid.clone()),
+            _ => None,
+        };
+        let e = battalion_services_auth::audit::Entry {
+            at: takeover::now_ms(),
+            actor: principal.actor(),
+            op: Op::SettingsSet.name().into(),
+            subject: args.key.clone(),
+            rid,
+            plan_sha256: Some(args.plan_sha256()),
+            outcome: if r.is_ok() { battalion_services_auth::audit::DONE.into() } else { "failed".into() },
+            refusal: r.as_ref().err().map(|_| Refusal::Internal.code().to_string()),
+        };
+        if let Err(e) = self.devices.audit(e) {
+            crate::log(&format!("settings.set {}: audit failed: {e}", args.key));
+        }
+        match r {
+            Ok(()) => {
+                crate::log(&format!("settings.set {} by {}", args.key, principal.actor()));
+                CommandResult::ok(None, Some(json!({"key": args.key, "value": value})))
+            }
+            Err(e) => {
+                crate::log(&format!("settings.set {}: {e}", args.key));
+                CommandResult::refused(Refusal::Internal, None)
+            }
+        }
+    }
+
+    /// The release key `manager.update` checks against: `manager.json` as it is now (a `settings.set` takes effect at
+    /// once), else the key the manager started with.
+    fn release_key(&self, u: &Updater) -> Option<String> {
+        self.state.settings().ok().and_then(|s| s.release_key).or_else(|| u.release_key.clone())
     }
 
     /// Verify the release, then start the takeover. The handover itself happens after this answer is sent.
     fn manager_update(&self, args: &UpdateArgs) -> CommandResult {
         let Some(u) = self.updater.as_ref() else { return CommandResult::refused(Refusal::RuntimeUnavailable, None) };
-        let release = match crate::release::verify(args, u.release_key.as_deref()) {
+        let release = match crate::release::verify(args, self.release_key(u).as_deref()) {
             Ok(r) => r,
             Err(r) => {
                 crate::log(&format!("manager.update refused: {}", r.code()));
@@ -324,5 +384,61 @@ pub mod tests {
         let m = manager(dir.path()).with_authorizer(Arc::new(AllowAll));
         assert_eq!(m.handle(&req("status", Proof::None)).refusal(), Some(Refusal::RuntimeUnavailable));
         assert_eq!(m.handle(&req("install", Proof::None)).refusal(), Some(Refusal::UnknownOp));
+    }
+
+    /// A `settings.set` request signed by `key` as device `device`.
+    fn signed_setting(m: &Manager, key: &battalion_host::armory::devicekey::DeviceKey, device: &str, args: &SettingsSetArgs, plan: &str, nonce: &str) -> CommandRequest {
+        let at = takeover::now_ms();
+        let nonce = &battalion_services_api::sha256_hex(nonce.as_bytes())[..32];
+        let f = battalion_services_api::SignedFields {
+            instance_id: m.devices.instance_id().into(), device_id: device.into(), rid: format!("rid-{nonce}"), op: Op::SettingsSet,
+            subject: battalion_services_api::settings::SUBJECT.into(), plan_sha256: plan.into(), at, nonce: nonce.into(),
+        };
+        let signature = key.sign(f.message().unwrap().as_bytes(), "test device");
+        CommandRequest {
+            op: Op::SettingsSet.name().into(),
+            subject: battalion_services_api::settings::SUBJECT.into(),
+            args: serde_json::to_value(args).unwrap(),
+            plan_sha256: Some(plan.into()),
+            proof: Proof::Signed { device_id: device.into(), rid: format!("rid-{nonce}"), at, nonce: nonce.into(), signature },
+        }
+    }
+
+    #[test]
+    fn settings_set_is_signed_by_an_admin_validated_stored_and_audited() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(dir.path());
+        let key = battalion_host::armory::devicekey::DeviceKey::generate().unwrap();
+        let admin = m.devices.pin_admin(&key.public_line(), "My PC", None).unwrap();
+        let release = battalion_host::armory::devicekey::DeviceKey::generate().unwrap().public_line();
+        let a = SettingsSetArgs { key: "managerReleaseKey".into(), value: serde_json::json!(release) };
+
+        // Unsigned, or signed over another plan: refused, nothing stored.
+        let mut unsigned = signed_setting(&m, &key, &admin.id, &a, &a.plan_sha256(), "n1");
+        unsigned.proof = Proof::None;
+        assert_eq!(m.handle(&unsigned).refusal(), Some(Refusal::SignatureRequired));
+        let other = SettingsSetArgs { key: "edgeTls".into(), value: serde_json::json!("internal") };
+        assert_eq!(m.handle(&signed_setting(&m, &key, &admin.id, &a, &other.plan_sha256(), "n2")).refusal(), Some(Refusal::PlanChanged));
+        assert_eq!(m.state().settings().unwrap().release_key, None);
+
+        // A key that is never settable is refused before the signature.
+        let bad = SettingsSetArgs { key: "controlPublicKey".into(), value: serde_json::json!(release) };
+        assert_eq!(m.handle(&signed_setting(&m, &key, &admin.id, &bad, &bad.plan_sha256(), "n3")).refusal(), Some(Refusal::BadRequest));
+
+        // The admin's signed set: stored, read live by manager.update's key lookup, audited.
+        let r = m.handle(&signed_setting(&m, &key, &admin.id, &a, &a.plan_sha256(), "n4"));
+        assert!(r.ok, "{r:?}");
+        assert_eq!(m.state().settings().unwrap().release_key.as_deref(), Some(release.as_str()));
+        let audit = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        let last = audit.lines().last().unwrap();
+        assert!(last.contains("\"settings.set\"") && last.contains("\"done\"") && last.contains("managerReleaseKey"), "{last}");
+
+        // The same signed request again is a replay.
+        assert!(!m.handle(&signed_setting(&m, &key, &admin.id, &a, &a.plan_sha256(), "n4")).ok);
+
+        // null clears it.
+        let clear = SettingsSetArgs { key: "managerReleaseKey".into(), value: serde_json::Value::Null };
+        assert!(m.handle(&signed_setting(&m, &key, &admin.id, &clear, &clear.plan_sha256(), "n5")).ok);
+        assert_eq!(m.state().settings().unwrap().release_key, None);
     }
 }

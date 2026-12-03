@@ -337,6 +337,17 @@ impl CatalogStore {
 
     /// Load one source. See the module text for the rules.
     pub fn load(&self, source: &str, opts: LoadOpts) -> Result<Loaded, CatalogRefusal> {
+        self.load_keep(source, opts, true)
+    }
+
+    /// CM-A7b: the same checks as [`CatalogStore::load`], but a catalog that passes is not kept as the last good copy
+    /// (the "who signed this?" probe before the person adds a source saves nothing). A source that is down still
+    /// answers its last good copy.
+    pub fn check(&self, source: &str, opts: LoadOpts) -> Result<Loaded, CatalogRefusal> {
+        self.load_keep(source, opts, false)
+    }
+
+    fn load_keep(&self, source: &str, opts: LoadOpts, keep: bool) -> Result<Loaded, CatalogRefusal> {
         let body = match self.fetch.get(source) {
             Ok(b) => b,
             Err(down) => return self.last_good(source, &down),
@@ -354,7 +365,7 @@ impl CatalogStore {
         let (catalog, skipped) = Self::parse(source, &text)?;
         let dir = self.cache_dir(source);
         // Only a catalog that passed is kept; a refused one never touches the last good copy.
-        let kept = store::write_atomic(&dir.join("catalog.json"), &body).and_then(|_| store::write_atomic(&dir.join("catalog.json.minisig"), sig.as_bytes())).and_then(|_| store::write_atomic(&dir.join("source.txt"), source.as_bytes()));
+        let kept = if !keep { Ok(()) } else { store::write_atomic(&dir.join("catalog.json"), &body).and_then(|_| store::write_atomic(&dir.join("catalog.json.minisig"), sig.as_bytes())).and_then(|_| store::write_atomic(&dir.join("source.txt"), source.as_bytes())) };
         let info = key_info(&key.public_key).unwrap_or(KeyInfo { key_id: String::new(), fingerprint: String::new() });
         Ok(Loaded {
             source: source.into(),
