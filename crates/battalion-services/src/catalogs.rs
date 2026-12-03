@@ -9,7 +9,8 @@
 //!   prompt). When the source is **down** (not wrong), the last good copy is used, checked against the trust list again.
 //! - An unsigned local file loads only when the caller says so ([`LoadOpts::allow_unsigned_local`], design Q10) and the
 //!   result carries [`UNSIGNED_WARNING`].
-//! - [`sign_catalog`] and [`new_key`] are what `scripts/catalog-sign` runs.
+//! - [`sign_catalog`], [`sign_manifest`], [`set_manifest_image`], [`set_catalog_publisher`] and [`new_key`] are what
+//!   `scripts/catalog-sign` runs.
 //!
 //! The signature is the Armory's: minisign, prehashed `ED`, written and read by `battalion-host`'s `DeviceKey` and the
 //! `minisign-verify` crate. A catalog may carry `signer: {name, publicKey}` so a first-time signer can be offered for
@@ -439,6 +440,50 @@ pub fn sign_catalog(secret: &str, catalog: &[u8], comment: &str) -> Result<Strin
     ServiceCatalog::parse(text).map_err(|e| e.to_string())?;
     let k = DeviceKey::parse_secret(secret, "the catalog key").map_err(|e| e.to_string())?;
     Ok(k.sign_with(catalog, comment, "signature from catalog-sign"))
+}
+
+/// The `.minisig` text for a `service.json` (which must itself parse as a valid manifest) under the publisher's
+/// unencrypted secret key: what a catalog entry's `manifestSigUrl` points at (CM-C1L, the local pipeline).
+pub fn sign_manifest(secret: &str, manifest: &[u8], comment: &str) -> Result<String, String> {
+    let text = std::str::from_utf8(manifest).map_err(|_| "the manifest is not text".to_string())?;
+    battalion_services_api::manifest::ServiceManifest::parse(text).map_err(|e| e.to_string())?;
+    let k = DeviceKey::parse_secret(secret, "the publisher key").map_err(|e| e.to_string())?;
+    Ok(k.sign_with(manifest, comment, "signature from catalog-sign"))
+}
+
+/// A `service.json` with its `image` pinned to `reference@digest` on `platforms` and, when given, its
+/// `signature.cosign.key` set to `cosign_pub` (a PEM public key). The result must still parse as a manifest (CM-C1L).
+pub fn set_manifest_image(manifest: &str, reference: &str, digest: &str, platforms: &[String], cosign_pub: Option<&str>) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(manifest).map_err(|e| format!("the manifest is not JSON: {e}"))?;
+    let o = v.as_object_mut().ok_or("the manifest is not a JSON object")?;
+    let image = o.entry("image").or_insert_with(|| serde_json::json!({}));
+    image["ref"] = serde_json::json!(reference);
+    image["digest"] = serde_json::json!(digest);
+    if !platforms.is_empty() {
+        image["platforms"] = serde_json::json!(platforms);
+    }
+    if let Some(k) = cosign_pub {
+        o.insert("signature".into(), serde_json::json!({"cosign": {"key": k.trim_end().to_string() + "
+"}}));
+    }
+    let out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "
+";
+    battalion_services_api::manifest::ServiceManifest::parse(&out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// A catalog whose every entry's `publicKey`, and its `signer`, is `public_line` (the local pipeline signs the
+/// manifests and the catalog with one test key). The result must still parse as a catalog (CM-C1L).
+pub fn set_catalog_publisher(catalog: &str, signer_name: &str, public_line: &str) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(catalog).map_err(|e| format!("the catalog is not JSON: {e}"))?;
+    for e in v["services"].as_array_mut().ok_or("the catalog has no services")? {
+        e["publicKey"] = serde_json::json!(public_line);
+    }
+    v["signer"] = serde_json::json!({"name": signer_name, "publicKey": public_line});
+    let out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "
+";
+    ServiceCatalog::parse(&out).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// The public key line of a secret key text.
