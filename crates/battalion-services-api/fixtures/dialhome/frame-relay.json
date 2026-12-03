@@ -1,0 +1,26 @@
+{
+  "about": "A device-signed command passed on unchanged; proof.signature is a .minisig by the device key over signedMessage.",
+  "direction": "api->manager",
+  "frame": {
+    "request": {
+      "args": {},
+      "op": "install",
+      "planSha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "proof": {
+        "at": 1767225620000,
+        "deviceId": "phone-1",
+        "kind": "signed",
+        "nonce": "ZGV2aWNlLW5vbmNlLTEyMzQ1Ng",
+        "rid": "0193e3a1-0000-7000-8000-000000000002",
+        "signature": "untrusted comment: signature from a BattalionOS device key\nRUSxRwWIj0poOWIdmCPfa9tBp55Y7dAUzcsJsajbtWO74AOe6oFIrQxkpBFsLhrVouTKNomqRQj4cJA4CxB/MILitwDnjNptlA4=\ntrusted comment: rid:0193e3a1-0000-7000-8000-000000000002\ndUZFx1j3CHvKPGKhEq/io7US/2ei1o8ZWlT/D2wrwRqhcttGnDCqZhSW9JTReWDDuI2+Xg/+iaiuiVA839JnDA==\n"
+      },
+      "subject": "postgres"
+    },
+    "type": "relay",
+    "v": 1
+  },
+  "instanceId": "mgr-7f3a9c",
+  "signedMessage": "battalionos-services-v1\nmgr-7f3a9c\nphone-1\n0193e3a1-0000-7000-8000-000000000002\ninstall\npostgres\n9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n1767225620000\nZGV2aWNlLW5vbmNlLTEyMzQ1Ng\n",
+  "type": "relay",
+  "verifyWith": "RWSxRwWIj0poOddZeTu8E6KBmoJ8dq22+6ikmu4Af0ny0JktmbglrSxI"
+}

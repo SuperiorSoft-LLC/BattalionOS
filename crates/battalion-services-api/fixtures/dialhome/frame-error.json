@@ -1,0 +1,11 @@
+{
+  "about": "Flat: code and message beside type.",
+  "direction": "either",
+  "frame": {
+    "code": "unknown-type",
+    "message": "unknown frame type",
+    "type": "error",
+    "v": 1
+  },
+  "type": "error"
+}

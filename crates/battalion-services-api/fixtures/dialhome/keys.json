@@ -1,0 +1,20 @@
+{
+  "about": "TEST keys for these vectors only: the seeds are published, never use them. ed25519 seeds in hex.",
+  "control": {
+    "keyId": "first 8 bytes of sha256(public key)",
+    "publicKey": "RWRsj4YH2+hwdxfLefsrQSDysexl5BmNbgiyjoE/6wHkpACDm4XhgIDO",
+    "seed": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "device": {
+    "publicKey": "RWSxRwWIj0poOddZeTu8E6KBmoJ8dq22+6ikmu4Af0ny0JktmbglrSxI",
+    "seed": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "manager": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3",
+    "seed": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "managerCa": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTw",
+    "seed": "2222222222222222222222222222222222222222222222222222222222222222"
+  }
+}

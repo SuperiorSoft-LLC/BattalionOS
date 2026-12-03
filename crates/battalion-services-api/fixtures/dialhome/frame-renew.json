@@ -1,0 +1,9 @@
+{
+  "direction": "manager->api",
+  "frame": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3",
+    "type": "renew",
+    "v": 1
+  },
+  "type": "renew"
+}

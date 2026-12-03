@@ -461,7 +461,11 @@ dependencies = [
 name = "battalion-services-api"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "battalion-app-api",
+ "blake2 0.10.6",
+ "ed25519-dalek 2.2.0",
+ "minisign-verify",
  "serde",
  "serde_json",
  "sha2 0.10.9",
