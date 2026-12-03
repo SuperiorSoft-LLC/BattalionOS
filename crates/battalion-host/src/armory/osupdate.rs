@@ -44,8 +44,16 @@ pub struct ApkFeed {
 #[derive(Deserialize)]
 struct ApkLatest {
     version: String,
+    #[serde(default, rename = "versionCode")]
+    version_code: Option<u64>,
     url: String,
     sha256: String,
+}
+
+/// versionCode = major*10000 + minor*100 + patch (the rule in `.github/workflows/android-release.yml`).
+pub(crate) fn version_code(v: &str) -> Option<u64> {
+    let mut it = v.split('-').next()?.split('.').map(|p| p.parse::<u64>().ok());
+    Some(it.next()?? * 10_000 + it.next()?? * 100 + it.next()??)
 }
 
 /// An app that reports work in flight.
@@ -273,7 +281,12 @@ impl Armory {
         let bytes = net::fetch_small(&*self.apk_fetcher(feed), &feed.url, MAX_OS_FEED, "OS feed")?;
         let latest: ApkLatest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
         let newer = net::os_newer(&latest.version, current)?;
-        if !newer {
+                // The feed's versionCode must also be strictly above the installed one: an equal or lower code is never offered.
+        let code_ok = match (latest.version_code, version_code(current)) {
+            (Some(l), Some(c)) => l > c,
+            _ => true,
+        };
+        if !newer || !code_ok {
             return Ok(None);
         }
         let sha = latest.sha256.trim().to_ascii_lowercase();
@@ -381,5 +394,18 @@ impl Armory {
     /// Is there a resume list waiting?
     pub fn os_resume_pending(&self) -> bool {
         self.resume_path().is_file()
+    }
+}
+
+#[cfg(test)]
+mod version_code_tests {
+    use super::version_code;
+
+    #[test]
+    fn version_code_follows_the_release_formula() {
+        assert_eq!(version_code("0.1.14"), Some(114));
+        assert_eq!(version_code("0.1.15-dev"), Some(115));
+        assert_eq!(version_code("1.2.3"), Some(10_203));
+        assert_eq!(version_code("x"), None);
     }
 }

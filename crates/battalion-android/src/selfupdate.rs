@@ -37,6 +37,11 @@ pub fn feed_from(text: &str) -> Option<FeedConfig> {
     Some(FeedConfig { feed: ApkFeed { url, allow_loopback_http: false }, every_secs: minutes * 60 })
 }
 
+/// The dev build installs beside the release app under `<id>.dev` (PHONE-DEV-1).
+pub fn is_dev_build(identifier: &str) -> bool {
+    identifier.ends_with(".dev")
+}
+
 pub fn feed() -> Option<FeedConfig> {
     #[allow(unused_mut)]
     let mut f = feed_from(FEED)?;
@@ -85,6 +90,11 @@ pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<
 
 /// One read of the feed. "Nothing newer" clears what was known; an error (offline, 404, broken) keeps it and is not shown.
 pub async fn check(app: &AppHandle, host: &Host) {
+    // BOS-AND-UPD-OLDER-1: a dev build (app id `.dev`, debug key) can never install the release APK over itself, and its
+    // conf version is not its versionName, so it would be offered "updates" it cannot take. It reads no feed.
+    if is_dev_build(&app.config().identifier) {
+        return;
+    }
     let Some(cfg) = feed() else { return };
     let (a, cur) = (host.armory.clone(), app.package_info().version.to_string());
     match blocking(move || a.os_check_apk(&cfg.feed, &cur)).await {
@@ -228,6 +238,12 @@ mod tests {
     #[test]
     fn a_release_build_reads_only_the_configured_feed() {
         assert_eq!(feed().unwrap().feed, feed_from(FEED).unwrap().feed);
+    }
+
+    #[test]
+    fn a_dev_build_reads_no_feed() {
+        assert!(is_dev_build("org.battalionos.os.dev"));
+        assert!(!is_dev_build("org.battalionos.os"));
     }
 
     #[test]

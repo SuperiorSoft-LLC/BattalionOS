@@ -103,4 +103,13 @@ mod tests {
         assert!(os_newer("0.2.5-rc.10", "0.2.5-rc.9").unwrap(), "numeric dot parts compare as numbers");
         assert!(os_newer("0.2.5", "0.2.x").is_err());
     }
+
+    /// BOS-AND-UPD-OLDER-1: an installed build is never offered an equal or older version.
+    #[test]
+    fn an_equal_or_older_feed_is_never_offered() {
+        assert!(!os_newer("0.1.14", "0.1.14").unwrap());
+        assert!(!os_newer("0.1.14", "0.1.15").unwrap());
+        assert!(!os_newer("0.1.9", "0.1.14").unwrap(), "numeric, not text, order");
+        assert!(!os_newer("0.1.14", "0.2.0").unwrap());
+    }
 }
