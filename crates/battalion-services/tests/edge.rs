@@ -123,7 +123,7 @@ fn an_edge_update_and_its_rollback_keep_every_route() {
     v2["update"]["settleMs"] = 0.into();
     let v2 = ServiceManifest::from_value(v2).unwrap();
     let e = engine(&rt, &s);
-    let req = UpdateRequest { manifest: &v2, manifest_json: None };
+    let req = UpdateRequest { manifest: &v2, manifest_json: None, allow: Default::default() };
     let sha = e.plan_update(&req).unwrap().sha256();
     let r = e.update(&req, &sha, "device-1").unwrap();
     assert_eq!(r.outcome, battalion_services::UpdateOutcome::Updated, "{r:?}");

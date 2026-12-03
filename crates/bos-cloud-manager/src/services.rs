@@ -18,7 +18,7 @@
 //! binding. So what runs is what the admin's device approved, and a manifest swapped on the way changes the hash
 //! (`plan-changed`). `ask` secrets travel as `args.asked: [{service, name, value}]`; only their sha256 enters the plan.
 
-use battalion_services::executor::{Engine, EngineSettings, InstallRequest, UpdateOutcome, UpdateRequest};
+use battalion_services::executor::{Engine, EngineSettings, InstallRequest, UpdateAllow, UpdateOutcome, UpdateRequest};
 use battalion_services::planner::Target;
 use battalion_services::resolver::MemoryCatalog;
 use battalion_services::state::StateStore;
@@ -155,7 +155,7 @@ impl Services<'_> {
                 engine.plan_install(&InstallRequest { manifest: &a.manifest, manifest_json: None, catalog: &a.catalog, asked: &a.asked })?
             }
             "remove" => engine.plan_remove(&req.subject, req.args.get("deleteData").and_then(Value::as_bool).unwrap_or(false))?,
-            "update" => engine.plan_update(&UpdateRequest { manifest: &self.update_manifest(req)?, manifest_json: None })?,
+            "update" => engine.plan_update(&UpdateRequest { manifest: &self.update_manifest(req)?, manifest_json: None, allow: update_allow(req) })?,
             "rollback" => engine.plan_rollback(&req.subject)?,
             _ => return Err(Refusal::BadRequest),
         };
@@ -202,7 +202,7 @@ impl Services<'_> {
             }),
             Op::Remove => engine.remove(&req.subject, req.args.get("deleteData").and_then(Value::as_bool).unwrap_or(false), signed, &actor).map(|rep| json!({"rid": rep.rid})),
             // A failed new version is rolled back by the engine; the answer says so (`outcome`), it is not a refusal.
-            Op::Update => self.update_manifest(req).and_then(|m| engine.update(&UpdateRequest { manifest: &m, manifest_json: None }, signed, &actor)).map(|rep| {
+            Op::Update => self.update_manifest(req).and_then(|m| engine.update(&UpdateRequest { manifest: &m, manifest_json: None, allow: update_allow(req) }, signed, &actor)).map(|rep| {
                 let mut v = json!({"rid": rep.rid, "outcome": rep.outcome});
                 if rep.outcome != UpdateOutcome::Updated {
                     v["reason"] = json!(rep.reason.map(|r| r.code()));
@@ -274,4 +274,11 @@ mod tests {
         let s = OpSettings::from_map(m.as_object().unwrap());
         assert_eq!((s.reserve_mb, s.domain.as_deref(), s.log_tail_max, s.max_manifests), (64, Some("srv.example"), 10, 1));
     }
+}
+
+/// What the person explicitly accepts on an update (CM-SEC4 M2, M3): the same `downgrade` and `acceptKeyChange`
+/// flags the desktop host reads. Plan and execute read the same request, so the signed plan covers them.
+fn update_allow(req: &CommandRequest) -> UpdateAllow {
+    let flag = |k: &str| req.args.get(k).and_then(Value::as_bool).unwrap_or(false);
+    UpdateAllow { downgrade: flag("downgrade"), key_change: flag("acceptKeyChange") }
 }
