@@ -206,7 +206,9 @@ function Do-Stop {
 }
 
 # ---- the sandboxed test instance ----
-function Get-Installed { Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Get-ItemProperty | Where-Object { $_.DisplayName -eq $product } }
+# The MSI's uninstall entry: Windows Installer writes it under HKLM even for this per-user, no-admin MSI (HKCU checked too).
+# Matched by the TEST product name only, never the installed BattalionOS.
+function Get-Installed { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ChildItem $_ -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $product } } | Select-Object -First 1 }
 function Inst-Exe { Get-ChildItem (Join-Path $inst 'app') -Filter *.exe -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^unins' } | Select-Object -First 1 }
 function Inst-Pids { $dir = (Join-Path $inst 'app') + '\'; @(Get-CimInstance Win32_Process -Filter "Name LIKE '%.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine -notmatch 'bos-app-worker' } | ForEach-Object { $_.ProcessId }) }
 
