@@ -114,7 +114,7 @@ struct World {
 
 impl World {
     fn engine(&self) -> Engine<'_> {
-        Engine::new(&self.rt, &self.state, Target { domain: None, reserve_mb: 0 })
+        Engine::new(&self.rt, &self.state, Target { domain: None, reserve_mb: 0, edge_network: None })
             .unwrap()
             .with_settings(EngineSettings { health_poll_ms: 300, health_grace_ms: 3_000, ..EngineSettings::default() })
             .with_backups(self.backups.clone())

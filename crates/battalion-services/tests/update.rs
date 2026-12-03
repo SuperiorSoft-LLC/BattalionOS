@@ -22,7 +22,7 @@ impl SignatureVerifier for AcceptAll {
 static ACCEPT: AcceptAll = AcceptAll;
 
 fn engine<'a>(rt: &'a FakeRuntime, s: &'a StateStore) -> Engine<'a> {
-    Engine::new(rt, s, Target { domain: Some("example.test".into()), reserve_mb: 0 })
+    Engine::new(rt, s, Target { domain: Some("example.test".into()), reserve_mb: 0, edge_network: None })
         .unwrap()
         .with_settings(EngineSettings { health_poll_ms: 1, health_grace_ms: 0, ..EngineSettings::default() })
         .with_verifier(&ACCEPT)
