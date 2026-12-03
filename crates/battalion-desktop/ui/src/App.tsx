@@ -30,6 +30,7 @@ import { ResizeEdges, TitleBar } from "./TitleBar";
 import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
 import { PersonalPrompt } from "./PersonalPrompt";
 import { ActionPrompt } from "./ActionPrompt";
+import { ActionPromptPhone } from "./ActionPrompt.phone";
 import type { ActionOffer, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 import { remoteAnswerText } from "./remoteApprove";
@@ -46,6 +47,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const [platformKnown, setPlatformKnown] = useState(false);
   useEffect(() => void platform().then((p) => { setLayout(layoutFor(p, navigator.userAgent)); setPlatformKnown(true); }), [platform]);
   const phone = layout === "phone";
+  // CM-UI2: the platform views rule: the action prompt has a phone sibling.
+  const ActionView = phone ? ActionPromptPhone : ActionPrompt;
   // BOS-LAYOUT-1: maximized, the window's overflow past the work area (the shell pads itself by it so the taskbar stays on screen).
   const [inset, setInset] = useState(NO_INSET);
   useEffect(() => {
@@ -584,7 +587,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
-      {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionPrompt key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
+      {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionView key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
       {approval && os.pcApprovals && os.pcApprovalAnswer && (
         <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />
       )}

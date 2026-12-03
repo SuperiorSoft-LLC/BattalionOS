@@ -32,7 +32,15 @@ export interface InstalledApp {
 /** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
 export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
 /** CAL-AGENT-1: a write action an agent asked an app for, waiting for the person (`os_action_requests`): the exact arguments. */
-export interface ActionOffer { rid: string; id: string; name: string; icon?: string | null; action: string; title: string; write: boolean; agent: string; args: unknown }
+export interface ActionOffer {
+  rid: string; id: string; name: string; icon?: string | null; action: string; title: string; write: boolean; agent: string; args: unknown;
+  /** CM-UI2: the app's read action that answers this write's plan; with no `preview` and no `previewError` yet, the plan is coming. */
+  previewAction?: string | null;
+  /** CM-UI2: the plan the app answered (a PlanPreview, as the app sent it: read it through actions.ts `planOf`). */
+  preview?: unknown;
+  /** CM-UI2: why the app could not answer the plan. */
+  previewError?: string | null;
+}
 /** CAL-AGENT-1: the answer to an action prompt (`os_action_answer`): `waiting` = handed to the app, `declined` = never asked. */
 export interface ActionAnswer { rid: string; state: string; id?: string | null; message: string }
 /** PERSONAL-APPS-1: the answer to a prompt (`os_personal_answer`). */

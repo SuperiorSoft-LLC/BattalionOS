@@ -16,6 +16,11 @@
 //! apply, and its open window shows the change at once. The OS opens the app when it is not open. Only the app the request
 //! names can answer it, and only for a call that was handed to it (approved, or a read).
 //!
+//! CM-UI2: a write action may name a read action as its `preview` (manifest). The OS then hands the page that read first,
+//! with the same arguments (`previewOf` = the write action); its answer is the plan the prompt shows (what will change,
+//! warnings, a refusal). Allow waits until the plan is in, and a plan the app refuses (`refused`) cannot be allowed. The plan
+//! comes from the app the request names, never from the request.
+//!
 //! Generic: the OS knows no action by name; it reads `write` from the manifest of the app the request names.
 
 use super::*;
@@ -46,6 +51,15 @@ pub struct ActionOffer {
     /// Handed to the app (a read, or a write the person approved).
     #[serde(default)]
     pub handed: bool,
+    /// CM-UI2: the read action that answers this write's plan (the manifest's `preview`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_action: Option<String>,
+    /// CM-UI2: the plan the app answered to the preview action, shown on the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Value>,
+    /// CM-UI2: why the app could not answer the plan (the prompt says so and shows the arguments).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_error: Option<String>,
 }
 
 /// What the app's page takes (`os_app_action_take`).
@@ -55,11 +69,27 @@ pub struct ActionCall {
     pub rid: String,
     pub action: String,
     pub args: Value,
+    /// CM-UI2: set on a preview call: the write action whose plan is asked (the page answers the plan, it changes nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_of: Option<String>,
 }
 
 impl ActionOffer {
+    /// CM-UI2: a write whose plan the app has not answered yet: its preview call waits for the page.
+    pub fn previewing(&self) -> bool {
+        !self.handed && self.preview_action.is_some() && self.preview.is_none() && self.preview_error.is_none()
+    }
+
+    /// CM-UI2: the reason the app refuses this plan (its `refused` text), if it does.
+    pub fn refused(&self) -> Option<&str> {
+        self.preview.as_ref()?.get("refused")?.as_str().map(str::trim).filter(|r| !r.is_empty())
+    }
+
     pub fn call(&self) -> ActionCall {
-        ActionCall { rid: self.rid.clone(), action: self.action.clone(), args: self.args.clone() }
+        match (&self.preview_action, self.previewing()) {
+            (Some(p), true) => ActionCall { rid: self.rid.clone(), action: p.clone(), args: self.args.clone(), preview_of: Some(self.action.clone()) },
+            _ => ActionCall { rid: self.rid.clone(), action: self.action.clone(), args: self.args.clone(), preview_of: None },
+        }
     }
 }
 
@@ -113,12 +143,16 @@ impl Armory {
             agent: req.agent.clone().filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "an agent".into()),
             args: req.args.clone().unwrap_or(Value::Null),
             handed: !spec.write,
+            preview_action: spec.preview.clone().filter(|_| spec.write),
+            preview: None,
+            preview_error: None,
         };
         if let Err(e) = self.save_action(&offer) {
             return InboxEvent::Answered(self.action_answer_state(rid, "failed", Some(id), e.to_string(), None));
         }
         if spec.write {
-            self.action_answer_state(rid, "waiting", Some(id), format!("waiting for the user's approval: {} in '{}'", offer.title, offer.name), None);
+            let msg = if offer.previewing() { format!("asking '{}' for the plan, then the user's approval: {}", offer.name, offer.title) } else { format!("waiting for the user's approval: {} in '{}'", offer.title, offer.name) };
+            self.action_answer_state(rid, "waiting", Some(id), msg, None);
             InboxEvent::ActionOffer(offer)
         } else {
             self.action_answer_state(rid, "waiting", Some(id), format!("handed to '{}'; waiting for its answer", offer.name), None);
@@ -126,7 +160,8 @@ impl Armory {
         }
     }
 
-    /// The write actions waiting for the person (oldest first).
+    /// The write actions waiting for the person (oldest first). A write whose plan is still asked is listed too: its prompt
+    /// shows that the plan is coming, and Decline already works.
     pub fn action_pending(&self) -> Vec<ActionOffer> {
         let mut v: Vec<ActionOffer> = std::fs::read_dir(self.inbox_dir().join("staged"))
             .into_iter()
@@ -150,31 +185,54 @@ impl Armory {
             let r = self.action_answer_state(rid, "declined", Some(&o.id), format!("the user declined: {} in '{}'; nothing was changed", o.title, o.name), None);
             return Ok((r, None));
         }
+        if o.previewing() {
+            return Err(ArmoryError::WrongState(format!("the plan of '{rid}' is not in yet; allow it once '{}' answers it", o.name)));
+        }
+        if let Some(why) = o.refused() {
+            return Err(ArmoryError::WrongState(format!("'{}' refuses this plan: {why}", o.name)));
+        }
         o.handed = true;
         self.save_action(&o)?;
         let r = self.action_answer_state(rid, "waiting", Some(&o.id), format!("the user approved; handed to '{}', waiting for its answer", o.name), None);
         Ok((r, Some(o)))
     }
 
-    /// The handed calls of app `id` with no answer yet (after an OS restart the app takes them again).
+    /// The handed calls of app `id` with no answer yet (after an OS restart the app takes them again), and the preview calls
+    /// of its writes whose plan is still asked (CM-UI2).
     pub fn action_handed(&self, id: &str) -> Vec<ActionOffer> {
         let mut v: Vec<ActionOffer> = std::fs::read_dir(self.inbox_dir().join("staged"))
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| store::read_json::<ActionOffer>(&e.path().join(RECORD)).ok().flatten())
-            .filter(|o| o.handed && o.id == id && self.inbox_result(&o.rid).is_some_and(|r| r.state == "waiting"))
+            .filter(|o| (o.handed || o.previewing()) && o.id == id && self.inbox_result(&o.rid).is_some_and(|r| r.state == "waiting"))
             .collect();
         v.sort_by(|a, b| a.rid.cmp(&b.rid));
         v
     }
 
     /// App `id`'s page answers call `rid`: `Ok(result)` = done, `Err(text)` = failed. Only the app the request named, and only
-    /// for a call handed to it.
+    /// for a call handed to it. CM-UI2: the answer to a preview call is the plan: it is kept for the prompt, and the request
+    /// stays `waiting` for the person.
     pub fn action_done(&self, id: &str, rid: &str, outcome: std::result::Result<Value, String>) -> Result<InboxResult> {
-        let o = self.action_record(rid).filter(|o| o.id == id && o.handed).ok_or_else(|| ArmoryError::WrongState(format!("app '{id}' has no action call '{rid}' to answer")))?;
+        let mut o = self.action_record(rid).filter(|o| o.id == id && (o.handed || o.previewing())).ok_or_else(|| ArmoryError::WrongState(format!("app '{id}' has no action call '{rid}' to answer")))?;
         if self.inbox_result(rid).is_none_or(|r| r.state != "waiting") {
             return Err(ArmoryError::WrongState(format!("action call '{rid}' is already answered")));
+        }
+        if o.previewing() {
+            let msg = match outcome {
+                Ok(plan) => {
+                    o.preview = Some(plan);
+                    format!("'{}' answered the plan; waiting for the user's approval: {}", o.name, o.title)
+                }
+                Err(e) => {
+                    let m = format!("'{}' could not answer the plan ({e}); waiting for the user's approval: {}", o.name, o.title);
+                    o.preview_error = Some(e);
+                    m
+                }
+            };
+            self.save_action(&o)?;
+            return Ok(self.action_answer_state(rid, "waiting", Some(id), msg, None));
         }
         Ok(match outcome {
             Ok(v) => self.action_answer_state(rid, "done", Some(id), format!("'{}' ran {}", o.name, o.action), Some(v)),
