@@ -438,7 +438,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = store::create_fresh_with(&tmp, std::fs::OpenOptions::new().mode(0o600))?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
