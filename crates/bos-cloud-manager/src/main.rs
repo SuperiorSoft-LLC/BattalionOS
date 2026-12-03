@@ -233,7 +233,7 @@ fn serve(raw: &[String]) -> ExitCode {
     // Refuse a non-loopback address before touching anything else. Taking over, the old manager's socket may close a
     // moment after its lock is dropped: retry until the deadline.
     let server = loop {
-        match http::bind(addr) {
+        match http::bind(addr, Duration::from_millis(settings.read_timeout_ms)) {
             Ok(s) => break s,
             Err(http::BindError::Io(e)) if proceeding.as_ref().is_some_and(|r| !deadline_left(r).is_zero()) => {
                 log(&format!("takeover: {addr} not free yet ({e}); retrying"));
@@ -342,7 +342,7 @@ fn serve(raw: &[String]) -> ExitCode {
     }
     log(&format!("serving {} on http://{addr} (instance {instance}, state {})", manager::VERSION, root.display()));
     let handed_over = loop {
-        http::serve(&server, &mgr, settings.max_body_bytes, Duration::from_millis(settings.poll_ms), &stop);
+        http::serve(&server, &mgr, http::Limits { max_body_bytes: settings.max_body_bytes, deadline: Duration::from_millis(settings.request_deadline_ms) }, Duration::from_millis(settings.poll_ms), &stop);
         let Some(tx) = mgr.handover() else { break false };
         let u = mgr.updater().expect("a handover needs the updater");
         match takeover::release(&u.ctx(), &tx) {
