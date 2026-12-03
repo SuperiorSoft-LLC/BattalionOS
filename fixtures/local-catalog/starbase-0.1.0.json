@@ -38,12 +38,13 @@
     "tmpfs": ["/tmp"]
   },
   "health": {
-    "http": { "port": "http", "path": "/healthz", "expect": 200 },
+    "exec": ["/starbase-server", "healthcheck"],
     "intervalMs": 5000,
     "timeoutMs": 3000,
     "retries": 3,
     "startPeriodMs": 30000
   },
+  "web": { "port": "http", "path": "/" },
   "resources": { "memoryMb": 256, "memoryMinMb": 128 },
   "update": { "strategy": "recreate", "backup": true }
 }

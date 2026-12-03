@@ -213,9 +213,20 @@ impl LocalServices {
 
     /// The engine over `rt`, with the numbers of `os.json` `"services"` (the desktop's form of `manager.json` settings)
     /// and the cosign verifier (without it every signed manifest was refused `image-signature`; CM-E2E-1).
+    /// CM-BKP-1: with the backup helper of `services.backupImage` / `backupCosignKey` / `keepBackups`, when set (an
+    /// update that needs a snapshot is refused `no-snapshot` without one).
     fn engine<'a>(&'a self, rt: &'a dyn ContainerRuntime) -> Result<Engine<'a>, String> {
-        let settings = battalion_services::EngineSettings::from_settings(&self.os_section());
-        Ok(Engine::new(rt, &self.state, self.engine_target()).map_err(refusal)?.with_settings(settings).with_verifier(&COSIGN))
+        let section = self.os_section();
+        let settings = battalion_services::EngineSettings::from_settings(&section);
+        let engine = Engine::new(rt, &self.state, self.engine_target()).map_err(refusal)?.with_settings(settings).with_verifier(&COSIGN);
+        Ok(match battalion_services::BackupConfig::from_settings(&section) {
+            Ok(Some(cfg)) => engine.with_backups(cfg),
+            Ok(None) => engine,
+            Err(why) => {
+                eprintln!("services: no backups: {why}");
+                engine
+            }
+        })
     }
 
     fn check_target(target: &str) -> Result<(), String> {
@@ -718,6 +729,13 @@ impl LocalServices {
         let installed = self.state.installed(service).ok().flatten();
         let name = m.as_ref().map(|m| m.name.clone()).or_else(|| self.state.manifest(service).ok().flatten().map(|m| m.name)).unwrap_or_else(|| service.to_string());
         let mut page = page_plan(&plan, &target, &name);
+        if plan.backup {
+            let est = self.engine(&*rt).and_then(|e| e.backup_estimate(service).map_err(refusal));
+            if let Err(e) = &est {
+                eprintln!("services: backup estimate of {service}: {e}");
+            }
+            with_backup_estimate(&mut page, &plan.op, est.ok().flatten());
+        }
         if let Some(i) = installed {
             page["fromVersion"] = json!(i.version);
         }
@@ -1116,6 +1134,21 @@ pub(crate) fn asked_of(m: &ServiceManifest, req: &Value) -> BTreeMap<(String, St
 }
 
 /// The engine plan as the plan sheet draws it (types.ts `Plan`). Nothing secret is in either.
+/// CM-BKP-1: the plan line of a snapshot, "Backup before update: about 12.3 MB" (the estimate is the data's size before
+/// compression; "size unknown" when the helper could not measure it).
+pub fn backup_text(op: &str, estimate: Option<u64>) -> String {
+    let size = estimate.map_or_else(|| "size unknown".to_string(), |b| format!("about {}", battalion_services::backup::human_size(b)));
+    format!("Backup before {op}: {size}")
+}
+
+/// Puts the size estimate on the plan sheet's backup line (a plan without one is left as it is).
+pub fn with_backup_estimate(page: &mut Value, op: &str, estimate: Option<u64>) {
+    if let Some(c) = page["changes"].as_array_mut().and_then(|a| a.iter_mut().find(|c| c["kind"] == "backup")) {
+        c["text"] = json!(backup_text(op, estimate));
+        c["estimateBytes"] = json!(estimate);
+    }
+}
+
 pub fn page_plan(p: &Plan, target: &str, name: &str) -> Value {
     let mut changes = Vec::new();
     for i in &p.images {
@@ -1162,7 +1195,7 @@ pub fn page_plan(p: &Plan, target: &str, name: &str) -> Value {
         changes.push(json!({"kind": "route", "text": format!("Route {}{} to {}", r.domain, r.path, r.service)}));
     }
     if p.backup {
-        changes.push(json!({"kind": "backup", "text": "Back up the data first"}));
+        changes.push(json!({"kind": "backup", "text": backup_text(&p.op, None)}));
     }
     let warnings: Vec<Value> = p
         .warnings
@@ -1204,6 +1237,17 @@ mod tests {
         assert!(entry_path(d, "../x/service.json").is_err());
         assert!(entry_path(d, "https://example.test/service.json").is_err());
         assert_eq!(entry_path(d, "starbase/1.0.0/service.json").unwrap(), d.join("starbase/1.0.0/service.json"));
+    }
+
+    #[test]
+    fn the_backup_line_shows_the_estimate() {
+        assert_eq!(backup_text("update", Some(12_345_678)), "Backup before update: about 12.3 MB");
+        assert_eq!(backup_text("rollback", None), "Backup before rollback: size unknown");
+        let p = Plan { op: "update".into(), backup: true, ..Default::default() };
+        let mut page = page_plan(&p, THIS_PC, "Starbase");
+        with_backup_estimate(&mut page, "update", Some(2_000));
+        let line = page["changes"].as_array().unwrap().iter().find(|c| c["kind"] == "backup").unwrap().clone();
+        assert_eq!((line["text"].as_str(), line["estimateBytes"].as_u64()), (Some("Backup before update: about 2.0 kB"), Some(2_000)));
     }
 
     #[test]

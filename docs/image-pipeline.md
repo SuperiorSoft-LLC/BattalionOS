@@ -46,22 +46,26 @@ key>`; it is not part of this pipeline and has not been run.
 
 ## The catalog: `scripts/local-catalog.sh` (or `.ps1`)
 
-Publishes the four images, then writes and signs the catalog:
+Publishes the five images, then writes and signs the catalog:
 
 | Image | Source | Repository |
 |---|---|---|
 | postgres | mirror of `postgres:17.2-alpine` (design C3) | `127.0.0.1:18980/bos/mirror/postgres:17.2.0` |
 | caddy | mirror of `caddy:2.9.1-alpine` (design C3) | `127.0.0.1:18980/bos/mirror/caddy:2.9.1` |
 | starbase | `docker load` of the C6 proof image (`STARBASE_TAR`), smoke-tested on `/healthz` against the postgres mirror first | `127.0.0.1:18980/bos/starbase:0.1.0` |
+| bos-backup | built from `crates/bos-backup/Dockerfile` (`-j 2`): the backup helper, busybox + the PostgreSQL 17 client + `/bos-backup` (CM-BKP-1) | `127.0.0.1:18980/bos/backup:<workspace version>` |
 | bos-cloud-manager | built from `crates/bos-cloud-manager/Dockerfile` (`-j 2`) | `127.0.0.1:18980/bos/cloud-manager:<workspace version>` |
 
 The catalog lists the three **services** (starbase, postgres, caddy). bos-cloud-manager is the engine itself, not a
-service the Services app installs, so it is signed and listed in `images.txt` but has no catalog entry.
+service the Services app installs, so it is signed and listed in `images.txt` but has no catalog entry. So is bos-backup:
+an engine sets it as `backupImage` with `backupCosignKey` (This PC: `os.json` `services`; a server: signed
+`settings.set`), and an update of a service with data is refused `no-snapshot` until it is set.
 
 Output in `<local repo>/test-catalog/local/`: `catalog.json` + `catalog.json.minisig`, `manifests/*.json` +
-`.minisig` (starbase's manifest is `fixtures/local-catalog/starbase-0.1.0.json`, copied unmodified from WebServices
-rust-port b2d3f26 `docker/starbase/manifest.json`, the commit the tar was built from; postgres and caddy start from
-`crates/battalion-services/fixtures/catalog/manifests/`), and `images.txt` (all four `ref@digest`). It ends by checking
+`.minisig` (starbase's manifest is `fixtures/local-catalog/starbase-0.1.0.json`, copied from WebServices rust-port b2d3f26
+`docker/starbase/manifest.json`, with C6c's (rust-port 5e79cb9, `starbase-c6c.tar`) `health.exec`
+`["/starbase-server","healthcheck"]` and `web` block on port `http`; postgres and caddy start from
+`crates/battalion-services/fixtures/catalog/manifests/`), and `images.txt` (every `ref@digest`). It ends by checking
 the catalog signature, each manifest signature and each image signature, prints one line per failure and exits with
 the number of failures.
 
@@ -90,8 +94,10 @@ works on this PC: the image addresses are its loopback.
 One command re-runs the Cloud Manager scenario on a **simulated server** (`bos-test-e2e-srv`, the `scripts/test-server`
 image) and on This PC, through the desktop's own Services calls (`crates/battalion-desktop/tests/cm_e2e.rs`): add server
 (TOFU pin, checks, the manager from this pipeline's signed image), the local catalog (probe, trust key 72B6A8F666FC55DD,
-add), `settings.set` (`domain`, `edgeTls internal`), StarbaseCMS + PostgreSQL behind Caddy (`/healthz` through Caddy),
-update and rollback, `manager.update` by takeover, remove everything and the server; then one service on This PC.
+add), `settings.set` (`domain`, `edgeTls internal`, `backupImage` + `backupCosignKey`), StarbaseCMS + PostgreSQL behind
+Caddy (`/healthz` through Caddy), update and rollback (CM-BKP-1, step 5: starbase 0.1.1 says `stateSchema: 2`, so the
+update takes a `pg_dump` snapshot first and the rollback restores it; a row written before the update is there after
+the rollback, a row written after the update is gone), `manager.update` by takeover, remove everything and the server; then one service on This PC.
 It publishes its own test tags (`*-bos-test-e2e*`), works on a sandboxed copy of the catalog in `%TEMP%os-test-e2e-run`,
 prints a PASS/FAIL table and removes what it made by name (`-Keep` leaves it, `-CleanOnly` removes it). The sim reaches this
 PC's registry through a pull-through `registry:2` on its own loopback `127.0.0.1:18980`, so the catalog's addresses hold

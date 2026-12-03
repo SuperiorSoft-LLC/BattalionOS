@@ -11,10 +11,12 @@
 # catalog and test keys in <local repo>\test-catalog\local and test-keys\local-pipeline (read only), scripts/image-publish.sh.
 # What it makes, all removed at the end by name (no prune):
 #   - images pushed to the local registry under test tags (bos/cloud-manager:bos-test-e2e-1 and -2, the manager and its
-#     re-signed N+1 build; bos/starbase:0.1.0-bos-test-e2e (starbase plus a wget probe), bos/starbase:0.1.1-bos-test-e2e
-#     and bos/mirror/caddy:2.9.2-bos-test-e2e, trivial N+1 retags)
+#     re-signed N+1 build; bos/starbase:0.1.1-bos-test-e2e and bos/mirror/caddy:2.9.2-bos-test-e2e, trivial N+1 retags;
+#     starbase 0.1.1's manifest says stateSchema 2, a data migration, so step 5 snapshots and restores)
 #     and their local tags;
 #     registry:2 keeps no delete API on, so the registry's copies stay under those test tags;
+#   - the backup helper (CM-BKP-1) is the catalog's own signed bos/backup image (images.txt `backup`), not a test tag;
+#     the sim's snapshots are in its battalion-backups volume, removed with the sim;
 #   - a run folder %TEMP%\bos-test-e2e-run: a sandboxed copy of the catalog with starbase 0.1.1 added, re-signed with the
 #     catalog TEST key (same signer, key id 72B6A8F666FC55DD);
 #   - the test (crates/battalion-desktop/tests/cm_e2e.rs) makes the sim container bos-test-e2e-srv and its volume, and a
@@ -35,7 +37,7 @@ $KeyDir = Join-Path $LocalRepo 'test-keys\local-pipeline'
 $Run = Join-Path $env:TEMP 'bos-test-e2e-run'
 $Reg = '127.0.0.1:18980'
 $KeyId = '72B6A8F666FC55DD'
-$Tags = @("$Reg/bos/cloud-manager:bos-test-e2e-1", "$Reg/bos/cloud-manager:bos-test-e2e-2", "$Reg/bos/starbase:0.1.0-bos-test-e2e", "$Reg/bos/starbase:0.1.1-bos-test-e2e", "$Reg/bos/mirror/caddy:2.9.2-bos-test-e2e")
+$Tags = @("$Reg/bos/cloud-manager:bos-test-e2e-1", "$Reg/bos/cloud-manager:bos-test-e2e-2","$Reg/bos/starbase:0.1.1-bos-test-e2e", "$Reg/bos/mirror/caddy:2.9.2-bos-test-e2e")
 $bash = Join-Path ${env:ProgramFiles} 'Git\bin\bash.exe'
 if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $Root 'target' }
 
@@ -54,7 +56,10 @@ $freeMemGb = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 
 if ($freeGb -lt 10) { throw "cm-e2e: only $freeGb GB free on C: (10 needed)" }
 if ($freeMemGb -lt 4) { throw "cm-e2e: only $freeMemGb GB memory free (4 needed)" }
 if ((docker container inspect -f '{{.State.Running}}' bos-local-registry 2>$null) -ne 'true') { throw 'cm-e2e: bos-local-registry is not running (scripts/image-publish.sh registry)' }
-foreach ($f in @("$CatalogSrc\catalog.json", "$KeyDir\catalog-test.key", "$KeyDir\cosign.pub")) { if (-not (Test-Path $f)) { throw "cm-e2e: $f is missing (run scripts/local-catalog.ps1 first)" } }
+foreach ($f in @("$CatalogSrc\catalog.json", "$CatalogSrc\images.txt", "$KeyDir\catalog-test.key", "$KeyDir\cosign.pub")) { if (-not (Test-Path $f)) { throw "cm-e2e: $f is missing (run scripts/local-catalog.ps1 first)" } }
+# CM-BKP-1: the signed backup helper the catalog script published.
+$Backup = Get-Content "$CatalogSrc\images.txt" | Where-Object { $_ -match '^backup (\S+)$' } | ForEach-Object { $Matches[1] } | Select-Object -First 1
+if (-not $Backup) { throw 'cm-e2e: images.txt has no backup image (run scripts/local-catalog.ps1 again: it publishes bos/backup)' }
 if (-not (docker image inspect bos-test-srv:b4 2>$null)) { docker build -q -t bos-test-srv:b4 (Join-Path $Root 'scripts\test-server') | Out-Null }
 
 # The Docker build context is the repository root: a cargo target inside it would be sent whole.
@@ -84,16 +89,13 @@ $Mgr = Publish @('--repo', 'bos/cloud-manager', '--tag', 'bos-test-e2e-1', '--do
 Write-Host '##infantry progress 2/4 the re-signed manager build (N+1) and starbase 0.1.1 (a trivial retag)'
 "FROM $Mgr`nLABEL org.battalionos.test=bos-test-e2e-2`n" | Set-Content -NoNewline "$Run\ctx\manager-next.Dockerfile"
 $MgrNext = Publish @('--repo', 'bos/cloud-manager', '--tag', 'bos-test-e2e-2', '--dockerfile', "$Run\ctx\manager-next.Dockerfile", '--context', "$Run\ctx")
-# Starbase's image is distroless with no wget, so its manifest's `health.http` (a wget probe inside the container, see
-# battalion-services spec.rs) can never pass and the engine undoes the install. Until the starbase image ships a probe (see
-# the CM-E2E-1 report), the test images add a static busybox as /bin/wget on top of the catalog's image: starbase
-# 0.1.0-bos-test-e2e (pinned in the sandboxed 0.1.0 manifest) and 0.1.1-bos-test-e2e (one more label, the N+1).
-$sb0 = Get-Content "$Cat\manifests\starbase-0.1.0.json" -Raw | ConvertFrom-Json
-"FROM busybox:1.36-musl AS bb`nFROM $($sb0.image.ref)@$($sb0.image.digest)`nCOPY --from=bb /bin/busybox /bin/wget`nLABEL org.battalionos.test=bos-test-e2e-starbase-probe`n" | Set-Content -NoNewline "$Run\ctx\starbase-probe.Dockerfile"
-$null = Publish @('--repo', 'bos/starbase', '--tag', '0.1.0-bos-test-e2e', '--dockerfile', "$Run\ctx\starbase-probe.Dockerfile", '--context', "$Run\ctx", '--manifest', "$Cat\manifests\starbase-0.1.0.json")
+# Starbase C6c ships its own probe (health.exec /starbase-server healthcheck) and web block, so the catalog's 0.1.0 runs
+# as published (no test overlay). 0.1.1 is a retag with one more label; its manifest says stateSchema 2 (a data
+# migration; Starbase's are forward-only), so the update snapshots the database first and the rollback restores it.
 $sbp = Get-Content "$Cat\manifests\starbase-0.1.0.json" -Raw | ConvertFrom-Json
 "FROM $($sbp.image.ref)@$($sbp.image.digest)`nLABEL org.battalionos.test=bos-test-e2e-starbase-0.1.1`n" | Set-Content -NoNewline "$Run\ctx\starbase-next.Dockerfile"
 $sbp.version = '0.1.1'
+$sbp.stateSchema = 2
 $sbp | ConvertTo-Json -Depth 20 | Set-Content "$Cat\manifests\starbase-0.1.1.json"
 $null = Publish @('--repo', 'bos/starbase', '--tag', '0.1.1-bos-test-e2e', '--dockerfile', "$Run\ctx\starbase-next.Dockerfile", '--context', "$Run\ctx", '--manifest', "$Cat\manifests\starbase-0.1.1.json")
 $cd0 = Get-Content "$Cat\manifests\caddy-2.9.1.json" -Raw | ConvertFrom-Json
@@ -103,15 +105,7 @@ $cd0 | ConvertTo-Json -Depth 20 | Set-Content "$Cat\manifests\caddy-2.9.2.json"
 $null = Publish @('--repo', 'bos/mirror/caddy', '--tag', '2.9.2-bos-test-e2e', '--dockerfile', "$Run\ctx\caddy-next.Dockerfile", '--context', "$Run\ctx", '--manifest', "$Cat\manifests\caddy-2.9.2.json")
 
 Write-Host '##infantry progress 3/4 the sandboxed catalog (starbase 0.1.1 added, re-signed with the catalog test key)'
-# Starbase is served behind Caddy at starbase.<target domain>: its manifest names its web port (the local catalog's
-# copy of the WebServices manifest has no web block, so the edge would route nothing; see the CM-E2E-1 report).
-foreach ($v in @('0.1.0', '0.1.1')) {
-    $p = "$Cat\manifests\starbase-$v.json"
-    $m = Get-Content $p -Raw | ConvertFrom-Json
-    if (-not $m.web) { $m | Add-Member -NotePropertyName web -NotePropertyValue ([pscustomobject]@{ port = 'http'; path = '/'; domain = 'auto' }) }
-    $m | ConvertTo-Json -Depth 20 | Set-Content $p
-}
-$c = Get-Content "$Cat\catalog.json" -Raw | ConvertFrom-Json
+$c =Get-Content "$Cat\catalog.json" -Raw | ConvertFrom-Json
 $sb = $c.services | Where-Object id -eq 'starbase'
 $sb.versions = @($sb.versions | Where-Object version -ne '0.1.1') + @([pscustomobject]@{ version = '0.1.1'; manifestUrl = 'manifests/starbase-0.1.1.json'; manifestSigUrl = 'manifests/starbase-0.1.1.json.minisig' })
 $cd = $c.services | Where-Object id -eq 'caddy'
@@ -131,6 +125,7 @@ $env:BOS_E2E_MANAGER_NEXT = $MgrNext
 $env:BOS_E2E_COSIGN_PUB = "$KeyDir\cosign.pub"
 $env:BOS_E2E_STARBASE_NEXT = '0.1.1'
 $env:BOS_E2E_CADDY_NEXT = '2.9.2'
+$env:BOS_E2E_BACKUP_IMAGE = $Backup
 if ($Keep) { $env:BOS_E2E_KEEP = '1' }
 # Never the owner's instance: the scenario's HOME is a temp folder made by the test; these must not leak in.
 Get-ChildItem env: | Where-Object { $_.Name -match '^(BATTALION_|INFANTRY_|AGENTHQ_)' } | ForEach-Object { Remove-Item "env:$($_.Name)" }

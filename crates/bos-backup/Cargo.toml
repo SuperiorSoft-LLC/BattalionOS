@@ -1,0 +1,13 @@
+[package]
+name = "bos-backup"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "The backup helper (CM-BKP-1): pg_dump / pg_restore of a service's provisioned Postgres database, run by the engine inside a short-lived helper container. Built static (musl) into an Alpine image with the PostgreSQL client."
+
+[[bin]]
+name = "bos-backup"
+path = "src/main.rs"
+
+# No dependencies: std only, so the helper image builds in seconds.
+[dependencies]
