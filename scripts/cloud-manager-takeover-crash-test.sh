@@ -156,7 +156,9 @@ for c in ${CASES:-$ALL}; do
     old.prepared|old.watchdog-started|old.next-started) run_case "$c" $V2 "-e BATTALION_KILL_AT=$c" aborted ;;
     old.releasing|old.restart-off|old.renamed) run_case "$c" $V2 "-e BATTALION_KILL_AT=$c" rolled-back ;;
     old.released) run_case "$c" $V2 "-e BATTALION_KILL_AT=$c" committed ;;
-    new.start|new.locked|new.bound|new.checked|new.renamed) run_case "$c" "$P-kill-${c//./-}" "" rolled-back ;;
+    # new.start: the new manager may die before the old one releases (then no handover at all: aborted).
+    new.start) run_case "$c" "$P-kill-${c//./-}" "" rollback ;;
+    new.locked|new.bound|new.checked|new.renamed) run_case "$c" "$P-kill-${c//./-}" "" rolled-back ;;
     new.restart-on) run_case "$c" "$P-kill-${c//./-}" "" any ;;
     new.committed|new.cleaned) run_case "$c" "$P-kill-${c//./-}" "" committed ;;
     wd.start) run_case "$c" $V2 "-e BATTALION_KILL_AT=$c" committed ;;

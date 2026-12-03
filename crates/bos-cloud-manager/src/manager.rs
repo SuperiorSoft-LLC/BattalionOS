@@ -74,6 +74,37 @@ impl Manager {
         self.updater.as_ref().and_then(|u| u.pending.lock().ok().and_then(|p| p.clone()))
     }
 
+    /// Settle an open takeover record in this (serving) manager's favour and write the outcome's audit line once.
+    /// `my_tx`: this manager's own `--takeover-tx`.
+    pub fn settle_takeover(&self, my_tx: Option<&str>) {
+        let Some(u) = &self.updater else { return };
+        let ctx = u.ctx();
+        match takeover::reconcile(&ctx, my_tx) {
+            Ok(takeover::Outcome::Audit { outcome, record }) => {
+                let e = battalion_services_auth::audit::Entry {
+                    at: takeover::now_ms(),
+                    actor: "manager".into(),
+                    op: Op::ManagerUpdate.name().into(),
+                    subject: crate::release::MANAGER_ID.into(),
+                    plan_sha256: Some(record.manifest_sha256.clone()),
+                    outcome: outcome.into(),
+                    ..Default::default()
+                };
+                match self.devices.audit(e) {
+                    Ok(()) => {
+                        crate::log(&format!("takeover {}: {outcome} ({})", record.tx, record.reason.as_deref().unwrap_or(&record.version)));
+                        if let Err(e) = takeover::mark_audited(&ctx, &record.tx) {
+                            crate::log(&format!("takeover {}: cannot mark audited: {e}", record.tx));
+                        }
+                    }
+                    Err(e) => crate::log(&format!("takeover {}: audit failed: {e}", record.tx)),
+                }
+            }
+            Ok(takeover::Outcome::Nothing) => {}
+            Err(e) => crate::log(&format!("takeover: cannot settle the record: {e}")),
+        }
+    }
+
     /// The takeover was given up (`release` said no): serve on.
     pub fn clear_handover(&self) {
         if let Some(u) = &self.updater {
@@ -177,6 +208,8 @@ impl Manager {
             }
             Err(e) => {
                 crate::log(&format!("manager.update {}: {e}", release.version));
+                // A prepare that failed half way left an aborted record: audit it now.
+                self.settle_takeover(None);
                 let r = match e {
                     PrepareError::Busy => Refusal::Busy,
                     PrepareError::Image(_) => Refusal::DigestMismatch,

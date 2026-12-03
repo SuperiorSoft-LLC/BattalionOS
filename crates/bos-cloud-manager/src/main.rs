@@ -316,30 +316,12 @@ fn serve(raw: &[String]) -> ExitCode {
             Err(e) => return fail(&format!("takeover {}: not committed ({e})", r.tx)),
         }
     }
-    // Whoever holds the serving lock settles an open takeover and writes its audit line (the audit chain is ours).
-    if let Some(u) = &updater {
-        let ctx = u.ctx();
-        match takeover::reconcile(&ctx, takeover_tx.as_deref()) {
-            Ok(takeover::Outcome::Audit { outcome, record }) => {
-                let e = battalion_services_auth::audit::Entry { at: takeover::now_ms(), actor: "manager".into(), op: "manager.update".into(), subject: release::MANAGER_ID.into(), plan_sha256: Some(record.manifest_sha256.clone()), outcome: outcome.into(), ..Default::default() };
-                match devices.audit(e) {
-                    Ok(()) => {
-                        log(&format!("takeover {}: {outcome} ({})", record.tx, record.reason.as_deref().unwrap_or(&record.version)));
-                        if let Err(e) = takeover::mark_audited(&ctx, &record.tx) {
-                            log(&format!("takeover {}: cannot mark audited: {e}", record.tx));
-                        }
-                    }
-                    Err(e) => log(&format!("takeover {}: audit failed: {e}", record.tx)),
-                }
-            }
-            Ok(takeover::Outcome::Nothing) => {}
-            Err(e) => log(&format!("takeover: cannot settle the record: {e}")),
-        }
-    }
     let mut mgr = manager::Manager::new(state, runtime, devices);
     if let Some(u) = updater {
         mgr = mgr.with_updater(u);
     }
+    // Whoever holds the serving lock settles an open takeover and writes its audit line (the audit chain is ours).
+    mgr.settle_takeover(takeover_tx.as_deref());
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -354,10 +336,14 @@ fn serve(raw: &[String]) -> ExitCode {
         let u = mgr.updater().expect("a handover needs the updater");
         match takeover::release(&u.ctx(), &tx) {
             Ok(true) => break true,
-            Ok(false) => mgr.clear_handover(),
+            Ok(false) => {
+                mgr.clear_handover();
+                mgr.settle_takeover(None);
+            }
             Err(e) => {
                 log(&format!("takeover {tx}: release failed: {e}; still serving"));
                 mgr.clear_handover();
+                mgr.settle_takeover(None);
             }
         }
     };
