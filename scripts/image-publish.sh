@@ -23,6 +23,7 @@
 # Environment (all optional):
 #   BOS_REGISTRY_PORT   the local registry's loopback port (default 18980)
 #   BATTALION_HOME      the BattalionOS dir (default %LOCALAPPDATA%\SuperiorSoft\BattalionOS, ~/.local/share/... elsewhere)
+#   BOS_MIN_FREE_GB     refuse to build, load or pull when the disk holding Docker's data has less free (default 10)
 #   COSIGN              a cosign binary; else cosign on PATH; else v3.1.6 is downloaded to <BattalionOS dir>/tools and
 #                       checked against the sha256 pinned below
 #
@@ -183,6 +184,14 @@ REF="$REGISTRY/$REPO"
 SMOKE_NAME=bos-c1l-smoke-$$
 trap 'docker rm -f "$SMOKE_NAME" >/dev/null 2>&1 || true' EXIT
 
+# ---- 0. disk guard: image builds and pulls are what fill a small disk fastest ----
+MIN_FREE_GB=${BOS_MIN_FREE_GB:-10}
+free_gb() { df -Pk "${DOCKER_DATA_DIR:-${LOCALAPPDATA:-$HOME}}" 2>/dev/null | awk 'NR==2{print int($4/1048576)}'; }
+FREE=$(free_gb)
+[ -n "$FREE" ] || die "cannot read the free disk space (set DOCKER_DATA_DIR to the folder that holds Docker's data)"
+[ "$FREE" -ge "$MIN_FREE_GB" ] || die "only ${FREE} GB free, under BOS_MIN_FREE_GB=${MIN_FREE_GB}: not building"
+echo "disk: ${FREE} GB free (minimum ${MIN_FREE_GB})"
+
 # ---- 1. the image ----
 if [ -n "$DOCKERFILE" ]; then
   step "building $REF:$TAG (linux/amd64) from $DOCKERFILE"
@@ -190,7 +199,7 @@ if [ -n "$DOCKERFILE" ]; then
   docker build --platform linux/amd64 --provenance=false --sbom=false "${BUILD_ARGS[@]}" -f "$DOCKERFILE" -t "$REF:$TAG" "$CONTEXT"
 elif [ -n "$TAR" ]; then
   step "loading $TAR"
-  out=$(docker load -i "$TAR")
+  out=$(docker load -i "$(winpath "$TAR")")
   echo "$out"
   src=$(echo "$out" | sed -n 's/^Loaded image: //p' | tail -1)
   [ -z "$src" ] && src=$(echo "$out" | sed -n 's/^Loaded image ID: //p' | tail -1)

@@ -34,6 +34,10 @@ engine runs); pin `image.ref`, `image.digest`, `image.platforms` and `signature.
 (`catalog-sign set-image`, which refuses a result that is not a valid manifest). The last line is
 `DIGEST <registry>/<repo>@sha256:<hex>`.
 
+**Disk guard.** Before it builds, loads or pulls, the script checks the free space on the disk that holds Docker's data
+and refuses under `BOS_MIN_FREE_GB` (default 10; `DOCKER_DATA_DIR` names another folder to measure). Builds and pulls
+are what fill a small disk fastest.
+
 `--target ghcr` exists for later and refuses to run without both `--i-mean-ghcr` and `--owner-key <the owner's cosign
 key>`; it is not part of this pipeline and has not been run.
 
