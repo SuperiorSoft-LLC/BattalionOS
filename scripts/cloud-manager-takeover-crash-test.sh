@@ -86,7 +86,8 @@ run_case() {
   local dev; dev=$(docker logs $N 2>&1 | sed -n 's/.*admin device \([^ ]*\) (.*/\1/p' | head -1)
   local before; before=$(docker run --rm -v $VOL:/state --name $P-chk-$RANDOM $V1 check-state | tr -d '\r')
   local devsha; devsha=$(echo "$before" | sed -n 's/.*"devicesSha256":"\([^"]*\)".*/\1/p')
-  local digest; digest=$(id_of "$image" 2>/dev/null || echo "sha256:$(printf '0%.0s' $(seq 1 64))")
+  # A missing image prints "[]" before failing: use a well-formed digest that no image has.
+  local digest; digest=$(id_of "$image" 2>/dev/null) || digest="sha256:$(printf '0%.0s' $(seq 1 64))"
   client manifest --version 0.2.0 --ref "$image" --digest "$digest" --platform "$PLATFORM" --out /keys/rel.json
   client sign --key /keys/$signer.key --in /keys/rel.json --out /keys/rel.minisig
   local ans; ans=$(client update --key /keys/device.key --device "$dev" --manifest /keys/rel.json --sig /keys/rel.minisig 2>&1 | tr -d '\r')
