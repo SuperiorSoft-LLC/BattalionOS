@@ -3,7 +3,7 @@
 
 use battalion_services_api::manifest::Protocol;
 use battalion_services_api::runtime::{
-    ContainerInspect, ContainerSpec, ContainerStatus, ContainerView, EventKind, HealthStatus, Labels, MountView,
+    ContainerInspect, ContainerSpec, ContainerStatus, ContainerView, EventKind, HealthStatus, HostView, Labels, MountView,
     PortView, Publish, RestartPolicy, RuntimeEvent,
 };
 use bollard::models::{
@@ -120,8 +120,19 @@ fn split_port(key: &str) -> Option<(u16, String)> {
     Some((p.parse().ok()?, proto.to_string()))
 }
 
-pub fn inspect(c: ContainerInspectResponse) -> ContainerInspect {
+/// The container as the engine sees it. `repo_digests` comes from the image (a second call), so the caller passes it.
+pub fn inspect(c: ContainerInspectResponse, repo_digests: Vec<String>) -> ContainerInspect {
     let config = c.config.unwrap_or_default();
+    let hc = c.host_config.unwrap_or_default();
+    let host = HostView {
+        privileged: hc.privileged.unwrap_or(false),
+        network_mode: hc.network_mode.unwrap_or_default(),
+        pid_mode: hc.pid_mode.unwrap_or_default(),
+        ipc_mode: hc.ipc_mode.unwrap_or_default(),
+        devices: hc.devices.is_some_and(|d| !d.is_empty()) || hc.device_requests.is_some_and(|d| !d.is_empty()),
+        cap_add: hc.cap_add.unwrap_or_default(),
+        restart_policy: hc.restart_policy.and_then(|r| r.name).map(|n| n.to_string()).unwrap_or_default(),
+    };
     let state = c.state.unwrap_or_default();
     let net = c.network_settings.unwrap_or_default();
     let image_ref = config.image.clone().unwrap_or_default();
@@ -170,6 +181,12 @@ pub fn inspect(c: ContainerInspectResponse) -> ContainerInspect {
         ports,
         networks,
         restart_count: c.restart_count.unwrap_or(0).max(0) as u64,
+        repo_digests,
+        created: c.created.map(|d| d.to_string()).unwrap_or_default(),
+        host,
+        command: config.cmd.filter(|v| !v.is_empty()),
+        entrypoint: config.entrypoint.filter(|v| !v.is_empty()),
+        user: config.user.filter(|u| !u.is_empty()),
     }
 }
 

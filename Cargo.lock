@@ -383,11 +383,13 @@ dependencies = [
 name = "battalion-docker"
 version = "0.1.0"
 dependencies = [
+ "battalion-services",
  "battalion-services-api",
  "bollard",
  "futures-util",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

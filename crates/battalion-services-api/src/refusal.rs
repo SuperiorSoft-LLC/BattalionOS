@@ -88,6 +88,11 @@ refusals! {
     NotInstalled = "not-installed", 409, "the service is not installed";
     NoPrevious = "no-previous", 409, "there is no previous version to roll back to";
     NoSnapshot = "no-snapshot", 409, "rolling back needs a backup of the data, and none exists";
+    // ---- adoption (section 6) ----
+    UnknownContainer = "unknown-container", 404, "no such container on this server";
+    NotAdoptable = "not-adoptable", 409, "that container is managed by a BattalionOS manager or is already adopted";
+    WatchOnly = "watch-only", 422, "that container can only be watched: it runs privileged, uses the Docker socket, host namespaces or devices, or its image has no registry digest";
+    NotAdopted = "not-adopted", 409, "that service was installed, not adopted; remove it instead of releasing it";
     // ---- running ----
     DigestMismatch = "digest-mismatch", 502, "the image pulled does not match the pinned digest; nothing was installed";
     ImageSignature = "image-signature", 502, "the image is not signed by the publisher key in its manifest; nothing was installed";

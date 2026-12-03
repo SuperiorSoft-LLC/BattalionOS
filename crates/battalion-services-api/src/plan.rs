@@ -39,6 +39,45 @@ pub struct Plan {
     pub fit: Option<PlanFit>,
     #[serde(default)]
     pub warnings: Vec<PlanWarning>,
+    /// `adopt` and `release` (section 6): the containers recorded or forgotten. Empty (and absent from the hash) for
+    /// every other op.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopt: Vec<PlanAdopt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdoptAction {
+    /// Recorded as adopted. Nothing in Docker changes.
+    Adopt,
+    /// The record is forgotten. The container keeps running as it is.
+    Release,
+}
+
+/// One container in an `adopt` or `release` plan. The container id is in the hash, so a container recreated between
+/// showing and signing answers `plan-changed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanAdopt {
+    pub container_id: String,
+    pub name: String,
+    /// The service id it is listed under.
+    pub service: String,
+    pub mode: crate::adopt::AdoptMode,
+    /// `compose:<project>/<service>` or `plain`.
+    pub source: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The registry digest (`manage` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// Bind mounts kept as they are (container paths), flagged in the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binds: Vec<String>,
+    /// Env names whose values move into the manager's secrets file (`manage` only). Never the values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+    pub action: AdoptAction,
 }
 
 impl Plan {
@@ -164,4 +203,7 @@ pub mod warnings {
     pub const LOW_MEMORY: (&str, &str) = ("low-memory", "the server is short of memory for this; it may run slowly");
     pub const STATE_SCHEMA_UP: (&str, &str) = ("state-schema-up", "this update changes the data format; a backup is taken first and the old version cannot read the new data");
     pub const DELETE_DATA: (&str, &str) = ("delete-data", "this removes the service's data volumes; it cannot be undone");
+    pub const COMPOSE_FIGHT: (&str, &str) = ("compose-fight", "once managed, running docker compose up for this project will fight the manager; use one or the other");
+    pub const BIND_MOUNT: (&str, &str) = ("bind-mount", "this container mounts host paths; they are kept as they are");
+    pub const ENV_TO_SECRETS: (&str, &str) = ("env-to-secrets", "the container's environment values are copied into the manager's secrets file");
 }

@@ -8,9 +8,9 @@
 //! Every call is recorded ([`FakeRuntime::calls`]) so a test can check the order of steps.
 
 use battalion_services_api::runtime::{
-    ContainerInspect, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerView, Digest, EventStream, ExecResult, HealthStatus, ImageRef,
-    Labels, ListFilter, LogLine, LogOptions, LogStream, MountView, PortView, RegistryAuth, Result, RuntimeError, RuntimeErrorKind,
-    RuntimeEvent, RuntimeInfo, VolumeCreated,
+    ContainerInspect, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerView, Digest, EventStream, ExecResult, HealthStatus, HostView,
+    ImageRef, Labels, ListFilter, LogLine, LogOptions, LogStream, MountView, PortSpec, PortView, RegistryAuth, Result, RuntimeError,
+    RuntimeErrorKind, RuntimeEvent, RuntimeInfo, VolumeCreated, VolumeMount,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
@@ -25,6 +25,29 @@ pub struct FakeContainer {
     pub exit_code: Option<i64>,
     /// Archives put into it: (path, bytes).
     pub archives: Vec<(String, Vec<u8>)>,
+    /// A foreign container's image `RepoDigests` (an engine-made one is pulled by digest and needs none here).
+    pub repo_digests: Vec<String>,
+    /// A foreign container's host options (privileged, network mode...). Engine-made containers ask for none.
+    pub host: HostView,
+    /// A foreign container's bind mounts (the engine never makes one).
+    pub binds: Vec<MountView>,
+    /// A foreign container run from a local image (built or loaded): inspect shows a tag and no digest.
+    pub local_image: bool,
+}
+
+/// What a test container made outside the engine looks like (adoption tests).
+#[derive(Debug, Clone, Default)]
+pub struct Foreign {
+    pub labels: Labels,
+    pub env: BTreeMap<String, String>,
+    pub repo_digests: Vec<String>,
+    pub host: HostView,
+    pub binds: Vec<MountView>,
+    pub volumes: Vec<VolumeMount>,
+    pub ports: Vec<PortSpec>,
+    pub networks: Vec<String>,
+    /// `repository@digest`, or `None` for a local image (`foreign:latest`, no digest, no `RepoDigests`).
+    pub image: Option<ImageRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +62,8 @@ struct Inner {
     images: BTreeSet<String>,
     /// `repository@digest` → the digest the registry really serves (a mismatch test).
     served: BTreeMap<String, Digest>,
+    /// `repository@digest` no registry serves (a local image with `RepoDigests`, as the containerd store gives it).
+    unregistered: BTreeSet<String>,
     containers: BTreeMap<String, FakeContainer>,
     networks: BTreeMap<String, bool>,
     volumes: BTreeMap<String, FakeVolume>,
@@ -104,6 +129,11 @@ impl FakeRuntime {
         self.lock().served.insert(image.pull_ref(), served.into());
     }
 
+    /// No registry serves `repository@digest` (`registry_has` answers false for it).
+    pub fn unregister(&self, pull_ref: &str) {
+        self.lock().unregistered.insert(pull_ref.into());
+    }
+
     /// `exec` of an argv starting with `program` answers this.
     pub fn on_exec(&self, program: &str, result: ExecResult) {
         self.lock().exec.insert(program.into(), result);
@@ -131,21 +161,28 @@ impl FakeRuntime {
 
     /// A container made outside the engine (another manager, or a person): for conflict and adoption tests.
     pub fn add_foreign(&self, name: &str, labels: Labels, status: ContainerStatus) -> String {
+        self.add_foreign_with(name, Foreign { labels, ..Default::default() }, status)
+    }
+
+    /// A container made outside the engine, with the host options, binds and env a test gives.
+    pub fn add_foreign_with(&self, name: &str, f: Foreign, status: ContainerStatus) -> String {
+        let Foreign { labels, env, repo_digests, host, binds, volumes, ports, networks, image } = f;
+        let local_image = image.is_none();
         let mut g = self.lock();
         g.next_id += 1;
         let id = format!("fake{:08}", g.next_id);
         let spec = ContainerSpec {
             name: name.into(),
-            image: ImageRef { repository: "foreign".into(), digest: format!("sha256:{}", "0".repeat(64)) },
+            image: image.unwrap_or_else(|| ImageRef { repository: "foreign".into(), digest: format!("sha256:{}", "0".repeat(64)) }),
             labels,
-            env: Default::default(),
+            env,
             command: None,
             entrypoint: None,
             user: None,
-            ports: vec![],
-            volumes: vec![],
+            ports,
+            volumes,
             tmpfs: vec![],
-            networks: vec![],
+            networks,
             network_alias: None,
             memory_mb: None,
             cpus: None,
@@ -155,7 +192,7 @@ impl FakeRuntime {
             healthcheck: None,
             stop_timeout_ms: None,
         };
-        g.containers.insert(id.clone(), FakeContainer { id: id.clone(), spec, status, health: HealthStatus::None, exit_code: None, archives: vec![] });
+        g.containers.insert(id.clone(), FakeContainer { id: id.clone(), spec, status, health: HealthStatus::None, exit_code: None, archives: vec![], repo_digests, host, binds, local_image });
         id
     }
 
@@ -229,6 +266,13 @@ impl ContainerRuntime for FakeRuntime {
         Ok(served)
     }
 
+    fn registry_has(&self, image: &ImageRef, _auth: Option<&RegistryAuth>) -> Result<bool> {
+        let mut g = self.lock();
+        let r = image.pull_ref();
+        self.enter(&mut g, "registry_has", &r)?;
+        Ok(!g.unregistered.contains(&r))
+    }
+
     fn list(&self, filter: &ListFilter) -> Result<Vec<ContainerView>> {
         let mut g = self.lock();
         self.enter(&mut g, "list", "")?;
@@ -247,14 +291,20 @@ impl ContainerRuntime for FakeRuntime {
         Ok(ContainerInspect {
             id: c.id.clone(),
             name: c.spec.name.clone(),
-            image: c.spec.image.pull_ref(),
-            image_digest: Some(c.spec.image.digest.clone()),
+            image: if c.local_image { format!("{}:latest", c.spec.image.repository) } else { c.spec.image.pull_ref() },
+            image_digest: (!c.local_image).then(|| c.spec.image.digest.clone()),
             status: c.status,
             health: c.health,
             exit_code: c.exit_code,
             labels: c.spec.labels.clone(),
             env: c.spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
-            mounts: c.spec.volumes.iter().map(|v| MountView { kind: "volume".into(), source: v.volume.clone(), target: v.target.clone(), read_only: v.read_only }).collect(),
+            mounts: c
+                .spec
+                .volumes
+                .iter()
+                .map(|v| MountView { kind: "volume".into(), source: v.volume.clone(), target: v.target.clone(), read_only: v.read_only })
+                .chain(c.binds.iter().cloned())
+                .collect(),
             ports: c
                 .spec
                 .ports
@@ -271,6 +321,12 @@ impl ContainerRuntime for FakeRuntime {
                 .collect(),
             networks: c.spec.networks.clone(),
             restart_count: 0,
+            repo_digests: c.repo_digests.clone(),
+            created: String::new(),
+            host: c.host.clone(),
+            command: c.spec.command.clone(),
+            entrypoint: c.spec.entrypoint.clone(),
+            user: c.spec.user.clone(),
         })
     }
 
@@ -293,7 +349,7 @@ impl ContainerRuntime for FakeRuntime {
         let id = format!("fake{:08}", g.next_id);
         g.containers.insert(
             id.clone(),
-            FakeContainer { id: id.clone(), spec: spec.clone(), status: ContainerStatus::Created, health: HealthStatus::None, exit_code: None, archives: vec![] },
+            FakeContainer { id: id.clone(), spec: spec.clone(), status: ContainerStatus::Created, health: HealthStatus::None, exit_code: None, archives: vec![], repo_digests: vec![], host: HostView::default(), binds: vec![], local_image: false },
         );
         Ok(id)
     }

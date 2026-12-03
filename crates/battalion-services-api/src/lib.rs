@@ -15,7 +15,9 @@
 //!   The design lists them under `battalion-services`; their signatures live here so the engine, the Docker client and
 //!   the desktop can be built in parallel against one definition.
 //! - [`names`]: labels and object names (section 7.1).
+//! - [`adopt`]: adoption of existing containers (section 6): `adoptable.list`, `adopt`, the adopted record and manifest.
 
+pub mod adopt;
 pub mod authorizer;
 pub mod canonical;
 pub mod catalog;

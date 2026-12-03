@@ -11,15 +11,19 @@
 //!   instance on `shared: false`, topological order.
 //! - [`planner`]: the install plan (section 7.2) and its `planSha256`, including the memory fit check.
 //!
-//! The executor (journaled apply), health, rollback, adoption and Caddy come in later slices.
+//! - [`adopt`]: adoption of existing containers (section 6, slice B5): `adoptable.list`, `adopt` watch/manage,
+//!   compose groups, `release`, and start/stop/restart/logs of an adopted container.
+//!
+//! The executor (journaled apply), health, rollback and Caddy come in later slices.
 
+pub mod adopt;
 pub mod fake;
 pub mod planner;
 pub mod resolver;
 pub mod state;
 
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
-pub use fake::FakeRuntime;
+pub use fake::{FakeRuntime, Foreign};
 pub use planner::{plan_install, verify_plan, PlanInput, Target};
 pub use resolver::{resolve, Binding, Catalog, MemoryCatalog, Node, Resolution};
 pub use state::{Installed, StateStore};

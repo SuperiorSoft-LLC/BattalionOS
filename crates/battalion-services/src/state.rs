@@ -7,6 +7,7 @@
 //! <root>/audit.jsonl                    append-only, hash-chained
 //! <root>/services/<id>/installed.json   {version, manifestSha256, imageDigest, containerId, state, previous, adopted}
 //! <root>/services/<id>/manifest.json    the exact manifest installed (+ manifest.minisig)
+//! <root>/services/<id>/adopted.json     an adopted `manage` container's manifest, read from inspect (section 6)
 //! <root>/services/<id>/previous/        the previous manifest (kept for rollback)
 //! <root>/bindings.json                  dependency bindings
 //! <root>/secrets/<id>.json              generated and asked secrets (0600 on unix)
@@ -20,6 +21,7 @@
 //! old file or the new one. An unreadable file is an error, never "absent".
 
 use battalion_host::{journal::Journal, lock::LockError, store, Lock};
+use battalion_services_api::adopt::{AdoptedManifest, AdoptedRecord};
 use battalion_services_api::command::{AuditLine, ServiceState};
 use battalion_services_api::{sha256_hex, Refusal, ServiceManifest};
 use serde::{Deserialize, Serialize};
@@ -69,9 +71,9 @@ pub struct Installed {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Previous>,
-    /// Section 6: what an adopted container keeps (its binds, its original name).
+    /// Section 6: set for an adopted container (it then has no `manifest.json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub adopted: Option<Value>,
+    pub adopted: Option<AdoptedRecord>,
 }
 
 /// One dependency binding: `dependent`'s `alias` is served by `provider` with `params`. The generated password lives
@@ -258,15 +260,44 @@ impl StateStore {
         Ok(out)
     }
 
-    /// Every installed service: (instance id, installed.json, manifest).
+    /// Every installed service: (instance id, installed.json, manifest). Adopted containers are not here (they have
+    /// no `service.json`); see [`StateStore::adopted_all`].
     pub fn installed_all(&self) -> io::Result<Vec<(String, Installed, ServiceManifest)>> {
         let mut out = Vec::new();
         for id in self.service_ids()? {
             let inst = self.installed(&id)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{id}: installed.json vanished")))?;
+            if inst.adopted.is_some() {
+                continue;
+            }
             let man = self.manifest(&id)?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{id}: manifest.json is missing")))?;
             out.push((id, inst, man));
         }
         Ok(out)
+    }
+
+    /// Every adopted service: (service id, installed.json, its record).
+    pub fn adopted_all(&self) -> io::Result<Vec<(String, Installed, AdoptedRecord)>> {
+        let mut out = Vec::new();
+        for id in self.service_ids()? {
+            let Some(inst) = self.installed(&id)? else { continue };
+            if let Some(rec) = inst.adopted.clone() {
+                out.push((id, inst, rec));
+            }
+        }
+        Ok(out)
+    }
+
+    /// An adopted `manage` container's manifest (`adopted.json`).
+    pub fn adopted_manifest(&self, id: &str) -> io::Result<Option<AdoptedManifest>> {
+        store::read_json(&self.service_dir(id)?.join("adopted.json"))
+    }
+
+    /// Write `adopted.json`. Answers its sha256 (the `manifestSha256` in `installed.json`).
+    pub fn write_adopted_manifest(&self, id: &str, m: &AdoptedManifest) -> io::Result<String> {
+        let mut bytes = serde_json::to_vec_pretty(m).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        store::write_atomic(&self.service_dir(id)?.join("adopted.json"), &bytes)?;
+        Ok(sha256_hex(&bytes))
     }
 
     /// Forget a service (its folder). Its secrets and bindings are separate calls.
