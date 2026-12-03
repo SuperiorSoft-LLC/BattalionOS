@@ -1,0 +1,96 @@
+# The local repo: test OS updates and app installs with no GitHub release
+
+BOS-LOCALREPO-1. One folder on this PC serves what GitHub serves for a release: the OS update feed (`latest.json` and the
+signed MSI) and an app catalog (`catalog.json`, each app's feed and signed `.bosapp`). A **test build** of the OS, in a
+**sandboxed instance**, reads it instead of GitHub. Use it to test an OS update end to end (install build N, publish N+1,
+watch it update and relaunch) and to install locally built apps. BOS-P0-1 uses it to reproduce the update crash.
+
+Truth: `scripts/local-os-repo.ps1` (the tool), `scripts/local-repo/` (its server, signer, test identity, app list),
+`packaging/release-os.ps1` (the MSI build it runs), `crates/battalion-desktop/src/osupdate.rs` (the test build's doors) and
+`crates/battalion-desktop/tests/local_repo_guard.rs` (what a release never carries).
+
+## One command: the update scenario
+
+```
+pwsh scripts/local-os-repo.ps1 demo                     # N=0.90.0 -> N+1=0.90.1, from HEAD
+pwsh scripts/local-os-repo.ps1 demo -From 0.90.0 -To 0.90.1 -Ref <branch|commit> -Cleanup
+```
+
+It makes the key if there is none, builds N and N+1 (the first build takes long; the second only rebuilds the desktop
+crate), packs the catalog, starts the server, publishes N, installs N into the instance `test`, starts it, checks that the
+feed offering N shows no update and that the local catalog is listed, publishes N+1, and asks the instance to update. Then
+it checks: the installer ran and exited 0, the OS relaunched, it runs N+1, and after 10 s it is alive, its window is
+loaded and its IPC answers. Each check prints `PASS` or `FAIL`; the result is in `<root>\demo-result.json`, and the update's
+details in `<root>\instances\test\update-result.json`. `-Cleanup` uninstalls the instance and stops the server afterwards.
+`-SkipCatalog` leaves the apps out.
+
+## The steps, one by one
+
+| Command | What it does |
+|---|---|
+| `keys` | Makes the LOCAL TEST key with `bos-pack --new-key`: `keys\local-test.key` (minisign, no password) and its `.pub`. Never a real signing key: a root under `battalionos-signing` or `.infantry-keys` is refused. |
+| `build -Version <v> [-Ref <ref>] [-NoPublish] [-Notes '...']` | Checks the ref out in a throwaway worktree (`work\src`), runs THIS checkout's `packaging/release-os.ps1 -TestBuild -NoSign -Overlay scripts/local-repo/identity.json` there (cargo target `work\target`), signs the MSI with the local key and writes `os\<v>\latest.json` in the feed's format (the same fields `release-os.ps1` writes for a release; the signature is the base64 of the `.minisig` text). Then publishes it, unless `-NoPublish`. |
+| `publish -Version <v>` | `os\latest.json` becomes `os\<v>\latest.json`: the feed now offers that build. |
+| `catalog [-BuildApps]` | Packs each app of the app list with `bos-pack` (signed with the local key, urls on the local server) and writes `catalog.json` (schema 2, the battalionOS-apps format, with each app's permissions and licence) and `catalog.json.minisig`. The app list is `<root>\apps.json`, else `scripts/local-repo/apps.example.json` (Blog, Calendar, Writer, Files, Armory): each entry names the app's checkout and its built folder, read only. `-BuildApps` exports each checkout's HEAD into `work\apps` and builds it there (`pnpm install`, `pnpm build`), never in the checkout. |
+| `serve [-Foreground]` / `stop` | The static server, `scripts/local-repo/serve.py`, on `127.0.0.1:18981` only. It serves `/os/...`, `/apps/...` and `/catalog.json(.minisig)`; everything else (`keys\`, `work\`, `instances\`, directory listings, `..`) answers 404. Stopped by pid. |
+| `install -Version <v> [-Instance <name>]` | Installs that build's MSI per user, silently, into `instances\<name>\app`, and writes the instance's `os.json` (the local catalog, loopback http allowed). |
+| `start` / `check` / `update` | Starts the installed instance; prints its update state (`os_update_check`); asks it to update now (`os_update_install`) and waits for the relaunch. |
+| `status` | Root, key, server, what the feed offers, builds, catalog, instance. |
+| `clean [-Instance <name>] [-Build] [-Everything]` | Stops the instance (by pid and by its own exe path), uninstalls its MSI, deletes the instance folder and the test identity's WebView2 data. `-Build` also stops the server and removes `work\` (the source worktree and the cargo target: several GB). `-Everything` also removes the feed and catalog; the key stays. |
+
+`scripts/local-os-repo.sh` hands the same arguments to the PowerShell script (the build is Windows only: an MSI). Every
+long command (`build`, `catalog -BuildApps`, `demo`) is worth running through `infantry run --label <name> -- ...` so its
+progress shows.
+
+## The folder
+
+Default `%USERPROFILE%\BattalionOS Files\Dev\local-repo` (`-Root` changes it):
+
+```
+keys\        local-test.key, local-test.key.pub          never served
+os\          latest.json (what the feed offers now); <version>\ MSI, .minisig, .sig, latest.json, build.json (ref, commit)
+apps\<id>\   <id>-<v>-windows-x86_64.bosapp + .minisig, feed.json, catalog-entry.json, source.json (checkout, commit)
+catalog.json, catalog.json.minisig
+work\        src (throwaway worktree), target (cargo), apps (with -BuildApps)
+instances\<name>\  app (the installed OS), os (its BATTALION_HOME), home, roaming, local, logs
+logs\        serve.log
+```
+
+## Why it cannot touch the installed BattalionOS
+
+- **Own identity.** The test MSI is built with `scripts/local-repo/identity.json` laid over the MSI config: product name
+  `BattalionOS-LocalTest`, identifier `org.battalionos.desktop.localtest` (its own single-instance id and WebView2 data),
+  its own upgrade code. It never upgrades, replaces or shares a registry key or shortcut with BattalionOS. It does add a
+  `BattalionOS-LocalTest` shortcut on the desktop while it is installed; `clean` removes it.
+- **Own data.** The instance runs with `BATTALION_HOME`, `HOME`, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` in its folder
+  and every `INFANTRY_*`, `AGENTHQ_*` and `BATTALION_*` variable removed (as `scripts/bos-dev.ps1`). The installer helper and
+  the relaunched OS inherit that environment.
+- **Loopback only.** The server binds `127.0.0.1`; the instance's WebView2 debugging port (`-CdpPort`, default 18982, used
+  to ask for the check and the update) is loopback too. Port 18990 is refused.
+- **Nothing from GitHub.** The instance's pre-release list also points at the local server.
+
+## Why a release never trusts the local key
+
+Only a build with the cargo feature `test-update` reads `BATTALION_OS_UPDATE_FEED`, `BATTALION_OS_UPDATE_PUBKEY` and
+`BATTALION_OS_UPDATE_PRERELEASE_LIST` (`osupdate.rs`); that build also trusts the given key as the OS publisher key (so a
+locally signed Armory may hold `armory.manage` in it). `release-os.ps1` adds the feature for `-TestBuild` only, and
+`-Overlay`, `-NoSign` and a non-https base url are refused without it. The guards:
+
+- `crates/battalion-desktop/tests/commands_frozen.rs`: the overrides sit behind `test-update`; it is not a default feature.
+- `crates/battalion-desktop/tests/local_repo_guard.rs`: the shipped config pins the GitHub feed and key `6F8ADF0B3874237E`
+  and the real identifier; no source, config, packaging file or workflow names the local repo's address, key or test
+  identity; the release workflow names no test build; `release-os.ps1` keeps its test-only refusals; the local repo builds
+  only test builds and its server is loopback-only and never serves `keys\`.
+
+Run them with `cargo test -p battalion-desktop --no-default-features --test local_repo_guard --test commands_frozen`.
+
+## A dev build against the local repo
+
+```
+pwsh scripts/local-os-repo.ps1 serve
+pwsh scripts/bos-dev.ps1 -LocalRepo [-App <folder>]
+```
+
+`-LocalRepo` passes the local feed and key as `-TestUpdateEnv` (so the dev OS builds with `test-update`) and writes the
+local catalog and the loopback-http setting into `<DevRoot>\os\os.json`. The Armory of that dev OS lists the local apps and
+checks the local feed. The full install, update and relaunch needs an installed MSI: use `demo` (or `install` + `update`).
