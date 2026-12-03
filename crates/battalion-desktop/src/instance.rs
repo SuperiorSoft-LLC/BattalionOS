@@ -89,6 +89,13 @@ pub fn deadline(timeout_ms: u64, rebuild_ms: u64, busy: bool) -> Duration {
     Duration::from_millis(timeout_ms + if busy { rebuild_ms } else { 0 })
 }
 
+/// BOS-P0-2: does the first instance tell a waiting start "busy" (which adds `handoffRebuildMs` to its wait)? Only when the
+/// desktop window does not exist and must be built first. Saying it for every hand-off made a start beside an instance whose
+/// window could not be shown wait the full 25 s before it took over.
+pub fn busy_on_handoff(window_exists: bool) -> bool {
+    !window_exists
+}
+
 /// The payload of the single-instance plugin's WM_COPYDATA (its NUL format, `dwData` 1543): the cwd, then every argument, NUL-separated.
 pub fn copydata_payload(cwd: &str, args: &[String]) -> Vec<u8> {
     let mut s = cwd.to_string();
@@ -323,7 +330,21 @@ pub fn ack_when_alive(app: &tauri::AppHandle, identifier: String, nonce: String,
     use tauri::Manager;
     let Some(w) = app.get_webview_window(crate::access::MAIN) else { return };
     if !w.is_visible().unwrap_or(false) {
-        battalion_host::oslog::line("hand-off: the desktop window is not visible after show");
+        // BOS-P0-2: not visible after show is unhealthy at once: build the window again now (no "busy": the waiting start keeps
+        // its `handoffTimeoutMs` budget and takes over if this does not answer in time).
+        if !retry {
+            battalion_host::oslog::line("hand-off: the desktop window is still not visible after it was built again");
+            return;
+        }
+        battalion_host::oslog::line("hand-off: the desktop window is not visible after show; building it again");
+        let app = app.clone();
+        std::thread::spawn(move || {
+            crate::front::run_in_background(&app);
+            crate::front::ensure_main(&app, move |a| {
+                crate::front::show_main_now(a);
+                ack_when_alive(a, identifier, nonce, probe_ms, false);
+            });
+        });
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -394,6 +415,12 @@ mod tests {
         assert_eq!(window_class("org.battalionos.desktop"), "org.battalionos.desktop-sic");
         assert_eq!(window_title("org.battalionos.desktop"), "org.battalionos.desktop-siw");
         assert_eq!(event_name("org.battalionos.desktop", "Abc12345", Signal::Ack), "Local\\org.battalionos.desktop-handoff-Abc12345-ack");
+    }
+
+    #[test]
+    fn busy_is_said_only_when_the_window_must_be_built() {
+        assert!(busy_on_handoff(false), "destroyed by Run OS in background: building it takes longer");
+        assert!(!busy_on_handoff(true), "an existing window answers within the hand-off time or is taken over (BOS-P0-2)");
     }
 
     #[test]

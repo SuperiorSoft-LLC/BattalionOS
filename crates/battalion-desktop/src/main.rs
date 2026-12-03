@@ -83,12 +83,15 @@ fn main() {
     let app = tauri::Builder::default()
         // Single instance: a second launch focuses the first one's main window.
         // `--open <app-id>` of that second start is handed to this run (BOS-19); the rest of its line is ignored.
-        // BOS-P0-1: a start that waits (`--bos-handoff <nonce>`) is told "busy" at once (this event loop runs) and "ack" once the
-        // window is shown and its page answered.
+        // BOS-P0-1: a start that waits (`--bos-handoff <nonce>`) is told "ack" once the window is shown and its page answered.
+        // BOS-P0-2: "busy" (which gives it `handoffRebuildMs` more) only when the desktop window must be built first (it was
+        // destroyed by "Run OS in background"); a window that exists answers within `handoffTimeoutMs` or is taken over.
         .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             let nonce = instance::handoff_nonce(&args);
             if let Some(n) = &nonce {
-                instance::signal(&handoff_id, n, instance::Signal::Busy);
+                if instance::busy_on_handoff(app.get_webview_window(battalion_desktop::access::MAIN).is_some()) {
+                    instance::signal(&handoff_id, n, instance::Signal::Busy);
+                }
             }
             let id = handoff_id.clone();
             battalion_desktop::front::bring_main_to_front_then(app, move |a| {
