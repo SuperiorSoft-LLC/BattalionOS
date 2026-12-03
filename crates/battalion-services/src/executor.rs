@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The executor (design section 7.2): the journaled install and remove, undo, and recovery at start.
+//! The executor (design section 7.2): the journaled install and remove, undo, and recovery at start. Update and
+//! rollback (section 7.3, slice A5) are in `executor/update.rs`.
 //!
 //! ```text
 //! install (plan again; runs only when the fresh plan hashes to what was signed; each step journaled before it runs):
@@ -40,6 +41,10 @@
 //! after that step is journaled, and [`Engine::kill_at`] panics there (an in-process crash: no undo runs, the lock
 //! is released). The step names are the journal's.
 
+mod update;
+pub use update::{RollbackReport, UpdateOutcome, UpdateReport, UpdateRequest};
+
+use crate::backup::BackupConfig;
 use crate::caddy;
 use crate::planner::{plan_install, route_for, verify_plan, PlanInput, Target};
 use crate::resolver::{Catalog, Resolution};
@@ -145,6 +150,10 @@ enum TxRecord {
     Install(InstallRecord),
     #[serde(rename = "remove")]
     Remove(RemoveRecord),
+    #[serde(rename = "update")]
+    Update(update::UpdateRecord),
+    #[serde(rename = "rollback")]
+    Rollback(update::RollbackRecord),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +238,9 @@ pub struct Engine<'a> {
     target: Target,
     settings: EngineSettings,
     verifier: Option<&'a dyn SignatureVerifier>,
+    /// Where update snapshots go and the helper image that takes them (section 7.4). Without it, an update that
+    /// needs a backup is refused (`no-snapshot`).
+    backups: Option<BackupConfig>,
     #[cfg(feature = "crash-points")]
     kill_at: Option<String>,
 }
@@ -243,9 +255,16 @@ impl<'a> Engine<'a> {
             target,
             settings,
             verifier: None,
+            backups: None,
             #[cfg(feature = "crash-points")]
             kill_at: None,
         })
+    }
+
+    /// The backups volume and helper image update snapshots use.
+    pub fn with_backups(mut self, cfg: BackupConfig) -> Self {
+        self.backups = Some(cfg);
+        self
     }
 
     pub fn with_settings(mut self, settings: EngineSettings) -> Self {
@@ -545,11 +564,25 @@ impl<'a> Engine<'a> {
     /// Regenerate the Caddyfile from every installed service with a route (minus `exclude`), keep it in the state
     /// and, when an edge service is installed, put it into that container and reload Caddy.
     fn apply_routes(&self, exclude: &[&str]) -> Result<(), Refusal> {
+        self.apply_routes_with(exclude, None)
+    }
+
+    /// [`Engine::apply_routes`], with one service routed from a manifest that is not stored yet and to another
+    /// container (an update: `bos-<id>-next` while a parallel update settles).
+    fn apply_routes_with(&self, exclude: &[&str], swap: Option<(&str, &ServiceManifest, &str)>) -> Result<(), Refusal> {
         let all = self.state.installed_all().map_err(io_internal)?;
         let mut routes = Vec::new();
         let mut edge = None;
-        for (id, _, m) in all.iter().filter(|(id, _, _)| !exclude.contains(&id.as_str())) {
-            if let Some(r) = route_for(id, m, &self.target)? {
+        for (id, _, stored) in all.iter().filter(|(id, _, _)| !exclude.contains(&id.as_str())) {
+            let (m, upstream_host) = match swap {
+                Some((sid, sm, host)) if sid == id => (sm, Some(host)),
+                _ => (stored, None),
+            };
+            if let Some(mut r) = route_for(id, m, &self.target)? {
+                if let Some(host) = upstream_host {
+                    let port = r.upstream.rsplit(':').next().unwrap_or_default().to_string();
+                    r.upstream = format!("{host}:{port}");
+                }
                 routes.push(r);
             }
             if m.is_edge() {
@@ -839,6 +872,22 @@ impl<'a> Engine<'a> {
                     self.audit(ACTOR_ENGINE, OP_REMOVE, &rec.subject, &rec.rid, Some(&rec.plan_sha256), "remove-finished", None)?;
                     journal.commit(p.tx).map_err(io_internal)?;
                     "remove-finished"
+                }
+                // An update is finished when its record step began (it had settled), rolled back otherwise. A signed
+                // manual rollback is finished.
+                Ok(TxRecord::Update(rec)) => {
+                    let (o, finished) = self.recover_update(&rec, &p.steps)?;
+                    if finished {
+                        journal.commit(p.tx).map_err(io_internal)?;
+                    } else {
+                        journal.abort(p.tx, "rolled back at start").map_err(io_internal)?;
+                    }
+                    o
+                }
+                Ok(TxRecord::Rollback(rec)) => {
+                    let o = self.recover_rollback(&rec, &p.steps)?;
+                    journal.commit(p.tx).map_err(io_internal)?;
+                    o
                 }
                 // Not ours, or unreadable: close it so it cannot block every later write, and say so in the audit.
                 Err(_) => {

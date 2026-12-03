@@ -10,7 +10,8 @@
 //! /backup/<service>/<ms, 13 digits>/manifest.json     {version, imageDigest, stateSchema, kind, files[{volume,file,sha256,sizeBytes}]}
 //! ```
 //!
-//! Deviations from the design text, to be settled when A5 (the manager image's `helper` subcommand) lands:
+//! Deviations from the design text (kept by A5, which takes its update snapshots through these same calls; the
+//! manager image's own `helper` subcommand waits for a manager binary to exist):
 //! - the helper runs from a configurable image ([`BackupConfig::helper`]: anything with busybox `tar`, `sha256sum`
 //!   and `find`), not yet from the manager's own image;
 //! - archives are gzip (`.tar.gz`), because busybox `tar` has no zstd.

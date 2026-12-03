@@ -163,5 +163,6 @@ pub mod warnings {
     pub const UNSIGNED_IMAGE: (&str, &str) = ("unsigned-image", "this image is not signed by its publisher; the digest is pinned");
     pub const LOW_MEMORY: (&str, &str) = ("low-memory", "the server is short of memory for this; it may run slowly");
     pub const STATE_SCHEMA_UP: (&str, &str) = ("state-schema-up", "this update changes the data format; a backup is taken first and the old version cannot read the new data");
+    pub const RESTORE_DATA: (&str, &str) = ("restore-data", "the data goes back to the backup taken before the update; the current data is backed up first");
     pub const DELETE_DATA: (&str, &str) = ("delete-data", "this removes the service's data volumes; it cannot be undone");
 }

@@ -51,6 +51,9 @@ pub struct Previous {
     pub manifest_sha256: String,
     pub image_digest: String,
     pub state_schema: u32,
+    /// The snapshot taken before the update (slice A5): a manual rollback across a `stateSchema` change restores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
 }
 
 /// `services/<id>/installed.json`. `<id>` is the instance id: the manifest id, or `<service>-<dependent>` for an own
@@ -238,6 +241,31 @@ impl StateStore {
         }
     }
 
+    /// The exact manifest text installed (an update keeps it in its journal record, to put back on a rollback).
+    pub fn manifest_text(&self, id: &str) -> io::Result<Option<String>> {
+        read_text(&self.service_dir(id)?.join("manifest.json"))
+    }
+
+    pub fn previous_manifest_text(&self, id: &str) -> io::Result<Option<String>> {
+        read_text(&self.service_dir(id)?.join("previous").join("manifest.json"))
+    }
+
+    /// Write `previous/manifest.json` from a manifest text (an update's record step; idempotent, unlike
+    /// [`StateStore::keep_previous`], which copies whatever is current).
+    pub fn write_previous_manifest(&self, id: &str, manifest_json: &str) -> io::Result<()> {
+        let dir = self.service_dir(id)?.join("previous");
+        store::write_atomic(&dir.join("manifest.json"), manifest_json.as_bytes())?;
+        remove_if_present(&dir.join("manifest.minisig"))
+    }
+
+    /// Drop `previous/` (after a manual rollback there is nothing left to go back to).
+    pub fn remove_previous(&self, id: &str) -> io::Result<()> {
+        match std::fs::remove_dir_all(self.service_dir(id)?.join("previous")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Instance ids with an `installed.json`, sorted.
     pub fn service_ids(&self) -> io::Result<Vec<String>> {
         let dir = self.path("services");
@@ -354,6 +382,14 @@ impl StateStore {
             prev = l.hash;
         }
         Ok(Ok(()))
+    }
+}
+
+fn read_text(p: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(p) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
