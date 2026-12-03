@@ -73,3 +73,12 @@ fn a_feed_without_a_real_sha256_or_offline_is_an_error() {
     let http = ApkFeed { url: "http://example.com/bos-android.json".into(), allow_loopback_http: false };
     assert!(a.os_check_apk(&http, "0.1.5").is_err(), "a release build never reads plain http");
 }
+
+/// BOS-AND-UPD-OLDER-1: a feed whose versionCode is not above the installed one is never offered, whatever its version text says.
+#[test]
+fn a_feed_versioncode_not_above_the_installed_one_is_not_offered() {
+    let (root, a) = world("code");
+    // The fixture feed carries versionCode 106 (= 0.1.6): offered to 0.1.5, not to 0.1.6.
+    assert!(a.os_check_apk(&feed(&root, "0.1.7", b"x", None), "0.1.6").unwrap().is_none());
+    assert!(a.os_check_apk(&feed(&root, "0.1.7", b"x", None), "0.1.5").unwrap().is_some());
+}
