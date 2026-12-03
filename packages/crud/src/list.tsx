@@ -22,6 +22,9 @@ export interface ListQuery {
   filter?: string;
   /** The fields the filter looks in. Default: every field. */
   filterFields?: readonly string[];
+  /** BLOG-1: keep only records whose field equals the value (a list value: equals any of them; a record whose field
+   *  is a list, like tags: holds it). Every key must match. Applied before `filter`. */
+  where?: Readonly<Record<string, unknown>>;
   /** 0-based. Clamped to the last page. */
   page?: number;
   /** Rows per page. 0 means one page of everything. Default 25. */
@@ -57,13 +60,22 @@ export function compareValues(a: unknown, b: unknown): number {
   return valueText(a).localeCompare(valueText(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
+/** One `where` test: equal, one of a list, or held by a list value. */
+export function matchesWhere(have: unknown, want: unknown): boolean {
+  const wants = Array.isArray(want) ? want : [want];
+  const haves = Array.isArray(have) ? have : [have];
+  return wants.some((w) => haves.some((h) => h === w));
+}
+
 /** Filter, sort and page records. Pure: the same input gives the same page; ties keep id order (creation order). */
 export function queryRecords(c: Collection, records: readonly CrudRecord[], q: ListQuery = {}): ListPage {
   const sort = q.sort ?? "createdAt";
   const sign = (q.dir ?? "desc") === "desc" ? -1 : 1;
   const needle = (q.filter ?? "").trim().toLowerCase();
   const look = q.filterFields ?? c.fields.map((f) => f.name);
-  const kept = needle ? records.filter((r) => look.some((k) => valueText(r[k]).toLowerCase().includes(needle))) : [...records];
+  const where = q.where ? Object.entries(q.where) : [];
+  const scoped = where.length ? records.filter((r) => where.every(([k, want]) => matchesWhere(r[k], want))) : records;
+  const kept = needle ? scoped.filter((r) => look.some((k) => valueText(r[k]).toLowerCase().includes(needle))) : [...scoped];
   kept.sort((a, b) => {
     const av = a[sort];
     const bv = b[sort];
@@ -129,6 +141,8 @@ export interface RecordListOptions extends LiveOptions {
   initialDir?: SortDir;
   pageSize?: number;
   filterFields?: readonly string[];
+  /** BLOG-1: field equality, see `ListQuery.where` (keep it stable, e.g. a constant or `useMemo`). */
+  where?: Readonly<Record<string, unknown>>;
   /** Records to list instead of the provider's (a subset, another source). Live updates are then the caller's. */
   records?: readonly CrudRecord[];
 }
@@ -159,8 +173,8 @@ export function useRecordList(opts: RecordListOptions = {}): RecordList {
   const [pageSize, setSize] = useState(opts.pageSize ?? 25);
   const records = opts.records ?? shared;
   const result = useMemo(
-    () => queryRecords(collection, records, { sort, dir, filter, filterFields: opts.filterFields, page, pageSize }),
-    [collection, records, sort, dir, filter, opts.filterFields, page, pageSize],
+    () => queryRecords(collection, records, { sort, dir, filter, filterFields: opts.filterFields, where: opts.where, page, pageSize }),
+    [collection, records, sort, dir, filter, opts.filterFields, opts.where, page, pageSize],
   );
   return {
     ...result,

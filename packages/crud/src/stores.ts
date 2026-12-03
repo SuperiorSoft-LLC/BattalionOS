@@ -7,7 +7,7 @@
 //               Any app with the permissions sees the same collection: this is how two apps share one.
 //   appStore    the app's own key/value store (os_store_*, no permission), private to the app, 1 MiB in all by default.
 //   memoryStore in the page only (a plain browser, a test).
-import { checkValues, newId, readRecord, BUILTIN_CHECKS, ID, type CrudRecord, type FieldCheck, type Values } from "./records";
+import { checkValues, newId, readRecord, uniqueErrors, BUILTIN_CHECKS, ID, type CrudRecord, type FieldCheck, type Values } from "./records";
 import type { Collection } from "./schema";
 
 /** One OS call: resolves with its result, rejects with the OS's refusal text (which ends in `[code]`). */
@@ -109,13 +109,16 @@ export type OsEvents = (fn: (event: Record<string, unknown>) => void) => () => v
 export interface StoreOptions {
   /** The checks of the field types (default: the built-in ones). */
   checks?: Readonly<Record<string, FieldCheck>>;
+  /** BLOG-1: change the values of every create and update before the check (`current` is the stored record on an
+   *  update): set a date when a status changes, fill a default, copy a field. A throw refuses the write. */
+  beforeWrite?(values: Values, current: CrudRecord | undefined): Values;
   /** For tests: the clock and the id maker. */
   now?: () => Date;
   makeId?: () => string;
 }
 
 function stamp(c: Collection, values: Values, opts: StoreOptions): CrudRecord {
-  const r = checkValues(c, values, opts.checks ?? BUILTIN_CHECKS);
+  const r = checkValues(c, opts.beforeWrite ? opts.beforeWrite(values, undefined) : values, opts.checks ?? BUILTIN_CHECKS);
   if (!r.ok) throw new StoreError("the record was not saved: " + Object.values(r.errors).join("; "), "invalid", r.errors);
   const at = (opts.now?.() ?? new Date()).toISOString();
   return { id: (opts.makeId ?? newId)(), createdAt: at, updatedAt: at, ...r.values };
@@ -126,9 +129,17 @@ function restamp(c: Collection, cur: CrudRecord | undefined, id: string, values:
   if (!cur) throw new StoreError(`no record "${id}"`, "not_found");
   if (o?.expectUpdatedAt !== undefined && o.expectUpdatedAt !== cur.updatedAt)
     throw new StoreError("the record was changed elsewhere since it was opened; reload it and try again", "conflict");
-  const r = checkValues(c, values, opts.checks ?? BUILTIN_CHECKS);
+  const r = checkValues(c, opts.beforeWrite ? opts.beforeWrite(values, cur) : values, opts.checks ?? BUILTIN_CHECKS);
   if (!r.ok) throw new StoreError("the record was not saved: " + Object.values(r.errors).join("; "), "invalid", r.errors);
   return { id: cur.id, createdAt: cur.createdAt, updatedAt: (opts.now?.() ?? new Date()).toISOString(), ...r.values };
+}
+
+/** BLOG-1: refuse `rec` when a `unique` field repeats another record's value. Lists only when the collection has one.
+ *  Not atomic across apps (two creates at the same moment can both pass); a store with an index can do better. */
+async function assertUnique(c: Collection, list: () => Promise<ListResult>, rec: CrudRecord): Promise<void> {
+  if (!c.fields.some((f) => f.unique)) return;
+  const errors = uniqueErrors(c, (await list()).records, rec, rec.id);
+  if (Object.keys(errors).length) throw new StoreError("the record was not saved: " + Object.values(errors).join("; "), "invalid", errors);
 }
 
 const byId = (a: CrudRecord, b: CrudRecord) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -258,6 +269,7 @@ export function fsStore(os: OsCall, c: Collection, opts: FsStoreOptions = {}): R
       // A taken id (a clash of the random part) is retried with a new one, never overwritten.
       for (let attempt = 0; ; attempt++) {
         const rec = stamp(c, values, opts);
+        if (attempt === 0) await assertUnique(c, () => this.list(), rec);
         try {
           await os("os_fs_write", { ...rootArg, path: fileOf(rec.id), data: JSON.stringify(rec, null, 2) + "\n", overwrite: false });
           return rec;
@@ -269,6 +281,7 @@ export function fsStore(os: OsCall, c: Collection, opts: FsStoreOptions = {}): R
     },
     async update(id, values, o) {
       const rec = restamp(c, await this.get(id), id, values, o, opts);
+      await assertUnique(c, () => this.list(), rec);
       try {
         // One atomic write over the old file: a reader sees the old record or the new one, never half of it.
         await os("os_fs_write", { ...rootArg, path: fileOf(id), data: JSON.stringify(rec, null, 2) + "\n", overwrite: true });
@@ -391,6 +404,7 @@ export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): Re
     },
     async create(values) {
       const rec = stamp(c, values, opts);
+      await assertUnique(c, () => this.list(), rec);
       try {
         await os("os_store_set", { key: prefix + rec.id, value: rec });
         return rec;
@@ -400,6 +414,7 @@ export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): Re
     },
     async update(id, values, o) {
       const rec = restamp(c, await this.get(id), id, values, o, opts);
+      await assertUnique(c, () => this.list(), rec);
       try {
         await os("os_store_set", { key: prefix + id, value: rec });
         return rec;
@@ -436,12 +451,14 @@ export function memoryStore(c: Collection, opts: StoreOptions & { records?: Crud
     },
     async create(values) {
       const rec = stamp(c, values, opts);
+      await assertUnique(c, () => this.list(), rec);
       map.set(rec.id, rec);
       for (const l of [...listeners]) l();
       return rec;
     },
     async update(id, values, o) {
       const rec = restamp(c, map.get(id), id, values, o, opts);
+      await assertUnique(c, () => this.list(), rec);
       map.set(id, rec);
       for (const l of [...listeners]) l();
       return rec;

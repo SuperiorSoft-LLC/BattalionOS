@@ -24,6 +24,9 @@ export interface FieldBase {
   required?: boolean;
   /** One line under the input. */
   hint?: string;
+  /** BLOG-1: no two records of the collection may hold the same value here (an empty value is not compared). The
+   *  stores refuse a create or update that would repeat one, with code `invalid` and the field named. */
+  unique?: boolean;
   /** Any further options of a custom field type, kept as written. */
   [option: string]: unknown;
 }
@@ -40,12 +43,15 @@ export interface TextField extends FieldBase {
   /** What a value that does not match is told. Default: "<label> is not in the right form". */
   patternMessage?: string;
   /** A named pattern: `email` (a pattern given beside it is checked too). */
-  format?: "email";
+  format?: "email" | "url";
+  /** BLOG-1: when left empty, the value is made from this other field (`slugify`: lowercase words joined by "-"). */
+  slugFrom?: string;
 }
 
 /** The patterns the `format` shorthand of a text field names. */
 export const TEXT_FORMATS: Readonly<Record<string, { pattern: RegExp; message: string }>> = {
   email: { pattern: /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/u, message: "must be an email address" },
+  url: { pattern: /^https?:\/\/[^\s/$.?#][^\s]*$/iu, message: "must be a web address (http:// or https://)" },
 };
 
 export type FieldDef = TextField | FieldBase;
@@ -158,6 +164,8 @@ export function parseCollection(
       optString(f, "hint", p, problems);
       if (f.required !== undefined && typeof f.required !== "boolean")
         problems.push({ path: `${p}.required`, message: "required must be true or false" });
+      if (f.unique !== undefined && typeof f.unique !== "boolean")
+        problems.push({ path: `${p}.unique`, message: "unique must be true or false" });
       if (f.type === "text") {
         const min = optCount(f, "minLength", p, problems);
         const max = optCount(f, "maxLength", p, problems);
@@ -175,6 +183,9 @@ export function parseCollection(
           }
         }
         optString(f, "patternMessage", p, problems);
+        const from = optString(f, "slugFrom", p, problems);
+        if (from !== undefined && (from === f.name || !Array.isArray(doc.fields) || !doc.fields.some((o) => isObject(o) && o.name === from)))
+          problems.push({ path: `${p}.slugFrom`, message: `slugFrom "${from}" must name another field` });
         if (f.format !== undefined && (typeof f.format !== "string" || !(f.format in TEXT_FORMATS)))
           problems.push({ path: `${p}.format`, message: `format must be one of: ${Object.keys(TEXT_FORMATS).join(", ")}` });
       } else if (typeof f.type === "string" && knownTypes.includes(f.type)) optionRules[f.type]?.(f, p, problems);

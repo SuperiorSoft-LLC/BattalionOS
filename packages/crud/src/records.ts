@@ -71,7 +71,12 @@ export function checkValues(c: Collection, input: unknown, checks: Readonly<Reco
       errors[f.name] = `no check for field type "${f.type}"`;
       continue;
     }
-    const r = check.check(f, raw[f.name]);
+    let given = raw[f.name];
+    // BLOG-1 `slugFrom`: an empty value is made from the other field.
+    const from = (f as TextField).slugFrom;
+    if (f.type === "text" && typeof from === "string" && (given === undefined || given === null || (typeof given === "string" && given.trim() === "")) && typeof raw[from] === "string")
+      given = slugify(raw[from] as string) || undefined;
+    const r = check.check(f, given);
     if (r.error) errors[f.name] = r.error;
     else if (r.value === undefined) {
       if (f.required) errors[f.name] = `${fieldLabel(f)} is required`;
@@ -107,6 +112,32 @@ export function newId(now: number = Date.now(), random: () => number = Math.rand
   let tail = "";
   for (let i = 0; i < 8; i++) tail += Math.floor(random() * 36).toString(36);
   return now.toString(36).padStart(9, "0") + "-" + tail;
+}
+
+/** BLOG-1: a url-safe name made from text: lowercase letters and digits, words joined by "-", accents dropped, at most 80. */
+export function slugify(text: string): string {
+  return text
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80)
+    .replace(/-+$/, "");
+}
+
+/** BLOG-1: per `unique` field, why `values` may not be saved beside `records` (the record `exceptId` itself is skipped).
+ *  Text is compared without case; an empty value is never compared. Empty object = no clash. */
+export function uniqueErrors(c: Collection, records: readonly CrudRecord[], values: Values, exceptId?: string): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const norm = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : JSON.stringify(v));
+  for (const f of c.fields) {
+    const v = values[f.name];
+    if (!f.unique || v === undefined || v === null || v === "") continue;
+    if (records.some((r) => r.id !== exceptId && r[f.name] !== undefined && norm(r[f.name]) === norm(v)))
+      errors[f.name] = `${fieldLabel(f)} "${String(v)}" is already used`;
+  }
+  return errors;
 }
 
 /** The title a list row shows. */

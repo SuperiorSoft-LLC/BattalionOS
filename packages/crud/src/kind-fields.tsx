@@ -6,9 +6,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { FieldDisplayProps, FieldInputProps, FieldKind } from "./fields";
 import {
-  booleanCheck, dateCheck, KIND_OPTION_RULES, multilineCheck, numberCheck, relationCheck, selectCheck, selectOptions,
-  type MultilineField, type NumberField, type OptionRule, type RelationField, type DateField,
+  booleanCheck, dateCheck, KIND_OPTION_RULES, markdownCheck, multilineCheck, numberCheck, relationCheck, selectCheck, selectOptions, tagsCheck,
+  type MultilineField, type TagsField, type NumberField, type OptionRule, type RelationField, type DateField,
 } from "./kinds";
+import { renderMarkdown } from "./markdown";
 
 /** The ARIA wiring every input shares with the text input (the label, the error line, the hint line). */
 function aria({ def, id, error }: FieldInputProps) {
@@ -130,6 +131,38 @@ export function MultilineDisplay({ value }: FieldDisplayProps) {
   return typeof value === "string" && value !== "" ? <div className="bcrud-text-multi">{value}</div> : <Empty />;
 }
 
+// ---- markdown (BLOG-1) ----
+
+/** The source in a text area (the multiline input); the display renders it (markdown.ts, safe subset). */
+export const MarkdownInput = MultilineInput;
+export function MarkdownDisplay({ value }: FieldDisplayProps) {
+  if (typeof value !== "string" || value === "") return <Empty />;
+  return <div className="bcrud-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(value) }} />;
+}
+
+// ---- tags (BLOG-1) ----
+
+/** One text box, labels split on commas (the check folds blanks and duplicates). */
+export function TagsInput(p: FieldInputProps) {
+  const f = p.def as TagsField;
+  const v = Array.isArray(p.value) ? p.value.join(", ") : typeof p.value === "string" ? p.value : "";
+  return (
+    <input {...aria(p)} className="bcrud-input" type="text" placeholder={(f.placeholder as string | undefined) ?? "label, another label"} disabled={p.disabled} value={v} onChange={(e) => p.onChange(e.target.value)} />
+  );
+}
+export function TagsDisplay({ value }: FieldDisplayProps) {
+  if (!Array.isArray(value) || value.length === 0) return <Empty />;
+  return (
+    <span className="bcrud-tags">
+      {value.map((t) => (
+        <span key={String(t)} className="bcrud-tag">
+          {String(t)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 // ---- relation ----
 
 /** One record of another collection, as a picker shows it. */
@@ -230,11 +263,17 @@ export const dateKind: FieldKind = { check: dateCheck, Input: DateInput, Display
 export const selectKind: FieldKind = { check: selectCheck, Input: SelectInput, Display: SelectDisplay, options: KIND_OPTION_RULES.select };
 export const multilineKind: FieldKind = { check: multilineCheck, Input: MultilineInput, Display: MultilineDisplay, options: KIND_OPTION_RULES.multiline };
 export const relationKind: FieldKind = { check: relationCheck, Input: RelationInput, Display: RelationDisplay, options: KIND_OPTION_RULES.relation };
+export const markdownKind: FieldKind = { check: markdownCheck, Input: MarkdownInput, Display: MarkdownDisplay, options: KIND_OPTION_RULES.markdown };
+export const tagsKind: FieldKind = { check: tagsCheck, Input: TagsInput, Display: TagsDisplay, options: KIND_OPTION_RULES.tags };
 
 /** The kinds of this file (fields.tsx adds them to `BUILTIN_KINDS`). */
 export const KIND_FIELDS: Readonly<Record<string, FieldKind>> = {
   number: numberKind, boolean: booleanKind, date: dateKind, select: selectKind, multiline: multilineKind, relation: relationKind,
 };
+
+/** BLOG-1: opt-in kinds. Register them like any custom kind: `kinds={EXTRA_KINDS}` on the provider or `mount()`, and
+ *  `checksOf({...BUILTIN_KINDS, ...EXTRA_KINDS})` for a store you make yourself. */
+export const EXTRA_KINDS: Readonly<Record<string, FieldKind>> = { markdown: markdownKind, tags: tagsKind };
 
 /** The option rules of a set of kinds, for `parseCollection(doc, Object.keys(kinds), rulesOf(kinds))`. */
 export function rulesOf(kinds: Readonly<Record<string, FieldKind>>): Record<string, OptionRule> {

@@ -311,7 +311,7 @@ export interface ManageViewProps {
 
 /** Create beside Read, with Edit and Delete on the selected record: the page of a full collection app. */
 export function ManageView({ edit: Edit = EditView, remove: Delete = DeleteView, create = true }: ManageViewProps) {
-  const { store } = useCollection();
+  const { store, can } = useCollection();
   const [sel, setSel] = useState<string>();
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const select = (id: string) => {
@@ -337,12 +337,12 @@ export function ManageView({ edit: Edit = EditView, remove: Delete = DeleteView,
             <>
               <RecordDetail record={r} />
               <div className="bcrud-actions">
-                {store.update && (
+                {store.update && can("update", r) && (
                   <button className="bcrud-button" type="button" onClick={() => (setSel(r.id), setMode("edit"))}>
                     Edit
                   </button>
                 )}
-                {store.remove && (
+                {store.remove && can("delete", r) && (
                   <button className="bcrud-button bcrud-danger-outline" type="button" onClick={() => (setSel(r.id), setMode("delete"))}>
                     Delete
                   </button>

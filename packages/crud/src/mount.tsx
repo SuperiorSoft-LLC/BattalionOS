@@ -5,7 +5,8 @@ import { StrictMode, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { BUILTIN_KINDS, type FieldKind } from "./fields";
 import { parseCollection, type Collection } from "./schema";
-import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type OsEvents, type RecordStore } from "./stores";
+import { appStore, fsStore, memoryStore, readDefinition, writeDefinitionIfMissing, type OsCall, type OsEvents, type RecordStore, type StoreOptions } from "./stores";
+import type { Can } from "./access";
 import { RelationSourceProvider, rulesOf, type RelationSource } from "./kind-fields";
 import { filesRelationSource } from "./relations";
 import { checksOf, CollectionProvider, CollectionView, CreateView, ReadView } from "./views";
@@ -41,6 +42,10 @@ export interface MountOptions {
   relations?: RelationSource;
   /** `files`: the page's OS events (`bos.onEvent`), so the store can watch its folder and lists follow other apps' writes. */
   onEvent?: OsEvents;
+  /** BLOG-1: access control (access.ts): reads filtered, refused writes `forbidden`, the views hide what is not allowed. */
+  can?: Can;
+  /** BLOG-1: change the values of every create and update before the check (`StoreOptions.beforeWrite`). */
+  beforeWrite?: StoreOptions["beforeWrite"];
 }
 
 export type MountView = "page" | "create" | "read" | "manage" | "table";
@@ -94,10 +99,10 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
   const checks = checksOf(kinds);
   const store =
     storage === "files" && opts.os
-      ? fsStore(opts.os, collection, { root: opts.root, checks, onEvent: opts.onEvent })
+      ? fsStore(opts.os, collection, { root: opts.root, checks, onEvent: opts.onEvent, beforeWrite: opts.beforeWrite })
       : storage === "app" && opts.os
-        ? appStore(opts.os, collection, { checks })
-        : memoryStore(collection, { checks });
+        ? appStore(opts.os, collection, { checks, beforeWrite: opts.beforeWrite })
+        : memoryStore(collection, { checks, beforeWrite: opts.beforeWrite });
   const names: readonly MountView[] = opts.view === undefined ? ["page"] : typeof opts.view === "string" ? [opts.view] : opts.view;
   const Views = names.map((n) => VIEWS[n] ?? CollectionView);
   const View = () => (
@@ -111,7 +116,7 @@ export async function mount(el: Element, opts: MountOptions): Promise<Mounted> {
   const root = createRoot(el);
   root.render(
     <StrictMode>
-      <CollectionProvider collection={collection} store={store} kinds={opts.kinds}>
+      <CollectionProvider collection={collection} store={store} kinds={opts.kinds} can={opts.can}>
         {relations ? (
           <RelationSourceProvider source={relations}>
             <View />

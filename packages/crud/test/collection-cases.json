@@ -44,5 +44,8 @@
   {"name": "text pattern not string", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": 5}]}},
   {"name": "text pattern blank", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": " "}]}},
   {"name": "text pattern bad regex", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "pattern": "(["}]}},
-  {"name": "text patternMessage blank", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "patternMessage": ""}]}}
+  {"name": "text patternMessage blank", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "patternMessage": ""}]}},
+  {"name": "unique flag", "ok": true, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "unique": true},{"name": "n", "type": "number", "unique": false}]}},
+  {"name": "unique not bool", "ok": false, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text", "unique": "yes"}]}},
+  {"name": "url format and slugFrom", "ok": true, "doc": {"format": 1, "slug": "a", "fields": [{"name": "t", "type": "text"},{"name": "s", "type": "text", "format": "url", "slugFrom": "t"}]}}
 ]

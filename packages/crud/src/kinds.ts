@@ -16,6 +16,10 @@ export interface SelectOption { value: string; label?: string }
 export interface SelectField extends FieldBase { type: "select"; /** Strings, or {value, label}. */ options: (string | SelectOption)[] }
 export interface MultilineField extends FieldBase { type: "multiline"; minLength?: number; maxLength?: number; placeholder?: string; rows?: number }
 export interface RelationField extends FieldBase { type: "relation"; /** The slug of the collection the id points into. */ collection: string }
+/** BLOG-1: long text written in Markdown, shown rendered (markdown.ts: a small, safe subset; raw HTML is shown as text). */
+export interface MarkdownField extends FieldBase { type: "markdown"; minLength?: number; maxLength?: number; placeholder?: string; rows?: number }
+/** BLOG-1: a list of short labels. Kept as a JSON array of unique, trimmed strings; a form may give "a, b, c". */
+export interface TagsField extends FieldBase { type: "tags"; /** At most this many labels. */ maxItems?: number; /** Each label at most this long. */ maxLength?: number }
 
 const label = (f: FieldDef) => f.label ?? f.name;
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -103,10 +107,38 @@ export const relationCheck: FieldCheck = {
   },
 };
 
+/** Markdown is text with its line breaks kept: the `multiline` rule (the rendering is the display's business). */
+export const markdownCheck: FieldCheck = { check: (def, raw) => multilineCheck.check(def, raw) };
+
+/** Labels: an array of strings, or one string split on commas. Trimmed, blanks dropped, duplicates (any case) folded. */
+export const tagsCheck: FieldCheck = {
+  check(def, raw) {
+    const f = def as TagsField;
+    if (raw === undefined || raw === null || raw === "") return {};
+    const list = typeof raw === "string" ? raw.split(",") : Array.isArray(raw) ? raw : undefined;
+    if (!list || list.some((t) => typeof t !== "string")) return { error: `${label(f)} must be a list of labels` };
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const t of list as string[]) {
+      const v = t.replace(/[\u0000\r\n]+/g, " ").trim();
+      if (v === "" || seen.has(v.toLowerCase())) continue;
+      if (f.maxLength !== undefined && v.length > f.maxLength) return { error: `${label(f)}: "${v}" takes more than ${f.maxLength} characters` };
+      seen.add(v.toLowerCase());
+      out.push(v);
+    }
+    if (out.length === 0) return {};
+    if (f.maxItems !== undefined && out.length > f.maxItems) return { error: `${label(f)} takes at most ${f.maxItems} labels` };
+    return { value: out };
+  },
+};
+
 /** The checks of the kinds in this file (records.ts adds them to `BUILTIN_CHECKS`). */
 export const KIND_CHECKS: Readonly<Record<string, FieldCheck>> = {
   number: numberCheck, boolean: booleanCheck, date: dateCheck, select: selectCheck, multiline: multilineCheck, relation: relationCheck,
 };
+
+/** BLOG-1: the checks of the opt-in kinds (`EXTRA_KINDS`): not built in, so existing definitions and bos-pack read as before. */
+export const EXTRA_CHECKS: Readonly<Record<string, FieldCheck>> = { markdown: markdownCheck, tags: tagsCheck };
 
 // ---- option rules ----
 
@@ -171,5 +203,14 @@ export const KIND_OPTION_RULES: Readonly<Record<string, OptionRule>> = {
   },
   relation(f, p, problems) {
     if (typeof f.collection !== "string" || !SLUG.test(f.collection)) bad(problems, p, "collection", "collection must be the slug of another collection");
+  },
+  markdown(f, p, problems) {
+    KIND_OPTION_RULES.multiline!(f, p, problems);
+  },
+  tags(f, p, problems) {
+    const n = optCount(f, "maxItems", p, problems);
+    if (n === 0) bad(problems, p, "maxItems", "maxItems must be 1 or more");
+    const l = optCount(f, "maxLength", p, problems);
+    if (l === 0) bad(problems, p, "maxLength", "maxLength must be 1 or more");
   },
 };
