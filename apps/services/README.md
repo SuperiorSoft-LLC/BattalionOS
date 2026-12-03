@@ -19,7 +19,7 @@ pnpm build        # dist-app/ = app.json + icon.svg + ui/
 ```
 
 Address options in `pnpm dev`: `?theme=light|dark`, `?platform=phone|desktop`, `?mock=docker-off`, `?mock=empty`,
-`?mock=slow`, `?mock=no-servers`, `?mock=server-down` (home-server offline), `?mock=audit-broken` (an edited audit line)
+`?mock=slow`, `?mock=no-servers`, `?mock=server-down` (home-server offline), `?mock=audit-broken` (an edited audit line), `?mock=old-release` (the picked manager release is older: "Update manager" asks for Downgrade)
 (combine with commas: `?mock=empty,slow`).
 
 The mock's sample servers: `home-server` (online, this device is admin), `lab-box` (offline, this device is a member).

@@ -17,6 +17,7 @@ import type {
   KnownDevice,
   LogLine,
   OpDone,
+  PlannedManager,
   PlannedOp,
   PlanRequest,
   Progress,
@@ -52,6 +53,9 @@ export const CMD = {
   devices: "os_services_devices", //              devices.json of a server
   devicesKnown: "os_services_devices_known", //   devices this PC knows (PCREPO pairing), offered for devices.add
   dockerStart: "os_services_docker_start", //     This PC: start Docker Desktop (CM-A7)
+  serverRemove: "os_services_server_remove", //   forget a server here (entry, connection, host key); what runs there stays (CM-UI4)
+  managerPlan: "os_services_manager_plan", //     plan a manager update from a picked release file (current -> new, hash)
+  managerUpdate: "os_services_manager_update", // manager.update, signed over that plan's hash
 } as const;
 
 export const EVENT = {
@@ -95,6 +99,14 @@ export interface ServicesApi {
   devicesKnown(): Promise<KnownDevice[]>;
   /** This PC: "Start Docker Desktop". The OS starts it; `os_services_changed` follows once it answers. */
   dockerStart(): Promise<{ started: boolean; running: boolean }>;
+  /** "Remove server": this PC forgets it (its services keep running there unless they were removed first). */
+  serverRemove(target: string): Promise<void>;
+  /** "Update manager": the OS picker for a manager release `service.json` (its `.minisig` beside it); null when cancelled. */
+  pickManagerRelease(): Promise<string | null>;
+  /** What updating the manager of `target` with `release` does. `downgrade`: the person approved an older release. */
+  managerPlan(target: string, release: string, downgrade?: boolean): Promise<PlannedManager>;
+  /** The person allowed that plan: the OS re-plans and signs only when the hash still matches (`plan-changed`). */
+  managerUpdate(target: string, release: string, planSha256: string, downgrade?: boolean): Promise<void>;
   onProgress(cb: (p: Progress) => void): () => void;
   onDone(cb: (d: OpDone) => void): () => void;
   /** Something changed on a target (this page, an agent, a health event): read its list again. */
@@ -139,6 +151,14 @@ export function servicesOver(t: Transport, pickFile: (title: string) => Promise<
     devices: (target) => call(CMD.devices, { target }),
     devicesKnown: () => call(CMD.devicesKnown),
     dockerStart: () => call(CMD.dockerStart),
+    serverRemove: async (target) => void (await call(CMD.serverRemove, { target })),
+    pickManagerRelease: async () => {
+      const path = await pickFile("Choose a manager release (service.json)");
+      return path ? fileUrl(path) : null;
+    },
+    managerPlan: (target, release, downgrade = false) => call(CMD.managerPlan, downgrade ? { target, release, downgrade } : { target, release }),
+    managerUpdate: async (target, release, planSha256, downgrade = false) =>
+      void (await call(CMD.managerUpdate, downgrade ? { target, release, planSha256, downgrade } : { target, release, planSha256 })),
     onProgress: (cb) => on(EVENT.progress, (m) => cb(strip(m) as unknown as Progress)),
     onDone: (cb) => on(EVENT.done, (m) => cb(strip(m) as unknown as OpDone)),
     onChanged: (cb) => on(EVENT.changed, (m) => cb(String(m.target ?? ""))),

@@ -149,7 +149,14 @@ impl RemoteServices {
                 let target = c::need(req, "target", c::PLAN)?;
                 let installed = self.installed_version(&target, &service)?;
                 let m = server_update_version(&self.pc.engine_catalog(), &service, installed.as_deref(), req.get("version").and_then(Value::as_str))?;
-                Ok((service, json!({"op": "update", "manifest": m}), Some(m)))
+                // CM-SEC4 M2, M3: what the person explicitly accepted on the plan sheet; the manager plans with the same flags.
+                let mut args = json!({"op": "update", "manifest": m});
+                for k in ["downgrade", "acceptKeyChange"] {
+                    if c::flag(req, k) {
+                        args[k] = json!(true);
+                    }
+                }
+                Ok((service, args, Some(m)))
             }
             "rollback" => Ok((service, json!({"op": "rollback"}), None)),
             "" => Err("bad_args: name an op".into()),
@@ -178,10 +185,51 @@ impl RemoteServices {
     /// the manager pins). The device signs the manifest's sha256; the manager pulls the digest-pinned image and hands over
     /// to it (takeover), the services keep running.
     pub fn manager_update(&self, target: &str, manifest: &str, minisig: &str) -> Result<Value, String> {
-        let plan = battalion_services_api::sha256_hex(manifest.as_bytes());
-        let r = self.remote.apply(target, battalion_services_api::Op::ManagerUpdate.name(), battalion_services_api::names::MANAGER_CONTAINER, json!({"manifest": manifest, "minisig": minisig}), &plan)?;
+        self.manager_update_with(target, manifest, minisig, false)
+    }
+
+    /// `manager.update`, `downgrade`: the person approved going back to an older release (CM-SEC4 M2; the plan hash then
+    /// covers the downgrade itself, see [`manager_plan_sha256`]).
+    fn manager_update_with(&self, target: &str, manifest: &str, minisig: &str, downgrade: bool) -> Result<Value, String> {
+        let plan = manager_plan_sha256(manifest, downgrade);
+        let mut args = json!({"manifest": manifest, "minisig": minisig});
+        if downgrade {
+            args["downgrade"] = json!(true);
+        }
+        let r = self.remote.apply(target, battalion_services_api::Op::ManagerUpdate.name(), battalion_services_api::names::MANAGER_CONTAINER, args, &plan)?;
         self.pc.changed_target("");
         Ok(r)
+    }
+
+    /// The version of the manager on server `target`, as its last answer said.
+    fn manager_version(&self, target: &str) -> Result<Option<String>, String> {
+        let t = self.remote.targets().into_iter().find(|t| t["id"] == target).ok_or_else(|| format!("unknown-target: there is no server '{target}'"))?;
+        Ok(t.pointer("/server/managerVersion").and_then(Value::as_str).map(str::to_string))
+    }
+
+    /// CM-UI4 `os_services_manager_plan` `{target, release, downgrade?}`: what a manager update with that release does.
+    /// Changes nothing; the manager checks the release signature again when it is asked to update.
+    pub fn manager_plan(&self, args: &Value) -> Result<Value, String> {
+        let target = c::need(args, "target", c::MANAGER_PLAN)?;
+        if !is_server(&target) {
+            return Err("bad_args: This PC has no cloud manager".into());
+        }
+        let (manifest, minisig) = read_release(args, c::MANAGER_PLAN)?;
+        release_plan(&target, &manifest, &minisig, self.manager_version(&target)?.as_deref(), c::flag(args, "downgrade"))
+    }
+
+    /// CM-UI4 `os_services_manager_update` `{target, release, downgrade?, planSha256}`: re-reads the release and signs only
+    /// when it still hashes to the plan the person saw (`plan-changed` otherwise).
+    pub fn manager_update_signed(&self, args: &Value) -> Result<Value, String> {
+        let target = c::need(args, "target", c::MANAGER_UPDATE)?;
+        let shown = c::need(args, "planSha256", c::MANAGER_UPDATE)?;
+        let (manifest, minisig) = read_release(args, c::MANAGER_UPDATE)?;
+        let fresh = release_plan(&target, &manifest, &minisig, self.manager_version(&target)?.as_deref(), c::flag(args, "downgrade"))?;
+        if fresh["planSha256"] != shown.as_str() {
+            return Err("plan-changed: the release file or the manager changed since the plan was shown; look at the new plan".into());
+        }
+        // The downgrade flag the plan hashed (an approval on a newer release is no downgrade and is not sent).
+        self.manager_update_with(&target, &manifest, &minisig, fresh["plan"]["downgrade"] == true)
     }
 
     /// Remove a server from this PC: its entry, connection, session and pinned host key. What runs on it stays.
@@ -271,6 +319,64 @@ pub fn is_server(target: &str) -> bool {
     !target.is_empty() && target != THIS_PC
 }
 
+/// The plan a device signs for `manager.update` (the manager's `release::UpdateArgs::plan_sha256`): the release manifest's
+/// sha256, or for an approved downgrade the sha256 of the canonical `{"downgrade": true, "manifestSha256": ...}`.
+pub fn manager_plan_sha256(manifest: &str, downgrade: bool) -> String {
+    let sha = battalion_services_api::sha256_hex(manifest.as_bytes());
+    if downgrade {
+        battalion_services_api::sha256_hex(battalion_services_api::canonical_json(&json!({"downgrade": true, "manifestSha256": sha})).as_bytes())
+    } else {
+        sha
+    }
+}
+
+/// A manager release the page picked: `release` is the `file:` url of its `service.json`; its signature is the
+/// `.minisig` beside it.
+fn read_release(args: &Value, cmd: &str) -> Result<(String, String), String> {
+    let url = c::need(args, "release", cmd)?;
+    let path = host::file_url_path(&url).ok_or_else(|| format!("bad_args: {cmd} needs a file: url"))?;
+    let manifest = std::fs::read_to_string(&path).map_err(|_| "release-unreadable: that release file could not be read".to_string())?;
+    let mut sig = path.into_os_string();
+    sig.push(".minisig");
+    let minisig = std::fs::read_to_string(&sig).map_err(|_| "release-unsigned: there is no .minisig beside that release file, so it cannot be used".to_string())?;
+    Ok((manifest, minisig))
+}
+
+/// The page's manager update plan (pure): current -> new version, the digest-pinned image, who the signature says signed it,
+/// the SEC4 downgrade warning, and the hash to sign. An older release without `downgrade` is refused `downgrade`.
+pub fn release_plan(target: &str, manifest: &str, minisig: &str, current: Option<&str>, downgrade: bool) -> Result<Value, String> {
+    let m = ServiceManifest::parse(manifest).map_err(|_| "manifest-invalid: that file is not a service.json".to_string())?;
+    if m.id != battalion_services_api::names::MANAGER_CONTAINER {
+        return Err(format!("manifest-invalid: that release is '{}', not the cloud manager", m.id));
+    }
+    let sig = minisign_verify::Signature::decode(minisig).map_err(|_| "release-unsigned: the .minisig beside that release does not read as a signature".to_string())?;
+    let cur = current.and_then(battalion_app_api::Version::parse);
+    let older = cur.as_ref().is_some_and(|c| m.semver() < *c);
+    if cur.as_ref().is_some_and(|c| m.semver() == *c) {
+        return Err(format!("up-to-date: the manager already runs {}", m.version));
+    }
+    if older && !downgrade {
+        return Err("downgrade: this release is older than the manager that runs; approve it as a downgrade to go back".into());
+    }
+    let mut warnings = Vec::new();
+    if older {
+        warnings.push(json!({"level": "warn", "code": "downgrade", "text": "This goes back to an older manager than the one that runs."}));
+    }
+    if cur.is_none() {
+        warnings.push(json!({"level": "info", "code": "version-unknown", "text": "The manager's version is not known; it refuses an older release unless you approve a downgrade."}));
+    }
+    let trusted = sig.trusted_comment().trim();
+    Ok(json!({
+        "plan": {
+            "target": target, "fromVersion": current, "toVersion": m.version, "downgrade": older,
+            "image": {"ref": m.image.reference, "digest": m.image.digest},
+            "signedAs": if trusted.is_empty() { Value::Null } else { json!(trusted) },
+            "warnings": warnings,
+        },
+        "planSha256": manager_plan_sha256(manifest, older),
+    }))
+}
+
 fn to_value<T: serde::Serialize>(v: T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| format!("internal: {e}"))
 }
@@ -287,6 +393,51 @@ mod tests {
             "health": {"exec": ["true"]},
         }))
         .unwrap()
+    }
+
+    fn release(version: &str) -> (String, String) {
+        let manifest = json!({
+            "schema": 1, "id": "battalion-cloud-manager", "name": "BattalionOS Cloud Manager", "version": version, "publisher": "SuperiorSoft",
+            "image": {"ref": "ghcr.io/superiorsoft/bos-cloud-manager", "digest": format!("sha256:{}", "b".repeat(64)), "platforms": ["linux/amd64"]},
+            "health": {"exec": ["/bos-cloud-manager", "hello"]},
+        })
+        .to_string();
+        let key = battalion_host::armory::devicekey::DeviceKey::generate().unwrap();
+        let sig = key.sign_with(manifest.as_bytes(), "manager release 0.2.0", "test release");
+        (manifest, sig)
+    }
+
+    /// CM-UI4: the manager update plan shows current -> new, the image and the signature's comment; the hash is the
+    /// manifest's sha256 (what the manager's `release::UpdateArgs::plan_sha256` checks).
+    #[test]
+    fn manager_release_plan() {
+        let (man, sig) = release("0.2.0");
+        let p = release_plan("home", &man, &sig, Some("0.1.0"), false).unwrap();
+        assert_eq!(p["plan"]["fromVersion"], "0.1.0");
+        assert_eq!(p["plan"]["toVersion"], "0.2.0");
+        assert_eq!(p["plan"]["downgrade"], false);
+        assert_eq!(p["plan"]["image"]["digest"], format!("sha256:{}", "b".repeat(64)));
+        assert_eq!(p["plan"]["signedAs"], "manager release 0.2.0");
+        assert_eq!(p["planSha256"], battalion_services_api::sha256_hex(man.as_bytes()));
+        // An approval on a newer release is no downgrade: same hash.
+        assert_eq!(release_plan("home", &man, &sig, Some("0.1.0"), true).unwrap()["planSha256"], p["planSha256"]);
+        assert!(release_plan("home", &man, &sig, Some("0.2.0"), false).unwrap_err().starts_with("up-to-date:"));
+        assert!(release_plan("home", &man, "not a signature", Some("0.1.0"), false).unwrap_err().starts_with("release-unsigned:"));
+        let other = man.replace("battalion-cloud-manager", "web");
+        assert!(release_plan("home", &other, &sig, Some("0.1.0"), false).unwrap_err().starts_with("manifest-invalid:"));
+    }
+
+    /// CM-SEC4 M2 on the page: an older release is refused until the person approves the downgrade; then the plan says so
+    /// and its hash covers the downgrade (`{"downgrade": true, "manifestSha256"}`).
+    #[test]
+    fn manager_release_downgrade_needs_approval() {
+        let (man, sig) = release("0.0.9");
+        assert!(release_plan("home", &man, &sig, Some("0.1.0"), false).unwrap_err().starts_with("downgrade:"));
+        let p = release_plan("home", &man, &sig, Some("0.1.0"), true).unwrap();
+        assert_eq!(p["plan"]["downgrade"], true);
+        assert_eq!(p["plan"]["warnings"][0]["code"], "downgrade");
+        assert_eq!(p["planSha256"], manager_plan_sha256(&man, true));
+        assert_ne!(manager_plan_sha256(&man, true), manager_plan_sha256(&man, false));
     }
 
     /// CM-E2E-1: a server update goes to the version named, else the newest newer than the server's.

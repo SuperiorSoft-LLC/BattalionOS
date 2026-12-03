@@ -10,6 +10,7 @@ import { ActivityTabPhone } from "./ui/Activity.phone";
 import { AdoptTab } from "./ui/Adopt";
 import { DevicesTabPhone } from "./ui/Devices.phone";
 import { CatalogList, InstalledList, Skeleton } from "./ui/Lists";
+import { ServerActions } from "./ui/ServerActions";
 import { ServicePage } from "./ui/ServicePage";
 import { TargetChips, TargetSummary } from "./ui/Targets";
 
@@ -45,6 +46,7 @@ export function ShellPhone({ m, a, api, banners }: ShellProps) {
         ) : (
           <div className="flex flex-col gap-3">
             <TargetSummary m={m} compact />
+            <ServerActions t={t} a={a} compact />
             {m.tab === "installed" && <InstalledList m={m} a={a} compact />}
             {m.tab === "catalog" && <CatalogList m={m} a={a} />}
             {m.tab === "adopt" && <AdoptTab m={m} a={a} api={api} compact />}

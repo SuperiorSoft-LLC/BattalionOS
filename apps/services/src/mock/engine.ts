@@ -10,6 +10,8 @@
 import type { Transport } from "@battalionos/app-api";
 import { CMD, EVENT } from "../api";
 import type {
+  ManagerPlan,
+  PlannedManager,
   AdoptableContainer,
   AuditEntry,
   AuditLog,
@@ -41,7 +43,7 @@ import type {
   Target,
 } from "../types";
 import { isTrustOp } from "../types";
-import { DEVICE_CODE, PAIR_CODE } from "../store";
+import { DEVICE_CODE, newer, PAIR_CODE } from "../store";
 import fileCatalog from "../../fixtures/catalog.json";
 
 export const LOCAL = "this-pc";
@@ -73,6 +75,8 @@ export interface MockOptions {
   pickCatalogText?: () => Promise<string | null>;
   /** The catalog sources the mock can reach, by url (default: one signed sample at SAMPLE_CATALOG_URL). */
   catalogSources?: Record<string, MockCatalogSource>;
+  /** CM-UI4: the manager release any picked release file holds (default 0.2.0, signed). `?mock=old-release` gives 0.0.9. */
+  managerRelease?: { version: string; signedAs?: string };
 }
 
 /** A catalog source of the mock: its text, and how it is signed. */
@@ -559,9 +563,17 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
       case "rollback": {
         if (!s) throw new Error("not-installed: That service is not installed.");
         const to = req.op === "update" ? (req.version ?? s.available) : s.previous;
-        if (!to) throw new Error(req.op === "update" ? "up-to-date: There is no newer version." : "no-previous: There is no earlier version to go back to.");
+        if (!to || (req.op === "update" && to === s.version)) throw new Error(req.op === "update" ? "up-to-date: There is no newer version." : "no-previous: There is no earlier version to go back to.");
         const v = version(s.id, to);
         if (!v) throw new Error("not-in-catalog: That version is not in any catalog.");
+        // CM-SEC4 M2, M3 (the engine's rules): an older version, or an image key removed or replaced, only when approved.
+        const downgrade = req.op === "update" && newer(s.version, to);
+        const keys = req.op !== "update" || !s.image.signedBy || v.image.signedBy === s.image.signedBy ? "same" : v.image.signedBy ? "changed" : "removed";
+        if (downgrade && !req.downgrade) throw new Error("downgrade: this release is older than the one installed; approve it as a downgrade to go back");
+        if (keys !== "same" && !req.acceptKeyChange) throw new Error("image-key-changed: this update removes or replaces the key its image is signed with; review the key change and approve it explicitly");
+        if (downgrade) warnings.push({ level: "warn", code: "downgrade", text: "this goes back to an older version than the one installed" });
+        if (keys === "removed") warnings.push({ level: "danger", code: "signature-removed", text: "the installed version's image is signed by its publisher, this one is not signed at all" });
+        if (keys === "changed") warnings.push({ level: "danger", code: "key-changed", text: `this version's image is signed by a different publisher key than the installed one (${s.image.signedBy} → ${v.image.signedBy})` });
         if (req.op === "update") {
           changes.push({ kind: "pull", text: `Download ${v.image.ref}`, detail: v.image.digest });
           if (s.volumes.length) changes.push({ kind: "backup", text: `Back up ${s.volumes.map((x) => `bos-${s.id}-${x}`).join(", ")} first`, detail: "A failed update restores this copy on its own." });
@@ -574,7 +586,7 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
           warnings.push({ level: "info", text: `Changes ${s.name} made to its data since ${s.version} started stay as they are.` });
         }
         const need = Math.max(0, v.memoryMinMb - (s.memoryLimitMb ?? 0) / 2);
-        return { ...base, serviceName: s.name, fromVersion: s.version, toVersion: to, changes, images: req.op === "update" ? [v.image] : [], memory: { needMb: need, freeMb: free, fits: need <= free }, warnings };
+        return { ...base, serviceName: s.name, fromVersion: s.version, toVersion: to, changes, images: req.op === "update" ? [v.image] : [], memory: { needMb: need, freeMb: free, fits: need <= free }, warnings, ...(downgrade ? { downgrade } : {}) };
       }
       case "remove": {
         if (!s) throw new Error("not-installed: That service is not installed.");
@@ -814,6 +826,29 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
     return { target: t, admin: { deviceId: ME.id, name: ME.name, fingerprint: ME.fingerprint }, setVersion: ts.devicesVersion, via };
   }
 
+  /** CM-UI4: the plan of a manager update (the OS's `release_plan` rules: same version refused, older only when approved). */
+  function managerPlan(a: Record<string, unknown>): PlannedManager {
+    const ts = need(String(a.target ?? ""));
+    if (ts.target.kind !== "ssh") throw new Error("bad_args: This PC has no cloud manager");
+    if (!String(a.release ?? "").startsWith("file:")) throw new Error("bad_args: os_services_manager_plan needs a file: url");
+    const rel = opts.managerRelease ?? { version: "0.2.0", signedAs: "SuperiorSoft manager release 0.2.0" };
+    const from = ts.target.server?.managerVersion ?? null;
+    if (from === rel.version) throw new Error(`up-to-date: the manager already runs ${rel.version}`);
+    const older = from != null && newer(from, rel.version);
+    if (older && a.downgrade !== true) throw new Error("downgrade: this release is older than the manager that runs; approve it as a downgrade to go back");
+    const image = { ref: "ghcr.io/superiorsoft-llc/bos-cloud-manager", digest: `sha256:${digest(`manager-${rel.version}`)}` };
+    const plan: ManagerPlan = {
+      target: ts.target.id,
+      fromVersion: from,
+      toVersion: rel.version,
+      downgrade: older,
+      image,
+      signedAs: rel.signedAs ?? null,
+      warnings: older ? [{ level: "warn", code: "downgrade", text: "This goes back to an older manager than the one that runs." }] : [],
+    };
+    return { plan, planSha256: digest(canon({ downgrade: older, release: rel.version, image })) };
+  }
+
   // ---- the call table ------------------------------------------------------------------------------------------------
 
   async function handle(cmd: string, a: Record<string, unknown>): Promise<unknown> {
@@ -935,6 +970,24 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
       }
       case CMD.devicesKnown:
         return KNOWN.map((k) => ({ ...k }));
+      case CMD.serverRemove: {
+        const ts = T.get(target);
+        if (!ts || ts.target.kind !== "ssh") throw new Error("bad_args: This PC is not a server");
+        T.delete(target);
+        emit(EVENT.changed, { target: "" });
+        return { removed: true };
+      }
+      case CMD.managerPlan:
+        return managerPlan(a);
+      case CMD.managerUpdate: {
+        const planned = managerPlan(a);
+        if (planned.planSha256 !== a.planSha256) throw new Error("plan-changed: the release file or the manager changed since the plan was shown; look at the new plan");
+        const ts = need(target);
+        ts.target.server = { ...ts.target.server!, managerVersion: planned.plan.toVersion };
+        audit(target, { at: now().toISOString(), actor: ME.id, op: "manager.update", subject: "battalion-cloud-manager", subjectName: `manager ${planned.plan.toVersion}`, planSha256: planned.planSha256, outcome: "accepted" });
+        emit(EVENT.changed, { target: "" });
+        return { phase: "handover", version: planned.plan.toVersion };
+      }
       default:
         throw new Error(`${cmd}: the OS does not serve that call`);
     }
@@ -960,13 +1013,5 @@ export function mockEngine(opts: MockOptions = {}): Transport & { state(target?:
   };
 }
 
-/** Semver-ish compare: "1.10.0" > "1.9.2"; "17.2" > "17.0". */
-export function newer(a: string, b: string): boolean {
-  const pa = a.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const pb = b.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return d > 0;
-  }
-  return false;
-}
+/** Semver-ish compare (lives in the store, which views read; re-exported for the mock's callers). */
+export { newer };

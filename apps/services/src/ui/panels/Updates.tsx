@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Updates: the version that runs, the newer one with what it brings, Update (opens the plan sheet with the diff), and Roll
-// back while the previous copy is kept. The catalog's versions are listed so the person sees where they stand.
+// back while the previous copy is kept. The catalog's versions are listed so the person sees where they stand; any other
+// version can be planned from its row (an older one is a downgrade the plan sheet asks to approve, CM-SEC4 / CM-UI4).
 import { ArrowUpCircle, CheckCircle2, History } from "lucide-react";
 import { Button, Chip, PanelCard } from "../../../vendor/kit";
-import type { Model } from "../../store";
+import { newer, type Model } from "../../store";
 import type { CatalogEntry, InstalledService } from "../../types";
 import type { Actions } from "../../useServices";
 
@@ -64,6 +65,11 @@ export function UpdatesPanel({ s, entry, m, a }: { s: InstalledService; entry?: 
                 {v.version === s.previous && <Chip>Kept</Chip>}
                 {!v.image.signedBy && <Chip tone="amber">Not signed</Chip>}
                 <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{v.summary ?? ""}</span>
+                {v.version !== s.version && (
+                  <Button size="xs" variant="ghost" disabled={busy} onClick={() => a.plan({ op: "update", target: m.target!, service: s.id, version: v.version })}>
+                    {newer(v.version, s.version) ? `Update to ${v.version}…` : `Go back to ${v.version}…`}
+                  </Button>
+                )}
               </li>
             ))}
           </ul>

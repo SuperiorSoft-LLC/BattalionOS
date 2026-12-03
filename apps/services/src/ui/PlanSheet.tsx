@@ -5,9 +5,10 @@
 import { Archive, ArrowRightLeft, CircleAlert, Download, Eye, FileCog, Globe, HardDrive, Info, KeyRound, Link2, Network, Play, RotateCcw, ShieldAlert, ShieldCheck, Smartphone, Trash2, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { AppDialog, Button, cn, MeterBar, ProgressLine, RefusalBanner } from "../../vendor/kit";
-import { allowLabel, currentTarget, megabytes, nameOf, OP_TITLE, type Model } from "../store";
+import { allowLabel, currentTarget, megabytes, nameOf, needsApproval, OP_TITLE, type Model } from "../store";
 import { isTrustOp, type ChangeKind, type PlanWarning } from "../types";
 import type { Actions } from "../useServices";
+import { Sec4Approvals, WarningText } from "./Approvals";
 
 const KIND_ICON: Record<ChangeKind, ReactNode> = {
   device: <Smartphone />,
@@ -76,7 +77,16 @@ export function PlanSheet({ m, a }: { m: Model; a: Actions }) {
           <span className="text-center text-sm text-muted-foreground">Working out what will change…</span>
         </div>
       )}
-      {s?.status === "error" && <RefusalBanner text={s.error} onDismiss={a.closeSheet} />}
+      {s?.status === "error" && !needsApproval(s) && <RefusalBanner text={s.error} onDismiss={a.closeSheet} />}
+      {needsApproval(s) && s?.status === "error" && (
+        <div className="flex flex-col gap-3">
+          <div role="alert" className="flex gap-2 rounded-lg border border-warn/50 bg-warn/10 p-3 text-sm text-warn [&_svg]:size-4 [&_svg]:shrink-0">
+            <ShieldAlert />
+            <span>{s.error}</span>
+          </div>
+          <Sec4Approvals sheet={s} onApprove={a.approve} />
+        </div>
+      )}
       {p && (
         <div className="flex flex-col gap-4">
           {p.refused && (
@@ -89,12 +99,13 @@ export function PlanSheet({ m, a }: { m: Model; a: Actions }) {
             <ul className="flex flex-col gap-1.5" aria-label="Warnings">
               {p.warnings.map((w, i) => (
                 <li key={i} className={cn("flex gap-2 rounded-lg border px-3 py-2 text-sm [&_svg]:mt-0.5 [&_svg]:size-4 [&_svg]:shrink-0", WARN[w.level].cls)}>
-                  {WARN[w.level].icon}
-                  <span>{w.text}</span>
+                  {w.code === "signature-removed" || w.code === "key-changed" ? <ShieldAlert /> : WARN[w.level].icon}
+                  <WarningText w={w} />
                 </li>
               ))}
             </ul>
           )}
+          <Sec4Approvals sheet={s} onApprove={a.approve} />
           <section aria-label="What will change">
             <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">What will change</h3>
             <ol className="flex flex-col gap-0.5">

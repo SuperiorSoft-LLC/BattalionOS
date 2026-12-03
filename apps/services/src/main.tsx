@@ -10,7 +10,8 @@ import { mockEngine } from "./mock/engine";
 
 /**
  * The mock's options from the address, so every state can be looked at: `?mock=docker-off`, `empty`, `slow`, `no-servers`,
- * `server-down` (home-server offline), `audit-broken` (one edited audit line on home-server).
+ * `server-down` (home-server offline), `audit-broken` (one edited audit line on home-server), `old-release` (the picked
+ * manager release is older than the manager: "Update manager" asks for Downgrade).
  */
 function mockFrom(search: string) {
   const mock = new URLSearchParams(search).get("mock") ?? "";
@@ -21,6 +22,7 @@ function mockFrom(search: string) {
     servers: !flags.has("no-servers"),
     serverDown: flags.has("server-down"),
     auditBroken: flags.has("audit-broken"),
+    ...(flags.has("old-release") ? { managerRelease: { version: "0.0.9", signedAs: "SuperiorSoft manager release 0.0.9" } } : {}),
     latencyMs: flags.has("slow") ? 1200 : 120,
     pickCatalogText: () =>
       new Promise((resolve) => {

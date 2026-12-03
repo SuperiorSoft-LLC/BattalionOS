@@ -10,6 +10,7 @@ import { ActivityTab } from "./ui/Activity";
 import { AdoptTab } from "./ui/Adopt";
 import { DevicesTab } from "./ui/Devices";
 import { CatalogList, InstalledList, Skeleton } from "./ui/Lists";
+import { ServerActions } from "./ui/ServerActions";
 import { ServicePage } from "./ui/ServicePage";
 import { TargetList, TargetSummary } from "./ui/Targets";
 import type { Actions } from "./useServices";
@@ -36,6 +37,7 @@ export function Unreachable({ m, a }: Pick<ShellProps, "m" | "a">) {
       }
       action={
         <div className="flex gap-2">
+          {t?.kind === "ssh" && <ServerActions t={t} a={a} removeOnly />}
           {t?.kind === "local" && t.docker?.canStart && (
             <Button size="sm" onClick={a.dockerStart}>
               <Play /> Start Docker Desktop
@@ -82,7 +84,12 @@ export function Shell({ m, a, api, banners }: ShellProps) {
         ) : (
           <Tabs value={m.tab} onValueChange={(v) => a.tab(v as MainTab)} className="flex min-h-0 flex-1 flex-col gap-0">
             <div className="flex flex-col gap-3 border-b px-6 pt-5">
-              <TargetSummary m={m} />
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                <div className="min-w-0 flex-1">
+                  <TargetSummary m={m} />
+                </div>
+                <ServerActions t={t} a={a} />
+              </div>
               <TabsList variant="line" className="h-10">
                 {tabsOf(t).map((id) => (
                   <TabsTrigger key={id} value={id} className="px-2.5">
