@@ -1,0 +1,5 @@
+<!-- PHONE-DEV-1: the label of the local dev build (only used with -PbosDev=true; see app/build.gradle.kts). -->
+<resources>
+    <string name="app_name">"BattalionOS Dev"</string>
+    <string name="main_activity_title">"BattalionOS Dev"</string>
+</resources>
