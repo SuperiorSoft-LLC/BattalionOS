@@ -9,6 +9,8 @@ import { ShellPhone } from "./Shell.phone";
 import { useOsTheme } from "./theme";
 import { AddCatalogDialog } from "./ui/AddCatalog";
 import { AddServerDialog } from "./ui/AddServer";
+import { ManagerUpdateDialog } from "./ui/ManagerUpdate";
+import { RemoveServerDialog } from "./ui/RemoveServer";
 import { PlanSheet } from "./ui/PlanSheet";
 import { useServices } from "./useServices";
 import { RefusalBanner } from "../vendor/kit";
@@ -39,6 +41,8 @@ export function App({ api, preview }: { api: ServicesApi; preview?: boolean }) {
       <PlanSheet m={m} a={a} />
       <AddServerDialog m={m} a={a} />
       <AddCatalogDialog m={m} a={a} api={api} />
+      <ManagerUpdateDialog m={m} a={a} api={api} />
+      <RemoveServerDialog m={m} a={a} api={api} />
     </>
   );
 }

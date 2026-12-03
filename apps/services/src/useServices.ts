@@ -6,7 +6,7 @@
 // The "Add server" flow runs here too: connect, confirm the host key, then install the manager or pair with its code.
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { errText, type ServicesApi } from "./api";
-import { formatPairCode, initial, reduce, refusalText, type AddServer, type MainTab, type Model, type ServiceTab } from "./store";
+import { codeOf, formatPairCode, initial, reduce, refusalText, type AddServer, type MainTab, type Model, type ServerDialog, type ServiceTab } from "./store";
 import { isTrustOp, type PlanRequest, type Progress, type ServerAddress } from "./types";
 
 export interface Actions {
@@ -22,6 +22,8 @@ export interface Actions {
   plan(req: PlanRequest): void;
   /** The sheet's Allow. */
   allow(): void;
+  /** CM-SEC4 on the sheet: tick or untick "Downgrade" / "Accept key change"; the update is planned again with it. */
+  approve(patch: Pick<PlanRequest, "downgrade" | "acceptKeyChange">): void;
   closeSheet(): void;
   restart(id: string): void;
   start(id: string): void;
@@ -36,6 +38,15 @@ export interface Actions {
   };
   dismissOutcome(id: string): void;
   dismissNotice(): void;
+  /** CM-UI4: the selected server's "Update manager" and "Remove server" dialogs. */
+  serverDialog: {
+    open(kind: ServerDialog): void;
+    close(): void;
+    /** The manager update was signed and handed over: say so and read the targets again. */
+    managerUpdated(version: string): void;
+    /** This PC forgot the server: say so; the targets are read again and another target is selected. */
+    serverRemoved(label: string, removedServices: number): void;
+  };
   /** "Add server". */
   addServer: {
     open(): void;
@@ -110,6 +121,16 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
   const wizard = m.addServer;
   const a = useMemo<Actions>(() => {
     const placeholder = (service: string, op: Progress["op"], text: string): Progress => ({ target: target ?? "", service, op, step: "queued", text, percent: null });
+    const planSheet = (req: PlanRequest) => {
+      dispatch({ type: "sheet-planning", req });
+      api.plan(req).then(
+        (planned) => dispatch({ type: "sheet-ready", planned }),
+        (e) => {
+          const text = errText(e);
+          dispatch({ type: "sheet-error", error: refusalText(text), code: codeOf(text) ?? undefined });
+        },
+      );
+    };
     const session = (id: string, op: Progress["op"], text: string, run: () => Promise<void>) => {
       dispatch({ type: "started", p: placeholder(id, op, text) });
       run().catch((e) => dispatch({ type: "done", d: { target: target ?? "", service: id, op, ok: false, error: refusalText(errText(e)) } }));
@@ -129,12 +150,14 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
       openService: (id, tab) => dispatch({ type: "open-service", id, tab }),
       serviceTab: (t) => dispatch({ type: "service-tab", tab: t }),
       closeService: () => dispatch({ type: "close-service" }),
-      plan: (req) => {
-        dispatch({ type: "sheet-planning", req });
-        api.plan(req).then(
-          (planned) => dispatch({ type: "sheet-ready", planned }),
-          (e) => dispatch({ type: "sheet-error", error: refusalText(errText(e)) }),
-        );
+      plan: (req) => planSheet(req),
+      approve: (patch) => {
+        if (!sheet || sheet.status === "applying" || sheet.req.op !== "update") return;
+        const req: PlanRequest = { ...sheet.req, ...patch };
+        // An unticked approval is left out of the request, never sent as false.
+        if (!req.downgrade) delete req.downgrade;
+        if (!req.acceptKeyChange) delete req.acceptKeyChange;
+        planSheet(req);
       },
       allow: () => {
         if (sheet?.status !== "ready" || sheet.planned.plan.refused) return;
@@ -176,6 +199,20 @@ export function useServices(api: ServicesApi): { m: Model; a: Actions; notice: s
           (e) => dispatch({ type: "done", d: { target, service: id, op: "restart", ok: false, error: refusalText(errText(e)) } }),
         ),
       backupNow: (id) => target && session(id, "backup.run", "Backing up…", () => api.backupNow(target, id)),
+      serverDialog: {
+        open: (kind) => dispatch({ type: "server-dialog", open: kind }),
+        close: () => dispatch({ type: "server-dialog", open: null }),
+        managerUpdated: (version) => {
+          dispatch({ type: "server-dialog", open: null });
+          setNotice(`Manager update to ${version} signed. The manager hands over to the new version; its services keep running.`);
+          void loadTargets();
+        },
+        serverRemoved: (label, removedServices) => {
+          dispatch({ type: "server-dialog", open: null });
+          setNotice(removedServices > 0 ? `${label} removed, with its ${removedServices} service${removedServices === 1 ? "" : "s"} and their data.` : `${label} removed from this PC. What runs on it keeps running.`);
+          void loadTargets();
+        },
+      },
       addCatalog: {
         open: () => dispatch({ type: "add-catalog", open: true }),
         close: () => dispatch({ type: "add-catalog", open: false }),

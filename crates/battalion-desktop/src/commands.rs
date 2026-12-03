@@ -2323,6 +2323,9 @@ async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
                 c::PLAN if on_server => return r.plan(&args),
                 c::APPLY if on_server => return r.apply(&args),
                 c::SETTINGS_SET if on_server => return r.settings_set(&target()?, &need(&args, "key", &cmd)?, args.get("value").unwrap_or(&Value::Null)),
+                c::SERVER_REMOVE => return r.server_remove(&target()?),
+                c::MANAGER_PLAN => return r.manager_plan(&args),
+                c::MANAGER_UPDATE => return r.manager_update_signed(&args),
                 _ => {}
             }
         }
@@ -2348,7 +2351,7 @@ async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
             c::BACKUP_RUN => Err("not_available: backups come in a later version of BattalionOS".into()),
             c::DEVICES => Err("not-a-server: This PC has no device set; devices belong to a server".into()),
             c::DEVICES_KNOWN => Ok(json!([])),
-            c::SERVER_PROBE | c::SERVER_TRUST | c::SERVER_INSTALL | c::SERVER_PAIR => Err("not_available: servers are connected in a later version of BattalionOS".into()),
+            c::SERVER_PROBE | c::SERVER_TRUST | c::SERVER_INSTALL | c::SERVER_PAIR | c::SERVER_REMOVE | c::MANAGER_PLAN | c::MANAGER_UPDATE => Err("not_available: servers are connected in a later version of BattalionOS".into()),
             other => Err(format!("bad_args: '{other}' is not a Services call")),
         }
     })

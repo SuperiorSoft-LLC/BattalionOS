@@ -175,6 +175,10 @@ export interface PlanRequest {
   device?: NewDevice;
   /** `devices.role`: the new role. */
   role?: DeviceRole;
+  /** `update`: the person approved going back to an older version (CM-SEC4 M2; the engine refuses `downgrade` without it). */
+  downgrade?: boolean;
+  /** `update`: the person approved that the image's signing key was removed or replaced (CM-SEC4 M3, `image-key-changed`). */
+  acceptKeyChange?: boolean;
 }
 
 export type ChangeKind = "device" | "adopt" | "pull" | "create" | "replace" | "remove" | "volume" | "network" | "secret" | "route" | "backup" | "dependency" | "restore" | "config";
@@ -190,7 +194,12 @@ export interface PlanChange {
 export interface PlanWarning {
   level: "info" | "warn" | "danger";
   text: string;
+  /** The engine's warning code, when it sent one (`downgrade`, `signature-removed`, `key-changed`, `delete-data`, ...). */
+  code?: string;
 }
+
+/** CM-SEC4 M3: the warnings that need "Accept key change" (the image's signing key was removed or replaced). */
+export const KEY_WARNINGS: readonly string[] = ["signature-removed", "key-changed"];
 
 export interface Plan {
   op: PlanOp;
@@ -205,6 +214,27 @@ export interface Plan {
   warnings: PlanWarning[];
   /** The engine refuses the plan outright (for example memory below the floor): Allow is not offered. */
   refused?: string;
+  /** `update`: this goes back to an older version (only planned when the request approved it). */
+  downgrade?: boolean;
+}
+
+/** CM-UI4 "Update manager": what a manager release does on a server (`os_services_manager_plan`). */
+export interface ManagerPlan {
+  target: string;
+  /** The version the manager runs, when its last answer said. */
+  fromVersion: string | null;
+  toVersion: string;
+  downgrade: boolean;
+  /** The digest-pinned image of the release. */
+  image: { ref: string; digest: string };
+  /** The signature's trusted comment (who signed it, by its own words); the manager checks it against its pinned key. */
+  signedAs: string | null;
+  warnings: PlanWarning[];
+}
+export interface PlannedManager {
+  plan: ManagerPlan;
+  /** What this device signs: the release manifest's sha256 (with the downgrade folded in when approved). */
+  planSha256: string;
 }
 
 export interface PlannedOp {

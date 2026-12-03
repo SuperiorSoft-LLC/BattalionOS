@@ -27,7 +27,8 @@
       "volumes": ["data"],
       "versions": [
         { "version": "17.2", "summary": "Security and bug fixes.", "memoryMinMb": 256, "image": { "ref": "docker.io/library/postgres:17.2", "digest": "sha256:9a2c4e6b8d0f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c", "signedBy": "SuperiorSoft LLC (re-signed)" } },
-        { "version": "17.0", "memoryMinMb": 256, "image": { "ref": "docker.io/library/postgres:17.0", "digest": "sha256:1d3f5a7c9e2b4d6f8a1c3e5b7d9f2a4c6e8b1d3f5a7c9e2b4d6f8a1c3e5b7d9f", "signedBy": "SuperiorSoft LLC (re-signed)" } }
+        { "version": "17.0", "memoryMinMb": 256, "image": { "ref": "docker.io/library/postgres:17.0", "digest": "sha256:1d3f5a7c9e2b4d6f8a1c3e5b7d9f2a4c6e8b1d3f5a7c9e2b4d6f8a1c3e5b7d9f", "signedBy": "SuperiorSoft LLC (re-signed)" } },
+        { "version": "16.4", "summary": "The previous major version, signed by the PostgreSQL community key.", "memoryMinMb": 256, "image": { "ref": "docker.io/library/postgres:16.4", "digest": "sha256:6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d", "signedBy": "PostgreSQL community" } }
       ]
     },
     {

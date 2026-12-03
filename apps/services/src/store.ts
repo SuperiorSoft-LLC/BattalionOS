@@ -2,7 +2,7 @@
 // The one owner of the Services app's state: targets, the selected target's installed list and catalog, what is running,
 // the last outcome per service, where the person is (tab, service page), the plan sheet and the "Add server" flow. Views read it through the
 // selectors below and change it only through `reduce`. Pure: no I/O, so every rule here is unit tested.
-import type { Catalog, CatalogEntry, InstalledService, OpDone, PlannedOp, PlanRequest, Progress, ServerAdded, ServerAddress, ServerCheck, ServerProbe, Target } from "./types";
+import { KEY_WARNINGS, type Catalog, type CatalogEntry, type InstalledService, type OpDone, type PlannedOp, type PlanRequest, type Progress, type ServerAdded, type ServerAddress, type ServerCheck, type ServerProbe, type Target } from "./types";
 
 export type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string };
 export type MainTab = "installed" | "catalog" | "adopt" | "activity" | "devices";
@@ -34,7 +34,10 @@ export type Sheet =
   | { status: "planning"; req: PlanRequest }
   | { status: "ready"; req: PlanRequest; planned: PlannedOp }
   | { status: "applying"; req: PlanRequest; planned: PlannedOp }
-  | { status: "error"; req: PlanRequest; error: string; planned?: PlannedOp };
+  | { status: "error"; req: PlanRequest; error: string; planned?: PlannedOp; code?: string };
+
+/** CM-UI4: the server page's own dialogs ("Update manager", "Remove server"); their steps live in the dialog. */
+export type ServerDialog = "manager-update" | "remove-server";
 
 export interface Model {
   targets: Load<Target[]>;
@@ -55,6 +58,8 @@ export interface Model {
   addServer: AddServer | null;
   /** The "Add catalog" dialog is open (its own steps live in the dialog). */
   addCatalog: boolean;
+  /** The open server dialog of the selected server, if any. */
+  serverDialog: ServerDialog | null;
 }
 
 export const initial: Model = {
@@ -71,6 +76,7 @@ export const initial: Model = {
   rev: 0,
   addServer: null,
   addCatalog: false,
+  serverDialog: null,
 };
 
 export type Action =
@@ -89,7 +95,7 @@ export type Action =
   | { type: "sheet-planning"; req: PlanRequest }
   | { type: "sheet-ready"; planned: PlannedOp }
   | { type: "sheet-applying" }
-  | { type: "sheet-error"; error: string }
+  | { type: "sheet-error"; error: string; code?: string }
   | { type: "sheet-close" }
   | { type: "changed"; target: string }
   | { type: "add-server-open" }
@@ -101,7 +107,8 @@ export type Action =
   | { type: "add-server-added"; added: ServerAdded }
   | { type: "add-server-back" }
   | { type: "add-server-close" }
-  | { type: "add-catalog"; open: boolean };
+  | { type: "add-catalog"; open: boolean }
+  | { type: "server-dialog"; open: ServerDialog | null };
 
 /** The first target this build can drive and reach, else the first it can drive. */
 export function defaultTarget(ts: Target[]): string | null {
@@ -119,7 +126,7 @@ export function reduce(m: Model, a: Action): Model {
       if (!t || t.comingSoon || a.id === m.target) return m;
       // A tab the new target does not have (Devices on This PC) falls back to Installed.
       const tab = tabsOf(t).includes(m.tab) ? m.tab : "installed";
-      return { ...m, target: a.id, tab, installed: { status: "loading" }, catalog: { status: "loading" }, running: {}, outcome: {}, service: null, serviceTab: "overview", sheet: null };
+      return { ...m, target: a.id, tab, installed: { status: "loading" }, catalog: { status: "loading" }, running: {}, outcome: {}, service: null, serviceTab: "overview", sheet: null, serverDialog: null };
     }
     case "installed": {
       if (a.target !== m.target) return m;
@@ -163,13 +170,18 @@ export function reduce(m: Model, a: Action): Model {
     case "sheet-applying":
       return m.sheet?.status === "ready" ? { ...m, sheet: { status: "applying", req: m.sheet.req, planned: m.sheet.planned } } : m;
     case "sheet-error":
-      return m.sheet ? { ...m, sheet: { status: "error", req: m.sheet.req, error: a.error, ...("planned" in m.sheet && m.sheet.planned ? { planned: m.sheet.planned } : {}) } } : m;
+      return m.sheet
+        ? { ...m, sheet: { status: "error", req: m.sheet.req, error: a.error, ...(a.code ? { code: a.code } : {}), ...("planned" in m.sheet && m.sheet.planned ? { planned: m.sheet.planned } : {}) } }
+        : m;
     case "sheet-close":
       return { ...m, sheet: null };
     case "changed":
       return !a.target || a.target === m.target ? { ...m, rev: m.rev + 1 } : m;
     case "add-catalog":
       return { ...m, addCatalog: a.open };
+    case "server-dialog":
+      // Only a server has these dialogs.
+      return a.open && currentTarget(m)?.kind !== "ssh" ? m : { ...m, serverDialog: a.open };
     case "add-server-open":
       return { ...m, addServer: { ...NEW_SERVER, address: { ...NEW_SERVER.address } } };
     case "add-server-edit": {
@@ -317,6 +329,40 @@ export const AUDIT_OP: Record<string, string> = {
   "settings.set": "Changed manager settings",
   "manager.update": "Updated the manager",
 };
+
+/** Semver-ish compare: "1.10.0" > "1.9.2"; "17.2" > "17.0". */
+export function newer(a: string, b: string): boolean {
+  const pa = a.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const pb = b.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d > 0;
+  }
+  return false;
+}
+
+/** "downgrade: This release is older…" -> "downgrade"; null when the text carries no code. */
+export function codeOf(e: string): string | null {
+  return /^([a-z][a-z.-]+): /.exec(e)?.[1] ?? null;
+}
+
+/**
+ * CM-SEC4 on the plan sheet (CM-UI4): which explicit approvals an update shows. "Downgrade" when the engine refused the
+ * plan as a downgrade, the plan says it is one, or the person already ticked it; "Accept key change" likewise for a removed
+ * or replaced image signing key. Both stay shown once ticked, so they can be unticked.
+ */
+export function approvalsOf(s: Sheet | null): { downgrade: boolean; keyChange: boolean } {
+  if (!s || s.req.op !== "update") return { downgrade: false, keyChange: false };
+  const plan = "planned" in s ? s.planned?.plan : undefined;
+  const code = s.status === "error" ? s.code : undefined;
+  return {
+    downgrade: Boolean(s.req.downgrade || code === "downgrade" || plan?.downgrade || plan?.warnings.some((w) => w.code === "downgrade")),
+    keyChange: Boolean(s.req.acceptKeyChange || code === "image-key-changed" || plan?.warnings.some((w) => w.code && KEY_WARNINGS.includes(w.code))),
+  };
+}
+
+/** The engine refused only for want of one of those approvals: the sheet asks for it rather than showing an error. */
+export const needsApproval = (s: Sheet | null): boolean => s?.status === "error" && (s.code === "downgrade" || s.code === "image-key-changed");
 
 /** "plan-changed: Something changed…" -> the sentence; the engine's code stays out of the person's way. */
 export function refusalText(e: string): string {

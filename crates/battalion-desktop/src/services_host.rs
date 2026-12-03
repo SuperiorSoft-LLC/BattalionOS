@@ -1168,19 +1168,21 @@ pub fn page_plan(p: &Plan, target: &str, name: &str) -> Value {
         .warnings
         .iter()
         .map(|w| {
+            // CM-UI4: the SEC4 warnings (an image key removed or replaced) are dangers, a downgrade a warning; the code
+            // goes to the page so the plan sheet can ask for the explicit approval each needs.
             let level = match w.code.as_str() {
-                "delete-data" => "danger",
-                "unsigned-image" | "low-memory" | "state-schema-up" => "warn",
+                "delete-data" | "signature-removed" | "key-changed" => "danger",
+                "unsigned-image" | "low-memory" | "state-schema-up" | "downgrade" => "warn",
                 _ => "info",
             };
-            json!({"level": level, "text": w.message})
+            json!({"level": level, "code": w.code, "text": w.message})
         })
         .collect();
     let memory = p.fit.as_ref().map_or(json!({"needMb": 0, "freeMb": 0, "fits": true}), |f| json!({"needMb": f.need_mb, "freeMb": f.free_mb, "fits": f.ok}));
     json!({
         "op": p.op, "target": target, "service": p.subject, "serviceName": name, "changes": changes,
         "images": p.images.iter().map(|i| json!({"ref": i.reference, "digest": i.digest, "signedBy": if i.signed { json!(i.service) } else { Value::Null }})).collect::<Vec<_>>(),
-        "memory": memory, "warnings": warnings,
+        "memory": memory, "warnings": warnings, "downgrade": p.downgrade,
     })
 }
 

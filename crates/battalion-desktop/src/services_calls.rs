@@ -31,6 +31,12 @@ pub const SERVER_PROBE: &str = "os_services_server_probe";
 pub const SERVER_TRUST: &str = "os_services_server_trust";
 pub const SERVER_INSTALL: &str = "os_services_server_install";
 pub const SERVER_PAIR: &str = "os_services_server_pair";
+/// CM-UI4: forget a server on this PC (its entry, connection and pinned host key); what runs there stays.
+pub const SERVER_REMOVE: &str = "os_services_server_remove";
+/// CM-UI4: the plan of a manager update from a release file the person picked (current -> new version, the hash to sign).
+pub const MANAGER_PLAN: &str = "os_services_manager_plan";
+/// CM-UI4: `manager.update` with that release, signed over the plan hash shown.
+pub const MANAGER_UPDATE: &str = "os_services_manager_update";
 pub const ADOPTABLE: &str = "os_services_adoptable";
 pub const AUDIT: &str = "os_services_audit";
 pub const DEVICES: &str = "os_services_devices";
@@ -41,7 +47,7 @@ pub const DOCKER_START: &str = "os_services_docker_start";
 /// Every page call, in the order docs/commands.md lists them.
 pub const COMMANDS: &[&str] = &[
     TARGETS, LIST, CATALOG, CATALOG_ADD, CATALOG_PROBE, CATALOG_TRUST, LOGS, BACKUPS, BACKUP_RUN, PLAN, APPLY, RESTART, START, STOP, SERVER_PROBE, SERVER_TRUST, SERVER_INSTALL, SERVER_PAIR, ADOPTABLE, AUDIT, DEVICES,
-    DEVICES_KNOWN, DOCKER_START, SETTINGS_SET,
+    DEVICES_KNOWN, DOCKER_START, SETTINGS_SET, SERVER_REMOVE, MANAGER_PLAN, MANAGER_UPDATE,
 ];
 
 /// The events to the page (`{bos: 1, event, ...}`), and the host event each rides on.
