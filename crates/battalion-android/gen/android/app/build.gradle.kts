@@ -14,6 +14,14 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// PHONE-DEV-1: the owner's local phone build ("BattalionOS Dev"), on only with -PbosDev=true (or the env var
+// ORG_GRADLE_PROJECT_bosDev=true, which scripts/android-dev-build.sh sets). It installs next to the released app:
+// app id + ".dev", versionName + "-dev", its own label, and the release build type signed with the Android DEBUG key.
+// Off (the CI release path), nothing below changes.
+val bosDev = (findProperty("bosDev") as? String)?.toBoolean() == true
+// PHONE-DEV-1: -PbosBuildDir=<dir> puts this module's build outputs on another disk (the dev script's --build-dir).
+(findProperty("bosBuildDir") as? String)?.takeIf { it.isNotBlank() }?.let { layout.buildDirectory.set(file(it)) }
+
 android {
     compileSdk = 37
     namespace = "org.battalionos.os"
@@ -45,6 +53,11 @@ android {
             }
         }
         getByName("release") {
+            if (bosDev) {
+                applicationIdSuffix = ".dev"
+                versionNameSuffix = "-dev"
+                signingConfig = signingConfigs.getByName("debug")
+            }
             optimization {
                enable = true
             }
@@ -55,6 +68,10 @@ android {
                 }.files.toTypedArray()
             )
         }
+    }
+    if (bosDev) {
+        // A build type's res overrides main's: app_name and main_activity_title read "BattalionOS Dev".
+        sourceSets.getByName("release").res.srcDir("src/dev/res")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
