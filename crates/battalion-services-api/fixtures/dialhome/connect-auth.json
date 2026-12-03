@@ -1,0 +1,14 @@
+{
+  "about": "Connect auth: the certified (manager) key signs `message` with plain ed25519; `signature` is its standard base64. The certificate is the bootstrap answer's.",
+  "at": 1767225605000,
+  "headers": {
+    "X-Manager-Auth": "1767225605000.cOnNeCt-NoNcE_0123456789.9CusjnbhR5YS3BJ14pM09Pe0n+6Lx0v/gie90eFD1pjNV3oB88CvzARt9FZ0PgRPzY77SdUh3L2NH1+f1s9gDA==",
+    "X-Manager-Certificate": "ssh-ed25519-cert-v01\u0040openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIFpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaAAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3EjRWeJCrze8AAAABAAAAP3NlcnZlcjowMTkzZTNhMC03YzFlLTdiMmEtOWQ0Zi0zYzVlOGExYjJjM2QgaW5zdGFuY2U6bWdyLTdmM2E5YwAAADAAAAAsbWFuYWdlcjowMTkzZTNhMC03YzFlLTdiMmEtOWQ0Zi0zYzVlOGExYjJjM2QAAAAAaVW4xAAAAABpVwqAAAAAAAAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACCgmqX0emdZgC/5VfjcLSoUpcmdI76X+GQSf/k4NFWk8AAAAFMAAAALc3NoLWVkMjU1MTkAAABAlSLpnmZWt8H2u80eph9H68mg//UhvE8JKYJ4R+92tHsZjvFJ19YqfwSn4eeRQtjaB5QoU8brqC47NbCmXQMwBA=="
+  },
+  "message": "battalionos-manager-connect-v1\n0193e3a0-7c1e-7b2a-9d4f-3c5e8a1b2c3d\n1311768467294899695\n1767225605000\ncOnNeCt-NoNcE_0123456789\n",
+  "nonce": "cOnNeCt-NoNcE_0123456789",
+  "serial": "1311768467294899695",
+  "serverId": "0193e3a0-7c1e-7b2a-9d4f-3c5e8a1b2c3d",
+  "signature": "9CusjnbhR5YS3BJ14pM09Pe0n+6Lx0v/gie90eFD1pjNV3oB88CvzARt9FZ0PgRPzY77SdUh3L2NH1+f1s9gDA==",
+  "signerPublicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3"
+}

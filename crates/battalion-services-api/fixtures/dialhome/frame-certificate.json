@@ -1,0 +1,16 @@
+{
+  "about": "A renewal answer: the bootstrap answer's fields.",
+  "direction": "api->manager",
+  "frame": {
+    "caPublicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTw",
+    "certificate": "ssh-ed25519-cert-v01\u0040openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIFpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaAAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3EjRWeJCrze8AAAABAAAAP3NlcnZlcjowMTkzZTNhMC03YzFlLTdiMmEtOWQ0Zi0zYzVlOGExYjJjM2QgaW5zdGFuY2U6bWdyLTdmM2E5YwAAADAAAAAsbWFuYWdlcjowMTkzZTNhMC03YzFlLTdiMmEtOWQ0Zi0zYzVlOGExYjJjM2QAAAAAaVW4xAAAAABpVwqAAAAAAAAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACCgmqX0emdZgC/5VfjcLSoUpcmdI76X+GQSf/k4NFWk8AAAAFMAAAALc3NoLWVkMjU1MTkAAABAlSLpnmZWt8H2u80eph9H68mg//UhvE8JKYJ4R+92tHsZjvFJ19YqfwSn4eeRQtjaB5QoU8brqC47NbCmXQMwBA==",
+    "controlPublicKey": "RWRsj4YH2+hwdxfLefsrQSDysexl5BmNbgiyjoE/6wHkpACDm4XhgIDO",
+    "renewAfter": 1767268770000,
+    "serial": "1311768467294899695",
+    "type": "certificate",
+    "v": 1,
+    "validAfter": 1767225540000,
+    "validBefore": 1767312000000
+  },
+  "type": "certificate"
+}

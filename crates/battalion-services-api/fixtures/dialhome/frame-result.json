@@ -1,0 +1,10 @@
+{
+  "direction": "manager->api",
+  "frame": {
+    "ok": true,
+    "rid": "0193e3a1-0000-7000-8000-000000000001",
+    "type": "result",
+    "v": 1
+  },
+  "type": "result"
+}

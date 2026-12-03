@@ -1,0 +1,16 @@
+{
+  "about": "Accepted and ignored by the API until D7.",
+  "direction": "manager->api",
+  "frame": {
+    "lines": [
+      {
+        "at": 1767225600000,
+        "op": "api.suspend",
+        "outcome": "ok"
+      }
+    ],
+    "type": "audit",
+    "v": 1
+  },
+  "type": "audit"
+}

@@ -1,0 +1,10 @@
+{
+  "about": "token is a placeholder: a real one is 43 chars of URL-safe base64 (the publish scan refuses a realistic token literal).",
+  "body": {
+    "instanceId": "mgr-7f3a9c",
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3",
+    "serverId": "0193e3a0-7c1e-7b2a-9d4f-3c5e8a1b2c3d",
+    "token": "TEST"
+  },
+  "path": "/hosting/v1/managers/bootstrap"
+}

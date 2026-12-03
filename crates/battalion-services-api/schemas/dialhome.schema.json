@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BattalionOS Cloud Manager dial-home channel v1: bootstrap and websocket frames",
+  "description": "POST /hosting/v1/managers/bootstrap takes bootstrapRequest and answers bootstrapResponse. wss /hosting/v1/managers/connect carries text frames, one frame object each. Unknown fields are ignored; a missing v reads as 1. Times are ms since the epoch.",
+  "$defs": {
+    "ed25519Line": { "type": "string", "pattern": "^ssh-ed25519 [A-Za-z0-9+/]{68}( [^\\r\\n]*)?$" },
+    "serial": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+    "token": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+    "bootstrapRequest": {
+      "type": "object",
+      "required": ["token", "serverId", "instanceId", "publicKey"],
+      "properties": {
+        "token": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serverId": { "$ref": "#/$defs/token" },
+        "instanceId": { "$ref": "#/$defs/token" },
+        "publicKey": { "$ref": "#/$defs/ed25519Line" }
+      }
+    },
+    "bootstrapResponse": {
+      "type": "object",
+      "required": ["certificate", "serial", "validAfter", "validBefore", "renewAfter", "caPublicKey"],
+      "properties": {
+        "certificate": { "type": "string", "pattern": "^ssh-ed25519-cert-v01\u0040openssh\\.com " },
+        "serial": { "$ref": "#/$defs/serial" },
+        "validAfter": { "type": "integer", "minimum": 0 },
+        "validBefore": { "type": "integer", "minimum": 0 },
+        "renewAfter": { "type": "integer", "minimum": 0 },
+        "caPublicKey": { "$ref": "#/$defs/ed25519Line" },
+        "controlPublicKey": { "type": "string" }
+      }
+    },
+    "errorBody": {
+      "type": "object",
+      "required": ["code"],
+      "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "v": { "type": "integer", "minimum": 1 } },
+      "oneOf": [
+        { "required": ["type", "request"], "properties": { "type": { "const": "command" }, "request": { "$ref": "command.schema.json#/$defs/request" } } },
+        { "required": ["type", "request"], "properties": { "type": { "const": "relay" }, "request": { "$ref": "command.schema.json#/$defs/request" } } },
+        { "allOf": [{ "$ref": "#/$defs/bootstrapResponse" }], "properties": { "type": { "const": "certificate" } } },
+        { "required": ["type", "publicKey"], "properties": { "type": { "const": "renew" }, "publicKey": { "$ref": "#/$defs/ed25519Line" } } },
+        {
+          "required": ["type", "rid", "ok"],
+          "properties": { "type": { "const": "result" }, "rid": { "$ref": "#/$defs/token" }, "ok": { "type": "boolean" }, "error": { "$ref": "#/$defs/errorBody" } }
+        },
+        { "properties": { "type": { "const": "ping" } } },
+        { "properties": { "type": { "const": "pong" } } },
+        { "properties": { "type": { "const": "audit" }, "lines": { "type": "array" } } },
+        { "required": ["type", "code"], "properties": { "type": { "const": "error" }, "code": { "type": "string" }, "message": { "type": "string" } } }
+      ]
+    }
+  }
+}

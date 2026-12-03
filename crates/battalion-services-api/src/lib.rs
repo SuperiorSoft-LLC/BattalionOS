@@ -15,11 +15,13 @@
 //!   The design lists them under `battalion-services`; their signatures live here so the engine, the Docker client and
 //!   the desktop can be built in parallel against one definition.
 //! - [`names`]: labels and object names (section 7.1).
+//! - [`dialhome`]: the dial-home channel (phase D): bootstrap, connect auth, frames.
 
 pub mod authorizer;
 pub mod canonical;
 pub mod catalog;
 pub mod command;
+pub mod dialhome;
 pub mod ids;
 pub mod manifest;
 pub mod message;
