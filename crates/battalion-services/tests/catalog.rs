@@ -209,3 +209,40 @@ fn the_signing_tool_never_touches_the_real_key_folders_and_refuses_a_non_catalog
     verify_one(&public, SAMPLE.as_bytes(), &sig).unwrap();
     assert!(verify_one(&public, b"other", &sig).is_err());
 }
+
+// ---- CM-C1L: the local pipeline's manifest and publisher helpers ----
+
+const CADDY: &str = include_str!("../fixtures/catalog/manifests/caddy-2.9.1.json");
+const PEM: &str = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest\n-----END PUBLIC KEY-----\n";
+
+#[test]
+fn set_image_pins_ref_digest_platforms_and_cosign_key() {
+    let d = format!("sha256:{}", "ab".repeat(32));
+    let out = set_manifest_image(CADDY, "127.0.0.1:18980/bos/mirror/caddy", &d, &["linux/amd64".into()], Some(PEM)).unwrap();
+    let m = battalion_services_api::manifest::ServiceManifest::parse(&out).unwrap();
+    assert_eq!(m.image.reference, "127.0.0.1:18980/bos/mirror/caddy");
+    assert_eq!(m.image.digest, d);
+    assert_eq!(m.image.platforms, ["linux/amd64"]);
+    assert!(out.contains("BEGIN PUBLIC KEY"));
+    // A digest the manifest rules refuse is refused here too: nothing invalid is written.
+    assert!(set_manifest_image(CADDY, "r", "sha256:nothex", &[], None).is_err());
+    assert!(set_manifest_image(CADDY, "r@sha256:x", &d, &[], None).is_err());
+}
+
+#[test]
+fn sign_manifest_verifies_and_refuses_a_non_manifest() {
+    let (secret, public) = new_key("test throwaway").unwrap();
+    let sig = sign_manifest(&secret, CADDY.as_bytes(), "file:caddy.json").unwrap();
+    verify_one(&public, CADDY.as_bytes(), &sig).unwrap();
+    assert!(verify_one(&public, b"{\"tampered\":1}", &sig).is_err());
+    assert!(sign_manifest(&secret, SAMPLE.as_bytes(), "file:catalog.json").is_err());
+}
+
+#[test]
+fn set_publisher_sets_every_entry_and_the_signer() {
+    let (_, public) = new_key("test throwaway").unwrap();
+    let out = set_catalog_publisher(SAMPLE, "local test", &public).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["services"].as_array().unwrap().iter().all(|e| e["publicKey"] == public.as_str()));
+    assert_eq!(v["signer"]["publicKey"], public.as_str());
+}
