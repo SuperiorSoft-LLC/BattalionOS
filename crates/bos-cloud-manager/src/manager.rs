@@ -47,7 +47,7 @@ impl Manager {
     }
 
     pub fn hello(&self) -> Hello {
-        Hello { version: VERSION.into(), instance_id: self.devices.instance_id().into(), pairing: self.devices.pairing_state(), device_set_version: self.devices.device_set_version() }
+        Hello { version: VERSION.into(), instance_id: self.devices.instance_id().into(), pairing: self.devices.pairing_state(), device_set_version: self.devices.device_set_version(), identity_key: None, identity_fingerprint: None }
     }
 
     pub fn handle(&self, req: &CommandRequest) -> CommandResult {

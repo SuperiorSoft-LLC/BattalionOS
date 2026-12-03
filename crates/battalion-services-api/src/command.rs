@@ -273,6 +273,13 @@ pub struct Hello {
     pub instance_id: String,
     pub pairing: PairingState,
     pub device_set_version: u64,
+    /// The manager's ed25519 identity key line (`ssh-ed25519 <base64>`), when it has one (see
+    /// [`crate::dialhome`], "Identity and sealKey").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_key: Option<String>,
+    /// [`crate::dialhome::identity_fingerprint`] of `identity_key`: what the device pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,13 @@
+{
+  "about": "A read-only registry credential, held in memory only (placeholders: the publish scan refuses a realistic token).",
+  "direction": "api->manager",
+  "frame": {
+    "expiresAt": 1767229200000,
+    "host": "ghcr.io",
+    "token": "TEST",
+    "type": "registry",
+    "username": "TEST",
+    "v": 1
+  },
+  "type": "registry"
+}
