@@ -46,12 +46,17 @@ pub struct Settings {
     pub port: u16,
     /// The largest `POST /v1/cmd` body accepted (`limits.maxBodyBytes`).
     pub max_body_bytes: usize,
-    /// CM-SEC4 M1: the longest one socket read may block (`limits.readTimeoutMs`); also the write timeout. A client
-    /// that stops sending is dropped after this, so it cannot freeze the single-threaded accept loop.
+    /// CM-SEC4 M1: the longest one socket read may block (`limits.readTimeoutMs`); also the write timeout. Set on each
+    /// accepted socket, never on the listener (on Linux that would also time out `accept()`). A client that stops
+    /// sending is answered 408 by its own connection thread and never reaches the serving loop.
     pub read_timeout_ms: u64,
     /// CM-SEC4 M1: the whole body of one request must arrive within this (`limits.requestDeadlineMs`), so a client
     /// that drips one byte per read timeout is cut off too.
     pub request_deadline_ms: u64,
+    /// The largest request line plus headers (`limits.maxHeaderBytes`).
+    pub max_header_bytes: usize,
+    /// Connections being read or waiting for their answer at once (`limits.maxConnections`); one over it is closed.
+    pub max_connections: usize,
     /// How long `serve --takeover` waits for the serving lock (`limits.takeoverWaitMs`).
     pub takeover_wait_ms: u64,
     /// How often the accept loop checks for a stop signal (`limits.pollMs`); also the takeover's poll.
@@ -66,7 +71,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { port: battalion_services_api::names::DEFAULT_MANAGER_PORT, max_body_bytes: 1024 * 1024, read_timeout_ms: 5_000, request_deadline_ms: 10_000, takeover_wait_ms: 60_000, poll_ms: 250, takeover_window_ms: 60_000, takeover_lock_ms: 30_000, release_key: None }
+        Settings { port: battalion_services_api::names::DEFAULT_MANAGER_PORT, max_body_bytes: 1024 * 1024, read_timeout_ms: 5_000, request_deadline_ms: 10_000, max_header_bytes: 16 * 1024, max_connections: 32, takeover_wait_ms: 60_000, poll_ms: 250, takeover_window_ms: 60_000, takeover_lock_ms: 30_000, release_key: None }
     }
 }
 
@@ -80,6 +85,8 @@ impl Settings {
             max_body_bytes: lim("maxBodyBytes").map(|v| v as usize).filter(|v| *v > 0).unwrap_or(d.max_body_bytes),
             read_timeout_ms: lim("readTimeoutMs").filter(|v| *v > 0).unwrap_or(d.read_timeout_ms),
             request_deadline_ms: lim("requestDeadlineMs").filter(|v| *v > 0).unwrap_or(d.request_deadline_ms),
+            max_header_bytes: lim("maxHeaderBytes").map(|v| v as usize).filter(|v| *v > 0).unwrap_or(d.max_header_bytes),
+            max_connections: lim("maxConnections").map(|v| v as usize).filter(|v| *v > 0).unwrap_or(d.max_connections),
             takeover_wait_ms: lim("takeoverWaitMs").unwrap_or(d.takeover_wait_ms),
             poll_ms: lim("pollMs").filter(|v| *v > 0).unwrap_or(d.poll_ms),
             takeover_window_ms: lim("takeoverWindowMs").filter(|v| *v > 0).unwrap_or(d.takeover_window_ms),

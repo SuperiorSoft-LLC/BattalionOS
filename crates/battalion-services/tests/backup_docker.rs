@@ -109,6 +109,7 @@ fn backup_break_restore_postgres() {
         container: pgid.clone(),
         volumes: vec![("data".into(), data.clone())],
         dump: None,
+        databases: vec![],
     };
     let b1 = backup_run(&rt, &cfg, &subject, BackupKind::Manual).expect("backup.run");
     println!("PASS backup.run {} {} bytes", b1.id, b1.size_bytes);

@@ -5,7 +5,7 @@
 //! | op | auth | args (`subject` = the service id) | answer |
 //! |---|---|---|---|
 //! | `services.list` | session | | `{services: [{id, installed, manifest, live?}]}`; `live` = the container's status, health, exit code (never its env) |
-//! | `plan` | session | `{op: "install", manifests: [...]}` or `{op: "remove", deleteData?}` | `{plan, planSha256}` |
+//! | `plan` | session | `{op: "install", manifests: [...]}` or `{op: "remove", deleteData?}` | `{plan, planSha256, backupEstimateBytes?}`; the estimate (CM-BKP-1) when the plan takes a snapshot, outside the signed plan |
 //! | `install` | signed | as `plan` install | `{rid, installed: [[id, containerId]]}` |
 //! | `remove` | signed | `{deleteData?}` | `{rid}` |
 //! | `update` | signed | `{manifest}`: the new version of the installed service `subject` (CM-E2E-1) | `{rid, outcome, reason?, failedStep?}` |
@@ -91,9 +91,21 @@ impl Services<'_> {
 
     /// The engine, with the cosign verifier: a manifest that names a cosign key is checked against it before its image
     /// is pulled (without a verifier the engine refuses every signed manifest, `image-signature`; CM-E2E-1).
+    ///
+    /// CM-BKP-1: with the backup helper of `backupImage` / `backupCosignKey` / `keepBackups` (signed `settings.set`),
+    /// when set; without it an update that needs a snapshot is refused `no-snapshot`.
     fn engine(&self) -> Result<Engine<'_>, Refusal> {
         let (s, es) = self.settings()?;
-        Ok(Engine::new(self.rt, self.store, Target { domain: s.domain, reserve_mb: s.reserve_mb, edge_network: None })?.with_settings(es).with_verifier(&COSIGN))
+        let engine = Engine::new(self.rt, self.store, Target { domain: s.domain, reserve_mb: s.reserve_mb, edge_network: None })?.with_settings(es).with_verifier(&COSIGN);
+        let m = self.store.manager().map_err(|e| internal("manager.json", e))?;
+        Ok(match battalion_services::BackupConfig::from_settings(&m.settings) {
+            Ok(Some(cfg)) => engine.with_backups(cfg),
+            Ok(None) => engine,
+            Err(why) => {
+                crate::log(&format!("no backups: {why}"));
+                engine
+            }
+        })
     }
 
     /// Settle what a crash left open (the engine's journal), once at start.
@@ -167,7 +179,17 @@ impl Services<'_> {
     pub fn plan(&self, req: &CommandRequest) -> CommandResult {
         let op = req.args.get("op").and_then(Value::as_str).unwrap_or("");
         match self.fresh_plan(req, op) {
-            Ok((plan, sha)) => CommandResult::ok(None, Some(json!({"plan": plan, "planSha256": sha}))),
+            Ok((plan, sha)) => {
+                let mut v = json!({"plan": plan, "planSha256": sha});
+                if plan["backup"] == true {
+                    match self.engine().and_then(|e| e.backup_estimate(&req.subject)) {
+                        Ok(Some(n)) => v["backupEstimateBytes"] = json!(n),
+                        Ok(None) => {}
+                        Err(r) => crate::log(&format!("backup estimate of {}: {}", req.subject, r.code())),
+                    }
+                }
+                CommandResult::ok(None, Some(v))
+            }
             Err(r) => CommandResult::refused(r, None),
         }
     }

@@ -202,6 +202,9 @@ impl RemoteServices {
         let plan: Plan = serde_json::from_value(v["plan"].clone()).map_err(|_| "upstream: the server's plan did not read".to_string())?;
         let name = m.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| service.clone());
         let mut page = host::page_plan(&plan, &target, &name);
+        if plan.backup {
+            host::with_backup_estimate(&mut page, &plan.op, v["backupEstimateBytes"].as_u64());
+        }
         if let Some(m) = &m {
             page["toVersion"] = json!(m.version);
         }

@@ -33,9 +33,14 @@
 //! ```
 //!
 //! Containers are followed by their Docker id, which a rename keeps, so every step can run again after a crash.
+//!
+//! CM-BKP-1: a service "has data" when it has `backup: true` volumes OR a provider provisioned a Postgres database for it
+//! (a `database` binding whose `url` output is `postgres://`/`postgresql://`). Every snapshot and restore above covers
+//! both: the volumes as tarballs, each database as a `pg_dump -Fc` taken and restored by the `bos-backup` helper on the
+//! provider's network. The helper image is checked against its cosign key before a snapshot is taken.
 
 use super::*;
-use crate::backup::{self, BackupKind, BackupSubject};
+use crate::backup::{self, BackupConfig, BackupKind, BackupSubject, DbTarget};
 use crate::planner::{manifest_refusal, max_mb, min_mb};
 use crate::state::Previous;
 use battalion_services_api::manifest::Strategy;
@@ -200,16 +205,9 @@ fn backup_volumes(id: &str, m: &ServiceManifest) -> Vec<(String, String)> {
     m.volumes.iter().filter(|v| v.backup).map(|v| (v.name.clone(), names::volume(id, &v.name))).collect()
 }
 
-fn subject(id: &str, m: &ServiceManifest, container: &str) -> BackupSubject {
-    BackupSubject {
-        service: id.to_string(),
-        version: m.version.clone(),
-        image_digest: m.image.digest.clone(),
-        state_schema: m.state_schema,
-        container: container.to_string(),
-        volumes: backup_volumes(id, m),
-        dump: None,
-    }
+/// Whether a provider's outputs describe a Postgres database (`bos-backup` dumps those).
+fn is_postgres(outputs: &BTreeMap<String, String>) -> bool {
+    outputs.get("url").is_some_and(|u| u.starts_with("postgres://") || u.starts_with("postgresql://"))
 }
 
 fn snapshot_of(steps: &[String]) -> Option<String> {
@@ -217,6 +215,75 @@ fn snapshot_of(steps: &[String]) -> Option<String> {
 }
 
 impl Engine<'_> {
+    // ---------------------------------------------------------------- snapshots (CM-BKP-1)
+
+    /// The Postgres databases providers provisioned for `id` under manifest `m`, with the binding's connection values.
+    fn db_targets(&self, id: &str, m: &ServiceManifest) -> Result<Vec<DbTarget>, Refusal> {
+        let mut out = Vec::new();
+        for b in self.state.bindings().map_err(io_internal)?.into_iter().filter(|b| b.dependent == id && m.depends.iter().any(|d| d.alias == b.alias)) {
+            let pm = self.state.manifest(&b.provider).map_err(io_internal)?.ok_or(Refusal::NoProvider)?;
+            let psec = self.state.secrets(&b.provider).map_err(io_internal)?;
+            let password = psec.get(&binding_secret_key(&b.dependent, &b.alias)).ok_or(Refusal::Internal)?;
+            let pv = ProviderValues { provider_id: &b.provider, provider: &pm, params: &b.params, password, domain: self.target.domain.as_deref() };
+            let o = pv.outputs(&b.capability)?;
+            if !is_postgres(&o) {
+                continue;
+            }
+            let get = |k: &str| o.get(k).cloned().filter(|v| !v.is_empty()).ok_or(Refusal::Internal);
+            out.push(DbTarget {
+                alias: b.alias.clone(),
+                network: names::provider_network(&b.provider),
+                host: get("host")?,
+                port: get("port")?.parse().map_err(|_| Refusal::Internal)?,
+                database: get("database")?,
+                user: get("user")?,
+                password: password.clone(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// What a snapshot of `id` (manifest `m`, container `container`) holds: its backup volumes and its databases.
+    fn subject(&self, id: &str, m: &ServiceManifest, container: &str) -> Result<BackupSubject, Refusal> {
+        Ok(BackupSubject {
+            service: id.to_string(),
+            version: m.version.clone(),
+            image_digest: m.image.digest.clone(),
+            state_schema: m.state_schema,
+            container: container.to_string(),
+            volumes: backup_volumes(id, m),
+            dump: None,
+            databases: self.db_targets(id, m)?,
+        })
+    }
+
+    /// The backups config for taking a snapshot: the helper image checked against its cosign key first (the helper
+    /// mounts all of a service's data). A restore within the same transaction uses the image already pulled by digest.
+    fn checked_backups(&self) -> Result<&BackupConfig, Refusal> {
+        let cfg = self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
+        if let Some(key) = &cfg.cosign_key {
+            self.verifier.ok_or(Refusal::ImageSignature)?.verify(&cfg.helper, key)?;
+        }
+        Ok(cfg)
+    }
+
+    /// The size the snapshot an update or rollback of `id` takes would have before compression (plan preview,
+    /// "Backup before update: <size>"). `None` when no snapshot would be taken or no helper is configured. Not part of
+    /// the signed plan: the size changes while the service runs.
+    pub fn backup_estimate(&self, id: &str) -> Result<Option<u64>, Refusal> {
+        if self.backups.is_none() || !battalion_services_api::ids::valid_service_id(id) {
+            return Ok(None);
+        }
+        let inst = self.state.installed(id).map_err(io_internal)?.ok_or(Refusal::NotInstalled)?;
+        let m = self.state.manifest(id).map_err(io_internal)?.ok_or(Refusal::Internal)?;
+        let subject = self.subject(id, &m, &inst.container_id)?;
+        if !subject.has_data() {
+            return Ok(None);
+        }
+        let cfg = self.checked_backups()?;
+        backup::backup_estimate(self.rt, cfg, &subject).map(Some)
+    }
+
     // ---------------------------------------------------------------- shared parts
 
     fn stop_ms(&self, m: &ServiceManifest) -> u64 {
@@ -376,8 +443,7 @@ impl Engine<'_> {
         // Every placeholder must fill now, not fail after the old version was stopped.
         self.service_spec(id, m, &names::container(id), &dry, Labels::new())?;
 
-        let snap_vols = backup_volumes(id, &old);
-        let backup = !snap_vols.is_empty() && (m.update_backup() || schema_up);
+        let backup = self.subject(id, &old, &old_cid)?.has_data() && (m.update_backup() || schema_up);
         if backup && self.backups.is_none() {
             return Err(Refusal::NoSnapshot);
         }
@@ -544,8 +610,8 @@ impl Engine<'_> {
         }
         if rec.backup {
             tx.step(&format!("backup:{id}"))?;
-            let cfg = self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
-            let entry = backup::backup_run(self.rt, cfg, &subject(id, &old, &rec.old_cid), BackupKind::PreUpdate)?;
+            let cfg = self.checked_backups()?;
+            let entry = backup::backup_run(self.rt, cfg, &self.subject(id, &old, &rec.old_cid)?, BackupKind::PreUpdate)?;
             tx.step(&format!("snapshot:{}", entry.id))?;
         }
 
@@ -702,7 +768,7 @@ impl Engine<'_> {
                 return fail("no-snapshot", Refusal::NoSnapshot);
             };
             let cfg = self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
-            backup::backup_restore(self.rt, cfg, &subject(id, &old, &rec.old_cid), &snap)?;
+            backup::backup_restore(self.rt, cfg, &self.subject(id, &old, &rec.old_cid)?, &snap)?;
             outcome = UpdateOutcome::RolledBackRestored;
         }
 
@@ -786,14 +852,14 @@ impl Engine<'_> {
             return Err(Refusal::NameConflict);
         }
         let cur_cid = self.rt.inspect(&inst.container_id).map_err(rt_err)?.id;
-        let restore = if cm.state_schema != pm.state_schema && !backup_volumes(id, &pm).is_empty() {
+        let restore = if cm.state_schema != pm.state_schema && self.subject(id, &pm, &prev_cid)?.has_data() {
             let snap = prev.backup_id.clone().ok_or(Refusal::NoSnapshot)?;
             self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
             Some(snap)
         } else {
             None
         };
-        let backup = restore.is_some() && !backup_volumes(id, &cm).is_empty();
+        let backup = restore.is_some() && self.subject(id, &cm, &cur_cid)?.has_data();
         self.check_update_deps(id, &pm)?;
 
         let mut plan = Plan { op: OP_ROLLBACK.into(), instance_id: self.instance_id()?, subject: id.to_string(), backup, ..Default::default() };
@@ -821,7 +887,7 @@ impl Engine<'_> {
         verify_plan(&plan, signed_sha256)?;
         // The snapshot must be there before anything changes.
         if let Some(snap) = &ctx.restore {
-            let cfg = self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
+            let cfg = self.checked_backups()?;
             if !backup::backup_list(self.rt, cfg, id)?.iter().any(|b| &b.id == snap) {
                 return Err(Refusal::NoSnapshot);
             }
@@ -889,8 +955,8 @@ impl Engine<'_> {
         let mut snapshot = snapshot_of(done);
         if rec.backup && snapshot.is_none() && !recorded && !did("restored") {
             step(&format!("backup:{id}"))?;
-            let cfg = self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
-            let entry = backup::backup_run(self.rt, cfg, &subject(id, &cm, &rec.cur_cid), BackupKind::PreUpdate)?;
+            let cfg = self.checked_backups()?;
+            let entry = backup::backup_run(self.rt, cfg, &self.subject(id, &cm, &rec.cur_cid)?, BackupKind::PreUpdate)?;
             step(&format!("snapshot:{}", entry.id))?;
             snapshot = Some(entry.id);
         }
@@ -905,7 +971,7 @@ impl Engine<'_> {
             if let (Some(snap), false) = (&rec.restore, did("restored")) {
                 step(&format!("restore:{id}"))?;
                 let cfg = self.backups.as_ref().ok_or(Refusal::NoSnapshot)?;
-                backup::backup_restore(self.rt, cfg, &subject(id, &pm, &rec.prev_cid), snap)?;
+                backup::backup_restore(self.rt, cfg, &self.subject(id, &pm, &rec.prev_cid)?, snap)?;
                 step("restored")?;
             }
             step(&format!("rename-prev:{id}"))?;

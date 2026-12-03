@@ -13,6 +13,10 @@
 //! - `BOS_E2E_MANAGER_IMAGE`, `BOS_E2E_MANAGER_NEXT`: `127.0.0.1:18980/bos/cloud-manager@sha256:..` (install, then the
 //!   self-update), `BOS_E2E_COSIGN_PUB`: the cosign public key file they and the services are signed with;
 //! - `BOS_E2E_STARBASE_NEXT`, `BOS_E2E_CADDY_NEXT`: the second signed starbase and caddy versions (0.1.1, 2.9.2);
+//!   starbase 0.1.0 is C6c and 0.1.1 is C6f (forward-only migration V3, `collection_write_only`), whose manifest says
+//!   `stateSchema: 2`: its update snapshots, its rollback restores, and the schema history must be back at C6c's level;
+//! - `BOS_E2E_BACKUP_IMAGE`: `127.0.0.1:18980/bos/backup@sha256:..`, the bos-backup helper (CM-BKP-1), signed with the
+//!   same cosign key; set as `backupImage` / `backupCosignKey` on both engines;
 //! - `BOS_E2E_PARTS`: `server,local` (default both).
 //!
 //! What it makes, all named `bos-test-e2e-*` and removed at the end (also on failure): the simulated server
@@ -232,6 +236,32 @@ fn all_running(rs: &RemoteServices, target: &str, want: &[(&str, Option<&str>)],
     })
 }
 
+/// CM-BKP-1: SQL as starbase's own role in its database on the sim (`psql` in the provider's container, local socket).
+fn starbase_sql(sql: &str) -> Result<String, String> {
+    docker_out(&["exec", SIM, "docker", "exec", "bos-postgres", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-U", "starbase", "-d", "starbase", "-c", sql])
+}
+
+/// The marker rows written around the update (`before`, `after`), sorted.
+fn marks() -> Result<String, String> {
+    starbase_sql("SELECT coalesce(string_agg(v, ',' ORDER BY v), '') FROM bos_e2e_mark")
+}
+
+/// Starbase's migration level: `<rows in its *schema_history table>`, and whether C6f's V3 table exists.
+fn schema_level() -> Result<(u64, bool), String> {
+    let t = starbase_sql("SELECT table_schema || '.' || table_name FROM information_schema.tables WHERE table_name LIKE '%schema_history%' AND table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1 LIMIT 1")?;
+    let Some((schema, table)) = t.split_once('.').filter(|_| t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')) else {
+        return Err(format!("no schema history table in starbase's database ({t:?})"));
+    };
+    let rows = starbase_sql(&format!("SELECT count(*) FROM \"{schema}\".\"{table}\""))?.parse().map_err(|e| format!("{t}: {e}"))?;
+    let v3 = starbase_sql("SELECT to_regclass('collection_write_only') IS NOT NULL")? == "t";
+    Ok((rows, v3))
+}
+
+/// The plan sheet's backup line ("Backup before update: about 12.3 MB").
+fn backup_line(plan: &Value) -> Option<String> {
+    plan["changes"].as_array()?.iter().find(|c| c["kind"] == "backup").and_then(|c| c["text"].as_str()).map(str::to_string)
+}
+
 /// Starbase `/healthz` through Caddy on the sim, by its routed name (internal TLS: Caddy's own CA, so `-k`).
 fn healthz_through_caddy() -> Result<String, String> {
     let host = format!("starbase.{DOMAIN}");
@@ -316,12 +346,15 @@ fn server_part(t: &mut Table, home: &Path, vault: KeyVault, pc: Arc<LocalService
     let manager_next = env("BOS_E2E_MANAGER_NEXT");
     let cosign_pub = std::fs::read_to_string(env("BOS_E2E_COSIGN_PUB")).unwrap();
     let starbase_next = env("BOS_E2E_STARBASE_NEXT");
+    let backup_image = env("BOS_E2E_BACKUP_IMAGE");
 
-    // The desktop's os.json: the signed manager image and the key it must be signed with.
+    // The desktop's os.json: the signed manager image and the key it must be signed with; This PC's backup helper.
     let os_path = home.join("os.json");
     let mut os: Value = std::fs::read(&os_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
     os["services"]["managerImage"] = json!(manager_image);
     os["services"]["managerCosignKey"] = json!(cosign_pub);
+    os["services"]["backupImage"] = json!(backup_image);
+    os["services"]["backupCosignKey"] = json!(cosign_pub.trim());
     std::fs::write(&os_path, serde_json::to_vec_pretty(&os).unwrap()).unwrap();
 
     let (sim, port) = match Sim::start(ssh_public) {
@@ -376,11 +409,14 @@ fn server_part(t: &mut Table, home: &Path, vault: KeyVault, pc: Arc<LocalService
     let settings_ok = t.record("4 settings.set domain + edgeTls=internal (signed)", (|| {
         let a = rs.settings_set(&id, "domain", &json!(DOMAIN))?;
         let b = rs.settings_set(&id, "edgeTls", &json!("internal"))?;
+        // CM-BKP-1: the server's backup helper (digest-pinned, cosign-checked before each snapshot).
+        rs.settings_set(&id, "backupImage", &json!(backup_image))?;
+        rs.settings_set(&id, "backupCosignKey", &json!(cosign_pub.trim()))?;
         let bad = rs.settings_set(&id, "controlPublicKey", &json!("x"));
         if bad.is_ok() {
             return Err("an unsettable key was accepted".into());
         }
-        Ok(format!("{a} {b}; unsettable key refused ({})", bad.unwrap_err()))
+        Ok(format!("{a} {b}; backupImage + backupCosignKey set; unsettable key refused ({})", bad.unwrap_err()))
     })());
 
     // 3. StarbaseCMS + Postgres behind Caddy, /healthz through Caddy.
@@ -394,18 +430,51 @@ fn server_part(t: &mut Table, home: &Path, vault: KeyVault, pc: Arc<LocalService
             Ok(format!("{running}; {h}; plan changes {}", plan["changes"].as_array().map(|a| a.len()).unwrap_or(0)))
         })());
 
-    // 5. Update starbase to the second signed tag, then roll back.
+    // 5. Update starbase to the second signed tag (a data migration: snapshot first), then roll back (restore). A row
+    // written before the update must be there after the rollback; a row written after the update must be gone.
     if installed {
-        let upd = t.record(&format!("5a update starbase -> {starbase_next}"), (|| {
-            plan_apply(&rs, &pc, rec, json!({"target": id, "op": "update", "service": "starbase"}), 600_000)?;
+        let level = std::cell::RefCell::new(None::<u64>);
+        let upd = t.record(&format!("5a update starbase -> {starbase_next} (snapshot first)"), (|| {
+            starbase_sql("CREATE TABLE IF NOT EXISTS bos_e2e_mark (v text); DELETE FROM bos_e2e_mark; INSERT INTO bos_e2e_mark VALUES ('before')")?;
+            let (h0, v3) = schema_level()?;
+            if v3 {
+                return Err("0.1.0 (C6c) already has collection_write_only: the update pair is not C6c -> C6f".into());
+            }
+            let plan = plan_apply(&rs, &pc, rec, json!({"target": id, "op": "update", "service": "starbase"}), 600_000)?;
+            let line = backup_line(&plan).ok_or(format!("the update plan shows no backup: {plan}"))?;
+            if !line.starts_with("Backup before update: about ") {
+                return Err(format!("the backup line has no size estimate: {line:?}"));
+            }
             let r = all_running(&rs, &id, &[("starbase", Some(&starbase_next))], 180_000)?;
-            Ok(format!("{r}; {}", healthz_through_caddy()?))
+            let snaps = sim_exec(&format!("docker run --rm -v battalion-backups:/b:ro {backup_image} ls /b/starbase"))?;
+            if snaps.lines().count() != 1 {
+                return Err(format!("expected one snapshot of starbase, found [{snaps}]"));
+            }
+            let (h1, v3) = schema_level()?;
+            if !(v3 && h1 > h0) {
+                return Err(format!("C6f did not migrate: history {h0} -> {h1}, collection_write_only {v3}"));
+            }
+            starbase_sql("INSERT INTO bos_e2e_mark VALUES ('after')")?;
+            *level.borrow_mut() = Some(h0);
+            Ok(format!("{r}; plan: {line:?}; snapshot {snaps}; migrated: history {h0} -> {h1}, V3 table present; marks now [{}]; {}", marks()?, healthz_through_caddy()?))
         })());
         if upd {
-            t.record("5b rollback starbase -> 0.1.0", (|| {
-                plan_apply(&rs, &pc, rec, json!({"target": id, "op": "rollback", "service": "starbase"}), 600_000)?;
+            t.record("5b rollback starbase -> 0.1.0 (restore)", (|| {
+                let plan = plan_apply(&rs, &pc, rec, json!({"target": id, "op": "rollback", "service": "starbase"}), 600_000)?;
+                if !plan["changes"].as_array().is_some_and(|c| c.iter().any(|c| c["kind"] == "restore")) {
+                    return Err(format!("the rollback plan restores nothing: {plan}"));
+                }
                 let r = all_running(&rs, &id, &[("starbase", Some("0.1.0"))], 180_000)?;
-                Ok(format!("{r}; {}", healthz_through_caddy()?))
+                let m = marks()?;
+                if m != "before" {
+                    return Err(format!("after the restore the marks are [{m}], expected [before]"));
+                }
+                let (h, v3) = schema_level()?;
+                let h0 = level.borrow().ok_or("no level recorded before the update")?;
+                if h != h0 || v3 {
+                    return Err(format!("schema not back at the C6c level: history {h} (was {h0}), collection_write_only {v3}"));
+                }
+                Ok(format!("{r}; restored: marks [{m}] (the 'after' row is gone), history back at {h}, no V3 table; {}", healthz_through_caddy()?))
             })());
         } else {
             t.skip("5b rollback starbase -> 0.1.0", "the update failed");

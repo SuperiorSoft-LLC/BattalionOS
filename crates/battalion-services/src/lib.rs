@@ -40,7 +40,7 @@ pub mod state;
 pub mod tar;
 
 pub use battalion_services_api::{ContainerRuntime, Plan, Refusal, ServiceManifest};
-pub use backup::{backup_list, backup_restore, backup_run, BackupConfig, BackupEntry, BackupKind, BackupSubject};
+pub use backup::{backup_estimate, backup_list, backup_restore, backup_run, BackupConfig, BackupEntry, BackupKind, BackupSubject, DbTarget};
 pub use cosign::CosignVerifier;
 pub use executor::{Engine, EngineSettings, InstallReport, InstallRequest, Recovered, RemoveReport, RollbackReport, SignatureVerifier, UpdateAllow, UpdateOutcome, UpdateReport, UpdateRequest};
 pub use fake::{FakeRuntime, Foreign};

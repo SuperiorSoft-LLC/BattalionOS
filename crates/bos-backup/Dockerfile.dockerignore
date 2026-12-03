@@ -1,0 +1,14 @@
+# Build context = repository root. Send only what the workspace needs to build bos-backup.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!fixtures/demo-app/
+!tools/fs-service/
+!packages/crud/dist/
+!templates/plain-app/bos-frame.js
+!packages/crud/collection.schema.json
+**/target
+**/node_modules
+**/.gradle
+**/build

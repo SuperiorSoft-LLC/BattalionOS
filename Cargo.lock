@@ -727,6 +727,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bos-backup"
+version = "0.1.0"
+
+[[package]]
 name = "bos-cloud-manager"
 version = "0.1.0"
 dependencies = [
@@ -739,14 +743,13 @@ dependencies = [
  "bollard",
  "futures-util",
  "getrandom 0.2.17",
+ "httparse",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
- "socket2",
  "tar",
  "tempfile",
- "tiny_http",
  "tokio",
  "zstd",
 ]
