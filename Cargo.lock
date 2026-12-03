@@ -453,10 +453,12 @@ dependencies = [
  "battalion-host",
  "battalion-services",
  "battalion-services-api",
+ "bollard",
  "getrandom 0.2.17",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

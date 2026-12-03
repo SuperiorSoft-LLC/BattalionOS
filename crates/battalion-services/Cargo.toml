@@ -20,3 +20,5 @@ crash-points = []
 tempfile = "3"
 battalion-services = { path = ".", features = ["crash-points"] }
 battalion-docker = { path = "../battalion-docker" }
+bollard = { version = "0.22", default-features = false, features = ["pipe"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
