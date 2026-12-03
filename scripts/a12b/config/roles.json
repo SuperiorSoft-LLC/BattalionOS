@@ -1,0 +1,1 @@
+{"roles":{"user":["posts.list","posts.get","posts.create","posts.update","posts.delete"]}}

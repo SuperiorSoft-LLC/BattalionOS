@@ -58,3 +58,45 @@ table stayed small); image pull and update spikes (the update strategy `recreate
 
 ## Cleanup
 All `bos-test-a12-*` containers, the network and the two built images were removed. Volumes were not touched.
+
+## Real Starbase (A12b, 2026-12-03)
+Image `local-test/starbase:c6b` (sha256:d5fe0cf9..., amd64, 3.4 MB on disk; a static Rust binary, no shell). It is real: it started
+against a throwaway postgres 16, `/healthz` returned `{"ok":true}` and `/readyz` returned `{"ready":true}`. The earlier 14.8 MB vs 3.6 MB
+doubt is a size difference in how the two were counted, not a broken image.
+
+**Load** (`scripts/a12b/`, run with `run.sh`): signup, then per loop create (POST), list (`?limit=50`), update (PATCH) and delete against
+`/api/v1/c/posts` through caddy, 2 KB bodies. Config is `scripts/a12b/config` (a `posts` collection, a `members` auth collection with
+signup, and `roles.json` giving role `user` the `posts.*` permissions). Creates and updates need an `Idempotency-Key` header. Same limits
+as A12 for caddy 64, postgres 256 and manager 96 MB; `SUPERIORSOFT_DATABASE_POOL=5`.
+
+| Run | Starbase limit | Load | Requests | Errors | Req/s |
+|---|---|---|---|---|---|
+| A | 384 MB | 15 workers, 60 s | 32,244 | 0 | 537 |
+| B | 64 MB | 60 workers, 90 s | 35,520 | 0 | 395 |
+
+Peak memory (cgroup `memory.peak` / docker stats working set, MB):
+
+| Container | Idle | Run A cgroup | Run B cgroup | Run B stats | Limit |
+|---|---|---|---|---|---|
+| caddy | 11 | 23 | 30 | 29 | 64 |
+| postgres | 30 | 108 | 113 | 47 | 256 |
+| starbase (real) | 1.6 | 6 | 9 | 7.5 | 384 (run B: 64) |
+| manager placeholder | 47 | 48 | 48 | 48 | 96 |
+
+No container was OOM-killed or restarted in either run (`oom_kill 0`). Run B held 60 workers with Starbase capped at 64 MB, peak 9 MB.
+The cgroup peaks for caddy and postgres include reclaimable page cache. The earlier stand-in peaked at 20 MB, so the real Starbase is
+lighter than the stand-in.
+
+**Not measured:** CPU (not sampled), a large dataset (the load deletes what it creates), collections with relations, hooks or uploads,
+and Starbase on a real droplet.
+
+### Recommended limits (Small, 1 GB)
+| Container | `memoryMb` | `memoryMinMb` | Note |
+|---|---|---|---|
+| caddy | 64 | 32 | Holds: 30 MB peak, 2x headroom |
+| postgres | 256 | 128 | Holds: 113 MB peak |
+| starbase | **128** (was 384) | 48 | 9 MB peak at 60 workers; 128 keeps about 14x headroom for larger collections and uploads |
+| manager | 96 | 48 | Holds (placeholder) |
+
+Limits sum to 544 MB, leaving about 480 MB for the OS and Docker, so **1 GB fits comfortably**. The existing limits all hold; only
+Starbase's can drop. Keep the 1 GB swap file as a safety net. Re-measure once a realistic dataset and uploads exist.
