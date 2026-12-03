@@ -130,7 +130,7 @@ impl World {
 
     fn update(&self, m: &ServiceManifest) -> battalion_services::UpdateReport {
         let e = self.engine();
-        let req = UpdateRequest { manifest: m, manifest_json: None };
+        let req = UpdateRequest { manifest: m, manifest_json: None, allow: Default::default() };
         let sha = e.plan_update(&req).unwrap_or_else(|r| panic!("plan update {}: {r:?}", m.version)).sha256();
         e.update(&req, &sha, "e2e-device").unwrap_or_else(|r| panic!("update {}: {r:?}", m.version))
     }
@@ -231,7 +231,7 @@ fn update_rollback_and_snapshot_restore_against_docker() {
 
     // ---- 3. a schema bump that rewrites the data, then dies: the snapshot is restored ----
     let migrate_then_die = app(&img2, "2.0.0", 2, "echo 2 > /data/format; rm -f /data/note; trap 'exit 0' TERM; sleep 4; exit 1", "grep -qx 2 /data/format");
-    let plan = w.engine().plan_update(&UpdateRequest { manifest: &migrate_then_die, manifest_json: None }).unwrap();
+    let plan = w.engine().plan_update(&UpdateRequest { manifest: &migrate_then_die, manifest_json: None, allow: Default::default() }).unwrap();
     assert!(plan.backup && plan.warnings.iter().any(|x| x.code == "state-schema-up"));
     let r = w.update(&migrate_then_die);
     assert_eq!(r.outcome, UpdateOutcome::RolledBackRestored, "{r:?}");

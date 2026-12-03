@@ -105,6 +105,10 @@ pub fn plan_install(rt: &dyn ContainerRuntime, state: &StateStore, input: &PlanI
     }
 
     let routes = routes(&res, input.target)?;
+    // CM-SEC4 M5: a route another service already serves (or that two new services both claim) is refused, so one
+    // service can never take over another's traffic.
+    let others: Vec<(&str, &ServiceManifest)> = installed.iter().map(|(id, m)| (id.as_str(), m)).collect();
+    check_routes_free(&routes.values().cloned().collect::<Vec<_>>(), &others, input.target)?;
     check_placeholders(&res, input.target, &routes)?;
 
     let mut plan = Plan { op: "install".into(), instance_id, subject: root.id.clone(), ..Default::default() };
@@ -210,6 +214,35 @@ fn routes(res: &Resolution, target: &Target) -> Result<BTreeMap<String, PlanRout
         }
     }
     Ok(out)
+}
+
+/// What Caddy matches a route on: the domain without case, the path without its trailing `/` (the Caddyfile writes
+/// `/api` and `/api/` as the same `/api*` matcher).
+pub fn route_key(r: &PlanRoute) -> (String, String) {
+    let p = r.path.trim_end_matches('/');
+    (r.domain.to_ascii_lowercase(), if p.is_empty() { "/".to_string() } else { p.to_string() })
+}
+
+/// CM-SEC4 M5: refuse `route-in-use` when two of `new` share a (domain, path), or one of them is served by a service of
+/// `others` (installed services, the ones being planned left out by the caller).
+pub fn check_routes_free(new: &[PlanRoute], others: &[(&str, &ServiceManifest)], target: &Target) -> Result<(), Refusal> {
+    let mut seen = BTreeSet::new();
+    for r in new {
+        if !seen.insert(route_key(r)) {
+            return Err(Refusal::RouteInUse);
+        }
+    }
+    for (id, m) in others {
+        if new.iter().any(|r| r.service == *id) {
+            continue;
+        }
+        if let Some(r) = route_for(id, m, target)? {
+            if seen.contains(&route_key(&r)) {
+                return Err(Refusal::RouteInUse);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The Caddy route of one instance, when it has `web` (and, for `domain: "auto"`, the target has a domain).

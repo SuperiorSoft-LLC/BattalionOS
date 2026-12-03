@@ -78,11 +78,16 @@ pub struct Settings {
     pub unauth_window_ms: u64,
     /// `services.unauthSources`: sources the limiter remembers at once (bounds its memory).
     pub unauth_sources: usize,
+    /// CM-SEC4 (SEC1 item 2) `services.sessionCalls`: authorized calls one session may make per window before it is
+    /// refused `rate-limited`. A stolen or runaway session cannot flood the engine or the audit log.
+    pub session_calls: u32,
+    /// `services.sessionWindowMs`: the window of `services.sessionCalls`.
+    pub session_window_ms: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { apply_window_ms: 3_600_000, session_ms: 900_000, pair_code_ttl_ms: 600_000, nonce_margin_ms: 60_000, pair_attempts: 1, max_sessions_per_device: 8, unauth_attempts: 20, unauth_window_ms: 60_000, unauth_sources: 1024 }
+        Settings { apply_window_ms: 3_600_000, session_ms: 900_000, pair_code_ttl_ms: 600_000, nonce_margin_ms: 60_000, pair_attempts: 1, max_sessions_per_device: 8, unauth_attempts: 20, unauth_window_ms: 60_000, unauth_sources: 1024, session_calls: 600, session_window_ms: 60_000 }
     }
 }
 
@@ -122,6 +127,8 @@ struct Inner {
     /// Keyed by sha256(token): the token itself is never kept.
     sessions: HashMap<String, SessionEntry>,
     limiter: Limiter,
+    /// CM-SEC4: the budget of authorized calls per live session, keyed by sha256(token).
+    session_limiter: Limiter,
 }
 
 /// The `DeviceSigned` authorizer. One per manager; every state change runs under its one lock.
@@ -175,7 +182,7 @@ impl DeviceSigned {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "instanceId is not a valid token"));
         }
         std::fs::create_dir_all(dir)?;
-        let inner = Inner { set: DeviceSet::load(dir)?, nonces: NonceStore::open(dir)?, audit: AuditLog::open(dir)?, sessions: HashMap::new(), limiter: Limiter::new(settings.unauth_attempts, settings.unauth_window_ms, settings.unauth_sources) };
+        let inner = Inner { set: DeviceSet::load(dir)?, nonces: NonceStore::open(dir)?, audit: AuditLog::open(dir)?, sessions: HashMap::new(), limiter: Limiter::new(settings.unauth_attempts, settings.unauth_window_ms, settings.unauth_sources), session_limiter: Limiter::new(settings.session_calls, settings.session_window_ms, settings.unauth_sources) };
         Ok(DeviceSigned { dir: dir.to_path_buf(), instance_id: instance_id.into(), settings, clock, api_key: None, inner: Mutex::new(inner) })
     }
 
@@ -715,8 +722,26 @@ impl DeviceSigned {
         let mut g = self.lock();
         let op = cmd.op().map(|o| o.name()).unwrap_or("unknown");
         self.gate(&mut g, source, "unknown", op)?;
+        // CM-SEC4: a live session over its call budget is refused before any work, with one audit line per window. An
+        // unknown or expired token is not counted here: it fails below and spends the unauthenticated budget.
+        let session_key = match proof {
+            Proof::Session { token } => Some(sha256_hex(token.as_bytes())).filter(|k| g.sessions.get(k).is_some_and(|s| s.expires_at > self.now())),
+            _ => None,
+        };
+        if let Some(k) = &session_key {
+            match g.session_limiter.check(k, self.now()) {
+                Verdict::Go => {}
+                Verdict::RefuseAndLog => return Err(self.audit_refusal_for(&mut g, cmd, proof, Refusal::RateLimited)),
+                Verdict::RefuseQuiet => return Err(Refusal::RateLimited),
+            }
+        }
         match self.authorize_locked(&mut g, cmd, proof, plan_sha256) {
-            Ok(p) => Ok(p),
+            Ok(p) => {
+                if let Some(k) = &session_key {
+                    g.session_limiter.spend(k, self.now());
+                }
+                Ok(p)
+            }
             Err(r) => {
                 g.limiter.spend(source, self.now());
                 Err(self.audit_refusal_for(&mut g, cmd, proof, r))

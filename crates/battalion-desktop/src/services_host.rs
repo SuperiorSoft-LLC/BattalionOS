@@ -27,7 +27,7 @@
 
 use crate::services_calls::THIS_PC;
 use battalion_services::catalogs::{self, AutoFetch, CatalogRefusal, CatalogStore, LoadOpts, Signer, TrustList};
-use battalion_services::executor::{Engine, InstallRequest, UpdateOutcome, UpdateRequest};
+use battalion_services::executor::{Engine, InstallRequest, UpdateAllow, UpdateOutcome, UpdateRequest};
 use battalion_services::planner::Target;
 use battalion_services::resolver::{Catalog as _, MemoryCatalog};
 use battalion_services::state::StateStore;
@@ -560,7 +560,7 @@ impl LocalServices {
                             rejected.push(json!({"id": e.id, "reason": "The manifests of a hosted catalog are read in a later version of BattalionOS."}));
                             continue;
                         };
-                        match verified_versions(&e, dir) {
+                        match verified_versions(&e, dir, &l.signer, &store.as_ref().expect("store").trust) {
                             Ok(ms) if !ms.is_empty() => {
                                 entries.push(catalog_entry(&e, &ms));
                                 for m in ms {
@@ -690,7 +690,7 @@ impl LocalServices {
             "remove" => Ok((engine.plan_remove(&service, crate::services_calls::flag(req, "deleteData")).map_err(refusal)?, None, catalog)),
             "update" => {
                 let m = update_version(&catalog, &self.state, &service, req.get("version").and_then(Value::as_str))?;
-                let plan = engine.plan_update(&UpdateRequest { manifest: &m, manifest_json: None }).map_err(refusal)?;
+                let plan = engine.plan_update(&UpdateRequest { manifest: &m, manifest_json: None, allow: update_allow(req) }).map_err(refusal)?;
                 Ok((plan, Some(m), catalog))
             }
             "rollback" => {
@@ -784,7 +784,7 @@ impl LocalServices {
             Some("update") => {
                 let catalog = self.load_catalog().1;
                 let m = update_version(&catalog, &self.state, service, req.get("version").and_then(Value::as_str))?;
-                let r = engine.update(&UpdateRequest { manifest: &m, manifest_json: None }, signed, ACTOR).map_err(refusal)?;
+                let r = engine.update(&UpdateRequest { manifest: &m, manifest_json: None, allow: update_allow(req) }, signed, ACTOR).map_err(refusal)?;
                 Ok(match r.outcome {
                     UpdateOutcome::Updated => Applied::Done,
                     other => {
@@ -1044,16 +1044,15 @@ fn entry_path(dir: &Path, loc: &str) -> Result<PathBuf, String> {
     Ok(dir.join(loc))
 }
 
-/// Every version of a catalog entry whose `service.json` verifies against the entry's publisher key and parses.
-fn verified_versions(e: &battalion_services_api::catalog::ServiceCatalogEntry, dir: &Path) -> Result<Vec<ServiceManifest>, String> {
-    let line = battalion_host::armory::trust::key_line(&e.public_key).ok_or("its publicKey is empty")?;
-    let key = minisign_verify::PublicKey::from_base64(&line).map_err(|_| "its publicKey is not a minisign key".to_string())?;
+/// Every version of a catalog entry whose `service.json` verifies and parses. CM-SEC4 M4: the check is
+/// `battalion_services::catalogs::verify_manifest` (the signed catalog plus the trust list, CM-C4): the entry's
+/// `publicKey` is trusted only because a trusted key signed the catalog naming it, never from an unsigned file.
+fn verified_versions(e: &battalion_services_api::catalog::ServiceCatalogEntry, dir: &Path, signer: &Signer, trust: &TrustList) -> Result<Vec<ServiceManifest>, String> {
     let mut out = Vec::new();
     for v in &e.versions {
         let text = std::fs::read(entry_path(dir, &v.manifest_url)?).map_err(|_| format!("version {}: service.json cannot be read", v.version))?;
         let sig = std::fs::read_to_string(entry_path(dir, &v.manifest_sig_url)?).map_err(|_| format!("version {}: its signature cannot be read", v.version))?;
-        let sig = minisign_verify::Signature::decode(&sig).map_err(|_| format!("version {}: the signature is not minisign", v.version))?;
-        key.verify(&text, &sig, false).map_err(|_| format!("version {}: service.json is not signed by the entry's publicKey", v.version))?;
+        catalogs::verify_manifest(&e.public_key, signer, trust, &text, &sig).map_err(|why| format!("version {}: {why}", v.version))?;
         let m = ServiceManifest::parse(&String::from_utf8_lossy(&text)).map_err(|err| format!("version {}: {err}", v.version))?;
         if m.id != e.id || m.version != v.version {
             return Err(format!("version {}: service.json names {} {}", v.version, m.id, m.version));
@@ -1094,6 +1093,12 @@ pub(crate) fn pick_version(cat: &MemoryCatalog, service: &str, version: Option<&
         None => all.into_iter().filter_map(|m| battalion_app_api::Version::parse(&m.version).map(|p| (p, m))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, m)| m),
     };
     m.ok_or_else(|| refusal(Refusal::NotInCatalog))
+}
+
+/// CM-SEC4 M2, M3: what an update request explicitly accepts (`downgrade`, `acceptKeyChange`). The plan shows both, so
+/// the approval covers them; without them the engine refuses `downgrade` and `image-key-changed`.
+fn update_allow(req: &Value) -> UpdateAllow {
+    UpdateAllow { downgrade: crate::services_calls::flag(req, "downgrade"), key_change: crate::services_calls::flag(req, "acceptKeyChange") }
 }
 
 /// The `ask` secrets the person typed on the plan sheet (`settings`), for the service being installed.

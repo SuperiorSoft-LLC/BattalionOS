@@ -334,6 +334,10 @@ fn build_adopt(rt: &dyn ContainerRuntime, state: &StateStore, subject: &str, mod
     if plan.adopt.iter().any(|a| !a.env.is_empty()) {
         plan.warnings.push(w(warnings::ENV_TO_SECRETS));
     }
+    // CM-SEC4 L2: `adopted.json` keeps these as they are (the recreate needs them), outside the secrets file.
+    if mode == AdoptMode::Manage && prepared.iter().any(|p| p.inspect.command.as_ref().is_some_and(|c| !c.is_empty()) || p.inspect.entrypoint.as_ref().is_some_and(|c| !c.is_empty()) || !p.inspect.labels.is_empty()) {
+        plan.warnings.push(w(warnings::ARGS_IN_STATE));
+    }
     Ok((plan, prepared))
 }
 

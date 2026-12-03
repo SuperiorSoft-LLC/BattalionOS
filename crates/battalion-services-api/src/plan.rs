@@ -39,6 +39,10 @@ pub struct Plan {
     pub fit: Option<PlanFit>,
     #[serde(default)]
     pub warnings: Vec<PlanWarning>,
+    /// CM-SEC4 M2: the plan installs an older version than the one installed. Only present when true, so the hash of
+    /// every other plan is unchanged; a device that signs it approved the downgrade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub downgrade: bool,
     /// `adopt` and `release` (section 6): the containers recorded or forgotten. Empty (and absent from the hash) for
     /// every other op.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -207,4 +211,12 @@ pub mod warnings {
     pub const COMPOSE_FIGHT: (&str, &str) = ("compose-fight", "once managed, running docker compose up for this project will fight the manager; use one or the other");
     pub const BIND_MOUNT: (&str, &str) = ("bind-mount", "this container mounts host paths; they are kept as they are");
     pub const ENV_TO_SECRETS: (&str, &str) = ("env-to-secrets", "the container's environment values are copied into the manager's secrets file");
+    /// CM-SEC4 L2: an adopted `manage` container's command, entrypoint and labels are recorded to recreate it.
+    pub const ARGS_IN_STATE: (&str, &str) = ("args-in-state", "the container's command, entrypoint and labels are kept in plain text in the manager's state to recreate it; a secret passed there is stored there too (move it to an environment value, which goes to the secrets file)");
+    /// CM-SEC4 M2.
+    pub const DOWNGRADE: (&str, &str) = ("downgrade", "this goes back to an older version than the one installed");
+    /// CM-SEC4 M3: the installed version's image was signed, the new one is not.
+    pub const SIGNATURE_REMOVED: (&str, &str) = ("signature-removed", "the installed version's image is signed by its publisher, this one is not signed at all");
+    /// CM-SEC4 M3: the image is signed by another key than the installed version's.
+    pub const KEY_CHANGED: (&str, &str) = ("key-changed", "this version's image is signed by a different publisher key than the installed one");
 }

@@ -279,7 +279,7 @@ impl Manager {
     /// Verify the release, then start the takeover. The handover itself happens after this answer is sent.
     fn manager_update(&self, args: &UpdateArgs) -> CommandResult {
         let Some(u) = self.updater.as_ref() else { return CommandResult::refused(Refusal::RuntimeUnavailable, None) };
-        let release = match crate::release::verify(args, self.release_key(u).as_deref()) {
+        let release = match crate::release::verify(args, self.release_key(u).as_deref(), VERSION) {
             Ok(r) => r,
             Err(r) => {
                 crate::log(&format!("manager.update refused: {}", r.code()));
@@ -295,7 +295,7 @@ impl Manager {
                 if let Ok(mut p) = u.pending.lock() {
                     *p = Some(rec.tx.clone());
                 }
-                CommandResult::ok(None, Some(json!({"phase": "handover", "tx": rec.tx, "version": rec.version, "deadline": rec.deadline})))
+                CommandResult::ok(None, Some(json!({"phase": "handover", "tx": rec.tx, "version": rec.version, "deadline": rec.deadline, "downgrade": args.downgrade})))
             }
             Err(e) => {
                 crate::log(&format!("manager.update {}: {e}", release.version));

@@ -52,6 +52,41 @@ pub struct UpdateRequest<'a> {
     pub manifest: &'a ServiceManifest,
     /// The exact manifest text as signed. `None`: the parsed manifest is written back.
     pub manifest_json: Option<&'a str>,
+    /// What the person explicitly accepts (CM-SEC4 M2, M3). Both show in the plan, so the signature covers them.
+    pub allow: UpdateAllow,
+}
+
+/// Changes an update refuses unless asked for: going back to an older version (the plan then says `downgrade: true`)
+/// and dropping or swapping the image's cosign key (the plan then carries `signature-removed` or `key-changed`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpdateAllow {
+    pub downgrade: bool,
+    pub key_change: bool,
+}
+
+/// How the image signing key changes between two manifests (CM-SEC4 M3). A first key on a so far unsigned image is no
+/// change (it only adds a check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyChange {
+    Same,
+    /// The installed image was signed; the new one carries no key.
+    Removed,
+    /// Both are signed, by different keys.
+    Changed,
+}
+
+fn cosign_key(m: &ServiceManifest) -> Option<String> {
+    // PEM text compared without line-ending or surrounding whitespace differences.
+    m.signature.as_ref().and_then(|s| s.cosign.as_ref()).map(|k| k.key.split_whitespace().collect::<String>())
+}
+
+/// [`KeyChange`] from `old` to `new`.
+pub fn key_change(old: &ServiceManifest, new: &ServiceManifest) -> KeyChange {
+    match (cosign_key(old), cosign_key(new)) {
+        (Some(_), None) => KeyChange::Removed,
+        (Some(a), Some(b)) if a != b => KeyChange::Changed,
+        _ => KeyChange::Same,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +328,16 @@ impl Engine<'_> {
         if old.version == m.version && old.image.digest == m.image.digest {
             return Err(Refusal::AlreadyInstalled);
         }
+        // CM-SEC4 M2: an older signed release is a rollback attack unless the person asked for exactly that.
+        let downgrade = m.semver() < old.semver();
+        if downgrade && !req.allow.downgrade {
+            return Err(Refusal::Downgrade);
+        }
+        // CM-SEC4 M3: dropping or swapping the image key would let a catalog publish an image nobody signed.
+        let keys = key_change(&old, m);
+        if keys != KeyChange::Same && !req.allow.key_change {
+            return Err(Refusal::ImageKeyChanged);
+        }
         let info = self.rt.info().map_err(rt_err)?;
         if !m.supports(&info.platform()) {
             return Err(Refusal::PlatformUnsupported);
@@ -337,7 +382,7 @@ impl Engine<'_> {
             return Err(Refusal::NoSnapshot);
         }
 
-        let mut plan = Plan { op: OP_UPDATE.into(), instance_id: self.instance_id()?, subject: id.to_string(), backup, ..Default::default() };
+        let mut plan = Plan { op: OP_UPDATE.into(), instance_id: self.instance_id()?, subject: id.to_string(), backup, downgrade, ..Default::default() };
         plan.images.push(PlanImage { service: id.to_string(), reference: m.image.reference.clone(), digest: m.image.digest.clone(), signed: m.image_signed() });
         if drop_prev.is_some() {
             plan.containers.push(PlanContainer { name: names::container_prev(id), service: id.to_string(), version: String::new(), action: ContainerAction::Remove });
@@ -369,6 +414,12 @@ impl Engine<'_> {
         }
         let new_route = route_for(id, m, &self.target)?;
         let route_changed = new_route != route_for(id, &old, &self.target)?;
+        // CM-SEC4 M5: the new version may not move onto a route another installed service serves.
+        if let Some(r) = new_route.as_ref().filter(|_| route_changed) {
+            let all = self.state.installed_all().map_err(io_internal)?;
+            let others: Vec<(&str, &ServiceManifest)> = all.iter().filter(|(oid, _, _)| oid != id).map(|(oid, _, om)| (oid.as_str(), om)).collect();
+            crate::planner::check_routes_free(std::slice::from_ref(r), &others, &self.target)?;
+        }
         plan.routes = new_route.into_iter().collect();
 
         // Fit: a recreate swaps the old version's memory for the new one's; a parallel update needs both at once.
@@ -383,6 +434,14 @@ impl Engine<'_> {
         }
         let ok = max_mb(m) <= free;
         plan.fit = Some(PlanFit { need_mb: min_mb(m), free_mb: free, ok });
+        if downgrade {
+            plan.warnings.push(warning(warnings::DOWNGRADE));
+        }
+        match keys {
+            KeyChange::Removed => plan.warnings.push(warning(warnings::SIGNATURE_REMOVED)),
+            KeyChange::Changed => plan.warnings.push(warning(warnings::KEY_CHANGED)),
+            KeyChange::Same => {}
+        }
         if !m.image_signed() {
             plan.warnings.push(warning(warnings::UNSIGNED_IMAGE));
         }

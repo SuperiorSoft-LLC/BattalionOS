@@ -12,6 +12,7 @@ import { initial, NEW_SERVER, reduce, type MainTab, type Model } from "../src/st
 import type { Target } from "../src/types";
 import { AddCatalogDialog, isCatalogUrl } from "../src/ui/AddCatalog";
 import { AddServerDialog } from "../src/ui/AddServer";
+import { ContainerCard, WATCH_NOTE } from "../src/ui/Adopt";
 import type { Actions } from "../src/useServices";
 
 const api = servicesOver(mockEngine({ stepMs: 0 }), async () => null);
@@ -63,6 +64,17 @@ describe("render smoke", () => {
       { ...NEW_SERVER, step: "done" as const, probe, check, added },
     ])
       expect(() => renderToStaticMarkup(<AddServerDialog m={{ ...base, addServer: w }} a={a} />)).not.toThrow();
+  });
+});
+
+describe("adopt: watch is labelled as not read-only (CM-SEC4 L3)", () => {
+  it("every Watch button carries the note", async () => {
+    expect(WATCH_NOTE).toContain("not read-only");
+    expect(WATCH_NOTE).toMatch(/start, stop and restart/);
+    const m = await model(HOME, "adopt");
+    const c = (await api.adoptable(HOME)).find((x) => !x.adopted)!;
+    const html = renderToStaticMarkup(<ContainerCard c={c} m={m} a={a} />);
+    expect(html).toContain(`title="${WATCH_NOTE}"`);
   });
 });
 

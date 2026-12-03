@@ -679,3 +679,38 @@ fn k1_a_locked_vault_signs_nothing() {
     assert_eq!(e, battalion_host::keyvault::VaultError::Locked);
     assert!(e.to_string().starts_with("locked"));
 }
+
+// ------------------------------------------------------------------ CM-SEC4: the per-session rate limit
+
+#[test]
+fn a_session_over_its_call_budget_is_rate_limited_with_one_audit_line_per_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock(AtomicU64::new(T0)));
+    let settings = Settings { session_calls: 3, session_window_ms: 1_000, ..Settings::default() };
+    let auth = DeviceSigned::open(dir.path(), INSTANCE, settings, clock.clone()).unwrap();
+    let admin = DeviceKey::generate().unwrap();
+    auth.pin_admin(&admin.public_line(), "My PC", Some("pc")).unwrap();
+    let r = Rig { dir, clock, auth, admin, n: AtomicU64::new(0) };
+    let phone = r.add("phone", "member");
+    let token = r.session(&phone, "phone").unwrap();
+    let other = r.session(&phone, "phone").unwrap();
+    let (req, proof) = session_req(Op::Status, &token);
+    for _ in 0..3 {
+        assert!(r.auth.authorize(&req, &proof, None).is_ok());
+    }
+    let before = r.audit().len();
+    for _ in 0..50 {
+        assert_eq!(r.auth.authorize(&req, &proof, None), Err(Refusal::RateLimited));
+    }
+    let lines: Vec<AuditLine> = r.audit()[before..].to_vec();
+    assert_eq!(lines.len(), 1, "one line per window, not one per request: {lines:?}");
+    assert_eq!((lines[0].actor.as_str(), lines[0].refusal.as_deref()), ("phone", Some("rate-limited")));
+    // Per session: another session of the same device still has its budget; the unauthenticated budget is untouched.
+    let (req2, proof2) = session_req(Op::Status, &other);
+    assert!(r.auth.authorize(&req2, &proof2, None).is_ok());
+    let k = DeviceKey::generate().unwrap();
+    assert!(r.auth.pair(&pair_args(&r, &k, "000000", "x")).is_err_and(|e| e != Refusal::RateLimited));
+    // A new window.
+    r.advance(1_000);
+    assert!(r.auth.authorize(&req, &proof, None).is_ok());
+}

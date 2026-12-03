@@ -3,8 +3,11 @@
 //!
 //! - **T11** a bad manager release: only a release signed by the pinned release key, named as the manager, and
 //!   approved by a device starts a takeover; a forged or stale watchdog touches nothing; a commit is final.
+//! - **CM-SEC4 M2** downgrade: a correctly signed release older than the running manager is refused unless the args
+//!   approve a downgrade, and that approval changes the plan the device signs.
 //! - **T12** the bootstrap token: no command-line option can carry it, and it never reaches the state volume or a log.
-//! - **T14** DoS on the API: a body over the limit is refused after at most `max + 1` bytes, a lying length at once.
+//! - **T14** DoS on the API: a body over the limit is refused after at most `max + 1` bytes, a lying length at once;
+//!   a client that stalls or drips its body is cut off by the socket read timeout and the request deadline (CM-SEC4 M1).
 //!
 //! The takeover runs on the in-memory `Fake` of `takeover::tests`; nothing here touches Docker.
 
@@ -94,6 +97,10 @@ fn manager_with(dir: &Path, f: &Arc<Fake>, release_key: Option<String>) -> Manag
         pending: Mutex::new(None),
     };
     crate::manager::tests::manager(dir).with_updater(u)
+}
+
+fn update_req_down(manifest: &str, minisig: &str) -> CommandRequest {
+    CommandRequest { op: "manager.update".into(), subject: String::new(), args: json!({"manifest": manifest, "minisig": minisig, "downgrade": true}), plan_sha256: None, proof: Proof::None }
 }
 
 fn update_req(manifest: &str, minisig: &str) -> CommandRequest {
@@ -266,4 +273,119 @@ fn t14_an_oversized_body_is_refused_after_at_most_the_limit() {
     let mut n = 0;
     let (s, _) = crate::http::route(&m, &Method::Post, "/v1/cmd", Some(max + 1), &mut Endless(&mut n), max);
     assert_eq!((s, n), (400, 0));
+}
+
+// ---- T14 / CM-SEC4 M1: a stalled or dripping body must not freeze the manager ----
+
+/// A real loopback server with short limits; the accept loop runs on its own thread.
+fn served(dir: &Path, io: std::time::Duration, deadline: std::time::Duration) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+    use std::sync::atomic::AtomicBool;
+    let m = crate::manager::tests::manager(dir);
+    let server = crate::http::bind("127.0.0.1:0".parse().unwrap(), io).unwrap();
+    let addr = server.server_addr().to_ip().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = stop.clone();
+    let limits = crate::http::Limits { max_body_bytes: 4096, deadline };
+    let t = std::thread::spawn(move || crate::http::serve(&server, &m, limits, std::time::Duration::from_millis(20), &s2));
+    (addr, stop, t)
+}
+
+/// Start a POST that promises 100 bytes and sends 10.
+fn stalled_post(addr: std::net::SocketAddr) -> std::net::TcpStream {
+    use std::io::Write;
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    write!(s, "POST /v1/cmd HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{{\"op\":\"st").unwrap();
+    s
+}
+
+fn status_of(s: &mut std::net::TcpStream) -> String {
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    String::from_utf8_lossy(&raw).split_whitespace().nth(1).unwrap_or("").to_string()
+}
+
+#[test]
+fn t14_a_client_that_stalls_mid_body_does_not_freeze_the_manager() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, stop, t) = served(dir.path(), Duration::from_millis(300), Duration::from_secs(30));
+    let mut stalled = stalled_post(addr);
+    // Let the loop pick the stalled request up first.
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let hello = crate::http::probe_hello(addr, Duration::from_secs(10));
+    assert!(hello.is_ok(), "{hello:?}");
+    assert!(started.elapsed() < Duration::from_secs(5), "hello waited {:?} behind a stalled body", started.elapsed());
+    // The stalled client was cut off with 408 (or its socket closed), never served.
+    let st = status_of(&mut stalled);
+    assert!(st == "408" || st.is_empty(), "stalled client got {st:?}");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.join().unwrap();
+}
+
+#[test]
+fn t14_a_client_that_drips_the_body_under_the_read_timeout_is_cut_off_at_the_deadline() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    // Read timeout 1 s, but the whole body must arrive within 700 ms.
+    let (addr, stop, t) = served(dir.path(), Duration::from_secs(1), Duration::from_millis(700));
+    let mut drip = stalled_post(addr);
+    let dripper = {
+        let mut d = drip.try_clone().unwrap();
+        std::thread::spawn(move || {
+            // One byte every 200 ms: each read succeeds well inside the read timeout.
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(200));
+                if d.write_all(b" ").is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let hello = crate::http::probe_hello(addr, Duration::from_secs(10));
+    assert!(hello.is_ok(), "{hello:?}");
+    assert!(started.elapsed() < Duration::from_secs(4), "hello waited {:?} behind a dripping body", started.elapsed());
+    let st = status_of(&mut drip);
+    assert!(st == "408" || st.is_empty(), "dripping client got {st:?}");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.join().unwrap();
+    dripper.join().unwrap();
+}
+
+// ---- CM-SEC4 M2 ----
+
+#[test]
+fn m2_an_older_signed_manager_release_is_refused_unless_a_downgrade_is_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (k, f) = (DeviceKey::generate().unwrap(), fake());
+    let m = manager_with(dir.path(), &f, Some(k.public_line())).with_authorizer(Arc::new(Approved));
+    // One patch below the running manager.
+    let running = battalion_app_api::Version::parse(crate::manager::VERSION).unwrap();
+    assert!(running.parts != [0, 0, 0], "the test needs a version to go below");
+    let below = if running.parts[2] > 0 {
+        format!("{}.{}.{}", running.parts[0], running.parts[1], running.parts[2] - 1)
+    } else if running.parts[1] > 0 {
+        format!("{}.{}.99", running.parts[0], running.parts[1] - 1)
+    } else {
+        format!("{}.99.99", running.parts[0] - 1)
+    };
+    let text = release_text(&below);
+    let sig = sign(&k, &text);
+    assert_eq!(m.handle(&update_req(&text, &sig)).refusal(), Some(Refusal::Downgrade));
+    assert!(m.handover().is_none());
+    assert_eq!(names(&f), vec![NAME.to_string()], "a refused downgrade made no container");
+
+    // The approval is part of the signed plan: the same release with and without it hashes differently.
+    let plain = crate::release::UpdateArgs { manifest: text.clone(), minisig: sig.clone(), downgrade: false };
+    let down = crate::release::UpdateArgs { downgrade: true, ..plain.clone() };
+    assert_ne!(plain.plan_sha256(), down.plan_sha256());
+    assert_eq!(plain.plan_sha256(), battalion_services_api::sha256_hex(text.as_bytes()), "an upgrade's plan is unchanged");
+
+    let r = m.handle(&update_req_down(&text, &sig));
+    assert!(r.ok, "{r:?}");
+    assert!(m.handover().is_some());
 }

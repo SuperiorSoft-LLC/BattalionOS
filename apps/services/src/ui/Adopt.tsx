@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adopt (CLOUD-MANAGER.md 6): the target's containers that no manager runs, listed read-only. Compose projects show as a
-// group and can be adopted together. "Watch" = status, logs, start/stop, never recreated; "Manage" = the manager may
+// group and can be adopted together. "Watch" = status, logs, start/stop/restart (not read-only, CM-SEC4 L3), never
+// recreated; "Manage" = the manager may
 // recreate it for updates (refused for privileged, socket-mounting, host-network or digest-less containers, which can only
 // be watched). Adopting and releasing are signed commands: both open the plan sheet. The same view serves the phone
 // (`compact`): the cards stack and the buttons wrap.
@@ -20,6 +21,9 @@ export interface AdoptGroup {
 }
 
 /** Compose projects first (by name), then the plain containers, each as a group of one. */
+/** CM-SEC4 L3: watch mode is not read-only. Shown in the tab and on every Watch button. */
+export const WATCH_NOTE = "Watch is not read-only: a paired device can start, stop and restart the container. It is never recreated.";
+
 export function groupAdoptable(list: AdoptableContainer[]): AdoptGroup[] {
   const projects = new Map<string, AdoptableContainer[]>();
   const plain: AdoptGroup[] = [];
@@ -32,7 +36,7 @@ export function groupAdoptable(list: AdoptableContainer[]): AdoptGroup[] {
 
 const stateDot = (c: AdoptableContainer) => (c.state === "running" ? (c.health === "unhealthy" ? "needs-input" : "done") : c.state === "restarting" ? "idle" : "waiting");
 
-function ContainerCard({ c, m, a, inGroup, compact }: { c: AdoptableContainer; m: Model; a: Actions; inGroup?: boolean; compact?: boolean }) {
+export function ContainerCard({ c, m, a, inGroup, compact }: { c: AdoptableContainer; m: Model; a: Actions; inGroup?: boolean; compact?: boolean }) {
   const binds = c.mounts.filter((x) => x.bind);
   const adopt = (mode: AdoptMode) => a.plan({ op: "adopt", target: m.target!, service: c.id, containers: [c.id], mode });
   return (
@@ -109,7 +113,7 @@ function ContainerCard({ c, m, a, inGroup, compact }: { c: AdoptableContainer; m
             </>
           ) : (
             <>
-              <Button size="sm" variant="outline" onClick={() => adopt("watch")}>
+              <Button size="sm" variant="outline" onClick={() => adopt("watch")} title={WATCH_NOTE}>
                 <Eye /> Watch…
               </Button>
               <Button size="sm" variant="outline" disabled={Boolean(c.watchOnly)} onClick={() => adopt("manage")} title={c.watchOnly}>
@@ -117,7 +121,7 @@ function ContainerCard({ c, m, a, inGroup, compact }: { c: AdoptableContainer; m
               </Button>
               {c.watchOnly && (
                 <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <TriangleAlert className="size-3" /> Watch only: {c.watchOnly}
+                  <TriangleAlert className="size-3" /> Watch only (start, stop, restart): {c.watchOnly}
                 </span>
               )}
             </>
@@ -147,7 +151,7 @@ function ComposeGroup({ g, m, a, compact }: { g: AdoptGroup; m: Model; a: Action
             </Button>
           ) : adopted.length === 0 ? (
             <>
-              <Button size="sm" variant="outline" onClick={() => a.plan({ op: "adopt", target: m.target!, service: subject, containers: ids, mode: "watch" })}>
+              <Button size="sm" variant="outline" title={WATCH_NOTE} onClick={() => a.plan({ op: "adopt", target: m.target!, service: subject, containers: ids, mode: "watch" })}>
                 <Eye /> Watch group…
               </Button>
               <Button size="sm" variant="outline" disabled={Boolean(only)} title={only ? `${only.name}: ${only.watchOnly}` : undefined} onClick={() => a.plan({ op: "adopt", target: m.target!, service: subject, containers: ids, mode: "manage" })}>
@@ -181,7 +185,9 @@ export function AdoptTab({ m, a, api, compact }: { m: Model; a: Actions; api: Se
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="min-w-0 flex-1">Containers no manager runs yet. Listed read-only: nothing changes until you adopt one, and env values are never read here.</span>
+        <span className="min-w-0 flex-1">
+          Containers no manager runs yet. Listed read-only: nothing changes until you adopt one, and env values are never read here. {WATCH_NOTE}
+        </span>
         <Button size="icon-sm" variant="ghost" aria-label="Read again" onClick={reload} disabled={refreshing}>
           <RefreshCw className={cn(refreshing && "animate-spin")} />
         </Button>

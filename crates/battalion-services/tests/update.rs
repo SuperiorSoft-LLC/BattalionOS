@@ -70,7 +70,7 @@ fn install(e: &Engine, man: &ServiceManifest) {
 }
 
 fn update(e: &Engine, man: &ServiceManifest) -> Result<battalion_services::UpdateReport, Refusal> {
-    let req = UpdateRequest { manifest: man, manifest_json: None };
+    let req = UpdateRequest { manifest: man, manifest_json: None, allow: Default::default() };
     let sha = e.plan_update(&req)?.sha256();
     e.update(&req, &sha, "device-1")
 }
@@ -125,7 +125,7 @@ fn recreate_update_settles_records_previous_and_keeps_prev_stopped() {
     let key = s.secrets("web").unwrap()["key"].clone();
 
     let req_m = m(web("1.1.0", 'b', "recreate"));
-    let plan = e.plan_update(&UpdateRequest { manifest: &req_m, manifest_json: None }).unwrap();
+    let plan = e.plan_update(&UpdateRequest { manifest: &req_m, manifest_json: None, allow: Default::default() }).unwrap();
     assert_eq!(plan.op, "update");
     assert!(!plan.backup, "no backup volume, no backup");
     let acts: Vec<_> = plan.containers.iter().map(|c| (c.version.as_str(), c.action)).collect();
@@ -162,7 +162,7 @@ fn a_broken_next_version_rolls_back_on_its_own() {
     let v1 = rt.container("bos-web").unwrap().id;
 
     let next = m(web("2.0.0", 'b', "recreate"));
-    let req = UpdateRequest { manifest: &next, manifest_json: None };
+    let req = UpdateRequest { manifest: &next, manifest_json: None, allow: Default::default() };
     let sha = e.plan_update(&req).unwrap().sha256();
     rt.fail_next("start", RuntimeErrorKind::Other); // the new container never runs
     let r = e.update(&req, &sha, "device-1").unwrap();
@@ -201,7 +201,7 @@ fn parallel_update_routes_to_next_then_swaps_names() {
     let v1 = rt.container("bos-web").unwrap().id;
 
     let next = m(web("1.1.0", 'b', "parallel"));
-    let plan = e.plan_update(&UpdateRequest { manifest: &next, manifest_json: None }).unwrap();
+    let plan = e.plan_update(&UpdateRequest { manifest: &next, manifest_json: None, allow: Default::default() }).unwrap();
     assert!(plan.containers.iter().any(|c| c.name == "bos-web-next" && c.action == ContainerAction::Create));
     assert_eq!(plan.fit.as_ref().unwrap().free_mb, 4096 - 128, "both versions at once");
 
@@ -225,7 +225,7 @@ fn a_broken_parallel_version_never_touches_the_old_one() {
     install(&e, &m(web("1.0.0", 'a', "parallel")));
     let v1 = rt.container("bos-web").unwrap().id;
     let next = m(web("2.0.0", 'b', "parallel"));
-    let req = UpdateRequest { manifest: &next, manifest_json: None };
+    let req = UpdateRequest { manifest: &next, manifest_json: None, allow: Default::default() };
     let sha = e.plan_update(&req).unwrap().sha256();
     rt.fail_next("start", RuntimeErrorKind::Other);
     assert_eq!(e.update(&req, &sha, "device-1").unwrap().outcome, UpdateOutcome::RolledBack);

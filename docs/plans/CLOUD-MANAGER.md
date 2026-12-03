@@ -697,7 +697,7 @@ version that a device signed earlier.
 | T4 | Compromised WebServices API or account | Manager accepts installs, updates and device changes only with device signatures; the API key is limited to stop/suspend/resume/destroy in code; SSH certs give a shell, not signing keys | An API attacker can stop or destroy (availability), and an attacker with an SSH cert gets root on the droplet (section 4.10) |
 | T5 | Compromised registry or ghcr account, or a network attacker on the pull | Digest pinning (the bytes must match); cosign signature checked against the manifest's key; manifest minisign-signed by the publisher | A stolen publisher signing key: rotate keys, revoke via a catalog update (phase C) |
 | T6 | Malicious or broken manifest in a catalog | Manifest checks refuse privileged, host network, socket, host binds and extra capabilities; the plan shows ports, memory and volumes before signing | A malicious image with an allowed manifest can still misuse its own data and network: catalog trust is per publisher key |
-| T7 | Malicious container already on the server (adoption) | Listing is read-only; adoption is signed; a privileged or socket-mounting container can be adopted only as `watch`, never recreated | It was already running before us |
+| T7 | Malicious container already on the server (adoption) | Listing is read-only; adoption is signed; a privileged or socket-mounting container can be adopted only as `watch` (not read-only: start, stop, restart), never recreated | It was already running before us |
 | T8 | Network attacker between PC and server | SSH with a pinned host key (`known_hosts` under the BattalionOS folder; TOFU with confirmation, or the pin from WebServices); manager on loopback only | First-contact TOFU on your own server: confirm the fingerprint shown by the server's console |
 | T9 | Replay of a signed command | Nonce + 1-hour window + `instanceId` + `planSha256` | none |
 | T10 | Clock skew or a clock attack | The window is symmetric; the manager uses the host clock (NTP); the device shows "check your clock" on `expired` | A host with a badly wrong clock refuses everything: visible, not silent |
@@ -827,8 +827,9 @@ The same command, without `--admin-key`, is the manual install. It prints a pair
   `org.battalionos.managed=true`: name, image (ref and `RepoDigests`), state, health, ports, mounts, networks, created, and the
   compose project/service labels when present. Env values are **not** returned, only their names. Nothing is changed.
 - **Adopt (signed).** `adopt {containerId, mode}`:
-  - `watch`: the manager shows status and logs and offers start, stop and restart. It never recreates the container, so updates
-    and configure are not offered. Any container may be adopted in this mode.
+  - `watch`: the manager shows status and logs and offers start, stop and restart. **Watch is not read-only** (CM-SEC4 L3):
+    a paired device can start, stop and restart the container, and the app says so on every Watch button. It never recreates
+    the container, so updates and configure are not offered. Any container may be adopted in this mode.
   - `manage`: the manager writes an **adopted manifest** from `inspect`: image digest (from `RepoDigests`; an image with no
     registry digest can only be watched), ports, volumes and bind mounts as they are, env (values moved into
     `/state/secrets/<id>.json`), restart policy, networks. After that it may recreate the container for update, configure and

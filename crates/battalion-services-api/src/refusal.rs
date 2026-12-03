@@ -88,6 +88,12 @@ refusals! {
     NotInstalled = "not-installed", 409, "the service is not installed";
     NoPrevious = "no-previous", 409, "there is no previous version to roll back to";
     NoSnapshot = "no-snapshot", 409, "rolling back needs a backup of the data, and none exists";
+    /// CM-SEC4 M2: the release is older than the one installed and the signed plan does not say `downgrade: true`.
+    Downgrade = "downgrade", 409, "this release is older than the one installed; approve it as a downgrade to go back";
+    /// CM-SEC4 M3: the update removes or replaces the image signing key and the change was not acknowledged.
+    ImageKeyChanged = "image-key-changed", 409, "this update removes or replaces the key its image is signed with; review the key change and approve it explicitly";
+    /// CM-SEC4 M5: another service (or another route of this one) already serves that domain and path.
+    RouteInUse = "route-in-use", 409, "another service already serves that domain and path";
     // ---- adoption (section 6) ----
     UnknownContainer = "unknown-container", 404, "no such container on this server";
     NotAdoptable = "not-adoptable", 409, "that container is managed by a BattalionOS manager or is already adopted";

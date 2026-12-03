@@ -729,6 +729,7 @@ dependencies = [
 name = "bos-cloud-manager"
 version = "0.1.0"
 dependencies = [
+ "battalion-app-api",
  "battalion-docker",
  "battalion-host",
  "battalion-services",
@@ -741,6 +742,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
+ "socket2",
  "tar",
  "tempfile",
  "tiny_http",

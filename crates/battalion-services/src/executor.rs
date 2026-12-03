@@ -43,7 +43,7 @@
 //! is released). The step names are the journal's.
 
 mod update;
-pub use update::{RollbackReport, UpdateOutcome, UpdateReport, UpdateRequest};
+pub use update::{key_change, KeyChange, RollbackReport, UpdateAllow, UpdateOutcome, UpdateReport, UpdateRequest};
 
 use crate::backup::BackupConfig;
 use crate::caddy;
