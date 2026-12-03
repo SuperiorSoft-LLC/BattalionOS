@@ -295,3 +295,46 @@ fn real_docker_signed_catalog_install_update_rollback() {
     assert!(svc.list("this-pc").unwrap().as_array().unwrap().is_empty());
     println!("removed: nothing of test-a7b is left");
 }
+
+/// An unsigned catalog listing `id` 1.0.0 whose entry `publicKey` is `entry_key`, the `service.json` signed by `signer`.
+fn write_unsigned_catalog(dir: &Path, id: &str, entry_key: &str, signer: &dyn Fn(&[u8]) -> String) {
+    std::fs::create_dir_all(dir.join("manifests")).unwrap();
+    let text = manifest(id, "1.0.0", "bos-test/web", D1);
+    let name = format!("manifests/{id}-1.0.0.json");
+    std::fs::write(dir.join(&name), &text).unwrap();
+    std::fs::write(dir.join(format!("{name}.minisig")), signer(text.as_bytes())).unwrap();
+    let catalog = serde_json::to_string_pretty(&json!({
+        "schema": 1, "name": "bos-test unsigned",
+        "services": [{"id": id, "name": "BOS test web", "publisher": "bos-test", "publicKey": entry_key, "versions": [{"version": "1.0.0", "manifestUrl": name, "manifestSigUrl": format!("{name}.minisig")}]}],
+    }))
+    .unwrap();
+    std::fs::write(dir.join("catalog.json"), catalog).unwrap();
+}
+
+/// CM-SEC4 M4: in an unsigned catalog, the entry's `publicKey` sits in the same unsigned file, so a manifest signed by
+/// it is not verified; only a key in this PC's trust list counts there.
+#[test]
+fn m4_an_unsigned_catalog_cannot_vouch_for_its_own_manifest_key() {
+    let (home, _rt, svc) = host();
+    // The attacker's catalog: their own key in the entry, their manifest signed by it.
+    let attacker = DeviceKey::generate().unwrap();
+    let dir = home.path().join("evil");
+    write_unsigned_catalog(&dir, "evil-web", &attacker.public_line(), &|b| attacker.sign_with(b, "evil", "evil"));
+    let url = file_url(&dir.join("catalog.json"));
+    svc.catalog_add(&url, true).unwrap();
+    let c = svc.catalog("this-pc").unwrap();
+    assert!(c["entries"].as_array().unwrap().is_empty(), "{c}");
+    let why = c["rejected"].as_array().unwrap().iter().find(|r| r["id"] == "evil-web").expect("rejected")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("unsigned"), "{why}");
+    let plan = svc.plan(&json!({"target": "this-pc", "op": "install", "service": "evil-web"}));
+    assert!(plan.is_err(), "{plan:?}");
+
+    // The same unsigned file, but the manifest signed by a catalog key this PC trusts: listed.
+    let (secret, public) = catalogs::new_key("bos-test trusted").unwrap();
+    svc.catalog_trust(&catalogs::key_info(&public).unwrap().key_id, &public, "trusted").unwrap();
+    let dir2 = home.path().join("mine");
+    write_unsigned_catalog(&dir2, "my-web", &attacker.public_line(), &|b| catalogs::sign_manifest(&secret, b, "bos-test").unwrap());
+    svc.catalog_add(&file_url(&dir2.join("catalog.json")), true).unwrap();
+    let c = svc.catalog("this-pc").unwrap();
+    assert!(c["entries"].as_array().unwrap().iter().any(|e| e["id"] == "my-web"), "{c}");
+}

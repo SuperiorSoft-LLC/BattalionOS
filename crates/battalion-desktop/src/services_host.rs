@@ -560,7 +560,7 @@ impl LocalServices {
                             rejected.push(json!({"id": e.id, "reason": "The manifests of a hosted catalog are read in a later version of BattalionOS."}));
                             continue;
                         };
-                        match verified_versions(&e, dir) {
+                        match verified_versions(&e, dir, &l.signer, &store.as_ref().expect("store").trust) {
                             Ok(ms) if !ms.is_empty() => {
                                 entries.push(catalog_entry(&e, &ms));
                                 for m in ms {
@@ -1044,16 +1044,15 @@ fn entry_path(dir: &Path, loc: &str) -> Result<PathBuf, String> {
     Ok(dir.join(loc))
 }
 
-/// Every version of a catalog entry whose `service.json` verifies against the entry's publisher key and parses.
-fn verified_versions(e: &battalion_services_api::catalog::ServiceCatalogEntry, dir: &Path) -> Result<Vec<ServiceManifest>, String> {
-    let line = battalion_host::armory::trust::key_line(&e.public_key).ok_or("its publicKey is empty")?;
-    let key = minisign_verify::PublicKey::from_base64(&line).map_err(|_| "its publicKey is not a minisign key".to_string())?;
+/// Every version of a catalog entry whose `service.json` verifies and parses. CM-SEC4 M4: the check is
+/// `battalion_services::catalogs::verify_manifest` (the signed catalog plus the trust list, CM-C4): the entry's
+/// `publicKey` is trusted only because a trusted key signed the catalog naming it, never from an unsigned file.
+fn verified_versions(e: &battalion_services_api::catalog::ServiceCatalogEntry, dir: &Path, signer: &Signer, trust: &TrustList) -> Result<Vec<ServiceManifest>, String> {
     let mut out = Vec::new();
     for v in &e.versions {
         let text = std::fs::read(entry_path(dir, &v.manifest_url)?).map_err(|_| format!("version {}: service.json cannot be read", v.version))?;
         let sig = std::fs::read_to_string(entry_path(dir, &v.manifest_sig_url)?).map_err(|_| format!("version {}: its signature cannot be read", v.version))?;
-        let sig = minisign_verify::Signature::decode(&sig).map_err(|_| format!("version {}: the signature is not minisign", v.version))?;
-        key.verify(&text, &sig, false).map_err(|_| format!("version {}: service.json is not signed by the entry's publicKey", v.version))?;
+        catalogs::verify_manifest(&e.public_key, signer, trust, &text, &sig).map_err(|why| format!("version {}: {why}", v.version))?;
         let m = ServiceManifest::parse(&String::from_utf8_lossy(&text)).map_err(|err| format!("version {}: {err}", v.version))?;
         if m.id != e.id || m.version != v.version {
             return Err(format!("version {}: service.json names {} {}", v.version, m.id, m.version));

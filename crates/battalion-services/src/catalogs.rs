@@ -323,6 +323,25 @@ pub fn verify(body: &[u8], sig_text: &str, trust: &TrustList) -> Result<TrustedK
     Err(CatalogRefusal::UntrustedKey(offer))
 }
 
+/// CM-SEC4 M4: check one `service.json` of a loaded catalog. The entry's own `publicKey` counts only when the catalog
+/// that names it verified against a trusted key ([`Signer::Trusted`]): that signature vouches for the entry. In an
+/// unsigned local catalog the entry key sits in the same unsigned file and proves nothing, so the manifest must be
+/// signed by a key in the trust list itself. A placeholder trust entry never verifies.
+pub fn verify_manifest(entry_key: &str, signer: &Signer, trust: &TrustList, bytes: &[u8], sig_text: &str) -> Result<(), String> {
+    if let Some(k) = signature_key_id(sig_text).and_then(|id| trust.find(&id)) {
+        if verify_one(&k.public_key, bytes, sig_text).is_ok() {
+            return Ok(());
+        }
+    }
+    match signer {
+        Signer::Trusted { .. } => {
+            let line = battalion_host::armory::trust::key_line(entry_key).ok_or("its publicKey is empty")?;
+            verify_one(&line, bytes, sig_text).map_err(|_| "service.json is not signed by the entry's publicKey".to_string())
+        }
+        Signer::UnsignedLocal => Err("the catalog is unsigned, so its publicKey proves nothing; service.json must be signed by a trusted catalog key".into()),
+    }
+}
+
 impl CatalogStore {
     pub fn new(catalog_dir: impl Into<PathBuf>, trust: TrustList, fetch: Box<dyn Fetch>) -> CatalogStore {
         CatalogStore { dir: catalog_dir.into(), trust, fetch }
