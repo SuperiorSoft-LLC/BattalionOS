@@ -30,7 +30,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 # CM-K1: the OS key vault (CM-A6) opened at <home>/keystore/, and the services message format it signs.
 battalion-keystore = { path = "../battalion-keystore" }
-battalion-services-api = { path = "../battalion-services-api" }
 zeroize = "1"
 
 [features]
