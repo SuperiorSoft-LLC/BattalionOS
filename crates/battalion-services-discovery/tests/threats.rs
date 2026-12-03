@@ -121,9 +121,10 @@ fn t13_page_headers_cannot_smuggle_split_or_replace_the_credential() {
 
 #[test]
 fn t13_a_page_names_a_path_never_a_host() {
+    // CM-SEC2 added the ..; path-parameter climb and double encoding (%252e).
     let (port, seen) = capture(|_| "{}".into());
     let os = os_at(&format!("http://127.0.0.1:{port}"), Limits::default());
-    for bad in ["//evil.example/x", "@evil/x", "/u@evil", "http://evil.example/", "/..", "/a/%2e%2E/b", "/a\\..\\b", "/a#@evil", "/a b", "/a\tb"] {
+    for bad in ["//evil.example/x", "@evil/x", "/u@evil", "http://evil.example/", "/..", "/a/%2e%2E/b", "/a\\..\\b", "/a#@evil", "/a b", "/a/..;/b", "/..;x", "/a/..%3B/b", "/a/%252e%252e/b", "/a/%25%32%65%25%32%65/b", "/a\tb"] {
         assert_eq!(get(&os, bad, &[]).unwrap_err().code(), "bad_args", "{bad}");
     }
     assert!(seen.lock().unwrap().is_empty());
@@ -150,19 +151,20 @@ fn t13_the_page_never_gets_the_credential_or_the_internal_address() {
     assert!(!r.contains(KEY), "an echoed credential is redacted: {r}");
 }
 
-/// FINDING (low): redaction matches the credential's exact bytes only. A service that echoes it encoded (base64,
-/// percent-encoded, JSON `\u` escapes) hands it to the page. A careless service is the precondition; the fix is to
-/// redact the common encodings too, or not to echo replies of services that are known to reflect headers.
+/// CM-SEC1 finding, fixed in CM-SEC2: a service that echoes the credential encoded (base64, percent-encoded, JSON `\u`
+/// escapes) no longer hands it to the page; the body and the headers are redacted.
 #[test]
-#[ignore = "CM-SEC1 finding: encoded echoes of the credential are not redacted"]
 fn t17_an_encoded_echo_of_the_credential_is_redacted() {
     let (port, _) = capture(|_| {
-        // base64("Bearer sb-admin-7f3c9d2e4a1b")
-        r#"{"b64":"QmVhcmVyIHNiLWFkbWluLTdmM2M5ZDJlNGExYg==","esc":"sb-admin-7f3c9d2e4a1b"}"#.into()
+        // base64("Bearer sb-admin-7f3c9d2e4a1b"), the key with a JSON escape, the key percent-encoded.
+        r#"{"b64":"QmVhcmVyIHNiLWFkbWluLTdmM2M5ZDJlNGExYg==","esc":"sb-admin-7f3c9d2e4a1\u0062","pct":"%73%62-admin-7f3c9d2e4a1b"}"#.into()
     });
     let os = os_at(&format!("http://127.0.0.1:{port}"), Limits::default());
     let body = get(&os, "/x", &[]).unwrap().body;
-    assert!(!body.contains("QmVhcmVyIHNiLWFkbWluLTdmM2M5ZDJlNGExYg") && !body.contains("4a1\\u0062"), "{body}");
+    for leak in ["QmVhcmVyIHNiLWFkbWluLTdmM2M5ZDJlNGExYg", r"4a1\u0062", "%73%62-admin"] {
+        assert!(!body.contains(leak), "{leak} in {body}");
+    }
+    assert_eq!(body.matches("[redacted]").count(), 3, "{body}");
 }
 
 #[test]
