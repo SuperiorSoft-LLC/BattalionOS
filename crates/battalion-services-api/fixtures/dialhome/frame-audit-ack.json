@@ -1,0 +1,10 @@
+{
+  "about": "Lines up to seq 3 are stored; the manager resends from upTo + 1.",
+  "direction": "api->manager",
+  "frame": {
+    "type": "audit-ack",
+    "upTo": 3,
+    "v": 1
+  },
+  "type": "audit-ack"
+}

@@ -1,12 +1,41 @@
 {
-  "about": "Accepted and ignored by the API until D7.",
+  "about": "Lines of /state/audit.jsonl (battalion-services-auth AuditLine): hash = sha256_hex(prevHash || canonical_json(line without hash)); the first line of the log has prevHash \"\". At most 100 lines; the API answers audit-ack {upTo}.",
   "direction": "manager->api",
   "frame": {
     "lines": [
       {
+        "actor": "api",
         "at": 1767225600000,
+        "hash": "c089d1597ca8b017950e00e29974d9d3c9c4bb14b512c52a394a4953b3b6772a",
         "op": "api.suspend",
-        "outcome": "ok"
+        "outcome": "authorized",
+        "prevHash": "",
+        "rid": "0193e3a1-0000-7000-8000-000000000001",
+        "seq": 1,
+        "subject": "all"
+      },
+      {
+        "actor": "phone-1",
+        "at": 1767225601000,
+        "hash": "d707ff83760e07af2615f9d8cb513c9c9ab37b020c32a581e0029cbbdf618d0f",
+        "op": "install",
+        "outcome": "refused",
+        "prevHash": "c089d1597ca8b017950e00e29974d9d3c9c4bb14b512c52a394a4953b3b6772a",
+        "refusal": "bad-signature",
+        "rid": "0193e3a1-0000-7000-8000-000000000002",
+        "seq": 2,
+        "subject": "postgres"
+      },
+      {
+        "actor": "engine",
+        "at": 1767225602000,
+        "hash": "f247f58b7454a75f89b790820ae247fe438a5439f9708dba8c8c00d8680b1b7b",
+        "op": "install",
+        "outcome": "done",
+        "prevHash": "d707ff83760e07af2615f9d8cb513c9c9ab37b020c32a581e0029cbbdf618d0f",
+        "rid": "0193e3a1-0000-7000-8000-000000000003",
+        "seq": 3,
+        "subject": "postgres"
       }
     ],
     "type": "audit",

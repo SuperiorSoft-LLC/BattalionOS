@@ -7,10 +7,10 @@
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use battalion_services_api::command::{CommandRequest, Op, Proof};
+use battalion_services_api::command::{AuditLine, CommandRequest, Device, Hello, Op, PairingState, Proof, Role};
 use battalion_services_api::dialhome::{
-    self, AuthHeader, BootstrapRequest, BootstrapResponse, ConnectAuth, Direction, Envelope, Frame, FrameError, FrameErrorBody, CONNECT_DOMAIN,
-    HEADER_AUTH, HEADER_CERTIFICATE, MAX_FRAME_BYTES,
+    self, AuthHeader, BootstrapRequest, BootstrapResponse, ConnectAuth, Direction, Envelope, Frame, FrameError, FrameErrorBody, PairAnswer,
+    RegistryAuth, SealKey, SealKeyError, CONNECT_DOMAIN, HEADER_AUTH, HEADER_CERTIFICATE, MAX_AUDIT_LINES, MAX_FRAME_BYTES, MAX_RESULT_DATA_BYTES,
 };
 use battalion_services_api::message::{api_message, MessageError, SignedFields};
 use battalion_services_api::{schemas, Refusal};
@@ -26,6 +26,9 @@ const MANAGER_SEED: [u8; 32] = [0x11; 32];
 const MANAGER_CA_SEED: [u8; 32] = [0x22; 32];
 const CONTROL_SEED: [u8; 32] = [0x33; 32];
 const DEVICE_SEED: [u8; 32] = [0x44; 32];
+/// The manager's identity key (ed25519) and its X25519 sealing secret.
+const IDENTITY_SEED: [u8; 32] = [0x55; 32];
+const SEAL_SECRET: [u8; 32] = [0x66; 32];
 
 const SERVER_ID: &str = "0193e3a0-7c1e-7b2a-9d4f-3c5e8a1b2c3d";
 const INSTANCE_ID: &str = "mgr-7f3a9c";
@@ -108,6 +111,52 @@ fn minisign_verifies(public_line: &str, data: &[u8], sig: &str) -> bool {
 }
 
 // ---- the vectors ----
+
+fn x25519_public() -> String {
+    B64.encode(curve25519_dalek::MontgomeryPoint::mul_base_clamped(SEAL_SECRET).to_bytes())
+}
+
+fn identity_line() -> String {
+    ssh_line(&key(IDENTITY_SEED))
+}
+
+fn seal_key() -> SealKey {
+    SealKey::build(INSTANCE_ID, &x25519_public(), NOW_MS + 30_000, |m| key(IDENTITY_SEED).sign(m).to_bytes()).unwrap()
+}
+
+/// Three chained lines, built the way `battalion-services-auth`'s `AuditLog::append` builds them.
+fn audit_lines() -> Vec<AuditLine> {
+    let mut out: Vec<AuditLine> = Vec::new();
+    for (i, (actor, op, subject, outcome, refusal)) in [
+        ("api", "api.suspend", "all", "authorized", None),
+        ("phone-1", "install", "postgres", "refused", Some("bad-signature")),
+        ("engine", "install", "postgres", "done", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut l = AuditLine {
+            seq: i as u64 + 1,
+            at: NOW_MS + i as u64 * 1_000,
+            actor: actor.into(),
+            op: op.into(),
+            subject: subject.into(),
+            rid: Some(format!("0193e3a1-0000-7000-8000-00000000000{}", i + 1)),
+            plan_sha256: None,
+            outcome: outcome.into(),
+            refusal: refusal.map(Into::into),
+            prev_hash: out.last().map(|p| p.hash.clone()).unwrap_or_default(),
+            hash: String::new(),
+        };
+        l.hash = l.compute_hash();
+        out.push(l);
+    }
+    out
+}
+
+fn device() -> Device {
+    Device { id: "phone-1".into(), name: "Phone".into(), role: Role::Admin, key: minisign_public_line(&key(DEVICE_SEED)), added_by: None, added_at: NOW_MS, last_seen: None }
+}
 
 fn bootstrap_response() -> BootstrapResponse {
     let after = NOW_MS - 60_000;
@@ -224,24 +273,72 @@ fn frame_vectors() -> Vec<(&'static str, Value)> {
         ),
         ("frame-certificate.json", frame(Frame::Certificate(bootstrap_response()), json!({"about": "A renewal answer: the bootstrap answer's fields."}))),
         ("frame-renew.json", frame(Frame::Renew { public_key: ssh_line(&key(MANAGER_SEED)) }, json!({}))),
-        ("frame-result.json", frame(Frame::Result { rid: "0193e3a1-0000-7000-8000-000000000001".into(), ok: true, error: None }, json!({}))),
+        ("frame-result.json", frame(Frame::Result { rid: "0193e3a1-0000-7000-8000-000000000001".into(), ok: true, data: None, error: None }, json!({}))),
         (
             "frame-result-refused.json",
             frame(
                 Frame::Result {
                     rid: "0193e3a1-0000-7000-8000-000000000002".into(),
                     ok: false,
+                    data: None,
                     error: Some(FrameErrorBody { code: Refusal::BadSignature.code().into(), message: None }),
                 },
                 json!({}),
             ),
         ),
+        (
+            "frame-result-data.json",
+            frame(
+                Frame::Result {
+                    rid: "0193e3a1-0000-7000-8000-000000000003".into(),
+                    ok: true,
+                    data: Some(json!({"services": [{"id": "postgres", "state": "running"}]})),
+                    error: None,
+                },
+                json!({"about": "data is free-form JSON, at most 64 KiB as compact JSON. A redelivered rid gets the stored ack and result again; it is never executed twice."}),
+            ),
+        ),
         ("frame-ping.json", frame(Frame::Ping, json!({}))),
         ("frame-pong.json", frame(Frame::Pong, json!({}))),
-        ("frame-audit.json", frame(Frame::Audit { lines: vec![json!({"at": NOW_MS, "op": "api.suspend", "outcome": "ok"})] }, json!({"about": "Accepted and ignored by the API until D7."}))),
+        (
+            "frame-audit.json",
+            frame(
+                Frame::Audit { lines: audit_lines() },
+                json!({"about": "Lines of /state/audit.jsonl (battalion-services-auth AuditLine): hash = sha256_hex(prevHash || canonical_json(line without hash)); the first line of the log has prevHash \"\". At most 100 lines; the API answers audit-ack {upTo}."}),
+            ),
+        ),
         (
             "frame-error.json",
             frame(Frame::Error { code: "unknown-type".into(), message: Some("unknown frame type".into()) }, json!({"about": "Flat: code and message beside type."})),
+        ),
+        (
+            "frame-ack.json",
+            frame(
+                Frame::Ack { rid: "0193e3a1-0000-7000-8000-000000000002".into() },
+                json!({"about": "Sent on receipt of a command or relay, before any work; the result follows."}),
+            ),
+        ),
+        ("frame-audit-ack.json", frame(Frame::AuditAck { up_to: 3 }, json!({"about": "Lines up to seq 3 are stored; the manager resends from upTo + 1."}))),
+        (
+            "frame-registry.json",
+            frame(
+                Frame::Registry(RegistryAuth::set("ghcr.io", "TEST", "TEST", Some(NOW_MS + 3_600_000))),
+                json!({"about": "A read-only registry credential, held in memory only (placeholders: the publish scan refuses a realistic token)."}),
+            ),
+        ),
+        ("frame-registry-clear.json", frame(Frame::Registry(RegistryAuth::clear("ghcr.io")), json!({"about": "Drops the credential for host."}))),
+        (
+            "frame-sealkey.json",
+            frame(
+                Frame::SealKey(seal_key()),
+                json!({
+                    "about": "sig is plain ed25519 (standard base64) by the manager identity key over signedMessage. The device checks identityKey against the fingerprint it pinned from hello / the pairing answer.",
+                    "instanceId": INSTANCE_ID,
+                    "signedMessage": dialhome::seal_key_message(INSTANCE_ID, &x25519_public(), NOW_MS + 30_000).unwrap(),
+                    "identityKey": identity_line(),
+                    "identityFingerprint": dialhome::identity_fingerprint(&identity_line()),
+                }),
+            ),
         ),
     ]
 }
@@ -256,6 +353,8 @@ fn all_vectors() -> Vec<(&'static str, Value)> {
                 "managerCa": { "seed": hex(&MANAGER_CA_SEED), "publicKey": ssh_line(&key(MANAGER_CA_SEED)) },
                 "control": { "seed": hex(&CONTROL_SEED), "publicKey": minisign_public_line(&key(CONTROL_SEED)), "keyId": "first 8 bytes of sha256(public key)" },
                 "device": { "seed": hex(&DEVICE_SEED), "publicKey": minisign_public_line(&key(DEVICE_SEED)) },
+                "identity": { "seed": hex(&IDENTITY_SEED), "publicKey": identity_line(), "fingerprint": dialhome::identity_fingerprint(&identity_line()) },
+                "seal": { "x25519Secret": hex(&SEAL_SECRET), "x25519": x25519_public() },
             }),
         ),
         (
@@ -281,6 +380,27 @@ fn all_vectors() -> Vec<(&'static str, Value)> {
             }),
         ),
         ("connect-auth.json", connect_vector()),
+        (
+            "hello.json",
+            json!({
+                "about": "The hello answer with the identity key and its fingerprint (sha256 hex of the trimmed key line).",
+                "body": serde_json::to_value(Hello {
+                    version: "0.0.0-test".into(),
+                    instance_id: INSTANCE_ID.into(),
+                    pairing: PairingState::Paired,
+                    device_set_version: 1,
+                    identity_key: Some(identity_line()),
+                    identity_fingerprint: Some(dialhome::identity_fingerprint(&identity_line())),
+                }).unwrap(),
+            }),
+        ),
+        (
+            "pair-answer.json",
+            json!({
+                "about": "The pairing answer: the paired device (flattened) plus the identity key and fingerprint the device pins.",
+                "body": serde_json::to_value(PairAnswer::new(device(), &identity_line())).unwrap(),
+            }),
+        ),
     ];
     v.extend(frame_vectors());
     v
@@ -467,6 +587,10 @@ fn directions_follow_the_table() {
     assert_eq!(d(Frame::Certificate(bootstrap_response())), Some(ApiToManager));
     assert_eq!(d(Frame::Audit { lines: vec![] }), Some(ManagerToApi));
     assert_eq!(d(Frame::Error { code: "x".into(), message: None }), None);
+    assert_eq!(d(Frame::Ack { rid: "r".into() }), Some(ManagerToApi));
+    assert_eq!(d(Frame::SealKey(seal_key())), Some(ManagerToApi));
+    assert_eq!(d(Frame::AuditAck { up_to: 1 }), Some(ApiToManager));
+    assert_eq!(d(Frame::Registry(RegistryAuth::clear("ghcr.io"))), Some(ApiToManager));
 }
 
 #[test]
@@ -497,4 +621,107 @@ fn the_schema_lists_every_frame_type_and_the_paths() {
     assert_eq!(req, ["token", "serverId", "instanceId", "publicKey"]);
     let cert_pattern = s["$defs"]["bootstrapResponse"]["properties"]["certificate"]["pattern"].as_str().unwrap();
     assert_eq!(cert_pattern, format!("^{} ", dialhome::CERT_TYPE.replace('.', "\\.")));
+}
+
+#[test]
+fn result_data_is_capped_and_ack_needs_a_rid() {
+    let rid = "0193e3a1-0000-7000-8000-000000000003";
+    let with = |data: Value| Envelope::new(Frame::Result { rid: rid.into(), ok: true, data: Some(data), error: None }).to_text();
+    // Exactly at the cap passes; one byte more is refused. A JSON string costs its two quotes.
+    assert!(Envelope::parse(&with(json!("x".repeat(MAX_RESULT_DATA_BYTES - 2)))).is_ok());
+    assert_eq!(Envelope::parse(&with(json!("x".repeat(MAX_RESULT_DATA_BYTES - 1)))), Err(FrameError::BadFrame("data")));
+    // Old results without data still read.
+    let r = Envelope::parse(&format!(r#"{{"type":"result","rid":"{rid}","ok":true}}"#)).unwrap();
+    assert!(matches!(r.frame, Frame::Result { data: None, .. }));
+    assert_eq!(Envelope::parse(r#"{"type":"ack","rid":"a b"}"#), Err(FrameError::BadFrame("rid")));
+    assert_eq!(Envelope::parse(r#"{"type":"ack"}"#), Err(FrameError::BadRequest));
+    assert_eq!(Envelope::parse(r#"{"type":"audit-ack","upTo":7}"#).unwrap().frame, Frame::AuditAck { up_to: 7 });
+}
+
+#[test]
+fn audit_batches_follow_the_auth_chain() {
+    let lines = audit_lines();
+    assert!(dialhome::check_audit_lines(&lines).is_ok());
+    // The same rule as battalion-services-auth: the first line of the log has an empty prevHash.
+    assert_eq!(lines[0].prev_hash, "");
+    let parse = |l: Vec<AuditLine>| Envelope::parse(&Envelope::new(Frame::Audit { lines: l }).to_text());
+    assert!(parse(lines.clone()).is_ok());
+    // Edited, reordered, gapped and over-long batches are refused.
+    let mut edited = lines.clone();
+    edited[1].outcome = "authorized".into();
+    assert_eq!(parse(edited), Err(FrameError::BadFrame("lines")));
+    let mut reordered = lines.clone();
+    reordered.swap(1, 2);
+    assert_eq!(parse(reordered), Err(FrameError::BadFrame("lines")));
+    assert_eq!(parse(vec![lines[0].clone(), lines[2].clone()]), Err(FrameError::BadFrame("lines")));
+    // A batch may start mid-log (the API links its first line to what it stored).
+    assert!(parse(lines[1..].to_vec()).is_ok());
+    let mut long = Vec::new();
+    for i in 0..=MAX_AUDIT_LINES as u64 {
+        let mut l = AuditLine { seq: i + 1, prev_hash: long.last().map(|p: &AuditLine| p.hash.clone()).unwrap_or_default(), ..lines[0].clone() };
+        l.hash = l.compute_hash();
+        long.push(l);
+    }
+    assert!(dialhome::check_audit_lines(&long[..MAX_AUDIT_LINES]).is_ok());
+    assert_eq!(parse(long), Err(FrameError::BadFrame("lines")));
+}
+
+#[test]
+fn registry_set_and_clear_forms() {
+    let set = RegistryAuth::set("ghcr.io", "bot", "s3cret", None);
+    assert!(set.check().is_ok());
+    assert!(!format!("{set:?}").contains("s3cret"), "Debug hides the token");
+    assert!(format!("{:?}", Frame::Registry(set.clone())).contains("[redacted]"));
+    assert!(RegistryAuth::clear("registry.example.com:5000").check().is_ok());
+    let p = |t: &str| Envelope::parse(t);
+    assert_eq!(p(r#"{"type":"registry","host":"ghcr.io","clear":true}"#).unwrap().frame, Frame::Registry(RegistryAuth::clear("ghcr.io")));
+    assert_eq!(p(r#"{"type":"registry","host":"ghcr.io"}"#), Err(FrameError::BadFrame("registry")));
+    assert_eq!(p(r#"{"type":"registry","host":"ghcr.io","username":"u"}"#), Err(FrameError::BadFrame("registry")));
+    assert_eq!(p(r#"{"type":"registry","host":"ghcr.io","clear":true,"token":"t"}"#), Err(FrameError::BadFrame("registry")));
+    assert_eq!(p(r#"{"type":"registry","host":"https://ghcr.io","username":"u","token":"t"}"#), Err(FrameError::BadFrame("registry")));
+    // The clear flag is left out of the set form on the wire.
+    assert!(serde_json::to_value(&set).unwrap().get("clear").is_none());
+}
+
+#[test]
+fn seal_key_verifies_only_with_the_pinned_identity() {
+    let k = seal_key();
+    let id = identity_line();
+    let fp = dialhome::identity_fingerprint(&id);
+    assert_eq!(fp.len(), 64);
+    assert!(k.verify(INSTANCE_ID, &id, &fp).is_ok());
+    assert!(k.verify(INSTANCE_ID, &id, &fp.to_uppercase()).is_ok());
+    // The message is the fixed domain text.
+    assert_eq!(
+        dialhome::seal_key_message(INSTANCE_ID, &k.x25519, k.at).unwrap(),
+        format!("battalionos-manager-sealkey-v1\n{INSTANCE_ID}\n{}\n{}\n", k.x25519, k.at)
+    );
+    // Another instance, another key, a moved at, a swapped x25519, another identity: all refused.
+    assert_eq!(k.verify("mgr-other", &id, &fp), Err(SealKeyError::BadSignature));
+    assert_eq!(SealKey { at: k.at + 1, ..k.clone() }.verify(INSTANCE_ID, &id, &fp), Err(SealKeyError::BadSignature));
+    let other_x = B64.encode(curve25519_dalek::MontgomeryPoint::mul_base_clamped([0x77; 32]).to_bytes());
+    assert_eq!(SealKey { x25519: other_x, ..k.clone() }.verify(INSTANCE_ID, &id, &fp), Err(SealKeyError::BadSignature));
+    let impostor = ssh_line(&key(DEVICE_SEED));
+    assert_eq!(k.verify(INSTANCE_ID, &impostor, &fp), Err(SealKeyError::NotPinned));
+    let forged = SealKey::build(INSTANCE_ID, &k.x25519, k.at, |m| key(DEVICE_SEED).sign(m).to_bytes()).unwrap();
+    assert_eq!(forged.verify(INSTANCE_ID, &id, &fp), Err(SealKeyError::BadSignature));
+    assert_eq!(k.verify(INSTANCE_ID, &format!("{id} comment"), &fp), Err(SealKeyError::Field("identityKey")));
+    assert_eq!(SealKey { x25519: "AAAA".into(), ..k.clone() }.verify(INSTANCE_ID, &id, &fp), Err(SealKeyError::Field("x25519")));
+    assert_eq!(Envelope::parse(r#"{"type":"sealKey","x25519":"AAAA","at":1,"sig":"AAAA"}"#), Err(FrameError::BadFrame("sealKey")));
+}
+
+#[test]
+fn relay_delivery_stops_at_at_plus_window() {
+    assert!(dialhome::relay_deliverable(1_000, 1_000 + 300_000, 300_000));
+    assert!(!dialhome::relay_deliverable(1_000, 1_001 + 300_000, 300_000));
+    assert!(dialhome::relay_deliverable(u64::MAX - 1, u64::MAX, 300_000));
+}
+
+#[test]
+fn hello_and_pair_answer_stay_readable_by_old_readers() {
+    let h: Hello = serde_json::from_str(r#"{"version":"1","instanceId":"m","pairing":"unpaired","deviceSetVersion":0}"#).unwrap();
+    assert_eq!((h.identity_key, h.identity_fingerprint), (None, None));
+    let answer = serde_json::to_value(PairAnswer::new(device(), &identity_line())).unwrap();
+    assert_eq!(serde_json::from_value::<Device>(answer.clone()).unwrap(), device());
+    assert_eq!(answer["identityFingerprint"], dialhome::identity_fingerprint(&identity_line()));
 }
