@@ -26,6 +26,9 @@ pub const HELPER_EXE: &str = "bos-update-helper.exe";
 pub const ROLLBACK_DIR: &str = "rollback";
 /// The note the old version reads at its next start after a rollback.
 pub const ROLLBACK_NOTE: &str = "os-update-rollback.json";
+/// A folder copy that hits a file still held is tried again this many times, this far apart (about 10 s in all).
+pub const COPY_TRIES: u32 = 20;
+pub const COPY_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The helper's inputs (from `BOS_UPD_*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,10 +275,20 @@ mod win {
             pids
         }
         fn copy_dir(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
-            if to.ends_with(ROLLBACK_DIR) {
-                let _ = std::fs::remove_dir_all(to);
+            // Just after the old tree was ended its program file can still be held for a moment (the image being released, a
+            // virus scanner): retry a sharing violation for up to COPY_TRIES x COPY_PAUSE before giving up.
+            let mut last = None;
+            for _ in 0..COPY_TRIES {
+                if to.ends_with(ROLLBACK_DIR) {
+                    let _ = std::fs::remove_dir_all(to);
+                }
+                match copy_tree(from, to) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last = Some(e),
+                }
+                std::thread::sleep(COPY_PAUSE);
             }
-            copy_tree(from, to)
+            Err(last.unwrap_or_else(|| std::io::Error::other("copy failed")))
         }
         fn install(&mut self, msi: &Path) -> std::io::Result<i32> {
             // Test builds only (cargo feature `test-update`): a stand-in installer, given the package path.

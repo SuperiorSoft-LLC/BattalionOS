@@ -783,6 +783,33 @@ Event `os://os-update` (`{current, available}`): a check finished (when the Armo
 `os://armory-progress` with `id` `battalionos`, `op` `update`. Test builds only (cargo feature `test-update`): `BATTALION_OS_UPDATE_FEED`
 and `BATTALION_OS_UPDATE_PUBKEY` replace the feed address and the key.
 
+## It always opens again (BOS-P0-1)
+
+No commands; what a start, an update and a crash do, so nobody ever needs a reinstall.
+
+- **A second start checks the answer.** It hands its command line to the running OS and waits for a named event that says the
+  desktop window is shown and its page answered a script. No answer within `launch.handoffTimeoutMs` (plus
+  `launch.handoffRebuildMs` once the running OS said it is alive and is building its window again): the running OS is stale; every
+  process of the same program file and what it started (its WebView2, app workers) is ended, never by image name, and this start
+  goes on as the first. A lock held by a BattalionOS in another folder is reported in a message, not ended.
+- **The update helper** is the OS's own program run from a copy in `<home>/staging` (`--bos-os-update`, inputs in `BOS_UPD_*`).
+  It ends what is left of the old OS before the installer runs, copies the installed folder to `<home>/staging/rollback`, runs
+  the installer (`/passive`) and starts the new version. A new version that does not start healthy within
+  `launch.updateHealthMs` is rolled back (its tree ended, the folder put back, the old version started) and the next start shows
+  a notice. Test builds only (`test-update`): `BATTALION_OS_UPDATE_INSTALLER` names a stand-in installer.
+- **Startup crash guard** (`<home>/boot.json`): a start counts as failed until its desktop page loaded and it ran on for
+  `launch.healthyAfterMs`, or it ended cleanly. After `launch.safeModeAfter` failed starts in a row the next start is **safe
+  mode**: no app is started, updated or installed on its own (the update's resume list is dropped; pending updates, the agent
+  inbox, bundled and first-run installs are skipped), the app installed or updated last (the journal) is held for that run
+  (`os_start_app` refuses it), and a "BattalionOS recovered" Windows notice says so. A healthy safe-mode start makes the next
+  start normal.
+- **The OS log** is `<home>/logs/os.log` (capped with the `logs` settings): start steps, hand-offs, takeovers, safe mode,
+  notices, exit, and every panic with a backtrace. A GUI start has no stderr, so stderr goes there too.
+
+`launch` in os.json (defaults): `handoffTimeoutMs` 5000 (0 = no check, the single-instance plugin alone), `handoffRebuildMs`
+20000, `takeoverWaitMs` 10000, `safeModeAfter` 2 (0 = never), `healthyAfterMs` 10000, `updateWaitOsMs` 60000,
+`updateHealthMs` 120000. End to end in a sandbox: `scripts/bos-p0-1-e2e.ps1`.
+
 ## Developer builds (BOS-31)
 
 A build with the cargo feature `dev` (never a release build) adds: `os_window_info` answers `dev: true`; the event `os://dev-app` (`{id, status: started|restarted|failed, ms?, error?}`); and
