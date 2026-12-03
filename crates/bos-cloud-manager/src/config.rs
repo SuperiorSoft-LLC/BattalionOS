@@ -3,7 +3,8 @@
 //! CM-B2). JSON, mode 0600, camelCase keys, unknown keys ignored:
 //!
 //! ```json
-//! {"schema": 1, "adminKey": "...", "adminName": "...", "apiUrl": "...", "serverId": "...", "bootstrapToken": "..."}
+//! {"schema": 1, "adminKey": "...", "adminName": "...", "apiUrl": "...", "serverId": "...", "bootstrapToken": "...",
+//!  "controlPublicKey": "..."}
 //! ```
 //!
 //! - `--admin-key` and `--admin-name` override the file (design section 4.2).
@@ -11,6 +12,8 @@
 //!   is held in memory only ([`BootstrapToken`]: no `Debug`, no `Display`, no `Serialize`, wiped on drop) and dropped
 //!   after use. Phase B only parses and keeps `apiUrl`, `serverId` and the token; the dial-home that spends the token is
 //!   phase D.
+//! - `controlPublicKey` (optional in phase B): the WebServices control key, a minisign public line. A malformed one
+//!   refuses the config. It is pinned in `manager.json` at first start (`StateDir::pin_control_key`).
 
 use serde::Deserialize;
 use std::io;
@@ -57,6 +60,7 @@ struct ConfigFile {
     api_url: Option<String>,
     server_id: Option<String>,
     bootstrap_token: Option<String>,
+    control_public_key: Option<String>,
 }
 
 /// What `serve` runs with, after the file and the flags are merged.
@@ -67,6 +71,7 @@ pub struct ServeConfig {
     pub api_url: Option<String>,
     pub server_id: Option<String>,
     pub bootstrap_token: Option<BootstrapToken>,
+    pub control_public_key: Option<String>,
 }
 
 /// The install flags (`--admin-key`, `--admin-name`). There is deliberately no bootstrap-token flag.
@@ -88,7 +93,12 @@ pub fn parse(bytes: &[u8]) -> io::Result<ServeConfig> {
         Some(other) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("config schema {other} is not supported (expected {CONFIG_SCHEMA})"))),
         None => return Err(io::Error::new(io::ErrorKind::InvalidData, "config has no schema")),
     }
+    let control_public_key = nonempty(f.control_public_key);
+    if control_public_key.as_deref().is_some_and(|k| !battalion_services_auth::devices::valid_key(k)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "config controlPublicKey is not a minisign public key"));
+    }
     Ok(ServeConfig {
+        control_public_key,
         admin_key: nonempty(f.admin_key),
         admin_name: nonempty(f.admin_name),
         api_url: nonempty(f.api_url),
@@ -161,6 +171,14 @@ mod tests {
         // Flags alone, no file.
         let c = merge(ServeConfig::default(), &Flags { admin_key: Some("RWQflag".into()), admin_name: Some("Flag PC".into()) });
         assert_eq!((c.admin_key.as_deref(), c.admin_name.as_deref()), (Some("RWQflag"), Some("Flag PC")));
+    }
+
+    #[test]
+    fn control_public_key_is_optional_and_checked() {
+        assert!(parse(FULL.as_bytes()).unwrap().control_public_key.is_none());
+        let ok = format!(r#"{{"schema":1,"controlPublicKey":"{}"}}"#, crate::manager::tests::TEST_KEY);
+        assert_eq!(parse(ok.as_bytes()).unwrap().control_public_key.as_deref(), Some(crate::manager::tests::TEST_KEY));
+        assert!(parse(br#"{"schema":1,"controlPublicKey":"not a key"}"#).is_err());
     }
 
     #[test]

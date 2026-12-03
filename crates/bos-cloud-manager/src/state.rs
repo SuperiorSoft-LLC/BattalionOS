@@ -19,6 +19,15 @@ pub const MANAGER_SCHEMA: u32 = 1;
 /// One serving manager per state volume. Not `lock`: that file is the engine's one-writer lock, taken per change, and
 /// a lock held for the process lifetime would make every change answer `busy`.
 pub const SERVE_LOCK: &str = "serve.lock";
+/// `settings.controlPublicKey`: the pinned WebServices control key.
+pub const CONTROL_KEY: &str = "controlPublicKey";
+
+#[derive(Debug)]
+pub enum PinError {
+    /// Another key is pinned (the pinned one is kept).
+    Pinned(String),
+    Io(io::Error),
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +124,26 @@ impl StateDir {
         Ok(())
     }
 
+    /// Pin the WebServices control key (`settings.controlPublicKey`). The first key is kept; a different one later is
+    /// refused unless `replace` (the host-shell `serve --new-control-key`). Returns the key now pinned.
+    pub fn pin_control_key(&self, key: &str, replace: bool) -> Result<String, PinError> {
+        let mut m = self.manager().map_err(PinError::Io)?;
+        let key = key.trim();
+        match m.settings.get(CONTROL_KEY).and_then(Value::as_str) {
+            Some(pinned) if pinned == key => return Ok(pinned.to_string()),
+            Some(pinned) if !replace => return Err(PinError::Pinned(pinned.to_string())),
+            _ => {}
+        }
+        m.settings.insert(CONTROL_KEY.into(), Value::String(key.into()));
+        store::write_json(&self.path("manager.json"), &m).map_err(PinError::Io)?;
+        Ok(key.to_string())
+    }
+
+    /// The pinned control key, if any.
+    pub fn control_key(&self) -> io::Result<Option<String>> {
+        Ok(self.manager()?.settings.get(CONTROL_KEY).and_then(Value::as_str).map(str::to_string))
+    }
+
     /// Keep the dial-home endpoint from `--config` (`settings.dialHome {apiUrl, serverId}`; phase D uses it). Never the
     /// bootstrap token: that stays in memory. Written only when it changed.
     pub fn set_dial_home(&self, api_url: Option<&str>, server_id: Option<&str>) -> io::Result<()> {
@@ -163,6 +192,19 @@ mod tests {
         assert_eq!(m.settings["dialHome"]["serverId"], "srv-1");
         let raw = std::fs::read_to_string(dir.path().join("manager.json")).unwrap();
         assert!(!raw.contains("bootstrap"));
+    }
+
+    #[test]
+    fn a_pinned_control_key_is_never_overwritten_without_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = StateDir::open(dir.path()).unwrap();
+        assert_eq!(s.control_key().unwrap(), None);
+        assert_eq!(s.pin_control_key("RWQfirst", false).unwrap(), "RWQfirst");
+        assert_eq!(s.pin_control_key("RWQfirst", false).unwrap(), "RWQfirst");
+        assert!(matches!(s.pin_control_key("RWQother", false), Err(PinError::Pinned(k)) if k == "RWQfirst"));
+        assert_eq!(s.control_key().unwrap().as_deref(), Some("RWQfirst"));
+        assert_eq!(s.pin_control_key("RWQother", true).unwrap(), "RWQother");
+        assert_eq!(StateDir::open(dir.path()).unwrap().control_key().unwrap().as_deref(), Some("RWQother"));
     }
 
     #[test]

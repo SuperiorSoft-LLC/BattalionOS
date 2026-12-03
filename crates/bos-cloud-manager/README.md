@@ -28,13 +28,16 @@ crate (CM-A2 and on); until then an authorized engine op answers `unknown-op`.
 ## `--config FILE` (contract with WebServices)
 
 JSON, mode 0600 (a file readable by group or others is refused), camelCase, unknown keys ignored:
-`{schema: 1, adminKey, adminName, apiUrl, serverId, bootstrapToken}`.
+`{schema: 1, adminKey, adminName, apiUrl, serverId, bootstrapToken, controlPublicKey}`.
 
 - `--admin-key` / `--admin-name` override the file.
 - `bootstrapToken` comes only from the file, never a flag (`/proc/<pid>/cmdline` is readable). It is held in memory
   only, never logged or written, and wiped when dropped.
 - `apiUrl` and `serverId` are kept in `manager.json` `settings.dialHome`. Phase B only parses and keeps them; the
   dial-home that spends the token is phase D.
+- `controlPublicKey` (optional in phase B): the WebServices control key, a minisign public line (a malformed one
+  refuses the config). Pinned in `manager.json` `settings.controlPublicKey` at first start; a later config with another
+  key is refused (logged, the pinned key kept) unless the host shell restarts with `serve --new-control-key`.
 
 ## Where it listens
 

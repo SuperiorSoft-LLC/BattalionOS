@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! bos-cloud-manager serve  [--state DIR] [--config FILE] [--admin-key LINE] [--admin-name NAME] [--new-pair-code]
+//!                          [--new-control-key]
 //!                          [--listen IP:PORT] [--docker PATH | --no-docker] [--takeover]
 //! bos-cloud-manager recover --new-pair-code [--state DIR]
 //! bos-cloud-manager hello  [--addr IP:PORT] [--timeout-ms N]
@@ -117,8 +118,8 @@ fn main() -> ExitCode {
 }
 
 fn serve(raw: &[String]) -> ExitCode {
-    const FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code"];
-    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code"];
+    const FLAGS: &[&str] = &["no-docker", "takeover", "new-pair-code", "new-control-key"];
+    const OPTS: &[&str] = &["state", "config", "admin-key", "admin-name", "listen", "docker", "no-docker", "takeover", "new-pair-code", "new-control-key"];
     let args = match Args::parse(raw, FLAGS).and_then(|a| a.check(OPTS).map(|_| a)) {
         Ok(a) => a,
         Err(e) => return usage(&e),
@@ -170,10 +171,29 @@ fn serve(raw: &[String]) -> ExitCode {
     if let Err(e) = state.set_dial_home(cfg.api_url.as_deref(), cfg.server_id.as_deref()) {
         return fail(&format!("cannot save the dial-home settings: {e}"));
     }
-    let devices = match DeviceSigned::open(&root, &instance, auth_settings(), Arc::new(SystemClock)) {
-        Ok(d) => Arc::new(d),
+    // The WebServices control key: pinned at first start; a different one later only with --new-control-key.
+    if let Some(key) = cfg.control_public_key.as_deref() {
+        match state.pin_control_key(key, args.flag("new-control-key")) {
+            Ok(_) => {}
+            Err(state::PinError::Pinned(_)) => log("REFUSED: the config's controlPublicKey differs from the pinned one; the pinned key is kept (restart with --new-control-key from the host shell to replace it)"),
+            Err(state::PinError::Io(e)) => return fail(&format!("cannot pin the control key: {e}")),
+        }
+    }
+    let control_key = match state.control_key() {
+        Ok(k) => k,
+        Err(e) => return fail(&format!("cannot read manager.json: {e}")),
+    };
+    let mut devices = match DeviceSigned::open(&root, &instance, auth_settings(), Arc::new(SystemClock)) {
+        Ok(d) => d,
         Err(e) => return fail(&format!("cannot open the device set: {e}")),
     };
+    if let Some(k) = control_key {
+        devices = match devices.with_api_key(&k) {
+            Ok(d) => d,
+            Err(e) => return fail(&format!("the pinned control key is unusable: {e}")),
+        };
+    }
+    let devices = Arc::new(devices);
     // Pairing (design section 4.2): a pinned admin, or a one-time code printed once.
     match (&cfg.admin_key, &cfg.admin_name) {
         (Some(key), name) => match devices.pin_admin(key, name.as_deref().unwrap_or(DEFAULT_ADMIN_NAME), None) {
