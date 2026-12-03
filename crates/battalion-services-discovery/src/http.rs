@@ -13,7 +13,13 @@ pub struct LoopbackTransport;
 /// Is `url` plain http to a loopback host?
 pub fn loopback_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else { return false };
-    let host = rest.split(['/', '?']).next().unwrap_or("");
+    // CM-SEC1: the authority ends at the first `/`, `?`, `#` or `\` (the WHATWG parser treats `\` as `/`). A `@` in it is
+    // userinfo: `http://127.0.0.1:1@evil/` is a call to host `evil`, so it is refused, not read as loopback.
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority;
     let host = if host.starts_with('[') { host.split(']').next().map(|h| &h[1..]).unwrap_or("") } else { host.split(':').next().unwrap_or("") };
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
@@ -53,7 +59,7 @@ mod tests {
         for ok in ["http://127.0.0.1:3000/api", "http://localhost:8080", "http://[::1]:3000/x"] {
             assert!(super::loopback_url(ok), "{ok}");
         }
-        for bad in ["https://127.0.0.1/x", "http://203.0.113.5:3000", "http://127.0.0.1.evil.example/", "http://localhost@example.com/", "http://starbase:3000"] {
+        for bad in ["https://127.0.0.1/x", "http://203.0.113.5:3000", "http://127.0.0.1.evil.example/", "http://localhost@evil/", "http://starbase:3000", "http://127.0.0.1:1@evil/", "http://localhost:80@evil:3000/x", "http://[::1]:1@evil/"] {
             assert!(!super::loopback_url(bad), "{bad}");
         }
     }

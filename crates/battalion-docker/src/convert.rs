@@ -196,6 +196,39 @@ pub fn endpoint(alias: Option<&str>) -> EndpointSettings {
 
 /// The create body. Hardening is not optional: ALL capabilities dropped (only `cap_add` comes back),
 /// `no-new-privileges`, never privileged, named volumes and tmpfs only.
+/// CM-SEC1: the runtime's own last check of a spec (the manifest checks come first; this holds even when a spec is built
+/// some other way). `Some(reason)` refuses it:
+/// - a network that shares a namespace (`host`, `container:<id>`): `network_mode` takes the first network as is;
+/// - a capability outside the manifest allow list ([`battalion_services_api::manifest::CAP_ALLOW`]);
+/// - a volume whose source is not a plain volume name (a path, a drive letter) or whose target is not a clean
+///   absolute container path.
+pub fn refused_spec(spec: &ContainerSpec) -> Option<String> {
+    for n in &spec.networks {
+        let l = n.to_ascii_lowercase();
+        if l == "host" || l.starts_with("container:") || l.starts_with("service:") {
+            return Some(format!("network '{n}' shares a namespace"));
+        }
+    }
+    for c in &spec.cap_add {
+        let bare = c.to_ascii_uppercase();
+        let bare = bare.strip_prefix("CAP_").unwrap_or(&bare);
+        if !battalion_services_api::manifest::CAP_ALLOW.contains(&bare) {
+            return Some(format!("capability '{c}' is not on the allow list"));
+        }
+    }
+    for v in &spec.volumes {
+        let b = v.volume.as_bytes();
+        let plain = !b.is_empty() && b.len() <= 255 && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
+        if !plain {
+            return Some(format!("volume source '{}' is not a volume name", v.volume));
+        }
+        if !battalion_services_api::ids::valid_container_path(&v.target) {
+            return Some(format!("volume target '{}' is not a clean container path", v.target));
+        }
+    }
+    None
+}
+
 pub fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
     let mut exposed = Vec::new();
     let mut bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::new();

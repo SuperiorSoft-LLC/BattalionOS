@@ -42,12 +42,14 @@ fn token(s: &str) -> bool {
 }
 
 /// A page's header: `Ok(Some)` kept (name lower case), `Ok(None)` dropped (one the OS owns, or any `x-forwarded-*`), `Err` a
-/// bad name or value (CR, LF or NUL, or over 4096 bytes).
+/// bad name or value (a control byte other than HTAB, or over 4096 bytes).
 pub fn check_header(name: &str, value: &str) -> Result<Option<(String, String)>, String> {
     if !token(name) {
         return Err(format!("'{name}' is not a header name"));
     }
-    if value.len() > 4096 || value.bytes().any(|c| c == b'\r' || c == b'\n' || c == 0) {
+    // CM-SEC1: every control byte but HTAB is refused (CR, LF and NUL split or end a header; the others, DEL included, are
+    // not legal field content and some servers and proxies treat them as separators).
+    if value.len() > 4096 || value.bytes().any(|c| (c < 0x20 && c != b'\t') || c == 0x7f) {
         return Err(format!("the value of header '{name}' is not allowed"));
     }
     let n = name.to_ascii_lowercase();

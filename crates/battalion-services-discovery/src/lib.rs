@@ -92,13 +92,22 @@ impl AppChoices for NoChoices {
     }
 }
 
-/// One call the OS makes.
-#[derive(Debug, Clone, PartialEq)]
+/// One call the OS makes. `Debug` hides the value of the `authorization` header the OS added (CM-SEC1: a logged call must
+/// not print the credential the page is never given).
+#[derive(Clone, PartialEq)]
 pub struct Outbound {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Outbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<(&str, &str)> =
+            self.headers.iter().map(|(k, v)| (k.as_str(), if k.eq_ignore_ascii_case("authorization") { "[redacted]" } else { v.as_str() })).collect();
+        f.debug_struct("Outbound").field("method", &self.method).field("url", &self.url).field("headers", &headers).field("body_len", &self.body.len()).finish()
+    }
 }
 
 /// The upstream's answer.
