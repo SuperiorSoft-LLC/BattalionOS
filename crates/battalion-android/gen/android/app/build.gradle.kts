@@ -19,6 +19,8 @@ val tauriProperties = Properties().apply {
 // app id + ".dev", versionName + "-dev", its own label, and the release build type signed with the Android DEBUG key.
 // Off (the CI release path), nothing below changes.
 val bosDev = (findProperty("bosDev") as? String)?.toBoolean() == true
+// PHONE-DEV-1: -PbosBuildDir=<dir> puts this module's build outputs on another disk (the dev script's --build-dir).
+(findProperty("bosBuildDir") as? String)?.takeIf { it.isNotBlank() }?.let { layout.buildDirectory.set(file(it)) }
 
 android {
     compileSdk = 37

@@ -6,7 +6,9 @@
 #   app (org.battalionos.os) and has its own data and pairing. Signed with the Android DEBUG key (~/.android/debug.keystore,
 #   made by the Android Gradle plugin); the release keystore is never read. arm64 only (every current phone).
 #
-# Usage: scripts/android-dev-build.sh [--keep-build] [--no-install]
+# Usage: scripts/android-dev-build.sh [--build-dir <dir>] [--keep-build] [--no-install]
+#   --build-dir   put the cargo target dir (<dir>/cargo) and the app's Gradle build dir (<dir>/gradle) there, e.g. on
+#                 another disk; also $BOS_DEV_BUILD_DIR. Removed after the build unless --keep-build.
 #   --keep-build  keep the Gradle and cargo aarch64 outputs (faster rebuilds); by default only the APK is kept
 #   --no-install  do not adb-install even when a phone is connected
 # Output: <out>/BattalionOS-Dev-<shortsha>.apk and its sha256 (out: $BOS_DEV_APK_DIR, default
@@ -15,13 +17,15 @@
 #        ($ANDROID_HOME / $NDK_HOME, default %LOCALAPPDATA%/Android/Sdk and its newest ndk/).
 set -euo pipefail
 
-keep=0; install=1
-for a in "$@"; do
-  case "$a" in
+keep=0; install=1; build_dir="${BOS_DEV_BUILD_DIR:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build-dir) [ $# -ge 2 ] || { echo "android-dev-build: --build-dir needs a folder" >&2; exit 2; }; build_dir="$2"; shift ;;
     --keep-build) keep=1 ;;
     --no-install) install=0 ;;
-    *) echo "android-dev-build: unknown option $a" >&2; exit 2 ;;
+    *) echo "android-dev-build: unknown option $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +34,17 @@ android="$crate/gen/android"
 sha="$(git -C "$root" rev-parse --short HEAD)"
 dirty="$(git -C "$root" status --porcelain -- crates | head -1)"
 [ -n "$dirty" ] && echo "android-dev-build: note: crates/ has uncommitted changes; the APK is named after $sha but includes them"
+
+target_dir="$root/target"; app_build="$android/app/build"
+if [ -n "$build_dir" ]; then
+  case "$build_dir" in /|[A-Za-z]:|[A-Za-z]:/|[A-Za-z]:\\|/[A-Za-z]|/[A-Za-z]/) echo "android-dev-build: --build-dir must be a folder, not a drive root" >&2; exit 2 ;; esac
+  mkdir -p "$build_dir"
+  build_dir="$(cd "$build_dir" && pwd)"
+  target_dir="$build_dir/cargo"; app_build="$build_dir/gradle"
+  export CARGO_TARGET_DIR="$target_dir"
+  export ORG_GRADLE_PROJECT_bosBuildDir="$(cygpath -w "$app_build" 2>/dev/null || echo "$app_build")"
+  echo "android-dev-build: build outputs in $build_dir"
+fi
 
 # The SDK and NDK: the env when set, else the usual Windows (Android Studio) location.
 if [ -z "${ANDROID_HOME:-}" ]; then
@@ -67,8 +82,10 @@ echo "android-dev-build: $sha, SDK $ANDROID_HOME, NDK $(basename "$NDK_HOME"), $
 export ORG_GRADLE_PROJECT_bosDev=true
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 (cd "$crate" && cargo tauri android build --apk --target aarch64)
+# tauri-build rewrites its generated schemas and permission files (line endings); put them back when they were clean.
+[ -z "$dirty" ] && git -C "$root" checkout -q -- crates/battalion-android/gen crates/battalion-android/permissions
 
-apk="$android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
+apk="$app_build/outputs/apk/arm64/release/app-arm64-release.apk"
 [ -f "$apk" ] || { echo "android-dev-build: the build finished but $apk is missing" >&2; exit 1; }
 
 # Prove what was built: the dev app id, and a debug (never the release) signature.
@@ -88,7 +105,8 @@ cp -f "$apk" "$dest"
 sum="$(sha256sum "$dest" | cut -d' ' -f1)"
 
 if [ "$keep" = 0 ]; then
-  rm -rf "$android/app/build" "$android/build" "$root/target/aarch64-linux-android"
+  rm -rf "$app_build" "$android/build" "$target_dir/aarch64-linux-android"
+  [ -n "$build_dir" ] && rm -rf "$build_dir"
 fi
 
 echo "APK      $(win "$dest")"
