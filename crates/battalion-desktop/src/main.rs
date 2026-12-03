@@ -115,6 +115,7 @@ fn main() {
             os_keystore_create,
             os_keystore_unlock,
             os_keystore_lock,
+            os_keystore_settings,
             os_frame_pick_folder,
             os_frame_pick_file,
             os_frame_phone_call,
@@ -239,6 +240,18 @@ fn main() {
             });
             // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon); BOS-BG-1 builds it again from the tray.
             battalion_desktop::front::build_main(app.handle())?;
+            // CM-UI3: the vault's lock state goes to the shell (the idle lock too), and the OS session locking locks it when
+            // `services.lockOnOsLock` is on (Windows: WTS session notifications).
+            battalion_desktop::commands::watch_keystore(app.handle().clone());
+            let h6 = app.handle().clone();
+            if !battalion_desktop::session_lock::watch(move || {
+                let host = h6.state::<Host>();
+                if host.vault.locks_on_os_lock() {
+                    battalion_desktop::commands::lock_keystore(&h6, &host);
+                }
+            }) {
+                eprintln!("keystore: the OS session lock is not watched on this system");
+            }
             // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
             battalion_desktop::front::tray(app.handle())?;
             Ok(())

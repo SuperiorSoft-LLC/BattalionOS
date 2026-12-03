@@ -36,6 +36,9 @@ pub const ACTION_REQUEST: &str = "os://action-request";
 pub const APP_ACTION: &str = "os://app-action";
 /// (BOS-30) `{current, available: {version, notes} | null}`: a check of the OS's own feed finished (the Armory shows it).
 pub const OS_UPDATE: &str = "os://os-update";
+/// (CM-UI3) The key vault's status (`os_keystore_status`'s answer) after it was created, unlocked, locked (Lock now, the idle
+/// lock, the OS session locking) or its settings changed. The shell's lock indicator follows it.
+pub const KEYSTORE: &str = "os://keystore";
 
 /// `{id, status, ms?, error?}` (BOS-31, developer builds only): a dev app started (`started`), restarted after its library changed
 /// (`restarted`, `ms` from the change seen to ready) or did not start (`failed`, `error`; the watching goes on).

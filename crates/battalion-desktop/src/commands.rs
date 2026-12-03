@@ -2556,7 +2556,42 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
     Ok(json!(r))
 }
 
-/// CM-K1: the key vault's state: `{exists, unlocked, lockAfterMs, servicesPublic?, sshPublic?}`. Public keys only. Main only.
+/// CM-UI3: tell every window the vault's state changed (`os://keystore`, the status). The shell's lock indicator and unlock
+/// prompt follow it; the idle lock is seen by [`watch_keystore`].
+pub fn keystore_changed(app: &AppHandle, host: &Host) {
+    let _ = app.emit(crate::events::KEYSTORE, host.vault.status());
+    // The tray's Lock item follows the state too.
+    #[cfg(not(target_os = "android"))]
+    crate::front::refresh_tray_apps(app);
+}
+
+/// CM-UI3: lock the vault now (the tray's "Lock now", the OS session locking) and say so.
+pub fn lock_keystore(app: &AppHandle, host: &Host) {
+    host.vault.lock();
+    keystore_changed(app, host);
+}
+
+/// CM-UI3: how often the idle lock is looked for, so the lock indicator turns to Locked without a signature being asked for.
+pub const KEYSTORE_WATCH_MS: u64 = 2000;
+
+/// CM-UI3: follow the vault's lock state (the idle lock happens inside the keystore with no call): `os://keystore` on each change.
+pub fn watch_keystore(app: AppHandle) {
+    std::thread::spawn(move || {
+        let host = app.state::<Host>();
+        let mut was = host.vault.status().unlocked;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(KEYSTORE_WATCH_MS));
+            let now = host.vault.keystore().is_unlocked();
+            if now != was {
+                was = now;
+                keystore_changed(&app, &host);
+            }
+        }
+    });
+}
+
+/// CM-K1: the key vault's state: `{exists, unlocked, lockAfterMs, servicesPublic?, sshPublic?, minPassphraseChars, lockOnOsLock}`.
+/// Public keys only. Main only.
 #[tauri::command]
 pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_status").map_err(|e| e.to_string())?;
@@ -2567,26 +2602,41 @@ pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) ->
 /// CM-K1: first use: make the vault with fresh keys, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked.
 /// Refused when one exists (`already-exists`). Main only.
 #[tauri::command]
-pub async fn os_keystore_create(window: WebviewWindow, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
+pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_create").map_err(|e| e.to_string())?;
     let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
     let vault = host.vault.clone();
-    blocking(move || vault.create(&pass)).await?.map_err(|e| e.to_string())
+    let s = blocking(move || vault.create(&pass)).await?.map_err(|e| e.to_string())?;
+    keystore_changed(&app, &host);
+    Ok(s)
 }
 
 /// CM-K1: unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`). Main only.
 #[tauri::command]
-pub async fn os_keystore_unlock(window: WebviewWindow, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
+pub async fn os_keystore_unlock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_unlock").map_err(|e| e.to_string())?;
     let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
     let vault = host.vault.clone();
-    blocking(move || vault.unlock(&pass)).await?.map_err(|e| e.to_string())
+    let s = blocking(move || vault.unlock(&pass)).await?.map_err(|e| e.to_string())?;
+    keystore_changed(&app, &host);
+    Ok(s)
 }
 
 /// CM-K1: "Lock now": the keys are wiped from memory. Main only.
 #[tauri::command]
-pub async fn os_keystore_lock(window: WebviewWindow, host: State<'_, Host>) -> R<()> {
+pub async fn os_keystore_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<()> {
     authorize_shell(window.label(), "os_keystore_lock").map_err(|e| e.to_string())?;
-    host.vault.lock();
+    lock_keystore(&app, &host);
     Ok(())
+}
+
+/// CM-UI3: the Settings control: `lockAfterMs` (the idle lock, 1 minute to 1 day) and `lockOnOsLock`, each optional. Written to
+/// os.json `services` and applied at once. Returns the status. Main only.
+#[tauri::command]
+pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_settings").map_err(|e| e.to_string())?;
+    let (vault, paths) = (host.vault.clone(), host.paths.clone());
+    let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock)).await?.map_err(|e| e.to_string())?;
+    keystore_changed(&app, &host);
+    Ok(s)
 }

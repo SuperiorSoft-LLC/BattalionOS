@@ -10,13 +10,16 @@
 //! - **Locked**: every signature asked for while the vault is locked fails with [`VaultError::Locked`], whose text starts
 //!   with `locked` so a UI can turn it into an unlock prompt.
 //!
+//! - CM-UI3: [`KeyVault::save_settings`] changes the idle lock (`services.lockAfterMs`) and the lock when the OS session locks
+//!   (`services.lockOnOsLock`, default on) from the shell's Settings, and writes them to os.json.
+//!
 //! Hard rule: nothing goes to Windows Credential Manager or DPAPI; the keys live only in the vault files.
 
 use crate::Paths;
 use battalion_keystore::{Error as KsError, KdfParams, KeyRef, Keystore, Options};
 use battalion_services_api::message::{self, MessageError, SignedFields};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,7 +46,14 @@ pub struct VaultSettings {
     pub kdf_max_memory_kib: u32,
     /// `services.minPassphraseChars`: the shortest new passphrase accepted.
     pub min_passphrase_chars: usize,
+    /// CM-UI3 `services.lockOnOsLock`: lock when the OS session locks (Windows: Win+L, the screen lock). Default on.
+    pub lock_on_os_lock: bool,
 }
+
+/// CM-UI3: the shortest idle lock the Settings control may save (`services.lockAfterMs`): one minute.
+pub const MIN_LOCK_AFTER_MS: u64 = 60 * 1000;
+/// CM-UI3: the longest idle lock the Settings control may save: one day.
+pub const MAX_LOCK_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 
 impl Default for VaultSettings {
     fn default() -> Self {
@@ -54,6 +64,7 @@ impl Default for VaultSettings {
             kdf_parallelism: 1,
             kdf_max_memory_kib: 1024 * 1024,
             min_passphrase_chars: 8,
+            lock_on_os_lock: true,
         }
     }
 }
@@ -153,6 +164,10 @@ pub struct VaultStatus {
     pub services_public: Option<String>,
     /// The SSH identity (`ssh-ed25519 ...`), once a vault exists.
     pub ssh_public: Option<String>,
+    /// CM-UI3: the shortest new passphrase `create` accepts (`services.minPassphraseChars`), for the create sheet's rule.
+    pub min_passphrase_chars: usize,
+    /// CM-UI3: whether the vault locks when the OS session locks (`services.lockOnOsLock`).
+    pub lock_on_os_lock: bool,
 }
 
 /// The vault of one BattalionOS folder. Cheap to clone; every clone is the same vault.
@@ -161,6 +176,8 @@ pub struct KeyVault {
     ks: Arc<Keystore>,
     /// Shared by every clone, so `status` reports what the vault uses.
     lock_after_ms: Arc<AtomicU64>,
+    lock_on_os_lock: Arc<AtomicBool>,
+    min_passphrase_chars: usize,
 }
 
 impl KeyVault {
@@ -171,7 +188,12 @@ impl KeyVault {
 
     /// [`Self::open`] with the given settings.
     pub fn open_with(paths: &Paths, settings: &VaultSettings) -> KeyVault {
-        KeyVault { ks: Arc::new(Keystore::open(paths.root(), settings.options())), lock_after_ms: Arc::new(AtomicU64::new(settings.lock_after_ms)) }
+        KeyVault {
+            ks: Arc::new(Keystore::open(paths.root(), settings.options())),
+            lock_after_ms: Arc::new(AtomicU64::new(settings.lock_after_ms)),
+            lock_on_os_lock: Arc::new(AtomicBool::new(settings.lock_on_os_lock)),
+            min_passphrase_chars: settings.min_passphrase_chars,
+        }
     }
 
     /// The vault itself, for signers in other crates (`battalion_ssh::VaultSshSigner`).
@@ -187,6 +209,8 @@ impl KeyVault {
             lock_after_ms: self.lock_after_ms.load(Ordering::Relaxed),
             services_public: exists.then(|| self.ks.public(KeyRef::ServicesDevice).ok()).flatten(),
             ssh_public: exists.then(|| self.ks.public(KeyRef::SshDevice).ok()).flatten(),
+            min_passphrase_chars: self.min_passphrase_chars,
+            lock_on_os_lock: self.lock_on_os_lock.load(Ordering::Relaxed),
         }
     }
 
@@ -210,6 +234,45 @@ impl KeyVault {
     pub fn set_lock_after_ms(&self, ms: u64) {
         self.ks.set_lock_after(Duration::from_millis(ms));
         self.lock_after_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// CM-UI3: whether the OS session locking should lock the vault (`services.lockOnOsLock`).
+    pub fn locks_on_os_lock(&self) -> bool {
+        self.lock_on_os_lock.load(Ordering::Relaxed)
+    }
+
+    /// CM-UI3: the Settings control: the idle lock (`lock_after_ms`, from [`MIN_LOCK_AFTER_MS`] to [`MAX_LOCK_AFTER_MS`]) and the
+    /// lock on the OS session locking. Written to os.json `services` (the other keys of the file stay), then applied. A field left
+    /// out is unchanged. Nothing is written when a value is refused or os.json cannot be read.
+    pub fn save_settings(&self, paths: &Paths, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> Result<VaultStatus, VaultError> {
+        if let Some(ms) = lock_after_ms {
+            if !(MIN_LOCK_AFTER_MS..=MAX_LOCK_AFTER_MS).contains(&ms) {
+                return Err(VaultError::Failed(format!("lockAfterMs must be from {MIN_LOCK_AFTER_MS} to {MAX_LOCK_AFTER_MS}")));
+            }
+        }
+        let fail = |m: String| VaultError::Failed(m);
+        let mut os: serde_json::Value = match crate::store::read_json(&paths.os_json()) {
+            Ok(v) => v.unwrap_or_else(|| serde_json::json!({})),
+            Err(e) => return Err(fail(format!("os.json is unreadable, left as it was: {e}"))),
+        };
+        let obj = os.as_object_mut().ok_or_else(|| fail("os.json is not an object".into()))?;
+        let services = obj.entry("services").or_insert_with(|| serde_json::json!({}));
+        let services = services.as_object_mut().ok_or_else(|| fail("os.json services is not an object".into()))?;
+        if let Some(ms) = lock_after_ms {
+            services.insert("lockAfterMs".into(), serde_json::json!(ms));
+        }
+        if let Some(on) = lock_on_os_lock {
+            services.insert("lockOnOsLock".into(), serde_json::json!(on));
+        }
+        paths.ensure().map_err(|e| fail(e.to_string()))?;
+        crate::store::write_json(&paths.os_json(), &os).map_err(|e| fail(e.to_string()))?;
+        if let Some(ms) = lock_after_ms {
+            self.set_lock_after_ms(ms);
+        }
+        if let Some(on) = lock_on_os_lock {
+            self.lock_on_os_lock.store(on, Ordering::Relaxed);
+        }
+        Ok(self.status())
     }
 
     pub fn services_signer(&self) -> ServicesSigner {
@@ -307,6 +370,45 @@ mod tests {
         v.set_lock_after_ms(0);
         assert_eq!(v.services_signer().sign_session("mgr-1", "pc", 1, "nonce-0000000000000000"), Err(VaultError::Locked));
         assert_eq!(v.status().lock_after_ms, 0);
+    }
+
+    #[test]
+    fn status_carries_the_create_rule_and_the_os_lock_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = KeyVault::open_with(&Paths::new(dir.path()), &VaultSettings { min_passphrase_chars: 12, ..cheap() }).status();
+        assert_eq!(s.min_passphrase_chars, 12);
+        assert!(s.lock_on_os_lock);
+    }
+
+    #[test]
+    fn save_settings_writes_os_json_keeps_other_keys_and_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::write(paths.os_json(), r#"{"fs": {"root": "x"}, "services": {"kdfIterations": 2}}"#).unwrap();
+        let v = KeyVault::open_with(&paths, &cheap());
+        let s = v.save_settings(&paths, Some(5 * 60 * 1000), Some(false)).unwrap();
+        assert_eq!(s.lock_after_ms, 300_000);
+        assert!(!s.lock_on_os_lock && !v.locks_on_os_lock());
+        let os: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(paths.os_json()).unwrap()).unwrap();
+        assert_eq!(os["fs"]["root"], "x");
+        assert_eq!(os["services"]["kdfIterations"], 2);
+        assert_eq!(os["services"]["lockAfterMs"], 300_000);
+        assert_eq!(os["services"]["lockOnOsLock"], false);
+        let back = VaultSettings::load(&paths);
+        assert_eq!((back.lock_after_ms, back.lock_on_os_lock), (300_000, false));
+        // Only the given field changes.
+        assert_eq!(v.save_settings(&paths, None, Some(true)).unwrap().lock_after_ms, 300_000);
+    }
+
+    #[test]
+    fn save_settings_refuses_an_idle_lock_out_of_range_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let v = KeyVault::open_with(&paths, &cheap());
+        assert_eq!(v.save_settings(&paths, Some(1000), None).unwrap_err().code(), "failed");
+        assert_eq!(v.save_settings(&paths, Some(MAX_LOCK_AFTER_MS + 1), None).unwrap_err().code(), "failed");
+        assert!(!paths.os_json().exists());
+        assert_eq!(v.status().lock_after_ms, VaultSettings::default().lock_after_ms);
     }
 
     #[test]

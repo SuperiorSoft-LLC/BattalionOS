@@ -8,6 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
+import { retryOnLocked } from "./keystore";
 import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, SERVICES_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
@@ -41,7 +42,7 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
 /** OPEN-WITH-1: the shell's chooser: the app the person picked and whether to always use it, or null when cancelled. */
 export type ChooseOpenWith = (req: { path: string; ext: string; choose: OpenWithCandidate[] }) => Promise<{ appId: string; always: boolean } | null>;
 
-export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots }: { /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
+export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, askUnlock }: { /** CM-UI3: a Services or Armory call found the keystore locked: the shell asks for the passphrase (true once unlocked) and the call runs again. */ askUnlock?: (why: string) => Promise<boolean>; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
   // AND-3: on Android every app's page runs in its own process slot (the host's channel); everywhere else in a frame here.
   const slots = useMemo(() => (given === undefined ? slotChannel() : given), [given]);
   const slotWin = useRef(new SlotWindows());
@@ -139,6 +140,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
   // AND-4: on a phone the native calls run in the app's own slot, after the host checked them against the app's manifest.
   const phone = slots ? async (id: string, cmd: string, args: Record<string, unknown>) => native.current.call(slots, id, await os.framePhoneCall(id, cmd, args)) : null;
   const notOnDesktop = async () => Promise.reject(new Error("not available on this device yet"));
+  const unlocked = <T,>(call: () => Promise<T>): Promise<T> => (askUnlock ? retryOnLocked(call, askUnlock) : call());
   const backend: FrameBackend = {
     appStatus: (id) => os.appStatus(id),
     appHealth: (id) => os.appHealth(id),
@@ -176,9 +178,10 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     actionTake: os.frameActionTake ? (id) => os.frameActionTake!(id) : undefined,
     actionDone: os.frameActionDone ? (id, args) => os.frameActionDone!(id, args) : undefined,
     // BOS-ARMORY-APP-1: the Armory app's calls (desktop; the phone keeps its Armory panel for now).
-    armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => os.frameArmory!(id, cmd, args),
-    // CM-A7: the Services app's calls (desktop only: a phone has no Docker).
-    services: phone || !os.frameServices ? undefined : (id, cmd, args) => os.frameServices!(id, cmd, args),
+    armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => unlocked(() => os.frameArmory!(id, cmd, args)),
+    // CM-A7: the Services app's calls (desktop only: a phone has no Docker). CM-UI3: a call the locked keystore refused (a server
+    // install, an SSH login, a signed command) asks for the passphrase and runs again; the app sees only the final answer.
+    services: phone || !os.frameServices ? undefined : (id, cmd, args) => unlocked(() => os.frameServices!(id, cmd, args)),
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
     refusal: slots ? (id, cmd) => os.framePhoneCall(id, cmd).then(() => undefined) : undefined,
   };

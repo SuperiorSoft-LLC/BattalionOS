@@ -69,6 +69,7 @@ import type { ArmoryEvent, ServicesEvent } from "./frames";
 import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
 import type { ApprovalAudit, PcApprovals, RemoteAnswered } from "./remoteApprove";
 import type { PcServices } from "./remoteServices";
+import type { KeystoreApi, VaultStatus } from "./keystore";
 import type { PcListing, PcSourcesInfo } from "./yourPc";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
@@ -246,6 +247,8 @@ export interface Os {
   onServicesEvent?(cb: (event: ServicesEvent, payload: unknown) => void): () => void;
   /** BOS-ARMORY-APP-1: "Repair Armory": the apps the OS carries are put back from its own copy (`os_armory_repair`). */
   armoryRepair?(): Promise<unknown>;
+  /** CM-UI3: the OS key vault (`os_keystore_*`, `os://keystore`). Optional: a host without one shows no lock indicator. */
+  keystore?: KeystoreApi;
 }
 
 interface Tauri {
@@ -385,6 +388,17 @@ export const hostOs: Os = {
   pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
   pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),
   pcServices: () => call<PcServices>("os_pc_services"),
+  keystore: {
+    status: () => call<VaultStatus>("os_keystore_status"),
+    create: (passphrase) => call<VaultStatus>("os_keystore_create", { passphrase }),
+    unlock: (passphrase) => call<VaultStatus>("os_keystore_unlock", { passphrase }),
+    lock: async () => void (await call("os_keystore_lock")),
+    settings: (s) => call<VaultStatus>("os_keystore_settings", s),
+    onChange(cb) {
+      const sub = tauri().event.listen("os://keystore", (e) => cb(e.payload as VaultStatus));
+      return () => void sub.then((off) => off());
+    },
+  },
   pcServicesAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean }>("os_pc_services_answer", { pc, rid, approve }),
   onPersonalAnswered(cb) {
     const sub = tauri().event.listen("os://personal-answered", (e) => cb(e.payload as RemoteAnswered));
