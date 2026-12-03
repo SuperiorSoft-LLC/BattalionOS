@@ -24,6 +24,7 @@
 
 pub mod audit;
 pub mod devices;
+pub mod limiter;
 pub mod nonces;
 
 use audit::{AuditLog, Entry, AUTHORIZED, DONE, REFUSED};
@@ -33,6 +34,7 @@ use battalion_services_api::command::{Auth, CommandRequest, Device, Op, PairArgs
 use battalion_services_api::ids::{valid_subject, valid_token};
 use battalion_services_api::message::{self, check_window, normalize_pair_code, SignedFields, PAIR_ALPHABET};
 use battalion_services_api::{Authorizer, Principal, Refusal};
+use limiter::{Limiter, Verdict};
 use devices::{key_fingerprint, signature_holds, valid_device_id, valid_key, valid_name, DeviceSet};
 use nonces::NonceStore;
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const PAIRING_FILE: &str = "pairing.json";
 /// The audit actor of host-shell actions (`--admin-key`, `recover`).
 pub const HOST_SHELL: &str = "host-shell";
+/// The limiter source of the calls that name none ([`DeviceSigned::pair`], [`DeviceSigned::session`], the
+/// [`Authorizer`] trait): they share one budget.
+pub const ANY_SOURCE: &str = "any";
 
 /// The fixed list of what the WebServices API may do alone (section 4.7). Not a setting: neither the API nor a
 /// setting can widen it.
@@ -66,11 +71,18 @@ pub struct Settings {
     pub pair_attempts: u32,
     /// `services.maxSessionsPerDevice`: live sessions kept per device; the oldest goes first.
     pub max_sessions_per_device: usize,
+    /// `services.unauthAttempts`: per source and window, the `pair` attempts plus refused `session` and signed
+    /// requests allowed before the source is refused `rate-limited` (see [`limiter`]).
+    pub unauth_attempts: u32,
+    /// `services.unauthWindowMs`: the window of `services.unauthAttempts`.
+    pub unauth_window_ms: u64,
+    /// `services.unauthSources`: sources the limiter remembers at once (bounds its memory).
+    pub unauth_sources: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { apply_window_ms: 3_600_000, session_ms: 900_000, pair_code_ttl_ms: 600_000, nonce_margin_ms: 60_000, pair_attempts: 1, max_sessions_per_device: 8 }
+        Settings { apply_window_ms: 3_600_000, session_ms: 900_000, pair_code_ttl_ms: 600_000, nonce_margin_ms: 60_000, pair_attempts: 1, max_sessions_per_device: 8, unauth_attempts: 20, unauth_window_ms: 60_000, unauth_sources: 1024 }
     }
 }
 
@@ -109,6 +121,7 @@ struct Inner {
     audit: AuditLog,
     /// Keyed by sha256(token): the token itself is never kept.
     sessions: HashMap<String, SessionEntry>,
+    limiter: Limiter,
 }
 
 /// The `DeviceSigned` authorizer. One per manager; every state change runs under its one lock.
@@ -162,7 +175,7 @@ impl DeviceSigned {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "instanceId is not a valid token"));
         }
         std::fs::create_dir_all(dir)?;
-        let inner = Inner { set: DeviceSet::load(dir)?, nonces: NonceStore::open(dir)?, audit: AuditLog::open(dir)?, sessions: HashMap::new() };
+        let inner = Inner { set: DeviceSet::load(dir)?, nonces: NonceStore::open(dir)?, audit: AuditLog::open(dir)?, sessions: HashMap::new(), limiter: Limiter::new(settings.unauth_attempts, settings.unauth_window_ms, settings.unauth_sources) };
         Ok(DeviceSigned { dir: dir.to_path_buf(), instance_id: instance_id.into(), settings, clock, api_key: None, inner: Mutex::new(inner) })
     }
 
@@ -248,6 +261,16 @@ impl DeviceSigned {
         r
     }
 
+    /// The limiter gate in front of an unauthenticated request. `Err` when the source is over budget; the first such
+    /// refusal of a window is audited, the rest are not.
+    fn gate(&self, g: &mut Inner, source: &str, actor: &str, op: &str) -> Result<(), Refusal> {
+        match g.limiter.check(source, self.now()) {
+            Verdict::Go => Ok(()),
+            Verdict::RefuseAndLog => Err(self.refuse(g, actor, op, "", None, None, Refusal::RateLimited)),
+            Verdict::RefuseQuiet => Err(Refusal::RateLimited),
+        }
+    }
+
     // ---------------------------------------------------------------- pairing (section 4.2)
 
     /// `--admin-key <line> --admin-name <name>`: the first admin, pinned at install. Idempotent for the same key (a
@@ -300,8 +323,17 @@ impl DeviceSigned {
     }
 
     /// `pair`: the first device becomes admin. The code is spent (on disk) before anything else is checked.
+    /// Every attempt spends one unit of [`ANY_SOURCE`]'s budget; [`DeviceSigned::pair_from`] names the source.
     pub fn pair(&self, a: &PairArgs) -> Result<Device, Refusal> {
+        self.pair_from(ANY_SOURCE, a)
+    }
+
+    /// `pair` from `source` (what the transport names the caller). Over budget: `rate-limited`, and the pairing file
+    /// is not read, so the attempt neither spends nor tries the code.
+    pub fn pair_from(&self, source: &str, a: &PairArgs) -> Result<Device, Refusal> {
         let mut g = self.lock();
+        self.gate(&mut g, source, &a.device_id, "pair")?;
+        g.limiter.spend(source, self.now());
         let r = self.pair_locked(&mut g, a);
         match r {
             Ok(d) => Ok(d),
@@ -353,10 +385,19 @@ impl DeviceSigned {
 
     /// `session`: a random token, held in memory only as its sha256, valid `services.sessionMs`.
     pub fn session(&self, a: &SessionArgs) -> Result<SessionAnswer, Refusal> {
+        self.session_from(ANY_SOURCE, a)
+    }
+
+    /// `session` from `source`: each refusal (unknown device, bad signature...) spends one unit of its budget.
+    pub fn session_from(&self, source: &str, a: &SessionArgs) -> Result<SessionAnswer, Refusal> {
         let mut g = self.lock();
+        self.gate(&mut g, source, &a.device_id, "session")?;
         match self.session_locked(&mut g, a) {
             Ok(s) => Ok(s),
-            Err(r) => Err(self.refuse(&mut g, &a.device_id, "session", &a.device_id, None, None, r)),
+            Err(r) => Err({
+                g.limiter.spend(source, self.now());
+                self.refuse(&mut g, &a.device_id, "session", &a.device_id, None, None, r)
+            }),
         }
     }
 
@@ -449,13 +490,20 @@ impl DeviceSigned {
     /// `bad-signature`. The caller acts on the returned fields only.
     pub fn authorize_message(&self, text: &str, signature: &str, fresh_plan: Option<&str>) -> Result<(Principal, SignedFields), Refusal> {
         let mut g = self.lock();
+        self.gate(&mut g, ANY_SOURCE, "unknown", "message")?;
         let f = match SignedFields::parse(text) {
             Ok(f) => f,
-            Err(_) => return Err(self.refuse(&mut g, "unknown", "message", "", None, None, Refusal::BadRequest)),
+            Err(_) => {
+                g.limiter.spend(ANY_SOURCE, self.now());
+                return Err(self.refuse(&mut g, "unknown", "message", "", None, None, Refusal::BadRequest));
+            }
         };
         match self.check_signed(&mut g, &f, signature, fresh_plan).and_then(|p| self.accept(&mut g, &p, f.op, &f.subject, Some(&f.rid), Some(&f.plan_sha256)).map(|_| p)) {
             Ok(p) => Ok((p, f)),
-            Err(r) => Err(self.refuse(&mut g, &f.device_id, f.op.name(), &f.subject, Some(&f.rid), Some(&f.plan_sha256), r)),
+            Err(r) => Err({
+                g.limiter.spend(ANY_SOURCE, self.now());
+                self.refuse(&mut g, &f.device_id, f.op.name(), &f.subject, Some(&f.rid), Some(&f.plan_sha256), r)
+            }),
         }
     }
 
@@ -541,8 +589,12 @@ impl DeviceSigned {
     /// rotate, the old key's) and applied under one lock. Returns the new set.
     pub fn apply_devices(&self, cmd: &CommandRequest, proof: &Proof) -> Result<DeviceSet, Refusal> {
         let mut g = self.lock();
+        self.gate(&mut g, ANY_SOURCE, "unknown", cmd.op().map(|o| o.name()).unwrap_or("unknown"))?;
         let r = self.apply_devices_locked(&mut g, cmd, proof);
-        r.map_err(|r| self.audit_refusal_for(&mut g, cmd, proof, r))
+        r.map_err(|r| {
+            g.limiter.spend(ANY_SOURCE, self.now());
+            self.audit_refusal_for(&mut g, cmd, proof, r)
+        })
     }
 
     fn apply_devices_locked(&self, g: &mut Inner, cmd: &CommandRequest, proof: &Proof) -> Result<DeviceSet, Refusal> {
@@ -656,13 +708,27 @@ impl DeviceSigned {
     }
 }
 
-impl Authorizer for DeviceSigned {
-    fn authorize(&self, cmd: &CommandRequest, proof: &Proof, plan_sha256: Option<&str>) -> Result<Principal, Refusal> {
+impl DeviceSigned {
+    /// [`Authorizer::authorize`] from `source`: each refusal spends one unit of its budget; over budget, the command is
+    /// refused `rate-limited` before any check.
+    pub fn authorize_from(&self, source: &str, cmd: &CommandRequest, proof: &Proof, plan_sha256: Option<&str>) -> Result<Principal, Refusal> {
         let mut g = self.lock();
+        let op = cmd.op().map(|o| o.name()).unwrap_or("unknown");
+        self.gate(&mut g, source, "unknown", op)?;
         match self.authorize_locked(&mut g, cmd, proof, plan_sha256) {
             Ok(p) => Ok(p),
-            Err(r) => Err(self.audit_refusal_for(&mut g, cmd, proof, r)),
+            Err(r) => {
+                g.limiter.spend(source, self.now());
+                Err(self.audit_refusal_for(&mut g, cmd, proof, r))
+            }
         }
+    }
+}
+
+impl Authorizer for DeviceSigned {
+    /// Shares [`ANY_SOURCE`]'s budget; a transport that knows its caller uses [`DeviceSigned::authorize_from`].
+    fn authorize(&self, cmd: &CommandRequest, proof: &Proof, plan_sha256: Option<&str>) -> Result<Principal, Refusal> {
+        self.authorize_from(ANY_SOURCE, cmd, proof, plan_sha256)
     }
 }
 
