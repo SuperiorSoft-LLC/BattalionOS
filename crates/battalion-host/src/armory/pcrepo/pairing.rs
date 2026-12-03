@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PCREPO-2: the one-time pair code and the paired devices. Formats copy Infantry's runner link: the code is 16 symbols
+//! PCREPO-2: the one-time pair code and the paired devices. Formats copy the first app's runner link: the code is 16 symbols
 //! of Crockford-style base32 (80 bits, shown `XXXX-XXXX-XXXX-XXXX`), a device secret is 32 lower-case symbols (160 bits),
 //! and only `sha256(secret)` is stored, so a copy of `devices.json` is not a credential.
 //!

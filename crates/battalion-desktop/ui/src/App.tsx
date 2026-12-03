@@ -88,7 +88,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     void winCall(id, "os_win_list", {}).then((r) => dispatch({ type: "wins-loaded", id, wins: Array.isArray(r) ? (r as Win[]) : [] }), () => {});
   }, [winCall, phone]);
   const openMain = useCallback((id: string) => os.shellWinMain!(id).then(() => loadWins(id)), [os, loadWins]);
-  // OS-WINDOWS-1: a click (or Tab) into an app's frame brings its window to the front, a fill app (Infantry AI) as much as a float
+  // OS-WINDOWS-1: a click (or Tab) into an app's frame brings its window to the front, a fill app as much as a float
   // (Blog): one z-order (store `topDrawn`). And a frame left holding focus under the window now in front lets it go, so the next click
   // into it is seen again (frameFocus.ts).
   const topWid = topDrawn(m);
