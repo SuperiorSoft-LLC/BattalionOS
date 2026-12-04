@@ -79,17 +79,17 @@ describe("page events", () => {
 });
 
 describe("the origin prompt", () => {
-  const req = { rid: "net-1", id: "blog", name: "Blog", origin: "https://cms.example", local: false, insecure: false };
+  const req = { rid: "net-1", id: "blog", name: "Blog", origin: "https://cms.example", localNet: false, insecure: false };
   it("allows a public https origin at once and asks the person to accept a local or plain-http one", () => {
     expect(originTitle(req)).toBe("Blog wants to connect to a server");
     expect(originWarnings(req)).toEqual([]);
     expect(allowReady(req, false)).toBe(true);
-    const local = { ...req, origin: "http://127.0.0.1:3000", local: true, insecure: true };
+    const local = { ...req, origin: "http://127.0.0.1:3000", localNet: true, insecure: true };
     expect(originWarnings(local)).toHaveLength(2);
     expect(allowReady(local, false)).toBe(false);
     expect(allowReady(local, true)).toBe(true);
-    expect(grantLabel({ local: true, insecure: true })).toBe("local network, not encrypted");
-    expect(grantLabel({ local: false, insecure: false })).toBe("encrypted");
+    expect(grantLabel({ localNet: true, insecure: true })).toBe("local network, not encrypted");
+    expect(grantLabel({ localNet: false, insecure: false })).toBe("encrypted");
   });
   it("queues each request once and drops it on its answer or timeout", () => {
     const q = addRequest(addRequest([], req), req);

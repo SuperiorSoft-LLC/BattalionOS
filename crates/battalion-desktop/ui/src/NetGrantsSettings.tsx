@@ -26,7 +26,7 @@ export function NetGrantsSettings({ net }: { net: NetApi }) {
               <span className="truncate font-mono text-xs text-muted-foreground">{g.origin}</span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <Chip tone={g.local || g.insecure ? "amber" : "green"}>{grantLabel(g)}</Chip>
+              <Chip tone={g.localNet || g.insecure ? "amber" : "green"}>{grantLabel(g)}</Chip>
               <Button size="sm" variant="outline" onClick={() => revoke(app.id, g.origin)} data-net-revoke>
                 Revoke
               </Button>

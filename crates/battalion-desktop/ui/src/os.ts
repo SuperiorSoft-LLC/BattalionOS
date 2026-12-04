@@ -258,9 +258,9 @@ export interface Os {
 }
 
 /** OS-GAP-NET-1: one origin an app was allowed. */
-export interface NetGrant { origin: string; local: boolean; insecure: boolean; grantedAt: number }
+export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
 /** OS-GAP-NET-1: an app asks to connect to `origin` (`os://net-origin-request`). */
-export interface NetOriginRequest { rid: string; id: string; name: string; origin: string; local: boolean; insecure: boolean; reason?: string | null }
+export interface NetOriginRequest { rid: string; id: string; name: string; origin: string; localNet: boolean; insecure: boolean; reason?: string | null }
 export interface NetApi {
   onRequest(cb: (r: NetOriginRequest) => void): () => void;
   /** A prompt timed out on the host side (`os://net-origin-answered` `{rid}`): close it. */

@@ -2641,7 +2641,7 @@ pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: Stri
 static NET_PROMPTS: std::sync::Mutex<Vec<(String, std::sync::mpsc::Sender<bool>)>> = std::sync::Mutex::new(Vec::new());
 static NET_PROMPT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// What the shell's origin sheet shows (`os://net-origin-request`).
+/// What the shell's origin sheet shows (`os://net-origin-request`); `localNet`: a local network address.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetOriginRequest {
@@ -2649,7 +2649,7 @@ pub struct NetOriginRequest {
     pub id: String,
     pub name: String,
     pub origin: String,
-    pub local: bool,
+    pub local_net: bool,
     pub insecure: bool,
     pub reason: Option<String>,
 }
@@ -2666,7 +2666,7 @@ pub fn net_origin_prompt(ask: &battalion_host::net::OriginAsk, wait: std::time::
     NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).push((rid.clone(), tx));
     #[cfg(not(target_os = "android"))]
     crate::front::bring_main_to_front(app);
-    let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local: ask.local, insecure: ask.insecure, reason: ask.reason.clone() };
+    let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
     let _ = app.emit(crate::events::NET_ORIGIN_REQUEST, req);
     let allowed = rx.recv_timeout(wait).unwrap_or(false);
     NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);

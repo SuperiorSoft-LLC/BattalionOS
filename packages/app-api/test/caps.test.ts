@@ -72,7 +72,7 @@ describe("bos.keystore", () => {
 describe("bos.net", () => {
   it("asks for an origin and fetches through the OS with headers both ways", async () => {
     const s = shell((_c, a) => {
-      if (a.cmd === "net.request_origin") return { origin: "https://cms.example", granted: true, local: false, insecure: false, asked: true };
+      if (a.cmd === "net.request_origin") return { origin: "https://cms.example", granted: true, localNet: false, insecure: false, asked: true };
       if (a.cmd === "net.fetch") return { status: 412, statusText: "Precondition Failed", headers: { etag: '"r2"' }, body: "{}", url: (a.args as { url: string }).url };
       return null;
     });

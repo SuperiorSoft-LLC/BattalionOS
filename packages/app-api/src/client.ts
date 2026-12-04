@@ -77,10 +77,10 @@ export interface KeystoreApi {
 }
 
 /** OS-GAP-NET-1: one origin the person allowed this app. */
-export interface NetGrant { origin: string; local: boolean; insecure: boolean; grantedAt: number }
+export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
 /** OS-GAP-NET-1: the answer of `net.request_origin`. `asked`: the OS showed its prompt (false when already granted, or when
  *  the person refused it a moment ago). */
-export interface NetOriginResult { origin: string; granted: boolean; local: boolean; insecure: boolean; asked: boolean }
+export interface NetOriginResult { origin: string; granted: boolean; localNet: boolean; insecure: boolean; asked: boolean }
 export interface NetRequest {
   url: string;
   method?: string;

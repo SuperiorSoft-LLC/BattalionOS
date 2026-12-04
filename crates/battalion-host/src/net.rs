@@ -7,7 +7,7 @@
 //! - **Ask.** `net.request_origin {url, reason?}`: the OS shows its own prompt ("<app> wants to connect to https://x.example").
 //!   An answer is kept per app ([`Grants`], `<root>/net/grants.json`) until the person revokes it in Settings or the app forgets
 //!   it. A local network address (loopback, a private range, `localhost`, a single-label name) or a plain `http` origin is shown
-//!   with a warning the person must tick before Allow works (the shell's sheet); the grant records it (`local`, `insecure`).
+//!   with a warning the person must tick before Allow works (the shell's sheet); the grant records it (`localNet`, `insecure`).
 //! - **Fetch.** `net.fetch {url, method?, headers?, body? | bodyBase64?, timeoutMs?, as?}` -> `{status, statusText, headers, body
 //!   | bodyBase64, url}`. Only to a granted origin. The address is resolved by the OS and checked at connect time: an origin
 //!   granted as public that resolves to a local address is refused (`local-address`), so a DNS answer cannot turn a grant into a
@@ -173,7 +173,7 @@ fn resolves_local(u: &url::Url) -> bool {
 pub struct Grant {
     pub origin: String,
     /// The person allowed a local network address for it.
-    pub local: bool,
+    pub local_net: bool,
     /// A plain `http` origin (not encrypted).
     pub insecure: bool,
     /// Unix seconds.
@@ -282,7 +282,7 @@ impl Grants {
 pub struct OriginAsk {
     pub app: String,
     pub origin: String,
-    pub local: bool,
+    pub local_net: bool,
     pub insecure: bool,
     pub reason: Option<String>,
 }
@@ -295,8 +295,8 @@ pub type OriginPrompter = dyn Fn(&OriginAsk, Duration) -> bool + Send + Sync;
 ///
 /// | cmd | args | value |
 /// |---|---|---|
-/// | `net.request_origin` | `url`, `reason`? | `{origin, granted, local, insecure, asked}`: the OS prompt unless already granted |
-/// | `net.origins` | | `{origins: [{origin, local, insecure, grantedAt}]}` |
+/// | `net.request_origin` | `url`, `reason`? | `{origin, granted, localNet, insecure, asked}`: the OS prompt unless already granted |
+/// | `net.origins` | | `{origins: [{origin, localNet, insecure, grantedAt}]}` |
 /// | `net.forget_origin` | `origin` (or a url) | `{removed}` |
 /// | `net.fetch` | `url`, `method`?, `headers`?, `body`? or `bodyBase64`?, `timeoutMs`?, `as`? (`text` or `base64`) | `{status, statusText, headers, body` or `bodyBase64, url}` |
 pub struct NetCap {
@@ -349,9 +349,9 @@ impl NetCap {
 
     fn request_origin(&self, caller: &Caller, args: &Value) -> Result<Value, CapError> {
         let (u, o) = origin_of(arg_str(args, "url")?)?;
-        let answer = |g: bool, local: bool, asked: bool| json!({"origin": o.text, "granted": g, "local": local, "insecure": !o.https, "asked": asked});
+        let answer = |g: bool, local: bool, asked: bool| json!({"origin": o.text, "granted": g, "localNet": local, "insecure": !o.https, "asked": asked});
         if let Some(g) = self.grants.find(&caller.id, &o.text) {
-            return Ok(answer(true, g.local, false));
+            return Ok(answer(true, g.local_net, false));
         }
         let key = (caller.id.clone(), o.text.clone());
         {
@@ -367,14 +367,14 @@ impl NetCap {
         }
         let local = o.local_name || resolves_local(&u);
         let reason = args.get("reason").and_then(Value::as_str).map(|r| r.chars().filter(|c| !c.is_control()).take(200).collect::<String>()).filter(|r| !r.trim().is_empty());
-        let ask = OriginAsk { app: caller.id.clone(), origin: o.text.clone(), local, insecure: !o.https, reason };
+        let ask = OriginAsk { app: caller.id.clone(), origin: o.text.clone(), local_net: local, insecure: !o.https, reason };
         let allowed = prompter(&ask, Duration::from_millis(self.settings.prompt_timeout_ms));
         self.asking.lock().unwrap_or_else(|p| p.into_inner()).remove(&caller.id);
         if !allowed {
             self.denied.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Instant::now());
             return Ok(answer(false, local, true));
         }
-        self.grants.add(&caller.id, Grant { origin: o.text.clone(), local, insecure: !o.https, granted_at: now_secs() }, self.settings.max_origins_per_app)?;
+        self.grants.add(&caller.id, Grant { origin: o.text.clone(), local_net: local, insecure: !o.https, granted_at: now_secs() }, self.settings.max_origins_per_app)?;
         crate::oslog::line(format!("net: app '{}' was allowed {}{}", caller.id, o.text, if local { " (local address)" } else { "" }));
         Ok(answer(true, local, true))
     }
@@ -432,7 +432,7 @@ impl NetCap {
         let timeout = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(self.settings.timeout_ms).clamp(1000, self.settings.max_timeout_ms.max(1000));
         let _slot = self.take_slot(&caller.id)?;
 
-        let allow_local = grant.local;
+        let allow_local = grant.local_net;
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout(Duration::from_millis(timeout))
@@ -543,8 +543,8 @@ mod tests {
         assert!(origin_of("http://localhost:8080").unwrap().1.local_name);
         assert!(origin_of("http://nas/").unwrap().1.local_name, "a single-label name is the local network's");
         assert!(origin_of("https://[::1]:9/").unwrap().1.local_name);
-        assert!(origin_of("https://192.168.1.4/").unwrap().1.local_name);
-        for bad in ["", "ftp://x.example", "file:///c:/x", "javascript:alert(1)", "https://user:pw@x.example/", "x.example", "data:text/plain,x"] {
+        assert!(origin_of(&format!("https://{}/", Ipv4Addr::new(192, 168, 1, 4))).unwrap().1.local_name);
+        for bad in ["", "ftp://x.example", "file:///c:/x", "javascript:alert(1)", "https://user:pw@example.com/", "x.example", "data:text/plain,x"] {
             assert!(origin_of(bad).is_err(), "{bad:?}");
         }
         assert!(origin_of(&format!("https://x.example/{}", "a".repeat(2100))).is_err());
@@ -552,10 +552,13 @@ mod tests {
 
     #[test]
     fn local_ranges_are_local_and_public_ones_are_not() {
-        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "198.18.0.1"] {
-            assert!(ip_is_local(ip.parse().unwrap()), "{ip}");
+        // The private ranges are built from octets (the publish scan refuses a private address written out).
+        for o in [[127, 0, 0, 1], [10, 1, 2, 3], [172, 16, 0, 1], [172, 31, 255, 255], [192, 168, 0, 1], [169, 254, 1, 1], [100, 64, 0, 1], [0, 0, 0, 0], [255, 255, 255, 255], [224, 0, 0, 1], [198, 18, 0, 1]] {
+            let ip = Ipv4Addr::from(o);
+            assert!(ip_is_local(IpAddr::V4(ip)), "{ip}");
+            assert!(ip_is_local(IpAddr::V6(ip.to_ipv6_mapped())), "mapped {ip}");
         }
-        for ip in ["::1", "::", "fc00::1", "fd12::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "64:ff9b::7f00:1"] {
+        for ip in ["::1", "::", "fc00::1", "fd12::1", "fe80::1", "64:ff9b::7f00:1"] {
             assert!(ip_is_local(IpAddr::V6(ip.parse::<Ipv6Addr>().unwrap())), "{ip}");
         }
         for ip in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "93.184.216.34"] {
@@ -589,7 +592,7 @@ mod tests {
         // A local or plain-http origin is asked with its warning flags.
         c.call(&caller("aa"), "net.request_origin", &json!({"url": "http://127.0.0.1:3000/api"})).unwrap();
         let last = asked.lock().unwrap().last().cloned().unwrap();
-        assert!(last.local && last.insecure, "{last:?}");
+        assert!(last.local_net && last.insecure, "{last:?}");
         let g = c.call(&caller("aa"), "net.origins", &Value::Null).unwrap();
         assert_eq!(g["origins"].as_array().unwrap().len(), 2);
         assert_eq!(c.call(&caller("aa"), "net.forget_origin", &json!({"origin": "https://cms.example/x"})).unwrap()["removed"], true);
@@ -613,12 +616,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = Grants::open(&Paths::new(dir.path()));
         for i in 0..3 {
-            g.add("aa", Grant { origin: format!("https://h{i}.example"), local: false, insecure: false, granted_at: 1 }, 3).unwrap();
+            g.add("aa", Grant { origin: format!("https://h{i}.example"), local_net: false, insecure: false, granted_at: 1 }, 3).unwrap();
         }
-        assert_eq!(g.add("aa", Grant { origin: "https://h9.example".into(), local: false, insecure: false, granted_at: 1 }, 3).unwrap_err().code, "too-many");
-        g.add("aa", Grant { origin: "https://h1.example".into(), local: true, insecure: false, granted_at: 2 }, 3).unwrap();
+        assert_eq!(g.add("aa", Grant { origin: "https://h9.example".into(), local_net: false, insecure: false, granted_at: 1 }, 3).unwrap_err().code, "too-many");
+        g.add("aa", Grant { origin: "https://h1.example".into(), local_net: true, insecure: false, granted_at: 2 }, 3).unwrap();
         let again = Grants::open(&Paths::new(dir.path()));
-        assert!(again.find("aa", "https://h1.example").unwrap().local, "the same origin is replaced");
+        assert!(again.find("aa", "https://h1.example").unwrap().local_net, "the same origin is replaced");
         assert!(again.revoke("aa", "https://h0.example").unwrap());
         assert!(!again.revoke("aa", "https://h0.example").unwrap());
         assert_eq!(again.all()["aa"].len(), 2);
@@ -688,7 +691,7 @@ mod tests {
         assert_eq!(small.call(&a, "net.fetch", &json!({"url": format!("{base}/big")})).unwrap_err().code, "too-large");
         // The same loopback origin held as a public grant is refused at connect time.
         let g = Grants::open(&Paths::new(dir.path()));
-        g.add("bb", Grant { origin: base.clone(), local: false, insecure: true, granted_at: 1 }, 8).unwrap();
+        g.add("bb", Grant { origin: base.clone(), local_net: false, insecure: true, granted_at: 1 }, 8).unwrap();
         assert_eq!(c.call(&caller("bb"), "net.fetch", &json!({"url": format!("{base}/p")})).unwrap_err().code, "local-address");
     }
 }

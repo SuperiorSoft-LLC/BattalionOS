@@ -60,7 +60,7 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     `<root>/ssh/<appId>/known_hosts`.
   - **`net.*`** (permission `net.user-origins`): HTTP(S) requests the OS makes for the app, to origins the PERSON allowed at run
     time, so a server address someone types while using the app works without the server sending CORS headers and without the
-    page's `connect-src` naming it. `net.request_origin {url, reason?}` -> `{origin, granted, local, insecure, asked}`: the OS
+    page's `connect-src` naming it. `net.request_origin {url, reason?}` -> `{origin, granted, localNet, insecure, asked}`: the OS
     shows its own prompt ("<app> wants to connect to <origin>"); a local network address (loopback, a private range, `localhost`,
     `*.local`, a one-label name) or a plain `http` origin carries a warning the person must tick before Allow works; the answer is
     kept per app until the person revokes it in Settings (or the app calls `net.forget_origin {origin}`); `net.origins` lists the
