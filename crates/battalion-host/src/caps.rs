@@ -463,7 +463,7 @@ mod tests {
         let e = d.call(&caller(&[]), "keystore.status", &Value::Null).unwrap_err();
         assert_eq!(e.code, "permission");
         assert!(d.call(&caller(&["keystore"]), "keystore.status", &Value::Null).is_ok());
-        assert_eq!(d.call(&caller(&["keystore"]), "docker.run", &Value::Null).unwrap_err().code, "unknown");
+        assert_eq!(d.call(&caller(&["keystore"]), "engine.run", &Value::Null).unwrap_err().code, "unknown");
         assert_eq!(d.call(&caller(&[]), "session.state", &Value::Null).unwrap()["locked"], false, "every app may ask");
     }
 

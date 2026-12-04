@@ -35,6 +35,41 @@ pub struct Host {
     pub windows: crate::windows::Windows,
     /// PCREPO-1/2: "My apps" shared with paired phones (off by default; the desktop starts it, never Android).
     pub pc_repo: std::sync::Arc<battalion_host::armory::pcrepo::PcRepo>,
+    /// SVC-APP-2: the OS keystore at `<root>/vault/` (locked at start). The person creates and unlocks it in the shell's own sheet
+    /// (`os_keystore_*`); each app reaches only its own records, through the capabilities (`keystore.*`).
+    pub vault: battalion_host::keyvault::KeyVault,
+    /// SVC-APP-2: the OS capabilities an app's process part calls (`osUrl`). `None` when it could not start (apps then run without
+    /// it) and on a phone (no process parts there).
+    pub caps: Option<battalion_host::caps::CapsServer>,
+}
+
+/// SVC-APP-2: start the OS capabilities (`keystore.*`, `ssh.*`, the session events) and hand their url to every app started
+/// from now on. Desktop only.
+#[cfg(not(target_os = "android"))]
+fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault) -> Option<battalion_host::caps::CapsServer> {
+    use battalion_host::caps::{Capability, CapsServer, CapsSettings, Dispatch, Events, KeystoreCap, UnlockPrompter};
+    use std::sync::Arc;
+    let settings = CapsSettings::load(paths);
+    let prompter: Arc<UnlockPrompter> = Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason));
+    let caps: Vec<Arc<dyn Capability>> = vec![
+        Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
+        Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths))),
+    ];
+    match CapsServer::start(paths.clone(), Dispatch::new(caps, Events::new(settings.max_events)), settings) {
+        Ok(s) => {
+            sup.set_os_url(Some(s.url().to_string()));
+            Some(s)
+        }
+        Err(e) => {
+            eprintln!("capabilities: the OS capability server did not start ({e}); apps run without keystore.* and ssh.*");
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn start_caps(_paths: &Paths, _sup: &Supervisor, _vault: &battalion_host::keyvault::KeyVault) -> Option<battalion_host::caps::CapsServer> {
+    None
 }
 
 impl Host {
@@ -49,8 +84,10 @@ impl Host {
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
         let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
+        let vault = battalion_host::keyvault::KeyVault::open(&paths);
+        let caps = start_caps(&paths, &sup, &vault);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()) }
+            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).

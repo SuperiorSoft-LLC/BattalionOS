@@ -68,6 +68,7 @@ import type { Win } from "./store";
 import type { ArmoryEvent } from "./frames";
 import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
 import type { ApprovalAudit, PcApprovals, RemoteAnswered } from "./remoteApprove";
+import type { KeystoreApi, KeystoreRequest, VaultStatus } from "./keystore";
 import type { PcListing, PcSourcesInfo } from "./yourPc";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
@@ -238,6 +239,11 @@ export interface Os {
   onArmoryEvent?(cb: (event: ArmoryEvent, payload: unknown) => void): () => void;
   /** BOS-ARMORY-APP-1: "Repair Armory": the apps the OS carries are put back from its own copy (`os_armory_repair`). */
   armoryRepair?(): Promise<unknown>;
+  /** SVC-APP-2: the OS keystore (`os_keystore_*`, `os://keystore`, `os://keystore-request`). Optional: a host without one shows no lock
+   *  indicator. */
+  keystore?: KeystoreApi;
+  /** SVC-APP-2: the OS session locked or unlocked (`os://session`); every app page hears it as `os_session`. Returns the unsubscribe. */
+  onSession?(cb: (locked: boolean) => void): () => void;
 }
 
 interface Tauri {
@@ -376,6 +382,25 @@ export const hostOs: Os = {
   },
   pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
   pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),
+  keystore: {
+    status: () => call<VaultStatus>("os_keystore_status"),
+    create: (passphrase) => call<VaultStatus>("os_keystore_create", { passphrase }),
+    unlock: (passphrase) => call<VaultStatus>("os_keystore_unlock", { passphrase }),
+    lock: async () => void (await call("os_keystore_lock")),
+    settings: (s) => call<VaultStatus>("os_keystore_settings", s),
+    onChange(cb) {
+      const sub = tauri().event.listen("os://keystore", (e) => cb(e.payload as VaultStatus));
+      return () => void sub.then((off) => off());
+    },
+    onRequest(cb) {
+      const sub = tauri().event.listen("os://keystore-request", (e) => cb(e.payload as KeystoreRequest));
+      return () => void sub.then((off) => off());
+    },
+  },
+  onSession(cb) {
+    const sub = tauri().event.listen("os://session", (e) => cb(!!(e.payload as { locked?: boolean } | null)?.locked));
+    return () => void sub.then((off) => off());
+  },
   onPersonalAnswered(cb) {
     const sub = tauri().event.listen("os://personal-answered", (e) => cb(e.payload as RemoteAnswered));
     return () => void sub.then((off) => off());

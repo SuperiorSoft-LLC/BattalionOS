@@ -13,7 +13,7 @@
 //! (AEAD associated data) to its vault (`id`, `created`), and the passphrase wrap also to the KDF parameters, so a lowered
 //! cost or a `vault.bin` from another vault fails to open rather than misleads.
 //!
-//! Schema 1 (CM-A6) is read: its two fixed keys (`services-device` signs, `ssh-device` is SSH) become two records, and the
+//! Schema 1 (CM-A6) is read: its two fixed keys (a signing key, and `ssh-device` for SSH) become two records, and the
 //! first unlock with the passphrase rewrites the vault as schema 2 (`vault.bin` first; a crash between the two writes is
 //! resumed at the next unlock: a schema 1 `vault.json` also opens a schema 2 `vault.bin` of the same vault).
 

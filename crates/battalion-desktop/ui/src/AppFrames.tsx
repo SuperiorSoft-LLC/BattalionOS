@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, sessionEvents, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -297,6 +297,20 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     ob.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => ob.disconnect();
   }, [slots]);
+  // SVC-APP-2: the OS session locked or unlocked: every app page hears `os_session` (its process part hears the `session` event).
+  useEffect(
+    () =>
+      os.onSession?.((locked) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        for (const r of sessionEvents(frames, locked)) {
+          if (slots) {
+            const owner = frames.find((f) => f.window === r.to);
+            if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+          } else (r.to as Window).postMessage(r.message, r.origin);
+        }
+      }),
+    [os, slots],
+  );
 
   // The sign-in window of an app (opened for its page by os_login_window_open) reports to THAT app's frame only.
   useEffect(

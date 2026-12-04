@@ -17,6 +17,9 @@ pub mod lowmem;
 pub mod osupdate;
 pub mod tray_apps;
 pub mod serve;
+pub mod session_lock;
+#[cfg(all(feature = "gui", not(target_os = "android")))]
+pub mod ssh_caps;
 #[cfg(feature = "gui")]
 pub mod shortcuts;
 pub mod webview2;

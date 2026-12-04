@@ -191,6 +191,11 @@ fn main() {
             os_take_first_run_notice,
             os_app_page,
             os_frame_badge,
+            os_keystore_status,
+            os_keystore_create,
+            os_keystore_unlock,
+            os_keystore_lock,
+            os_keystore_settings,
             os_frame_pick_folder,
             os_frame_pick_file,
             os_frame_phone_call,
@@ -239,6 +244,14 @@ fn main() {
             os_armory_repair
         ])
         .setup(move |app| {
+            // SVC-APP-2: the OS keystore: its lock state goes to the shell (the idle lock too) and to every app; the OS session
+            // locking and unlocking is told to every app, and locks the keystore when `keystore.lockOnOsLock` is on.
+            battalion_desktop::commands::set_app_handle(app.handle().clone());
+            battalion_desktop::commands::watch_keystore(app.handle().clone());
+            let h_session = app.handle().clone();
+            if !battalion_desktop::session_lock::watch(move |locked| battalion_desktop::commands::session_changed(&h_session, locked)) {
+                oslog::line("keystore: the OS session lock is not watched on this system");
+            }
             #[cfg(feature = "dev")]
             battalion_desktop::devmode::start(app.handle(), &dev_ids);
             // Apps belong to the run that started them; a leftover of an older run is stopped by its recorded pid. This runs only
@@ -367,6 +380,8 @@ fn main() {
         // Exit: every app is stopped cleanly (its stop, the timeout, then its job); then the OS goes.
         tauri::RunEvent::Exit => {
             if let Some(h) = handle.try_state::<Host>() {
+                // SVC-APP-2: the keystore's keys leave memory before the apps stop.
+                h.vault.lock();
                 for (id, e) in h.armory.exit_os() {
                     eprintln!("stop {id} at exit: {e}");
                 }

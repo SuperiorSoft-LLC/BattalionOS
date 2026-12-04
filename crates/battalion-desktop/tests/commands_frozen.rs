@@ -364,16 +364,47 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
 #[test]
 fn the_os_carries_no_app_engine() {
     // SVC-APP-1 (it replaces CM-A7's `os_frame_services` gate test): the OS core is abstract. The Services app and its engine are
-    // an app's own (its process part, in its own repository); the OS links no Services or Docker crate and serves no Services,
-    // key-vault or phone-relay call. An app that needs native code ships it as its process part (docs/app-abi.md).
+    // an app's own (its process part, in its own repository); the OS links no Services or Docker crate and serves no Services or
+    // phone-relay call. An app that needs native code ships it as its process part (docs/app-abi.md).
+    // SVC-APP-2: the generic tools stay in core (owner rule #1): the keystore and the SSH transport are OS capabilities any app may
+    // ask for (`keystore.*`, `ssh.*`), and the OS keystore's own sheet is the shell's (`os_keystore_*`, main only). They name no app.
     let cargo = read("Cargo.toml");
-    for dep in ["battalion-services", "battalion-docker", "battalion-ssh", "battalion-keystore", "bos-cloud-manager"] {
+    for dep in ["battalion-services", "battalion-docker", "bos-cloud-manager", "bos-backup", "services-engine"] {
         assert!(!cargo.contains(dep), "the OS links {dep}");
+    }
+    let ws = read("../../Cargo.toml");
+    for gone in ["services", "docker", "cloud-manager"] {
+        assert!(!ws.lines().filter(|l| l.contains("crates/")).any(|l| l.contains(gone)), "the workspace builds a {gone} crate again");
     }
     let (src, build, main) = (read("src/commands.rs"), read("build.rs"), read("src/main.rs"));
     let caps = [read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json")].concat();
-    for gone in ["os_frame_services", "os_services_", "os_keystore_", "os_pc_services"] {
+    for gone in ["os_frame_services", "os_services_", "os_pc_services"] {
         assert!(!src.contains(gone) && !build.contains(gone) && !main.contains(gone), "{gone} is back in the OS");
         assert!(!caps.contains(&gone.replace('_', "-")), "{gone} is granted to a window");
+    }
+    for c in ["os-keystore-status", "os-keystore-create", "os-keystore-unlock", "os-keystore-lock", "os-keystore-settings"] {
+        assert!(read("capabilities/main.json").contains(&format!("allow-{c}\"")), "the shell is granted {c}");
+        assert!(!read("capabilities/app.json").contains(c) && !read("capabilities/native.json").contains(c), "{c} is never an app window's: the passphrase is the OS's");
+    }
+    // The generic tools name no app, engine or catalog.
+    let generic = [
+        "../battalion-keystore/src/lib.rs",
+        "../battalion-keystore/src/vault.rs",
+        "../battalion-keystore/src/latch.rs",
+        "../battalion-ssh/src/lib.rs",
+        "../battalion-ssh/src/client.rs",
+        "../battalion-ssh/src/pool.rs",
+        "../battalion-ssh/src/known_hosts.rs",
+        "../battalion-ssh/src/signer.rs",
+        "../battalion-host/src/keyvault.rs",
+        "../battalion-host/src/caps.rs",
+        "src/ssh_caps.rs",
+        "src/session_lock.rs",
+    ];
+    for f in generic {
+        let t = read(f).to_ascii_lowercase();
+        for word in ["services", "docker", "catalog", "droplet", "cloud manager"] {
+            assert!(!t.contains(word), "{f} names '{word}': a core tool must not know an app");
+        }
     }
 }

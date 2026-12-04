@@ -282,6 +282,12 @@ export function winEventFor(frames: readonly FrameEntry[], payload: unknown): { 
   return frame ? { to: frame.window, origin: frame.origin, message: { ...rest, bos: 1, event: "os_win" } } : null;
 }
 
+/** SVC-APP-2: the OS session locked or unlocked (`os://session`): `{bos: 1, event: "os_session", locked}` for every app frame that
+ *  has a window. No permission: it says nothing about any app. */
+export function sessionEvents(frames: readonly FrameEntry[], locked: boolean): { to: unknown; origin: string; message: Record<string, unknown> }[] {
+  return frames.filter((f) => f.window != null).map((f) => ({ to: f.window, origin: f.origin, message: { bos: 1, event: "os_session", locked } }));
+}
+
 /** WM-4: the `os_theme` event for every app frame that has a window (sent at start, on a frame load and on a light/dark change). */
 export function themeEvents(frames: readonly FrameEntry[], tokens: WinTokens): { id: string; to: unknown; origin: string; message: OsThemeEvent }[] {
   return frames.filter((f) => f.window != null).map((f) => ({ id: f.id, to: f.window, origin: f.origin, message: osThemeEvent(tokens) }));
