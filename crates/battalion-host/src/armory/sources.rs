@@ -240,7 +240,10 @@ impl Sources {
         let mut fresh = true;
         for app in installed {
             let channel = app.channel.as_deref().unwrap_or("stable");
-            let Some(e) = listing.apps.iter().find(|e| e.app.id == app.id) else { continue };
+            // KEY-MISMATCH-UPDATE-1: the feed of the entry signed by the pinned key (another publisher's is no update).
+            let pinned = self.armory.load_current(&app.id).ok().flatten().map(|c| c.public_key).unwrap_or_default();
+            let of_id = || listing.apps.iter().chain(&listing.others).filter(|e| e.app.id == app.id);
+            let Some(e) = of_id().find(|e| e.app.public_key.trim() == pinned.trim()).or_else(|| of_id().next()) else { continue };
             if e.app.channels.contains_key(channel) {
                 match self.armory.feed(&e.app, channel) {
                     Ok((_, stale)) => fresh &= !stale,

@@ -58,7 +58,10 @@ export interface NotReady { notReady: true; version: string; reason: string; eta
 export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean; /** DEV-INSTALL-1: a test app from one of that PC's local repos: the fingerprint of its own publisher key. */ testKey?: string | null }
 /** LOCAL-REPO-1: a private local app repo (`os_local_repos`). `registered` = listed in os.json, managed there. */
 export interface LocalRepo { name: string; path: string; registered: boolean; /** ARMORY-LOCAL-2: a folder kept elsewhere; removing it removes only the link. */ linked?: boolean }
-export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[] }
+/** KEY-MISMATCH-UPDATE-1: a source that offers an installed app under ANOTHER publisher key than the one pinned at install. Never an
+ *  update: "Test version X from <source>" / "Switch to <source>", after a confirm that shows `fingerprint`. */
+export interface SourceSwitch { source: string; fromLocalRepo: boolean; channel: string; version?: string | null; newer: boolean; sameKey: boolean; fingerprint?: string | null; unavailable?: string | null }
+export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[]; /** KEY-MISMATCH-UPDATE-1: per installed app id. */ switches?: Record<string, SourceSwitch[]> }
 /** AND-3b: where the page's files are, when the host serves them itself by request interception (Android; absent on the desktop). */
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
@@ -139,6 +142,8 @@ export interface Os {
   updateLater(id: string): Promise<void>;
   /** ARMORY-CHANNEL-SWITCH: move an installed app to another listed channel. Installs nothing; an update still never downgrades. */
   setChannel(id: string, channel: string): Promise<void>;
+  /** KEY-MISMATCH-UPDATE-1: install the version `source` offers and pin its publisher key (`fingerprint` = the one the person confirmed). Data is kept. */
+  switchSource?(id: string, source: string, fingerprint: string): Promise<void>;
   /** An app was updated (`os://app-updated`); returns the unsubscribe. */
   onAppUpdated(cb: (id: string) => void): () => void;
   remove(id: string): Promise<void>;
@@ -335,6 +340,7 @@ export const hostOs: Os = {
   },
   updateLater: async (id) => void (await call("os_update_later", { id })),
   setChannel: async (id, channel) => void (await call("os_set_app_channel", { id, channel })),
+  switchSource: async (id, source, fingerprint) => void (await call("os_switch_app_source", { id, source, fingerprint })),
   onAppUpdated(cb) {
     const sub = tauri().event.listen("os://app-updated", (e) => cb((e.payload as { id: string }).id));
     return () => void sub.then((off) => off());

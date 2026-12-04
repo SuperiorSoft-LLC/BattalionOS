@@ -73,15 +73,16 @@ impl Armory {
         (card.name.filter(|n| !n.trim().is_empty()), icon)
     }
 
-    /// The version the cached feed of the app's channel offers, when newer than `installed`.
-    pub(crate) fn cached_newer(&self, id: &str, installed: &str, channel: Option<&str>) -> Option<String> {
-        let feed = Feed::parse(&std::fs::read_to_string(self.feed_cache(id, channel.unwrap_or("stable"))).ok()?).ok()?;
+    /// The version the cached feed of the app's channel offers, when newer than `installed`. KEY-MISMATCH-UPDATE-1: only the
+    /// feed of a source signed by `key` (the pinned one) counts.
+    pub(crate) fn cached_newer(&self, id: &str, installed: &str, channel: Option<&str>, key: &str) -> Option<String> {
+        let feed = Feed::parse(&std::fs::read_to_string(self.feed_cache(id, channel.unwrap_or("stable"), key)).ok()?).ok()?;
         (Version::parse(&feed.version)? > Version::parse(installed)?).then_some(feed.version)
     }
 
     /// The version the cached feed of the app's channel names, newer or not (no network).
-    pub(crate) fn cached_version(&self, id: &str, channel: Option<&str>) -> Option<String> {
-        Some(Feed::parse(&std::fs::read_to_string(self.feed_cache(id, channel.unwrap_or("stable"))).ok()?).ok()?.version)
+    pub(crate) fn cached_version(&self, id: &str, channel: Option<&str>, key: &str) -> Option<String> {
+        Some(Feed::parse(&std::fs::read_to_string(self.feed_cache(id, channel.unwrap_or("stable"), key)).ok()?).ok()?.version)
     }
 
     /// The version a catalog entry offers on `channel`: read from its feed (the cache when

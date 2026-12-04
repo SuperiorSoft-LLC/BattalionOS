@@ -184,7 +184,7 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 | `os_stop_app` | `id` | main | status |
 | `os_open_app_window` | `id` | main | nothing. Opens the app **inside the BattalionOS window** (BOS-17): checks the app is installed and has a page, brings `main` to the front and emits `os://app-open` (the app id); the shell then fills its app area with the app's page in a frame. It opens no window of its own (the per-app window code stays for the pop out). The name is frozen |
 | `os_close_app_window` | `id` | main, `app-<id>` | nothing; the app process keeps running |
-| `os_catalog` | | main | `{apps:[{id, source, compatible, name, publisher, summary, icon, version}], rejected, sourceErrors, fromCache}`: `icon` only when the catalog gives a `data:image/` or `https:` URL; `version` is what the app's stable feed offers (null when the feed cannot be read) |
+| `os_catalog` | | main | `{apps:[{id, source, compatible, name, publisher, summary, icon, version}], rejected, sourceErrors, fromCache}`: `icon` only when the catalog gives a `data:image/` or `https:` URL; `version` is what the app's stable feed offers (null when the feed cannot be read). KEY-MISMATCH-UPDATE-1: `switches`, `{id: [{source, fromLocalRepo, channel, version, newer, sameKey, fingerprint, unavailable}]}`: for each installed app, the sources signed by another publisher key than the one pinned at install (never an update; `os_switch_app_source` after a confirm that shows `fingerprint`) |
 | `os_local_repos` | | main | LOCAL-REPO-1: `{repos:[{name, path, registered}], label}`: the private local repos (folders under `<home>/local-repos/`, plus os.json `armory.localRepos`). `os_catalog` entries from them carry `fromLocalRepo: true` and `label` "Local, built on this machine" |
 | `os_local_repo_add` | `name` | main | `{name, path, registered}`; makes an empty repo folder |
 | `os_local_repo_rename` | `name`, `newName` | main | `{name, path, registered}`; a repo set in os.json is refused |
@@ -220,6 +220,7 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 
 | `os_update_app` | `id`, `now?` | main | `{id, from, to}`, or `{id, notReady: true, version, reason, etaMs}` when the running app did not get ready within `armory.prepareWaitMs` (UPDATE-LIVE-1: the new version is staged first, the app is asked to get ready and the update applies by itself once it is; `now: true` = "Update now", the app checkpoints at once). Refused: up to date, bad signature, other key. Stops and starts only this app; emits `os://app-updated` when it is done |
 | `os_set_app_channel` | `id`, `channel` | main | nothing. Moves an installed app to another channel its catalog entry lists (refused: not installed, or a channel the entry does not list). Installs nothing: only the app's channel is saved, then the channel's feed is read (a channel with no feed is no offer, not an error). An update from there still refuses a version not newer than the installed one |
+| `os_switch_app_source` | `id`, `source`, `fingerprint` | main | `{id, from, to}` (KEY-MISMATCH-UPDATE-1). Installs the version `source` offers in place of the installed one and pins that source's publisher key: "Test version X from <source>" (an `os_catalog` `switches` offer) and the way back to the release. `fingerprint` is the key fingerprint the person confirmed; another one is refused with the real one and changes nothing. Newer or older both go; the same version, or a lower state schema, is refused. The app's data is kept; a failed start rolls back to the installed version under its old key. An update (`os_update_app`) only ever comes from a source signed by the pinned key |
 | `os_update_later` | `id` | main | `{id, pending}`: "Later". The app is told to carry on; the version applies by itself at the app's next `os_start_app` or the next moment it is idle (checked every `armory.pendingCheckMs`) |
 | `os_rollback_app` | `id` | main | `{id, from, to}`; refused when there is no previous version or the state schema changed |
 | `os_remove_app` | `id` | main | `{ok}`; closes the app's window, stops it, deletes its versions; its state folder stays |
@@ -612,6 +613,7 @@ not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_
 | `os_armory_rollback` | `app` | `os_rollback_app` | `{id, from, to}` |
 | `os_armory_remove` | `app` | `os_remove_app` | `{ok}` |
 | `os_armory_set_channel` | `app`, `channel` | `os_set_app_channel` | nothing |
+| `os_armory_switch_source` | `app`, `source`, `fingerprint` | `os_switch_app_source` | `{id, from, to}` |
 | `os_armory_install_from_folder` | `path`, `allowUnsigned?`, `replaceCatalog?` | `os_install_from_folder` | `{ok, ...}` or `{confirm, message, path}` |
 | `os_armory_local_repos` | | `os_local_repos` | `{repos, label}` |
 | `os_armory_local_repo_add` | `name` | `os_local_repo_add` | the repo |

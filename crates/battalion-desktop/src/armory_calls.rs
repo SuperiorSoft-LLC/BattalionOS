@@ -16,6 +16,7 @@ pub const UPDATE_LATER: &str = "os_armory_update_later";
 pub const ROLLBACK: &str = "os_armory_rollback";
 pub const REMOVE: &str = "os_armory_remove";
 pub const SET_CHANNEL: &str = "os_armory_set_channel";
+pub const SWITCH_SOURCE: &str = "os_armory_switch_source";
 pub const INSTALL_FROM_FOLDER: &str = "os_armory_install_from_folder";
 pub const LOCAL_REPOS: &str = "os_armory_local_repos";
 pub const LOCAL_REPO_ADD: &str = "os_armory_local_repo_add";
@@ -30,7 +31,7 @@ pub const OPEN: &str = "os_armory_open";
 
 /// Every page call, in the order docs/commands.md lists them.
 pub const COMMANDS: &[&str] = &[
-    LIST, CATALOG, INSTALL, UPDATE, UPDATE_LATER, ROLLBACK, REMOVE, SET_CHANNEL, INSTALL_FROM_FOLDER, LOCAL_REPOS, LOCAL_REPO_ADD, LOCAL_REPO_RENAME, LOCAL_REPO_REMOVE, LOCAL_REPO_LINK, OS_STATE, OS_CHECK,
+    LIST, CATALOG, INSTALL, UPDATE, UPDATE_LATER, ROLLBACK, REMOVE, SET_CHANNEL, SWITCH_SOURCE, INSTALL_FROM_FOLDER, LOCAL_REPOS, LOCAL_REPO_ADD, LOCAL_REPO_RENAME, LOCAL_REPO_REMOVE, LOCAL_REPO_LINK, OS_STATE, OS_CHECK,
     OS_SET_CHANNEL, OS_INSTALL, OPEN,
 ];
 

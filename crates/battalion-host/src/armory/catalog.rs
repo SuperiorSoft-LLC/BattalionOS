@@ -28,6 +28,10 @@ pub struct Listing {
     pub from_cache: Vec<String>,
     /// PCREPO-4: each paired PC ("Your PC"): online or offline, and whether its list is the last saved one.
     pub pc: Vec<super::PcListing>,
+    /// KEY-MISMATCH-UPDATE-1: the entries an earlier source already listed for the same id (they are also in `rejected`).
+    /// An installed app is updated from the entry signed by its pinned key, wherever that one is listed; an entry under
+    /// another key is offered only as an explicit source switch ([`Armory::source_offers`]).
+    pub others: Vec<CatalogEntry>,
 }
 
 fn cache_name(key: &str) -> String {
@@ -62,8 +66,13 @@ impl Armory {
     pub(crate) fn catalog_cache_path(&self, source: &str) -> PathBuf {
         self.paths.catalog_dir().join(format!("{}.json", cache_name(source)))
     }
-    pub(crate) fn feed_cache(&self, id: &str, channel: &str) -> PathBuf {
-        self.paths.catalog_dir().join("feeds").join(format!("{id}-{}.json", cache_name(channel)))
+    /// KEY-MISMATCH-UPDATE-1: one cached feed per app, channel AND publisher key, so a feed read from a source signed by another
+    /// key (a Dev local repo next to the release catalog) never stands for the installed publisher's offer. An empty key keeps
+    /// the old per-channel name.
+    pub(crate) fn feed_cache(&self, id: &str, channel: &str, key: &str) -> PathBuf {
+        let key = key.trim();
+        let name = if key.is_empty() { cache_name(channel) } else { cache_name(&format!("{channel}\n{key}")) };
+        self.paths.catalog_dir().join("feeds").join(format!("{id}-{name}.json"))
     }
 
     fn validators_path(&self) -> PathBuf {
@@ -144,11 +153,12 @@ impl Armory {
                     out.rejected.push((app.id.clone(), format!("{src}: channel {u} names a paired PC; only that PC's source may")));
                     continue;
                 }
+                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 if !seen.insert(app.id.clone()) {
                     out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {src})")));
+                    out.others.push(CatalogEntry { app, source: src.clone(), compatible, from_local_repo: false });
                     continue;
                 }
-                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 out.apps.push(CatalogEntry { app, source: src.clone(), compatible, from_local_repo: false });
             }
         }
@@ -183,10 +193,30 @@ impl Armory {
         listing.apps.into_iter().find(|e| e.app.id == id).ok_or_else(|| ArmoryError::NotInCatalog(id.into()))
     }
 
+    /// KEY-MISMATCH-UPDATE-1: every entry the sources list for `id`, the listed one first, then the ones an earlier source
+    /// shadowed (in source order).
+    pub fn entries_of(&self, id: &str) -> Result<Vec<CatalogEntry>> {
+        self.paths.app_dir(id)?;
+        let l = self.catalog()?;
+        let out: Vec<CatalogEntry> = l.apps.into_iter().chain(l.others).filter(|e| e.app.id == id).collect();
+        if out.is_empty() {
+            return Err(ArmoryError::NotInCatalog(id.into()));
+        }
+        Ok(out)
+    }
+
+    /// KEY-MISMATCH-UPDATE-1: the entry an installed app updates from: the one signed by its pinned key, wherever it is listed.
+    /// None under that key: the listed entry (the update then refuses it with `KeyChanged`, as before).
+    pub(crate) fn find_pinned(&self, id: &str, pinned: &str) -> Result<CatalogEntry> {
+        let mut all = self.entries_of(id)?;
+        let i = if pinned.trim().is_empty() { 0 } else { all.iter().position(|e| e.app.public_key.trim() == pinned.trim()).unwrap_or(0) };
+        Ok(all.swap_remove(i))
+    }
+
     /// The feed of one app and channel; `true` = served from the cache.
     pub fn feed(&self, app: &CatalogApp, channel: &str) -> Result<(Feed, bool)> {
         let url = app.channels.get(channel).ok_or_else(|| ArmoryError::NoChannel { id: app.id.clone(), channel: channel.into() })?;
-        let cache = self.feed_cache(&app.id, channel);
+        let cache = self.feed_cache(&app.id, channel, &app.public_key);
         let fresh = self.read_checked(url, self.settings.max_feed_bytes, "feed", &cache, |t| {
             // ARMORY-LOCAL-2: a feed read from a file may name its packages by a path relative to itself.
             let t = match file_url_path(url).as_deref().and_then(Path::parent) {

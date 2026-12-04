@@ -43,6 +43,8 @@ pub enum Confirm {
     Unsigned { id: String, version: String, signing: Signing },
     /// The app is installed from a catalog; the local one would replace it.
     ReplacesCatalog { id: String, installed: String },
+    /// KEY-MISMATCH-UPDATE-1: a switch to another source replaces the app's publisher key with the one of this fingerprint.
+    ReplacesPublisher { id: String, source: String, fingerprint: String },
 }
 
 impl std::fmt::Display for Confirm {
@@ -51,6 +53,7 @@ impl std::fmt::Display for Confirm {
             Confirm::Unsigned { id, version, signing: Signing::OwnKey } => write!(f, "unsigned local app: '{id}' {version} is signed with a key this OS does not know; install it only if you built it"),
             Confirm::Unsigned { id, version, .. } => write!(f, "unsigned local app: '{id}' {version} has no signature; install it only if you built it"),
             Confirm::ReplacesCatalog { id, installed } => write!(f, "'{id}' {installed} is installed from the catalog; installing the local one replaces it"),
+            Confirm::ReplacesPublisher { id, source, fingerprint } => write!(f, "'{id}' from {source} is signed by another publisher (key {fingerprint}); switching replaces the installed app's publisher, confirm that fingerprint"),
         }
     }
 }

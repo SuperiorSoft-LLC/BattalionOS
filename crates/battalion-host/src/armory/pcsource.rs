@@ -897,11 +897,12 @@ impl Armory {
                     out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file on {}", src.name)));
                     continue;
                 }
+                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 if !seen.insert(app.id.clone()) {
                     out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
+                    out.others.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
                     continue;
                 }
-                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
             }
         }

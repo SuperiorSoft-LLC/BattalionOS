@@ -41,6 +41,7 @@ pub mod progress;
 pub mod recover;
 pub mod remove;
 pub mod sources;
+pub mod switch;
 // CORE-OUT-1: the catalog pull-request tooling is developer tooling: it lives in the bos-pack binary, not here.
 pub(crate) mod sig;
 pub mod trust;
@@ -60,6 +61,7 @@ pub use progress::{Progress, ProgressSink};
 pub use recover::Recovered;
 pub use remove::RemoveOptions;
 pub use sources::{Sources, SourcesChange, UpdateSeen};
+pub use switch::{default_channel, SourceOffer};
 pub use update::{Available, UpdateOptions, Updated};
 
 use crate::paths::{BadAppId, Paths};

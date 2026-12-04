@@ -32,7 +32,7 @@ export const ACTION_COMMANDS = ["os_app_action_take", "os_app_action_done"] as c
 
 /** BOS-ARMORY-APP-1: the Armory app's calls (`os_frame_armory`; the host checks that the frame's app holds `armory.manage` and is
  *  installed signed by the OS key). The same names as `armory_calls.rs` COMMANDS (test/frames.test.ts reads it). */
-export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armory_install", "os_armory_update", "os_armory_update_later", "os_armory_rollback", "os_armory_remove", "os_armory_set_channel", "os_armory_install_from_folder", "os_armory_local_repos", "os_armory_local_repo_add", "os_armory_local_repo_rename", "os_armory_local_repo_remove", "os_armory_local_repo_link", "os_armory_os_state", "os_armory_os_check", "os_armory_os_set_channel", "os_armory_os_install", "os_armory_open"] as const;
+export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armory_install", "os_armory_update", "os_armory_update_later", "os_armory_rollback", "os_armory_remove", "os_armory_set_channel", "os_armory_switch_source", "os_armory_install_from_folder", "os_armory_local_repos", "os_armory_local_repo_add", "os_armory_local_repo_rename", "os_armory_local_repo_remove", "os_armory_local_repo_link", "os_armory_os_state", "os_armory_os_check", "os_armory_os_set_channel", "os_armory_os_install", "os_armory_open"] as const;
 export type ArmoryCommand = (typeof ARMORY_COMMANDS)[number];
 
 /** BOS-ARMORY-APP-1: the host events the Armory app hears (`os://armory-progress`, `os://app-state`, `os://os-update`), as page events. */
