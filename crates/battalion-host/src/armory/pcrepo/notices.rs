@@ -182,7 +182,13 @@ pub fn save_seen(dir: &Path, seen: &Seen) -> io::Result<()> {
 
 /// The served catalog now: each listed app's name and its channels' versions (a feed that cannot be read has no version).
 pub fn snapshot(repo_dir: &Path, key: &str, max_catalog: u64, max_feed: u64) -> io::Result<Seen> {
-    let view = super::repo::catalog(Some(repo_dir), Some(key), max_catalog)?;
+    let repo = super::repo::Served { prefix: String::new(), name: String::new(), dir: repo_dir.to_path_buf(), linked: false };
+    snapshot_of(&[repo], Some(key), max_catalog, max_feed)
+}
+
+/// DEV-INSTALL-1: the same over every served repo (the shared one, and the PC's other local repos when they are shared).
+pub fn snapshot_of(repos: &[super::repo::Served], key: Option<&str>, max_catalog: u64, max_feed: u64) -> io::Result<Seen> {
+    let view = super::repo::catalog_of(repos, key, max_catalog)?;
     let v: serde_json::Value = serde_json::from_slice(&view.body).unwrap_or_default();
     let mut out = Seen::new();
     for e in v.get("apps").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
@@ -190,8 +196,11 @@ pub fn snapshot(repo_dir: &Path, key: &str, max_catalog: u64, max_feed: u64) -> 
         let name = e.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
         let mut versions = BTreeMap::new();
         for (chan, url) in e.get("channels").and_then(|c| c.as_object()).cloned().unwrap_or_default() {
-            let Some(file) = url.as_str().and_then(|u| u.rsplit('/').next()) else { continue };
-            let ver = super::repo::feed(repo_dir, id, file, max_feed)
+            let Some(url) = url.as_str() else { continue };
+            // The repo whose prefix the channel url carries (the longest; the shared repo's prefix is empty).
+            let Some(repo) = repos.iter().filter(|r| url.starts_with(&r.prefix)).max_by_key(|r| r.prefix.len()) else { continue };
+            let Some(file) = url.rsplit('/').next() else { continue };
+            let ver = super::repo::feed(&repo.dir, id, file, max_feed)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                 .and_then(|f| f.get("version").and_then(|v| v.as_str()).map(str::to_string));

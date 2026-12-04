@@ -258,10 +258,12 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     let paths = &shared.paths;
     let armory = crate::armory::Settings::load(paths);
     let key = crate::armory::localrepo::device_key(paths);
-    let dir = repo::find(paths, &shared.settings.repo);
+    // DEV-INSTALL-1: the shared repo, and the PC's other local repos when "Share my local repos" is on.
+    let local_repos = shared.share().local_repos;
+    let repos = repo::served(paths, &shared.settings.repo, local_repos);
     match req.path.as_str() {
-        "/v1/hello" => json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "serverTime": now})),
-        "/v1/catalog.json" => match repo::catalog(dir.as_deref(), key.as_deref(), armory.max_catalog_bytes) {
+        "/v1/hello" => json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "localRepos": local_repos, "serverTime": now})),
+        "/v1/catalog.json" => match repo::catalog_of(&repos, key.as_deref(), armory.max_catalog_bytes) {
             Ok(view) => {
                 if req.header("if-none-match").is_some_and(|v| v.split(',').any(|t| t.trim() == view.etag)) {
                     return Response { status: 304, content_type: "application/json", etag: Some(view.etag), body: Body::Bytes(Vec::new()) };
@@ -272,14 +274,15 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
         },
         p => {
             let parts: Vec<&str> = p.split('/').collect();
-            // ["", "v1", "apps", id, file]
-            if parts.len() != 5 || parts[1] != "v1" || parts[2] != "apps" {
-                return error(404, "not found");
-            }
-            let (id, file) = (parts[3], parts[4]);
-            let Some(dir) = dir else { return error(404, "not found") };
-            let Ok(view) = repo::catalog(Some(&dir), key.as_deref(), armory.max_catalog_bytes) else { return error(404, "not found") };
-            let Some(feeds) = view.feeds.get(id) else { return error(404, "not found") };
+            // ["", "v1", "apps", id, file], or DEV-INSTALL-1 ["", "v1", "repos", slug, "apps", id, file]
+            let (prefix, id, file) = match parts.as_slice() {
+                ["", "v1", "apps", id, file] => (String::new(), *id, *file),
+                ["", "v1", "repos", slug, "apps", id, file] if repo::safe_name(slug) => (format!("{}{slug}/", repo::REPOS_PREFIX), *id, *file),
+                _ => return error(404, "not found"),
+            };
+            let Some(dir) = repos.iter().find(|r| r.prefix == prefix).map(|r| r.dir.clone()) else { return error(404, "not found") };
+            let Ok(view) = repo::catalog_of(&repos, key.as_deref(), armory.max_catalog_bytes) else { return error(404, "not found") };
+            let Some(feeds) = view.feeds.get(&format!("{prefix}{id}")) else { return error(404, "not found") };
             if file.ends_with(".json") {
                 if !feeds.contains(file) {
                     return error(404, "not found");

@@ -48,6 +48,7 @@ pub mod update;
 
 pub use bundled::{Bundled, BundledOutcome, BUNDLED_DIR};
 pub use catalog::{CatalogEntry, Listing};
+pub use sig::key_fingerprint;
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
@@ -124,6 +125,10 @@ pub struct Settings {
     pub sources_debounce_ms: u64,
     /// A rescan tick this much later than planned means the machine slept: the remote sources are read at once.
     pub sources_resume_gap_ms: u64,
+    /// DEV-INSTALL-1, "Developer installs" (off by default, per device, revocable): this device also lists the test apps a
+    /// paired PC shares from its other local repos, which are signed by their own publisher keys, not the PC's. Each install
+    /// shows that key's fingerprint first and pins it like any install. Off: those entries are not listed (installed ones stay).
+    pub developer_installs: bool,
 }
 
 impl Default for Settings {
@@ -154,6 +159,7 @@ impl Default for Settings {
             sources_rescan_ms: 30_000,
             sources_debounce_ms: 400,
             sources_resume_gap_ms: 120_000,
+            developer_installs: false,
         }
     }
 }
