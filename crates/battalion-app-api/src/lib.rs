@@ -6,6 +6,7 @@
 
 pub mod abi;
 pub mod catalog;
+pub mod compat;
 pub mod geometry;
 pub mod manifest;
 pub mod runtime;
@@ -15,6 +16,7 @@ pub mod version;
 pub mod windows;
 
 pub use catalog::{Catalog, CatalogApp, Feed, FeedPlatform};
+pub use compat::{ApiRequire, Compat, CompatStatus, OsApi, OS_APIS};
 pub use manifest::{Manifest, ManifestError};
 pub use runtime::{env, Health, PrepareAnswer, PrepareRequest, ReadyError, ReadyFile};
 pub use version::Version;

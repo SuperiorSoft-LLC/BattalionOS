@@ -8,3 +8,5 @@ description = "App contract v1: manifest, ready file, health, catalog v2, feed v
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# APP-COMPAT-1: engines.battalionos ranges (already in the workspace lock).
+semver = "1"

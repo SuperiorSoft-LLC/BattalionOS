@@ -8,6 +8,8 @@
     "notes": { "type": "string" },
     "contract": { "type": "integer", "minimum": 1 },
     "stateSchema": { "type": "integer", "minimum": 1 },
+    "requires": { "description": "APP-COMPAT-1: the offered version's requires, copied from its app.json by the packer.", "type": "array", "items": { "type": "object", "required": ["api", "version"], "properties": { "api": { "type": "string" }, "version": { "type": "string" } } } },
+    "engines": { "description": "APP-COMPAT-1: the offered version's engines, copied from its app.json.", "type": "object", "additionalProperties": { "type": "string" } },
     "platforms": {
       "type": "object",
       "minProperties": 1,
