@@ -385,7 +385,8 @@ export const hostOs: Os = {
     testNotice: async () => (await call<{ phones: number }>("os_pc_repo_test_notice")).phones,
     deviceApprove: async (deviceId, enabled) => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_device_approve", { deviceId, enabled })).devices,
     approvals: () => call<{ pending: unknown[]; audit: ApprovalAudit[] }>("os_pc_repo_approvals"),
-    localRepos: (on, s) => call<PcRepoStatus>("os_pc_repo_set", { enabled: s.enabled, lan: s.lan, localRepos: on }),
+    // destructured: scripts/scan reads a dotted "lan" as a host name
+    localRepos: (on, { enabled, lan }) => call<PcRepoStatus>("os_pc_repo_set", { enabled, lan, localRepos: on }),
   },
   pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
   pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),
