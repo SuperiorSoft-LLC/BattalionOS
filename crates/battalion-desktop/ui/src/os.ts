@@ -55,7 +55,7 @@ export type FolderResult =
 export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean }
 /** UPDATE-LIVE-1: what `os_update_app` answers when the running app did not get ready in time (the new version stays staged). */
 export interface NotReady { notReady: true; version: string; reason: string; etaMs?: number | null }
-export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean }
+export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean; /** DEV-INSTALL-1: a test app from one of that PC's local repos: the fingerprint of its own publisher key. */ testKey?: string | null }
 /** LOCAL-REPO-1: a private local app repo (`os_local_repos`). `registered` = listed in os.json, managed there. */
 export interface LocalRepo { name: string; path: string; registered: boolean; /** ARMORY-LOCAL-2: a folder kept elsewhere; removing it removes only the link. */ linked?: boolean }
 export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[] }
@@ -114,6 +114,8 @@ export interface Os {
   pcPair?(payload: string, deviceName: string): Promise<void>;
   pcUnpair?(id: string): Promise<void>;
   pcAutoUpdate?(): Promise<void>;
+  /** DEV-INSTALL-1: "Developer installs" on this device: `on` given sets it; answers the switch. Optional: an older host has none. */
+  developerInstalls?(on?: boolean): Promise<boolean>;
   /** PERSONAL-APPS-1: the personal apps waiting for the person's Install / Decline. Optional: a host without them shows no prompt. */
   personalRequests?(): Promise<PersonalOffer[]>;
   /** PERSONAL-APPS-1: the person's click. Only this installs a personal app. */
@@ -313,6 +315,7 @@ export const hostOs: Os = {
   pcPair: async (payload, deviceName) => void (await call("os_pc_pair", { payload, deviceName })),
   pcUnpair: async (id) => void (await call("os_pc_unpair", { id })),
   pcAutoUpdate: async () => void (await call("os_pc_auto_update")),
+  developerInstalls: async (on) => (await call<{ on: boolean }>("os_developer_installs", on === undefined ? {} : { on })).on,
   personalRequests: () => call<PersonalOffer[]>("os_personal_requests"),
   personalAnswer: (rid, approve) => call<PersonalAnswer>("os_personal_answer", { rid, approve }),
   onPersonalRequest(cb) {
@@ -382,6 +385,7 @@ export const hostOs: Os = {
     testNotice: async () => (await call<{ phones: number }>("os_pc_repo_test_notice")).phones,
     deviceApprove: async (deviceId, enabled) => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_device_approve", { deviceId, enabled })).devices,
     approvals: () => call<{ pending: unknown[]; audit: ApprovalAudit[] }>("os_pc_repo_approvals"),
+    localRepos: (on, s) => call<PcRepoStatus>("os_pc_repo_set", { enabled: s.enabled, lan: s.lan, localRepos: on }),
   },
   pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
   pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),

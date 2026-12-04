@@ -9,7 +9,7 @@ import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { tabSwitched } from "./pcNotices";
-import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
+import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { offerOf, pairConfirmText } from "./pairLink";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
@@ -516,6 +516,8 @@ export interface PcActions {
   unpair(id: string): Promise<void>;
   /** pcRepo.autoUpdate on: the host updates the apps from the PC that have a newer version; off: it does nothing. */
   autoUpdate(): Promise<void>;
+  /** DEV-INSTALL-1: "Developer installs" on this device: `on` given sets it; answers the switch. Absent: no switch. */
+  developerInstalls?(on?: boolean): Promise<boolean>;
   /** A PC was paired or unpaired, or it is time to ask the PC again: the catalog is read again. */
   changed(): void;
   /** PUSH-1 (Android): notices from the PC while BattalionOS is closed. Absent: no notices section. */
@@ -534,6 +536,18 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
   const [unpair, setUnpair] = useState<string | null>(null);
   // PCREPO-5: a deep link or a scan, checked by the host; nothing pairs until the person taps Pair here.
   const [confirm, setConfirm] = useState<{ text: string; name: string } | null>(null);
+  // DEV-INSTALL-1: turning Developer installs on asks first (its warning); off is at once.
+  const [devAsk, setDevAsk] = useState(false);
+  const setDev = (on: boolean) =>
+    void pc.developerInstalls?.(on).then(
+      () => {
+        setDevAsk(false);
+        setError(null);
+        pc.changed();
+        return load();
+      },
+      (e) => setError(String(e)),
+    );
   const load = () => pc.list().then(setInfo, (e) => setError(String(e)));
   const take = (t: string | null) =>
     offerOf(t, (p) => pc.check(p)).then((o) => {
@@ -638,6 +652,18 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
           )}
         </div>
       )}
+      {pc.developerInstalls && info && sources.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border bg-card p-3" aria-label={DEV_INSTALLS_LABEL}>
+          <span className="flex items-center justify-between gap-2">
+            <label htmlFor="pc-dev-installs" className="text-sm font-medium">{DEV_INSTALLS_LABEL}</label>
+            <Switch id="pc-dev-installs" checked={!!info.developerInstalls} onCheckedChange={(on) => (on ? setDevAsk(true) : setDev(false))} aria-label={DEV_INSTALLS_LABEL} />
+          </span>
+          <span className="text-xs text-muted-foreground">{DEV_INSTALLS_HINT}</span>
+          {devAsk && (
+            <ConfirmBlock label={`Turn on ${DEV_INSTALLS_LABEL}`} text={DEV_INSTALLS_HINT} confirm="Turn on" onConfirm={() => setDev(true)} onCancel={() => setDevAsk(false)} />
+          )}
+        </div>
+      )}
       {info && sources.length === 0 && <EmptyState icon={<Monitor />} title="No PC paired yet" hint="Pair your PC above and its apps show here." />}
       {sources.map((p) => {
         const ids = pcAppIds(m.catalog, p.source);
@@ -699,6 +725,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
                     icon={<AppIcon icon={iconOf(m, id)} className="size-5" />}
                     trailing={
                       <span className="flex items-center gap-1">
+                        {entry?.testKey && <Chip tone="amber">Test app</Chip>}
                         <StateChip m={m} id={id} />
                         {!installed && !working && entry?.compatible !== false && !entry?.unavailable && (
                           <Button size="xs" disabled={offline} onClick={() => setAsk(id)} aria-label={`Install ${labelOf(m, id)}`}>
@@ -719,7 +746,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
                   {ask === id && (
                     <ConfirmBlock
                       label={`Install ${labelOf(m, id)}`}
-                      text={pcInstallText(labelOf(m, id), entry?.version, p.name)}
+                      text={pcInstallText(labelOf(m, id), entry?.version, p.name, entry?.testKey)}
                       confirm="Install"
                       onConfirm={() => {
                         setAsk(null);
