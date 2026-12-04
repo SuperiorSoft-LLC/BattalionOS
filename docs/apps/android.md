@@ -95,3 +95,31 @@ user-mode network loses single bytes on a large host-to-guest download (measured
 Android Emulator 36.3.10). Pairing and the list work; a package over about 60 KB then fails with "cannot decrypt peer's
 message", which is TLS refusing the damaged bytes. On the emulator, use `adb reverse tcp:18994 tcp:18994` and paste the
 QR text as the PC prints it (its `127.0.0.1` endpoint). A real phone on Wi-Fi or Tailscale is not affected.
+
+## Test apps from the PC's local repos (DEV-INSTALL-1)
+
+A paired phone can install an app straight from one of the PC's local repos (Armory > Local repos on the PC, linked
+checkouts such as `Dev\local-repo` included) before anything is released. Two switches, both off by default:
+
+- On the PC: Settings > Your phone > **Share my local repos with my phone** (share.json `localRepos`). The PC then also
+  serves each of its other local repos at `/v1/repos/<slug>/...`, with the trust rule of its own Armory: a linked repo's
+  entries carry their own publisher key, any other repo's must be signed with the PC's device key.
+- On the phone: Armory > Your PC > **Developer installs** (os.json `armory.developerInstalls`). Only then does the phone
+  list those test apps (marked "Test app"). The first install shows the fingerprint of the app's own publisher key; once
+  installed, the app is pinned to that key like any other, so its updates must come signed by the same key. Turning it off
+  hides them again and stops their updates; installed apps stay.
+
+A republish in the repo shows on the phone like any update from Your PC: a "New from your PC" notice, and the newer
+version on the next read (`pcRepo.pollMinutes`, a tab switch, or coming back to the front).
+
+### Away from home
+
+The phone reaches the PC at the addresses the pairing code names. With "Allow on my home network" off, the PC listens on
+loopback only and the code names `127.0.0.1`. To reach it remotely with no LAN mode and no firewall change, forward a
+Tailscale address to that loopback port and advertise it:
+
+1. On the PC (Tailscale on): `tailscale serve --bg --tcp 18994 tcp://127.0.0.1:18994`.
+2. In the PC's os.json: `"pcRepo": {"advertise": ["<pc-name>.<tailnet>.ts.net"]}` (`host` or `host:port`).
+3. Pair the phone again (Tailscale on the phone too). The code names the advertised address first, then `127.0.0.1`.
+
+The TLS stays pinned end to end: the forwarder only passes the bytes on.

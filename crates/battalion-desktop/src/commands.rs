@@ -2084,6 +2084,14 @@ async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option
 #[tauri::command]
 pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
+    // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
+    #[cfg(target_os = "android")]
+    {
+        let a = host.armory.clone();
+        if !blocking(move || a.developer_installs()).await? {
+            return Err("turn on Developer installs (Armory > Your PC) to install an app from a file [developer_installs_off]".into());
+        }
+    }
     let path = match path {
         Some(p) => p,
         None => match shell_pick(&window, file.unwrap_or(false), "Install an app from a folder").await? {

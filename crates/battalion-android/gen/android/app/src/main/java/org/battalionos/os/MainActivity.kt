@@ -70,6 +70,29 @@ class MainActivity : TauriActivity() {
       val send = pairToShell
       if (send != null) send(JSONObject().put("ev", "pairLink").put("text", link)) else pendingPair = link
     }
+    // DEV-INSTALL-1: a `.bosapp` opened with BattalionOS or shared to it: copied in, and the path goes to the shell (now, or on
+    // its "hello" on `bosPackage`). The shell has the host check it and the person confirm; nothing installs here.
+    if (pairLinkOf(i) == null && i?.action != PcNotices.ACTION_OPEN && i?.action != OsUpdate.ACTION_STATUS) {
+      PackageIn.uriOf(i)?.let { uri ->
+        val ctx = applicationContext
+        Thread {
+          val ev = PackageIn.take(ctx, uri)
+          val send = packageToShell
+          if (send != null) send(ev) else pendingPackage = ev
+        }.start()
+      }
+    }
+  }
+
+  // DEV-INSTALL-1: the shell's channel for app packages (`bosPackage`): op "hello" takes the package that opened BattalionOS,
+  // op "pick" opens Android's file picker (Armory > Install from file); each answers `{ev: "package", path, name}` or `{error}`.
+  @Volatile private var pendingPackage: JSONObject? = null
+  @Volatile private var packageToShell: ((JSONObject) -> Unit)? = null
+  private val pickPackage = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+    val send = packageToShell ?: return@registerForActivityResult
+    if (uri == null) { send(JSONObject().put("ev", "package").put("cancelled", true)); return@registerForActivityResult }
+    val ctx = applicationContext
+    Thread { send(PackageIn.take(ctx, uri)) }.start()
   }
 
   // PCREPO-5: a `battalion://pair` link (the PC's QR read by the camera app). Only the text goes on: it is untrusted, so the shell
@@ -158,6 +181,20 @@ class MainActivity : TauriActivity() {
         "scan" -> NativeCalls.scan(this) { ok, v ->
           send(JSONObject().put("ev", "scan").put("ok", ok).apply { if (ok) put("text", v ?: JSONObject.NULL) else put("error", v) })
         }
+      }
+    }
+    WebViewCompat.addWebMessageListener(webView, "bosPackage", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
+      if (!isMainFrame) return@addWebMessageListener
+      val send: (JSONObject) -> Unit = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
+      packageToShell = send
+      val m = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (_: Exception) { return@addWebMessageListener }
+      when (m.optString("op")) {
+        "hello" -> {
+          val ev = pendingPackage
+          pendingPackage = null
+          if (ev != null) send(ev)
+        }
+        "pick" -> runOnUiThread { pickPackage.launch(arrayOf("application/octet-stream", "application/zip", "application/x-bosapp")) }
       }
     }
     WebViewCompat.addWebMessageListener(webView, "bosNotices", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->

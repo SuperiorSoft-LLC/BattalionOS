@@ -89,6 +89,11 @@ pub struct Settings {
     pub notice_scan_ms: u64,
     /// REMOTE-APPROVE-1: how far a phone's signed answer may be from the PC's clock (and how long its nonce is kept).
     pub approval_window_ms: u64,
+    /// DEV-INSTALL-1: extra addresses the pairing code names first (`host` or `host:port`, e.g. this PC's Tailscale name when
+    /// `tailscale serve --tcp <port> tcp://127.0.0.1:<port>` forwards to the loopback server), so a phone away from home
+    /// reaches the PC with no LAN mode and no firewall change. Nothing more listens here; the TLS stays pinned end to end.
+    /// Empty by default. A phone paired before keeps the addresses it was given (pair it again).
+    pub advertise: Vec<String>,
 }
 
 impl Default for Settings {
@@ -108,6 +113,7 @@ impl Default for Settings {
             notice_ttl_ms: 7 * 24 * 60 * 60_000,
             notice_scan_ms: 60_000,
             approval_window_ms: 60 * 60_000,
+            advertise: Vec::new(),
         }
     }
 }
@@ -395,6 +401,8 @@ impl PcRepo {
         let lan = self.share().lan;
         let endpoints = if lan { rank(&route_sources(), addr.port()) } else { Vec::new() };
         let endpoints = if endpoints.is_empty() { vec![format!("https://127.0.0.1:{}", addr.port())] } else { endpoints };
+        // DEV-INSTALL-1: the advertised addresses (a forwarder such as Tailscale Serve) come first.
+        let endpoints = with_advertised(&self.shared.settings.advertise, addr.port(), endpoints);
         let (code, expires_at) = self.shared.codes.lock().unwrap().issue(now_ms());
         let name = self.shared.name();
         let payload = payload(&endpoints, &pin, &code);
@@ -723,6 +731,31 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// DEV-INSTALL-1: `pcRepo.advertise` (each `host` or `host:port`; no port = the server's) as `https://` endpoints, ahead of
+/// `rest`. An entry that is not a plain host[:port] (a scheme, a path, a space, a user) is skipped; duplicates go.
+pub fn with_advertised(advertise: &[String], port: u16, rest: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in advertise.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        if a.contains("://") || a.contains(['/', '?', '#', '@', ' ', ',', '&']) {
+            continue;
+        }
+        let has_port = match a.rfind(']') {
+            Some(b) => a[b..].contains(':'),
+            None => a.contains(':'),
+        };
+        let e = if has_port { format!("https://{a}") } else { format!("https://{a}:{port}") };
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    for e in rest {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
 /// The short `battalion://pair?v=2` text (PCREPO-8; module doc). `cert_pin` is the hex pin; the QR carries it as base64url.
 pub fn payload(endpoints: &[String], cert_pin: &str, code: &str) -> String {
     // `:` and `[ ]` stay as they are (a host:port, or a bracketed IPv6 address); anything else is %-encoded.
@@ -784,6 +817,18 @@ mod tests {
         let p = payload(&[format!("https://{home}:18994"), "https://100.101.102.103:18995".into()], &"ff".repeat(32), "ABCD-EFGH-JKMN-PQRS");
         assert_eq!(p, format!("battalion://pair?v=2&e={home},100.101.102.103:18995&c=__________________________________________8&k=ABCDEFGHJKMNPQRS"));
         assert!(p.len() <= 150, "{} chars: {p}", p.len());
+    }
+
+    #[test]
+    fn advertised_addresses_come_first_take_the_port_and_skip_junk() {
+        let rest = vec!["https://127.0.0.1:18994".to_string()];
+        let adv = ["pc.tail1234.ts.net".to_string(), "pc.example.com:443".into(), "https://evil.example".into(), "a/b".into(), " ".into(), "pc.tail1234.ts.net".into()];
+        assert_eq!(with_advertised(&adv, 18994, rest.clone()), vec!["https://pc.tail1234.ts.net:18994", "https://pc.example.com:443", "https://127.0.0.1:18994"]);
+        assert_eq!(with_advertised(&[], 18994, rest.clone()), rest);
+        // The QR carries them (the default port is left out), and the phone reads them back in that order.
+        let p = payload(&with_advertised(&adv[..1], 18994, rest), &"ab".repeat(32), "ABCD-EFGH-JKMN-PQRS");
+        assert!(p.contains("e=pc.tail1234.ts.net,127.0.0.1&"), "{p}");
+        assert!(Settings::default().advertise.is_empty());
     }
 
     #[test]

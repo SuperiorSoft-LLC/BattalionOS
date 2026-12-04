@@ -11,6 +11,7 @@ import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { tabSwitched } from "./pcNotices";
 import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { offerOf, pairConfirmText } from "./pairLink";
+import { INSTALL_FROM_FILE, INSTALL_FROM_FILE_HINT } from "./packageIn";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
 
@@ -96,6 +97,11 @@ export interface FolderActions {
   changed(): void;
   /** REF-UI-5: the host answered for this app: its op state (and the progress it reported) ends, like any app op. */
   settled?(id: string): void;
+  /** DEV-INSTALL-1 (Android): open the system file picker for a .bosapp; it arrives as `incoming`. Present: the phone's
+   *  "Install from file" bar replaces the desktop's folder buttons. */
+  pick?(): void;
+  /** DEV-INSTALL-1 (Android): the latest package handed over (opened with BattalionOS, shared, or picked); `n` grows each time. */
+  incoming?: { path: string; name: string; n: number } | { error: string; n: number } | null;
 }
 
 /** ARMORY-LOCAL-2: run one folder install, asking for each confirm the host needs, then report. */
@@ -167,6 +173,30 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
 /** ARMORY-LOCAL-2: the "Install from folder…" bar (a folder, or a .bosapp package file). */
 function InstallFromFolder({ f, m }: { f: FolderActions; m: Model }) {
   const { run, view, busy } = useFolderInstall(f, m);
+  const [refused, setRefused] = useState<string | null>(null);
+  // DEV-INSTALL-1: a package handed over by the phone (open with, share, the picker) runs the same checked install.
+  useEffect(() => {
+    const p = f.incoming;
+    if (!p) return;
+    if ("path" in p) {
+      setRefused(null);
+      run({ path: p.path });
+    } else setRefused(p.error);
+  }, [f.incoming?.n]);
+  if (f.pick) {
+    return (
+      <div className="flex flex-col gap-2" data-install-from-file>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => f.pick!()}>
+            {INSTALL_FROM_FILE}
+          </Button>
+          <span className="text-xs text-muted-foreground">{INSTALL_FROM_FILE_HINT}</span>
+        </div>
+        {refused && <RefusalBanner text={refused} onDismiss={() => setRefused(null)} />}
+        {view}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-2" data-install-from-folder>
       <div className="flex flex-wrap items-center gap-2">
@@ -372,6 +402,13 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
   useEffect(() => {
     if (focus) setPage(focus.id);
   }, [focus?.n]);
+  // DEV-INSTALL-1: a package handed over by the phone opens the Installed tab, where its install and confirm show.
+  useEffect(() => {
+    if (folder?.incoming) {
+      setPage(null);
+      setTab("installed");
+    }
+  }, [folder?.incoming?.n]);
   // PCREPO-6: switching to Your PC asks the PC again.
   const pickTab = (t: string) => {
     setTab(t);
