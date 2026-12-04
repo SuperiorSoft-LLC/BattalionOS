@@ -608,6 +608,11 @@ ask for that origin again for `net.denyCooldownMs`. Settings lists every app's o
 **Events to the page.** `{bos: 1, event: "os_schedule", name}` to that app's frames only when its schedule is due
 (`os://app-wake`); `{bos: 1, event: "os_network", changed: true}` to every app frame when the network changed (`os://network`).
 
+**On a phone** (BattalionOS Android) a page has the same three capabilities, calls and sheets (origin, keystore unlock, Settings >
+Connections): its slot's requests reach the shell, which calls `os_frame_cap` as on the desktop. The phone has no process parts,
+so no capability server: the OS keeps a page-only dispatch (`keystore.*`, `net.*`, `schedule.*`; never `ssh.*`). The phone does
+not watch the network, so `os_network` is not sent there.
+
 | Command | Args | Who | Returns |
 |---|---|---|---|
 | `os_frame_cap` | `id` (the calling frame's app), `cmd`, `args?` | main, `win-<id>-<n>` | the capability's value for app `id` (its installed manifest's permissions) |

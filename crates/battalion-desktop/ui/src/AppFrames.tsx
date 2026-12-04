@@ -162,8 +162,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     // FS-API-1: the file calls under the OS root (desktop; a phone has none yet).
     fs: phone ? undefined : (id, cmd, args) => os.frameFs(id, cmd, args),
     store: os.frameStore ? (id, cmd, args) => os.frameStore!(id, cmd, args) : undefined,
-    // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page (desktop; a phone has no OS capabilities yet).
-    cap: phone || !os.frameCap ? undefined : (id, cmd, args) => os.frameCap!(id, cmd, args),
+    // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page; on a phone too (PHONE-PICKER-BUG-1 add-on: the phone OS answers os_frame_cap).
+    cap: os.frameCap ? (id, cmd, args) => os.frameCap!(id, cmd, args) : undefined,
     // OPEN-WITH-1: the host picks the app (named, or the remembered default); otherwise the person chooses here.
     openWith:
       phone || !os.frameOpenWith

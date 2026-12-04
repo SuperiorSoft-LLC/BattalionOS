@@ -70,6 +70,17 @@ pub fn run() {
             os_open_with_pick,
             os_open_with_defaults,
             os_frame_open_file_take,
+            // PHONE-PICKER-BUG-1 add-on: the OS capabilities of an app's page on the phone (keystore.*, net.*, schedule.*: OS-GAP-NET-1's
+            // os_cap_call), the origin sheet and Settings > Connections, and the keystore sheet the page's keystore.* unlocks through.
+            os_frame_cap,
+            os_net_origin_answer,
+            os_net_grants,
+            os_net_grant_revoke,
+            os_keystore_status,
+            os_keystore_create,
+            os_keystore_unlock,
+            os_keystore_lock,
+            os_keystore_settings,
             // PCREPO-4: "Your PC", the paired PC as an Armory source.
             os_pc_sources,
             os_pc_pair_check,
@@ -112,6 +123,10 @@ pub fn run() {
                 host.sup.hold(id);
             }
             app.manage(host);
+            // PHONE-PICKER-BUG-1 add-on: a page's keystore.* / net.* prompts and schedule wakes reach the shell through the app handle
+            // (as on the desktop), and the keystore's lock state (the idle lock too) goes to the shell and every page.
+            battalion_desktop::commands::set_app_handle(app.handle().clone());
+            battalion_desktop::commands::watch_keystore(app.handle().clone());
             for (id, r) in app.state::<Host>().sup.recover_all() {
                 if let Err(e) = r {
                     eprintln!("recover {id}: {e:?}");
