@@ -72,6 +72,9 @@ export function pack({ app = "dist-app", out = "out", baseUrl, platforms = ["win
   const base = baseUrl ? (baseUrl.endsWith("/") ? baseUrl : baseUrl + "/") : pathToFileURL(outDir + sep).href;
   /** @type {{ version: string, contract: number, stateSchema: number, platforms: Record<string, FeedPlatform> }} */
   const feed = { version: manifest.version, contract: manifest.contract?.max ?? 1, stateSchema: manifest.state?.schema ?? 1, platforms: {} };
+  // APP-COMPAT-1: the OS judges an offered version before it downloads it, from these two (copied from app.json).
+  if (Array.isArray(manifest.requires) && manifest.requires.length) feed.requires = manifest.requires;
+  if (manifest.engines && Object.keys(manifest.engines).length) feed.engines = manifest.engines;
   for (const platform of platforms) {
     const name = `${manifest.id}-${manifest.version}-${platform}.bosapp`;
     const signature = signBytes(key, bytes, name, now);

@@ -73,9 +73,11 @@ fn start_caps(_paths: &Paths, _sup: &Supervisor, _vault: &battalion_host::keyvau
 }
 
 impl Host {
-    pub fn new(paths: Paths) -> Host {
+    /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
+    /// Armory judges each app's `minOs` and APP-COMPAT-1 `engines.battalionos` against it.
+    pub fn new(paths: Paths, os_version: &str) -> Host {
         let sup = Supervisor::new(paths.clone());
-        let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), env!("CARGO_PKG_VERSION")));
+        let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), os_version));
         // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
         // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
         if let Some(f) = crate::osupdate::feed() {

@@ -114,7 +114,7 @@ pub fn run() {
                 eprintln!("catalog sources: {e}");
             }
             // BOS-DEFAULT-INF: the plan's apps are installed on the first open, as on the desktop (once; a removed app stays removed).
-            let host = Host::new(paths).with_first_run_plan(PLAN);
+            let host = Host::new(paths, &app.package_info().version.to_string()).with_first_run_plan(PLAN);
             if let Some(id) = &plan.hold {
                 host.sup.hold(id);
             }
