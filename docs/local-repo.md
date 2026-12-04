@@ -88,6 +88,28 @@ locally signed Armory may hold `armory.manage` in it). `release-os.ps1` adds the
 
 Run them with `cargo test -p battalion-desktop --no-default-features --test local_repo_guard --test commands_frozen`.
 
+## Your own BattalionOS reads it (apps)
+
+SVC-APP-1. The local repo is a source like GitHub: your installed BattalionOS can install apps from it, with no test build and
+no second OS. Pack it with relative urls, then link the folder:
+
+```
+pwsh scripts/local-os-repo.ps1 catalog -Linkable
+```
+
+In BattalionOS: Armory > Local repos > type a name > **Add folder...** > pick `%USERPROFILE%\BattalionOS Files\Dev\local-repo`.
+That is a linked local repo (ARMORY-LOCAL-2, in every release since 0.2.13). It is read from disk: no server, no loopback
+http, no developer setting. Each channel url is relative to `catalog.json` and each package url relative to its feed, so every
+url is a file inside the folder. Each entry's own key is pinned at the first install, as for any catalog. An app that asks for
+a privileged permission (`armory.manage`) still needs the OS publisher key, so the local Armory entry is listed but refused.
+An id that a remote source already lists keeps the remote entry.
+
+Without `-Linkable` the catalog keeps absolute `http://127.0.0.1:18981/...` urls for the test instances below. A linked repo
+refuses those, and an http catalog cannot resolve relative urls, so each run writes one shape or the other.
+
+OS updates do not come from here: a release build takes them only from its compiled-in GitHub feed and key (owner decision,
+SVC-APP-1). A build reaches you through the normal release.
+
 ## A dev build against the local repo
 
 ```
