@@ -79,8 +79,8 @@ type Prints = BTreeMap<String, String>;
 
 #[derive(Default)]
 struct Seen {
-    local: Option<Prints>,
-    remote: Option<Prints>,
+    local_seen: Option<Prints>,
+    remote_seen: Option<Prints>,
     /// Installed app -> the newer version its cached feed offers (absent: none).
     offered: Option<BTreeMap<String, (String, String)>>,
 }
@@ -113,7 +113,7 @@ impl Sources {
         let local = self.local_prints();
         let offered = self.offered_now();
         let mut s = self.seen();
-        s.local = Some(local);
+        s.local_seen = Some(local);
         s.offered = Some(offered);
     }
 
@@ -128,8 +128,8 @@ impl Sources {
         let now = self.local_prints();
         let changed = {
             let mut s = self.seen();
-            let c = changed_keys(s.local.as_ref(), &now);
-            s.local = Some(now);
+            let c = changed_keys(s.local_seen.as_ref(), &now);
+            s.local_seen = Some(now);
             c
         };
         if !changed.is_empty() {
@@ -157,8 +157,8 @@ impl Sources {
             let now = remote_prints(&listing);
             let changed = {
                 let mut s = self.seen();
-                let c = changed_keys(s.remote.as_ref(), &now);
-                s.remote = Some(now);
+                let c = changed_keys(s.remote_seen.as_ref(), &now);
+                s.remote_seen = Some(now);
                 c
             };
             if !changed.is_empty() {
