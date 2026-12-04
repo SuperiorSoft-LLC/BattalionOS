@@ -220,3 +220,100 @@ fn installs_what_a_real_publisher_wrote() {
     a.install(&id, &ch).unwrap();
     assert!(Current::load(&paths.current_json(&id).unwrap()).unwrap().is_some());
 }
+
+// ---- SOURCES-LIVE-1: the OS notices a source change by itself ----------------------------------------------------------
+
+fn live(w: &World, sources: Vec<String>, loopback: bool) -> battalion_host::armory::Sources {
+    let sup = common::sup(w.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
+    let st = Settings { sources, dev_allow_loopback_http: loopback, ..Settings::default() };
+    let a = Armory::with_parts(w.paths.clone(), sup, "1.0.0", st, Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: loopback }));
+    battalion_host::armory::Sources::new(Arc::new(a))
+}
+
+#[test]
+fn a_repo_dropped_in_by_hand_and_a_republished_version_are_noticed() {
+    let w = World::new("live-local");
+    let s = live(&w, vec![], false);
+    s.prime();
+    assert!(s.check_local().is_none(), "nothing changed yet");
+    // (a) a repo written by hand, not through any OS command
+    w.publish("Dropped", "hello", "1.0.0", &w.device, &w.device);
+    let c = s.check_local().expect("the new repo is seen");
+    assert!(c.has("local") && c.sources.contains(&"local:Dropped".to_string()), "{c:?}");
+    assert!(s.check_local().is_none(), "seen once");
+    s.armory().install("hello", "stable").unwrap();
+    // (b) a newer version published into it: the installed app is offered it, with no page open
+    w.publish("Dropped", "hello", "1.0.1", &w.device, &w.device);
+    let c = s.check_local().expect("the republish is seen");
+    assert!(c.has("updates"), "{c:?}");
+    assert_eq!((c.updates[0].id.as_str(), c.updates[0].installed.as_str(), c.updates[0].available.as_str()), ("hello", "1.0.0", "1.0.1"));
+    let listed = s.armory().installed().unwrap();
+    assert_eq!(listed[0].available.as_deref(), Some("1.0.1"), "the update mark reads the refreshed feed");
+    // the repo removed by hand
+    std::fs::remove_dir_all(w.paths.root().join("local-repos/dropped")).unwrap();
+    assert!(s.check_local().expect("the removal is seen").sources.contains(&"local:Dropped".to_string()));
+}
+
+#[test]
+fn an_os_json_edit_changes_the_sources_without_a_restart() {
+    let w = World::new("live-osjson");
+    let cat = w.root.join("remote-catalog.json");
+    let remote_key = SigningKey::from_bytes(&[7; 32]);
+    std::fs::write(&cat, serde_json::json!({"schema":2,"apps":[{"id":"far","name":"Far","publicKey":pub_b64(&remote_key),"contract":{"min":1,"max":1},"channels":{"stable":file_url(&w.root.join("f.json"))}}]}).to_string()).unwrap();
+    let s = live(&w, vec![], false);
+    s.prime();
+    assert!(s.armory().catalog().unwrap().apps.is_empty());
+    std::fs::write(w.paths.os_json(), serde_json::json!({"armory": {"sources": [file_url(&cat)]}}).to_string()).unwrap();
+    let c = s.check_local().expect("the edit is seen");
+    assert!(c.has("settings"), "{c:?}");
+    assert_eq!(s.armory().source_urls(), vec![file_url(&cat)]);
+    assert_eq!(s.armory().catalog().unwrap().apps[0].app.id, "far", "the new source is read by the same Armory");
+    // an os.json caught half way through a save changes nothing
+    std::fs::write(w.paths.os_json(), "{\"armory\": {\"sour").unwrap();
+    assert!(s.check_local().is_none());
+    assert_eq!(s.armory().source_urls(), vec![file_url(&cat)]);
+}
+
+#[test]
+fn a_remote_catalog_is_read_conditionally_and_its_change_is_noticed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let w = World::new("live-remote");
+    let remote_key = SigningKey::from_bytes(&[7; 32]);
+    let body = Arc::new(std::sync::Mutex::new(String::new()));
+    let set = |name: &str| {
+        *body.lock().unwrap() = serde_json::json!({"schema":2,"apps":[{"id":"far","name":name,"publicKey":pub_b64(&remote_key),"contract":{"min":1,"max":1},"channels":{"stable":"far/stable.json"}}]}).to_string();
+    };
+    set("Far");
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/catalog.json", server.server_addr().to_ip().unwrap());
+    let (hits, not_modified) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b2, h2, n2) = (body.clone(), hits.clone(), not_modified.clone());
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            h2.fetch_add(1, Ordering::SeqCst);
+            let text = b2.lock().unwrap().clone();
+            let etag = format!("\"{}\"", battalion_host::armory::sha256_hex(text.as_bytes()));
+            let sent = req.headers().iter().find(|h| h.field.equiv("If-None-Match")).map(|h| h.value.as_str().to_string());
+            let r = if sent.as_deref() == Some(etag.as_str()) {
+                n2.fetch_add(1, Ordering::SeqCst);
+                tiny_http::Response::from_string("").with_status_code(304)
+            } else {
+                tiny_http::Response::from_string(text)
+            };
+            let _ = req.respond(r.with_header(tiny_http::Header::from_bytes("ETag", etag.as_bytes()).unwrap()));
+        }
+    });
+    let s = live(&w, vec![url.clone()], true);
+    s.prime();
+    let first = s.check_remote();
+    assert!(first.reached && first.change.is_none(), "the first read takes the view: {first:?}");
+    let second = s.check_remote();
+    assert!(second.reached && second.change.is_none(), "{second:?}");
+    assert_eq!(not_modified.load(Ordering::SeqCst), 1, "the second read was a 304");
+    set("Far, renamed");
+    let third = s.check_remote();
+    let c = third.change.expect("the catalog change is seen on the next read");
+    assert!(c.has("remote") && c.sources == vec![url.clone()], "{c:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(s.armory().catalog().unwrap().apps[0].app.name, "Far, renamed");
+}

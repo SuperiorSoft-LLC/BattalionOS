@@ -38,5 +38,7 @@ pub mod host;
 pub mod os_updater;
 #[cfg(feature = "gui")]
 pub mod os_window;
+#[cfg(feature = "gui")]
+pub mod sources;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 pub mod toast;

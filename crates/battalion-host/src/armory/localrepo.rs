@@ -94,7 +94,8 @@ impl Armory {
                 }
             }
         }
-        for r in &self.settings.local_repos {
+        let registered = self.lists.read().unwrap_or_else(|p| p.into_inner()).local_repos.clone();
+        for r in &registered {
             if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&r.name)) && !r.path.trim().is_empty() {
                 out.push(LocalRepo { name: r.name.clone(), dir: PathBuf::from(&r.path), registered: true, link: None });
             }

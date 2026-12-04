@@ -122,6 +122,9 @@ pub fn run() {
                 let _ = tauri::Emitter::emit(&handle, battalion_desktop::events::ARMORY_PROGRESS, p);
             });
             app.state::<Host>().armory.set_progress_sink(Some(sink));
+            // SOURCES-LIVE-1: the OS notices source changes by itself: a timer reads the local and the remote sources (no file watch
+            // on a phone) and coming back to the front reads them at once (below).
+            battalion_desktop::sources::start(app.handle().clone());
             // BOS-AND-SAFE-1: safe mode installs nothing on its own (as on the desktop).
             if !safe_mode {
                 let h2 = app.handle().clone();
@@ -157,6 +160,12 @@ pub fn run() {
             oslog::line("start: setup done, the shell window is built");
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("run BattalionOS");
+        .build(tauri::generate_context!())
+        .expect("build BattalionOS")
+        .run(|_, ev| {
+            // SOURCES-LIVE-1: the phone came back to the front: read the sources now (a catalog may have changed meanwhile).
+            if let tauri::RunEvent::Resumed = ev {
+                battalion_desktop::sources::nudge(battalion_desktop::sources::Nudge::Resume);
+            }
+        });
 }

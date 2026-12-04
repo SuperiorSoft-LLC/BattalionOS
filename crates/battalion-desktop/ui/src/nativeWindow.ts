@@ -4,7 +4,7 @@
 // `main` (frames.ts `answer`), and the window calls go to the host as `os_win_*` from this window (the host names the app from the
 // label `win-<app>-<n>`, never from the message).
 
-import { appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, eventFor, fsEventFor, openFileEventFor, WIN_COMMANDS, type FrameBackend, type FrameEntry, type WinCommand } from "./frames";
+import { appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, eventFor, fsEventFor, openFileEventFor, sourcesEvents, WIN_COMMANDS, type FrameBackend, type FrameEntry, type WinCommand } from "./frames";
 import type { Os } from "./os";
 
 /** What the host put in the page (`native::host_script`). */
@@ -90,7 +90,7 @@ export function nativeBackend(me: NativeIdentity, invoke: Invoke, os: NativeOs):
 /** WINDOW-MODEL-2: the host events of the frame calls (`os_fs_changed`/`os_fs_progress`, `os_open_file`, `os_login_url`/
  *  `os_login_closed`, `os_notify_click`), told to this window's frame by the same routers as in `main` (frames.ts): only the frame
  *  of the event's app gets it, at its origin. Returns the unsubscribe. */
-export type NativeEventsOs = Pick<Os, "onFrameFsChanged" | "onOpenFile" | "onAppAction" | "onFrameLogin" | "onFrameNotifyClick" | "onArmoryEvent">;
+export type NativeEventsOs = Pick<Os, "onFrameFsChanged" | "onOpenFile" | "onAppAction" | "onFrameLogin" | "onFrameNotifyClick" | "onArmoryEvent" | "onSourcesChanged">;
 type Post = (m: { to: unknown; origin: string; message: unknown }) => void;
 export function forwardNativeEvents(os: NativeEventsOs, entries: () => FrameEntry[], post: Post): () => void {
   const send = (m: { to: unknown; origin: string; message: unknown } | null) => void (m && post(m));
@@ -101,6 +101,8 @@ export function forwardNativeEvents(os: NativeEventsOs, entries: () => FrameEntr
     os.onFrameLogin((e) => send(e.closed ? eventFor(entries(), e.id, "os_login_closed") : e.url ? eventFor(entries(), e.id, "os_login_url", { url: e.url }) : null)),
     os.onFrameNotifyClick((e) => send(eventFor(entries(), e.id, "os_notify_click", { tag: e.tag ?? null, route: e.route ?? null }))),
     os.onArmoryEvent?.((ev, p) => armoryEventsFor(entries(), ARMORY_HOLDERS, ev, p).forEach(send)) ?? (() => {}),
+    // SOURCES-LIVE-1: a popped-out app hears where apps come from changed, as in the OS window.
+    os.onSourcesChanged?.((c) => sourcesEvents(entries(), c).forEach(send)) ?? (() => {}),
   ];
   return () => offs.forEach((off) => off());
 }

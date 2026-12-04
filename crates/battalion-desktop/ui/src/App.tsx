@@ -150,12 +150,16 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     // BOS-30: the OS's own update. A host without it (or a feed that is down) leaves the row hidden; nothing is shown as an error.
     void os.osUpdateState().then(setOsInfo, () => {});
     const offOs = os.onOsUpdate(setOsInfo);
+    // SOURCES-LIVE-1: the OS noticed a source change by itself (a repo, os.json, a catalog or a feed): the lists and the update
+    // marks are read again, with no restart and no page of ours polling.
+    const offSources = os.onSourcesChanged?.(() => void loadCatalog()) ?? (() => {});
     // BOS-DEFAULT-INF: the default apps the first open installed are named once (the host sends `done` on that run only).
     // The run may finish before this listens, so the host holds the ids until taken: ask now, and again on `done`.
     const takeNotice = () => void os.takeFirstRunNotice().then((ids) => { if (ids.length) { setFirstRunIds(ids); void loadInstalled(); } }, () => {});
     takeNotice();
     const offFirstRun = os.onFirstRun((e) => { if (firstRunInstalled(e).length) takeNotice(); });
     return () => {
+      offSources();
       offFirstRun();
       offOs();
       offChange();

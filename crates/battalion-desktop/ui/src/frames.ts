@@ -36,7 +36,7 @@ export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armor
 export type ArmoryCommand = (typeof ARMORY_COMMANDS)[number];
 
 /** BOS-ARMORY-APP-1: the host events the Armory app hears (`os://armory-progress`, `os://app-state`, `os://os-update`), as page events. */
-export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update" | "os_armory_catalog_changed";
+export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update";
 
 /** BOS-ARMORY-APP-1: the apps whose Armory call the host answered in this window: only their frames hear the Armory events. */
 export const ARMORY_HOLDERS = new Set<string>();
@@ -286,6 +286,15 @@ export function winEventFor(frames: readonly FrameEntry[], payload: unknown): { 
  *  has a window. No permission: it says nothing about any app. */
 export function sessionEvents(frames: readonly FrameEntry[], locked: boolean): { to: unknown; origin: string; message: Record<string, unknown> }[] {
   return frames.filter((f) => f.window != null).map((f) => ({ to: f.window, origin: f.origin, message: { bos: 1, event: "os_session", locked } }));
+}
+
+/** SOURCES-LIVE-1: where apps come from changed (`os://sources-changed`, `{what, sources, updates}`): `{bos: 1, event:
+ *  "os_sources_changed", what, sources, updates}` for every app frame that has a window. An app that shows a catalog or update
+ *  state reads the OS again; none polls on its own. No permission: it names sources and versions, never an app's data. */
+export function sourcesEvents(frames: readonly FrameEntry[], change: unknown): { to: unknown; origin: string; message: Record<string, unknown> }[] {
+  const c = change && typeof change === "object" ? (change as Record<string, unknown>) : {};
+  const message = { what: c.what ?? [], sources: c.sources ?? [], updates: c.updates ?? [], bos: 1, event: "os_sources_changed" };
+  return frames.filter((f) => f.window != null).map((f) => ({ to: f.window, origin: f.origin, message }));
 }
 
 /** WM-4: the `os_theme` event for every app frame that has a window (sent at start, on a frame load and on a light/dark change). */

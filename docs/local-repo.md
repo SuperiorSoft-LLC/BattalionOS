@@ -109,8 +109,10 @@ refuses those. From SVC-APP-2 on, an http(s) catalog resolves plain relative url
 each package against its feed's url; no `..`, no leading `/`), so a `-Linkable` folder served over http works for an OS of that
 version or later; an older OS (0.2.16 and before) still needs the absolute shape over http.
 
-Browse reads the catalog again when a local repo is added, linked, renamed or removed (`os://catalog-changed`, SVC-APP-2); on
-0.2.16 and before, reopen the Armory after a link.
+The OS notices a change here by itself (SOURCES-LIVE-1, [sources.md](sources.md)): a repo folder or repo.json dropped in by hand, a
+catalog.json or feed republished into a linked folder, os.json `localRepos` edited. Every app page hears `os_sources_changed`
+and Browse reads the catalog again; an installed app offered a newer version shows it at once. On 0.2.16 and before, reopen the
+Armory after a change.
 
 OS updates do not come from here: a release build takes them only from its compiled-in GitHub feed and key (owner decision,
 SVC-APP-1). A build reaches you through the normal release.
