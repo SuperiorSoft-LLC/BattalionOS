@@ -2614,3 +2614,137 @@ pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: S
     keystore_changed(&app, &host);
     Ok(s)
 }
+
+// ---------------------------------------------------------------------------------------------- OS-GAP-NET-1: page capabilities
+
+/// OS-GAP-NET-1: an OS capability call of an app's page (`os_cap_call` `{cmd, args}`): `keystore.*`, `net.*`, `schedule.*`, the
+/// same capabilities and checks as an app's process part (battalion-host `caps::Dispatch::page_call`). The app is the frame's (the
+/// shell names it from the frame, a native window is its own app), its permissions are its installed manifest's. A refusal ends
+/// with its code (`... [permission]`). A `net.request_origin` waits for the person's answer on the OS's own prompt. Main, or a
+/// native window of app `id`.
+#[tauri::command]
+pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    crate::access::authorize_frame(window.label(), "os_frame_cap", &id).map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let dispatch = host.caps.as_ref().map(|c| c.dispatch()).ok_or_else(|| "the OS capabilities are not running on this device [unavailable]".to_string())?;
+    let paths = host.paths.clone();
+    let args = args.unwrap_or(Value::Null);
+    blocking(move || -> R<Value> {
+        let permissions = crate::host::permissions_of(&paths, &id)?;
+        let caller = battalion_host::caps::Caller { id, permissions };
+        dispatch.page_call(&caller, &cmd, &args).map_err(|e| format!("{} [{}]", e.message, e.code))
+    })
+    .await?
+}
+
+/// The origin prompts waiting for the person: request id -> where the answer goes.
+static NET_PROMPTS: std::sync::Mutex<Vec<(String, std::sync::mpsc::Sender<bool>)>> = std::sync::Mutex::new(Vec::new());
+static NET_PROMPT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the shell's origin sheet shows (`os://net-origin-request`); `localNet`: a local network address.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetOriginRequest {
+    pub rid: String,
+    pub id: String,
+    pub name: String,
+    pub origin: String,
+    pub local_net: bool,
+    pub insecure: bool,
+    pub reason: Option<String>,
+}
+
+/// OS-GAP-NET-1 `net.request_origin`: the OS's own prompt ("<app> wants to connect to <origin>"). The main window comes to the
+/// front and shows the sheet; this waits (on the calling thread, never the UI's) for the person's answer, up to `wait`. No window,
+/// no answer, or a closed sheet is a refusal.
+pub fn net_origin_prompt(ask: &battalion_host::net::OriginAsk, wait: std::time::Duration) -> bool {
+    let Some(app) = APP_HANDLE.get() else { return false };
+    let host = app.state::<Host>();
+    let name = crate::host::permissions_and_name(&host.paths, &ask.app).map(|(_, n)| n).unwrap_or_else(|_| ask.app.clone());
+    let rid = format!("net-{}", NET_PROMPT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).push((rid.clone(), tx));
+    #[cfg(not(target_os = "android"))]
+    crate::front::bring_main_to_front(app);
+    let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
+    let _ = app.emit(crate::events::NET_ORIGIN_REQUEST, req);
+    let allowed = rx.recv_timeout(wait).unwrap_or(false);
+    NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);
+    if !allowed {
+        // A prompt that timed out is closed in the shell too.
+        let _ = app.emit(crate::events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
+    }
+    allowed
+}
+
+/// The person answered the origin sheet `rid` (Allow / Don't allow). The sheet only lets Allow through for a local or plain-http
+/// origin once its warning is ticked. Main only.
+#[tauri::command]
+pub async fn os_net_origin_answer(window: WebviewWindow, rid: String, allow: bool) -> R<bool> {
+    authorize_shell(window.label(), "os_net_origin_answer").map_err(|e| e.to_string())?;
+    let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == rid).map(|(_, t)| t.clone());
+    Ok(tx.is_some_and(|t| t.send(allow).is_ok()))
+}
+
+/// Settings: every app's allowed origins, `[{id, name, origins: [{origin, local, insecure, grantedAt}]}]`. Main only.
+#[tauri::command]
+pub async fn os_net_grants(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_net_grants").map_err(|e| e.to_string())?;
+    let (grants, paths) = (host.net_grants.clone(), host.paths.clone());
+    blocking(move || {
+        let list: Vec<Value> = grants
+            .all()
+            .into_iter()
+            .map(|(id, origins)| {
+                let name = crate::host::permissions_and_name(&paths, &id).map(|(_, n)| n).unwrap_or_else(|_| id.clone());
+                json!({"id": id, "name": name, "origins": origins})
+            })
+            .collect();
+        Value::Array(list)
+    })
+    .await
+}
+
+/// Settings: revoke origin `origin` of app `id`; the app's next `net.fetch` there is refused. Main only.
+#[tauri::command]
+pub async fn os_net_grant_revoke(window: WebviewWindow, host: State<'_, Host>, id: String, origin: String) -> R<bool> {
+    authorize_shell(window.label(), "os_net_grant_revoke").map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let grants = host.net_grants.clone();
+    let removed = blocking(move || grants.revoke(&id, &origin)).await?.map_err(|e| e.to_string())?;
+    Ok(removed)
+}
+
+/// OS-GAP-NET-1: the OS's timer woke app `id` for its schedule `name`: its page hears `os_schedule` (`os://app-wake` `{id, name}`,
+/// the shell tells that app's frames only) and its process part the `schedule` event (that app only).
+pub fn app_wake(id: &str, name: &str) {
+    let Some(app) = APP_HANDLE.get() else { return };
+    let host = app.state::<Host>();
+    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+        d.events().publish_to(id, "schedule", json!({ "name": name }));
+    }
+    let _ = app.emit(crate::events::APP_WAKE, json!({ "id": id, "name": name }));
+}
+
+/// The quietest gap between two `network` events (an address change comes in bursts).
+pub const NETWORK_EVENT_GAP_MS: u64 = 5000;
+static NETWORK_LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// OS-GAP-NET-1: the network changed (SOURCES-LIVE-1's address watch): every page hears `os_network` `{changed: true}`
+/// (`os://network`) and every process part the `network` event. A sync app tries again now instead of polling. No permission: it
+/// says nothing about any app.
+pub fn network_changed() {
+    let Some(app) = APP_HANDLE.get() else { return };
+    {
+        let mut last = NETWORK_LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(NETWORK_EVENT_GAP_MS)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let host = app.state::<Host>();
+    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+        d.events().publish("network", json!({ "changed": true }));
+    }
+    let _ = app.emit(crate::events::NETWORK, json!({ "changed": true }));
+}
