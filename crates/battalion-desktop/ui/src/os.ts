@@ -466,7 +466,7 @@ export const hostOs: Os = {
     return cmd === "os_armory_os_install" ? handAndroidApk(r, () => call("os_update_abort")) : r;
   },
   onArmoryEvent(cb) {
-    const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
+    const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"], ["os://catalog-changed", "os_armory_catalog_changed"]];
     const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
     return () => subs.forEach((s) => void s.then((off) => off()));
   },

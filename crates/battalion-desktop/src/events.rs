@@ -10,6 +10,9 @@ pub const BADGE: &str = "os://badge";
 pub const LOGIN_CHANGED: &str = "os://login-changed";
 /// `{id, op, stage, bytes, total, percent}` while the Armory installs, updates, rolls back or removes an app.
 pub const ARMORY_PROGRESS: &str = "os://armory-progress";
+/// `{reason}` (SVC-APP-2, gap 6): the apps a catalog lists may have changed (a local repo was added, linked, renamed or removed):
+/// a page showing the catalog reads it again. Armory pages hear `os_armory_catalog_changed`.
+pub const CATALOG_CHANGED: &str = "os://catalog-changed";
 /// `{status, ids?, id?, error?}` while the first-run install of the apps the installer asked for runs. `status` is `start`
 /// (`ids`), `installed` (`id`), `done` (`ids`), `offline` or `failed` (`id`, `error`; Retry is `os_first_run_retry`), `already-done` or `nothing`.
 pub const FIRST_RUN: &str = "os://first-run";

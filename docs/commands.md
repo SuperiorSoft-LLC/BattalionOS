@@ -625,7 +625,9 @@ not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_
 
 Events to the page (only to the frame of an app whose `os_armory_*` call was answered): `{bos: 1, event: "os_armory_progress",
 ...}` (the `os://armory-progress` payload), `{bos: 1, event: "os_armory_changed", id, state}` (`os://app-state`) and
-`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`).
+`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`) and `{bos: 1, event: "os_armory_catalog_changed", reason}`
+(`os://catalog-changed`, SVC-APP-2: a local repo was added, linked, renamed or removed, from any window; Browse reads the
+catalog again).
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
@@ -656,6 +658,7 @@ be the OS key: the key is pinned at the first install).
 | `os://app-action` | `{id}` (CAL-AGENT-1): an action call waits for app `id`; the shell tells that app's frame only (`os_app_action`) |
 | `os://personal-request` | `{rid, id}` (PERSONAL-APPS-1): an agent asked to install a personal app; the OS window comes forward and the shell shows the prompt (`os_personal_requests`) |
 | `os://win` | `{bos: 1, event: "os_win", id, wid, change, ...}` (WM-2): to the owning app's windows only, not to all windows (see Window calls) |
+| `os://catalog-changed` | `{reason}` (SVC-APP-2): a local repo was added, linked, renamed or removed; a catalog list reads the catalog again |
 | `os://keystore` | the `os_keystore_status` answer (SVC-APP-2) after a create, unlock, lock (Lock now, the idle lock, the OS session locking) or a settings change |
 | `os://keystore-request` | `{id, name, reason}` (SVC-APP-2): app `id` asked for the keystore (`keystore.unlock_prompt`); the shell shows its sheet |
 | `os://session` | `{locked}` (SVC-APP-2): the OS session locked or unlocked; every app frame hears `{bos: 1, event: "os_session", locked}` and every app's process part the `session` event |

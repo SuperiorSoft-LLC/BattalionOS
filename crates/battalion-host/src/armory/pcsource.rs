@@ -662,12 +662,12 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
-fn plain_relative(s: &str) -> bool {
+pub(crate) fn plain_relative(s: &str) -> bool {
     !s.is_empty() && !s.contains([':', '\\', '?', '#', '%']) && !s.starts_with('/') && !s.split('/').any(|p| p.is_empty() || p == "." || p == "..")
 }
 
 /// Every string at `at` (a json path; `*` = every element or value) that is a plain relative url becomes `base` + it.
-fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
+pub(crate) fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
     let Some((first, rest)) = at.split_first() else {
         if let Some(s) = v.as_str().filter(|s| plain_relative(s)) {
             *v = format!("{base}{s}").into();

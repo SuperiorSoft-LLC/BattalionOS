@@ -105,7 +105,12 @@ a privileged permission (`armory.manage`) still needs the OS publisher key, so t
 An id that a remote source already lists keeps the remote entry.
 
 Without `-Linkable` the catalog keeps absolute `http://127.0.0.1:18981/...` urls for the test instances below. A linked repo
-refuses those, and an http catalog cannot resolve relative urls, so each run writes one shape or the other.
+refuses those. From SVC-APP-2 on, an http(s) catalog resolves plain relative urls too (each channel against the catalog's url,
+each package against its feed's url; no `..`, no leading `/`), so a `-Linkable` folder served over http works for an OS of that
+version or later; an older OS (0.2.16 and before) still needs the absolute shape over http.
+
+Browse reads the catalog again when a local repo is added, linked, renamed or removed (`os://catalog-changed`, SVC-APP-2); on
+0.2.16 and before, reopen the Armory after a link.
 
 OS updates do not come from here: a release build takes them only from its compiled-in GitHub feed and key (owner decision,
 SVC-APP-1). A build reaches you through the normal release.

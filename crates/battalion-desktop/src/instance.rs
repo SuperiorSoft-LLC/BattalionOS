@@ -66,6 +66,32 @@ pub fn event_name(identifier: &str, nonce: &str, s: Signal) -> String {
     format!("Local\\{identifier}-handoff-{nonce}-{kind}")
 }
 
+/// SVC-APP-2 (gap 1): the id the single-instance lock and the hand-off go by. The default home keeps the identifier itself (an
+/// installed BattalionOS is unchanged); any other home (`BATTALION_HOME`: a sandbox, a test instance, a second folder) adds
+/// `.h<8 hex>` of its folder, so two homes of the same build never hand over to, or take over, each other. The hash is FNV-1a of
+/// the folder (case and slashes folded on Windows), stable across runs and builds.
+pub fn instance_id(identifier: &str, home: &std::path::Path, default_home: Option<&std::path::Path>) -> String {
+    let norm = |p: &std::path::Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.trim_end_matches('/').to_string();
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s
+        }
+    };
+    let h = norm(home);
+    if default_home.is_some_and(|d| norm(d) == h) {
+        return identifier.to_string();
+    }
+    let mut x: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in h.bytes() {
+        x ^= b as u64;
+        x = x.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{identifier}.h{:08x}", (x >> 32) as u32 ^ x as u32)
+}
+
 /// The single-instance plugin's names (tauri-plugin-single-instance 2.x on Windows, without its `semver` feature).
 pub fn mutex_name(identifier: &str) -> String {
     format!("{identifier}-sim")
@@ -415,6 +441,22 @@ mod tests {
         assert_eq!(window_class("org.battalionos.desktop"), "org.battalionos.desktop-sic");
         assert_eq!(window_title("org.battalionos.desktop"), "org.battalionos.desktop-siw");
         assert_eq!(event_name("org.battalionos.desktop", "Abc12345", Signal::Ack), "Local\\org.battalionos.desktop-handoff-Abc12345-ack");
+    }
+
+    #[test]
+    fn the_instance_is_keyed_by_the_home_folder_too() {
+        use std::path::Path;
+        let def = Path::new("C:\\Users\\a\\AppData\\Local\\SuperiorSoft\\BattalionOS");
+        assert_eq!(instance_id("org.battalionos.desktop", def, Some(def)), "org.battalionos.desktop", "the default home keeps the identifier");
+        let sand = instance_id("org.battalionos.desktop", Path::new("D:\\sandbox\\os"), Some(def));
+        assert!(sand.starts_with("org.battalionos.desktop.h") && sand.len() == "org.battalionos.desktop.h".len() + 8, "{sand}");
+        assert_eq!(sand, instance_id("org.battalionos.desktop", Path::new("D:\\sandbox\\os\\"), Some(def)), "a trailing slash is the same folder");
+        assert_ne!(sand, instance_id("org.battalionos.desktop", Path::new("D:\\sandbox2\\os"), Some(def)), "two homes, two instances");
+        assert_eq!(instance_id("x.y", Path::new("D:\\h"), None), instance_id("x.y", Path::new("D:\\h"), None), "stable");
+        if cfg!(windows) {
+            assert_eq!(sand, instance_id("org.battalionos.desktop", Path::new("d:/SANDBOX/os"), Some(def)), "case and slashes fold on Windows");
+            assert_eq!(instance_id("org.battalionos.desktop", Path::new("c:/users/a/appdata/local/superiorsoft/battalionos/"), Some(def)), "org.battalionos.desktop");
+        }
     }
 
     #[test]

@@ -36,7 +36,7 @@ export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armor
 export type ArmoryCommand = (typeof ARMORY_COMMANDS)[number];
 
 /** BOS-ARMORY-APP-1: the host events the Armory app hears (`os://armory-progress`, `os://app-state`, `os://os-update`), as page events. */
-export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update";
+export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update" | "os_armory_catalog_changed";
 
 /** BOS-ARMORY-APP-1: the apps whose Armory call the host answered in this window: only their frames hear the Armory events. */
 export const ARMORY_HOLDERS = new Set<string>();

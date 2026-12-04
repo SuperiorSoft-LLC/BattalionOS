@@ -20,7 +20,14 @@ fn main() {
     let _ = paths.ensure();
     // BOS-P0-1: the OS log first (<home>/logs/os.log; stderr too when this GUI program has none), so a start that fails leaves evidence.
     let _ = oslog::init(&paths);
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    // SVC-APP-2 (gap 1): a home other than the default one is its own instance (a sandbox beside the person's BattalionOS of the
+    // same build): the identifier the single-instance lock, the hand-off and the window data go by carries the home folder's hash.
+    let built_id = context.config().identifier.clone();
+    let instance_id = instance::instance_id(&built_id, paths.root(), Paths::default_home().as_ref().map(|p| p.root()));
+    if instance_id != built_id {
+        context.config_mut().identifier = instance_id;
+    }
     let (identifier, version) = (context.config().identifier.clone(), context.package_info().version.to_string());
     let exe = std::env::current_exe().unwrap_or_default();
     let full_argv: Vec<String> = std::env::args().collect();

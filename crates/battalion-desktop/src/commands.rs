@@ -1886,6 +1886,7 @@ pub async fn os_local_repo_add(window: WebviewWindow, host: State<'_, Host>, nam
 pub(crate) async fn local_repo_add(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.add_local_repo(&name)).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-added");
     Ok(repo_json(&r))
 }
 
@@ -1899,6 +1900,7 @@ pub async fn os_local_repo_rename(window: WebviewWindow, host: State<'_, Host>, 
 pub(crate) async fn local_repo_rename(host: &Host, name: String, new_name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.rename_local_repo(&name, &new_name)).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-renamed");
     Ok(repo_json(&r))
 }
 
@@ -1912,7 +1914,16 @@ pub async fn os_local_repo_remove(window: WebviewWindow, host: State<'_, Host>, 
 pub(crate) async fn local_repo_remove(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     blocking(move || a.remove_local_repo(&name)).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-removed");
     Ok(json!({"ok": true}))
+}
+
+/// SVC-APP-2 (gap 6): tell every window the catalog may list other apps now (`os://catalog-changed`), whoever made the change (the
+/// shell, the Armory app, an agent): a Browse list reads the catalog again instead of waiting for a restart.
+pub(crate) fn catalog_changed(reason: &str) {
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = tauri::Emitter::emit(app, crate::events::CATALOG_CHANGED, json!({ "reason": reason }));
+    }
 }
 
 // ---- PCREPO-1/2: share "My apps" with paired phones -------------------------------------------------------------
@@ -2123,6 +2134,7 @@ pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, na
 pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-linked");
     Ok(repo_json(&r))
 }
 
