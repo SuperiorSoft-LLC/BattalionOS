@@ -14,6 +14,11 @@
 //! - **Events.** `GET /v1/events?after=<seq>&waitMs=<ms>` long-polls the OS events every app may hear (`session`
 //!   `{locked}` when the OS session locks or unlocks, `keystore` `{exists, unlocked}`): `{seq, events: [{seq, kind, data}]}`.
 //!
+//! - **Pages** (OS-GAP-NET-1). An app's page reaches the same capabilities through its frame call (`os_cap_call`, the desktop's
+//!   `os_frame_cap`): [`Dispatch::page_call`] with the same permission check and the same per-app scope. Only the prefixes in
+//!   [`PAGE_PREFIXES`] are served to a page (`keystore.`, `net.`, `schedule.`); `ssh.` stays the process part's.
+//! - **App events.** An event may be for one app only ([`Events::publish_to`]: a `schedule` wake); every other app never sees it.
+//!
 //! Numbers are os.json `caps` settings ([`CapsSettings`]).
 
 use crate::Paths;
@@ -116,6 +121,16 @@ pub struct Event {
     pub seq: u64,
     pub kind: String,
     pub data: Value,
+    /// OS-GAP-NET-1: the one app this event is for (`None` = every app). Never sent: it decides who hears it.
+    #[serde(skip)]
+    pub app: Option<String>,
+}
+
+impl Event {
+    /// May app `id` hear it?
+    pub fn for_app(&self, id: &str) -> bool {
+        self.app.as_deref().is_none_or(|a| a == id)
+    }
 }
 
 /// The OS events every app may hear, kept in a short ring for late readers.
@@ -132,10 +147,19 @@ impl Events {
 
     /// Say `kind` happened (`session` `{locked}`, `keystore` `{exists, unlocked}`).
     pub fn publish(&self, kind: &str, data: Value) {
+        self.push(None, kind, data)
+    }
+
+    /// OS-GAP-NET-1: say `kind` happened to app `id` only (`schedule` `{name}`).
+    pub fn publish_to(&self, id: &str, kind: &str, data: Value) {
+        self.push(Some(id.to_string()), kind, data)
+    }
+
+    fn push(&self, app: Option<String>, kind: &str, data: Value) {
         let mut g = self.ring.lock().unwrap_or_else(|p| p.into_inner());
         g.0 += 1;
         let seq = g.0;
-        g.1.push_back(Event { seq, kind: kind.into(), data });
+        g.1.push_back(Event { seq, kind: kind.into(), data, app });
         while g.1.len() > self.keep {
             g.1.pop_front();
         }
@@ -229,7 +253,19 @@ impl Dispatch {
         }
         cap.call(caller, cmd, args)
     }
+
+    /// OS-GAP-NET-1: a call from app `caller`'s page (its frame call): only [`PAGE_PREFIXES`], then the same checks as a process
+    /// part's call. The caller is the frame's app, never a name in the message.
+    pub fn page_call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+        if !PAGE_PREFIXES.iter().any(|p| cmd.starts_with(p)) {
+            return Err(CapError::new("unknown", format!("'{cmd}' is not an OS capability of a page (a page has {})", PAGE_PREFIXES.join(", "))));
+        }
+        self.call(caller, cmd, args)
+    }
 }
+
+/// OS-GAP-NET-1: the capability prefixes an app's page may call (`os_cap_call`). `ssh.` is the process part's only.
+pub const PAGE_PREFIXES: &[&str] = &["keystore.", "net.", "schedule."];
 
 /// The running capability server. Dropping it stops it.
 pub struct CapsServer {
@@ -342,6 +378,7 @@ fn serve(mut req: tiny_http::Request, paths: &Paths, d: &Dispatch, host: &str, s
             let after = query(&url, "after").unwrap_or(0);
             let wait = Duration::from_millis(query(&url, "waitMs").unwrap_or(0).min(settings.max_wait_ms));
             let (seq, events) = d.events.since(after, wait);
+            let events: Vec<Event> = events.into_iter().filter(|e| e.for_app(&caller.id)).collect();
             reply(200, &json!({"seq": seq, "events": events}))
         }
         _ => fail(&CapError::new("unknown", "POST /v1/call or GET /v1/events")),
@@ -511,6 +548,36 @@ mod tests {
         d.set_session_locked(true);
         d.set_session_locked(true);
         assert_eq!(ev.seq(), 4, "a repeat of the same state is not an event");
+    }
+
+    #[test]
+    fn os_gap_net_1_a_page_reaches_its_prefixes_only_with_the_same_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(dir.path());
+        v.create("correct horse battery").unwrap();
+        let d = Dispatch::new(vec![Arc::new(KeystoreCap::new(v, None))], Events::new(8));
+        let c = caller(&["keystore"]);
+        d.page_call(&c, "keystore.value_put", &json!({"name": "server/token", "value": b64(b"t")})).unwrap();
+        assert_eq!(d.page_call(&c, "keystore.value_get", &json!({"name": "server/token"})).unwrap()["value"], b64(b"t"));
+        assert_eq!(d.page_call(&caller(&[]), "keystore.status", &Value::Null).unwrap_err().code, "permission");
+        assert_eq!(d.page_call(&c, "ssh.exec", &Value::Null).unwrap_err().code, "unknown", "ssh is the process part's");
+        assert_eq!(d.page_call(&c, "session.state", &Value::Null).unwrap_err().code, "unknown");
+        // The same record as the process part's call: one namespace per app.
+        assert_eq!(d.call(&c, "keystore.value_get", &json!({"name": "server/token"})).unwrap()["value"], b64(b"t"));
+        let other = Caller { id: "example-b".into(), permissions: vec!["keystore".into()] };
+        assert_eq!(d.page_call(&other, "keystore.value_get", &json!({"name": "server/token"})).unwrap_err().code, "not-found");
+    }
+
+    #[test]
+    fn os_gap_net_1_an_app_event_reaches_that_app_only() {
+        let ev = Events::new(8);
+        ev.publish_to("example-a", "schedule", json!({"name": "sync"}));
+        ev.publish("sources", json!({}));
+        let (_, all) = ev.since(0, Duration::ZERO);
+        let a: Vec<&str> = all.iter().filter(|e| e.for_app("example-a")).map(|e| e.kind.as_str()).collect();
+        let b: Vec<&str> = all.iter().filter(|e| e.for_app("example-b")).map(|e| e.kind.as_str()).collect();
+        assert_eq!((a, b), (vec!["schedule", "sources"], vec!["sources"]));
+        assert!(!serde_json::to_string(&all[0]).unwrap().contains("example-a"), "the app id is not sent");
     }
 
     #[test]

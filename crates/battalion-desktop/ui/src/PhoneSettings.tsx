@@ -8,17 +8,25 @@
 // CM-UI3: the Keystore section (lock state, Lock now, the idle lock, lock when Windows locks) when the host has a vault.
 import { PcRepoSettings } from "./PcRepoSettings";
 import { KeystoreSettings } from "./KeystoreSettings";
+import { NetGrantsSettings } from "./NetGrantsSettings";
+import type { NetApi } from "./os";
 import type { Keystore } from "./useKeystore";
 import type { PcRepoApi } from "./pcRepo";
 import { AppDialog, Button, Field, ToggleGroup, ToggleGroupItem } from "../kit";
 
-export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo, keystore }: { /** CM-UI3: the Keystore section (when the host has a vault). */ keystore?: Keystore; open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
+export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo, keystore, net }: { /** CM-UI3: the Keystore section (when the host has a vault). */ keystore?: Keystore; /** OS-GAP-NET-1: the Connections section (origins apps were allowed). */ net?: NetApi; open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
   return (
     <AppDialog open={open} onOpenChange={onOpenChange} title="Settings">
       {keystore?.available && (
         <section className="flex flex-col gap-3 border-b pb-4">
           <h3 className="text-sm font-semibold">Keystore</h3>
           <KeystoreSettings ks={keystore} />
+        </section>
+      )}
+      {net && (
+        <section className="flex flex-col gap-3 border-b pb-4">
+          <h3 className="text-sm font-semibold">Connections</h3>
+          <NetGrantsSettings net={net} />
         </section>
       )}
       {pcRepo && (

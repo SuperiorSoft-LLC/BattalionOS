@@ -42,6 +42,11 @@ const COMMANDS: &[&str] = &[
     "os_frame_notify",
     "os_frame_fs",
     "os_frame_store",
+    // OS-GAP-NET-1: a page's OS capabilities (keystore.*, net.*, schedule.*), the origin sheet's answer, Settings' grants.
+    "os_frame_cap",
+    "os_net_origin_answer",
+    "os_net_grants",
+    "os_net_grant_revoke",
     "os_frame_open_with",
     "os_open_with_pick",
     "os_open_with_defaults",

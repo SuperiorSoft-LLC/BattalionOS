@@ -587,6 +587,34 @@ asks the person to unlock with `keystore.unlock_prompt`: the OS window comes for
 | `os_keystore_lock` | | main | nothing: the keys leave memory ("Lock now", also the tray's "Lock keystore now") |
 | `os_keystore_settings` | `lockAfterMs?` (1 minute to 1 day), `lockOnOsLock?` | main | the status, after writing os.json `keystore` |
 
+### OS capabilities of a page: keystore, network, schedule (OS-GAP-NET-1)
+
+A page reaches three of the OS capabilities its process part has (docs/app-abi.md "OS capabilities"), through one frame call,
+with the same manifest permission and the same per-app scope: `keystore.*` (`keystore`: the app's own records in the OS
+keystore, `app/<id>/...`; unlock only in the OS sheet), `net.*` (`net.user-origins`: HTTP(S) requests the OS makes for the app
+to origins the person allowed at run time) and `schedule.*` (`schedule`: the OS's one timer wakes the app). `ssh.*` stays the
+process part's. The calls, arguments and codes are app-abi.md's; a refusal ends with its code (`... [permission]`).
+
+| Page message `cmd` | Args | Result |
+|---|---|---|
+| `os_cap_call` | `cmd` (`keystore.*`, `net.*` or `schedule.*`), `args?` | the capability's `value`; a refusal `<sentence> [<code>]` |
+
+**The origin prompt.** `net.request_origin` brings the OS window forward and the shell shows its own sheet: "<app> wants to
+connect to <origin>", the app's reason, and for a local network address (loopback, a private range, `localhost`, a one-label
+name) or a plain `http` origin a warning the person must tick before Allow works. The page's call waits for the answer (no
+timeout on the page side); no answer within os.json `net.promptTimeoutMs` is a refusal, and after a refusal the same app may not
+ask for that origin again for `net.denyCooldownMs`. Settings lists every app's origins and revokes any of them.
+
+**Events to the page.** `{bos: 1, event: "os_schedule", name}` to that app's frames only when its schedule is due
+(`os://app-wake`); `{bos: 1, event: "os_network", changed: true}` to every app frame when the network changed (`os://network`).
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_frame_cap` | `id` (the calling frame's app), `cmd`, `args?` | main, `win-<id>-<n>` | the capability's value for app `id` (its installed manifest's permissions) |
+| `os_net_origin_answer` | `rid`, `allow` | main | true when prompt `rid` was still waiting; the sheet's Allow / Don't allow |
+| `os_net_grants` | | main | `[{id, name, origins: [{origin, local, insecure, grantedAt}]}]` (Settings) |
+| `os_net_grant_revoke` | `id`, `origin` | main | true when it was granted; the app's next `net.fetch` there is refused (`origin`) |
+
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
 The Armory is an app of its own (its repo: battalionos-armory), preinstalled with the OS. The OS keeps the engine (catalog,
@@ -662,6 +690,10 @@ be the OS key: the key is pinned at the first install).
 | `os://keystore` | the `os_keystore_status` answer (SVC-APP-2) after a create, unlock, lock (Lock now, the idle lock, the OS session locking) or a settings change |
 | `os://keystore-request` | `{id, name, reason}` (SVC-APP-2): app `id` asked for the keystore (`keystore.unlock_prompt`); the shell shows its sheet |
 | `os://session` | `{locked}` (SVC-APP-2): the OS session locked or unlocked; every app frame hears `{bos: 1, event: "os_session", locked}` and every app's process part the `session` event |
+| `os://net-origin-request` | `{rid, id, name, origin, local, insecure, reason}` (OS-GAP-NET-1): app `id` asked to connect to `origin` (`net.request_origin`); the OS window comes forward and the shell shows its sheet, answered with `os_net_origin_answer` |
+| `os://net-origin-answered` | `{rid}` (OS-GAP-NET-1): origin prompt `rid` timed out; the shell closes it |
+| `os://app-wake` | `{id, name}` (OS-GAP-NET-1): app `id`'s schedule `name` is due; the shell tells that app's frames only (`os_schedule`); its process part hears the `schedule` event |
+| `os://network` | `{changed: true}` (OS-GAP-NET-1): an address came or went; every app frame hears `os_network`, every process part the `network` event |
 
 ## Lifetime
 

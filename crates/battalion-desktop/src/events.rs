@@ -54,6 +54,17 @@ pub const WIN: &str = "os://win";
 /// SVC-APP-2: the OS keystore's status (`os_keystore_status`'s answer) after it was created, unlocked, locked (Lock now, the idle
 /// lock, the OS session locking) or its settings changed. The shell's lock indicator follows it.
 pub const KEYSTORE: &str = "os://keystore";
+/// OS-GAP-NET-1: an app asks to connect to an origin (`net.request_origin`): `{rid, id, name, origin, local, insecure, reason}`.
+/// The shell shows its own sheet and answers with `os_net_origin_answer`.
+pub const NET_ORIGIN_REQUEST: &str = "os://net-origin-request";
+/// OS-GAP-NET-1: origin prompt `rid` ended without an answer from the sheet (it timed out): `{rid}`. The shell closes it.
+pub const NET_ORIGIN_ANSWERED: &str = "os://net-origin-answered";
+/// OS-GAP-NET-1: the OS's timer woke app `id` for its schedule `name` (`schedule.every`): `{id, name}`. The shell tells that app's
+/// frames `{bos: 1, event: "os_schedule", name}`.
+pub const APP_WAKE: &str = "os://app-wake";
+/// OS-GAP-NET-1: the network changed (an address came or went, SOURCES-LIVE-1's watch): `{changed: true}`. Every app frame hears
+/// `{bos: 1, event: "os_network", changed: true}`.
+pub const NETWORK: &str = "os://network";
 /// SVC-APP-2: an app asks the person to unlock (or create) the OS keystore (`keystore.unlock_prompt`): `{id, name, reason}`. The
 /// shell shows its own sheet.
 pub const KEYSTORE_REQUEST: &str = "os://keystore-request";

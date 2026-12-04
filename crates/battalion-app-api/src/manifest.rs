@@ -335,7 +335,10 @@ impl std::error::Error for ManifestError {}
 /// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
 /// SVC-APP-2 adds `keystore` (the app's own keys and values in the OS keystore, `keystore.*`) and `ssh` (the OS's SSH transport
 /// with the app's own key, `ssh.*`), both for the app's process part (`crate::abi::Context::os_url`).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH];
+/// OS-GAP-NET-1: `keystore` is served to the app's page too; `net.user-origins` (`net.*`: the OS makes HTTP(S) requests for the
+/// app, to origins the person approved at run time) and `schedule` (`schedule.*`: the OS wakes the app every N minutes), for the
+/// page and the process part.
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE];
 
 /// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
 /// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
@@ -361,6 +364,8 @@ pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 pub const PERM_PHONE_CALL: &str = "phone.call";
 pub const PERM_KEYSTORE: &str = "keystore";
 pub const PERM_SSH: &str = "ssh";
+pub const PERM_NET_USER_ORIGINS: &str = "net.user-origins";
+pub const PERM_SCHEDULE: &str = "schedule";
 
 /// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
 /// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no

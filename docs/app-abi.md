@@ -36,9 +36,16 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     from the OS's random source). A request with an `Origin` header or another `Host` is refused: pages use their frame calls.
   - `POST /v1/call` `{cmd, args}` answers `{ok: true, value}` or `{ok: false, code, error}` (codes: `auth`, `permission`,
     `bad-args`, `bad-name`, `unknown`, `locked`, `no-vault`, `not-found`, `wrong-kind`, `too-large`, `host-key-unknown`,
-    `host-key-changed`, `auth-rejected`, `timeout`, `failed`).
+    `host-key-changed`, `auth-rejected`, `timeout`, `failed`; OS-GAP-NET-1: `origin`, `local-address`, `unreachable`, `busy`,
+    `too-many`, `unavailable`).
   - `GET /v1/events?after=<seq>&waitMs=<ms>` long-polls `{seq, events: [{seq, kind, data}]}`: `session` `{locked}` (the OS
-    session locked or unlocked), `keystore` `{exists, unlocked}`. `session.state` (no permission) answers `{locked, seq}`.
+    session locked or unlocked), `keystore` `{exists, unlocked}`, `sources` (SOURCES-LIVE-1), `network` `{changed: true}` (an
+    address came or went; try a sync now) and, for this app only, `schedule` `{name}`. `session.state` (no permission) answers
+    `{locked, seq}`.
+  - **The page reaches them too** (OS-GAP-NET-1): `keystore.*`, `net.*` and `schedule.*` (not `ssh.*`) through the frame call
+    `os_cap_call {cmd, args}` (docs/commands.md), with the same permission and the same per-app records: what the page puts in
+    the keystore, the process part reads, and the reverse. The page hears `os_schedule` `{name}` and `os_network` as page
+    events. In `@battalionos/app-api`: `bos.keystore`, `bos.net`, `bos.schedule`.
   - **`keystore.*`** (permission `keystore`): the app's own records in the OS keystore; it never sees the passphrase or a private
     key. `keystore.status`; `keystore.key {name, use: "sign"|"ssh"}` -> `{public}` (made on first use; one use per key);
     `keystore.public {name}`; `keystore.sign {name, data (base64), comment}` -> `{signature}` (minisign, prehashed `ED`);
@@ -51,9 +58,27 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     -> `{id, localPort}`; `ssh.tunnel_close {id}`; `ssh.tunnels`. Without `hostKey`, an unknown host key is refused with
     `host-key-unknown` and its fingerprint (show it, then call again with `hostKey`); the app's `known_hosts` is
     `<root>/ssh/<appId>/known_hosts`.
+  - **`net.*`** (permission `net.user-origins`): HTTP(S) requests the OS makes for the app, to origins the PERSON allowed at run
+    time, so a server address someone types while using the app works without the server sending CORS headers and without the
+    page's `connect-src` naming it. `net.request_origin {url, reason?}` -> `{origin, granted, local, insecure, asked}`: the OS
+    shows its own prompt ("<app> wants to connect to <origin>"); a local network address (loopback, a private range, `localhost`,
+    `*.local`, a one-label name) or a plain `http` origin carries a warning the person must tick before Allow works; the answer is
+    kept per app until the person revokes it in Settings (or the app calls `net.forget_origin {origin}`); `net.origins` lists the
+    app's own. `net.fetch {url, method?, headers?, body? | bodyBase64?, timeoutMs?, as?: "text"|"base64"}` -> `{status,
+    statusText, headers (lowercase names), body | bodyBase64, url}`: only to a granted origin (else `origin`); any status is an
+    answer (a 412 too); redirects are not followed; no cookies are kept; `host`, `content-length` and hop-by-hop headers are
+    refused; the OS resolves the name itself and refuses a local address for an origin granted as public (`local-address`, so a
+    DNS answer cannot open the person's network). Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS.
+  - **`schedule.*`** (permission `schedule`): the OS's one timer wakes the app. `schedule.every {minutes, name?}` (default name
+    `default`; setting a name again replaces it) -> `{name, minutes}`; `schedule.cancel {name?}` -> `{cancelled}`;
+    `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
+    starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
   - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows
     and ignores the rest (an OS from before SVC-APP-2 ignores the field and gives no `osUrl`), so one package installs on both;
     the app checks `osUrl` and falls back to its own way when it is absent.
-  Numbers are os.json settings: `caps` (`maxBodyBytes`, `maxWaitMs`, `maxEvents`, `maxInflight`), `keystore`, `ssh`.
+  Numbers are os.json settings: `caps` (`maxBodyBytes`, `maxWaitMs`, `maxEvents`, `maxInflight`), `keystore`, `ssh`, `net`
+  (`maxRequestBytes` 1 MiB, `maxResponseBytes` 4 MiB, `timeoutMs` 30000, `maxTimeoutMs` 120000, `promptTimeoutMs` 120000,
+  `maxOriginsPerApp` 32, `denyCooldownMs` 60000, `maxInflightPerApp` 8), `schedule` (`minMinutes` 5, `maxMinutes` 1440,
+  `maxPerApp` 8).
 - **Ownership.** The worker is the OS's child. On Windows it is in a Job Object with KILL_ON_JOB_CLOSE: if the OS is killed,
   the worker and its grandchildren end with it. Elsewhere its stdin closes and its process group is ended on stop.
