@@ -844,6 +844,15 @@ fn an_app_without_a_package_for_this_device_is_listed_with_the_plain_reason_and_
     let e = a.find("demo-one").unwrap();
     let o = a.offer(&e, "stable");
     assert_eq!((o.version.as_deref(), o.unavailable), (Some("1.0.0"), None), "a feed with this device's package is offered");
+    // CATALOG-FIELDS-1: the offer carries the size of this device's package (the feed's own number).
+    let feed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(w.root.join("feeds").join("demo-one-stable.json")).unwrap()).unwrap();
+    assert_eq!(o.size, feed["platforms"][platform_key()]["size"].as_u64());
+    assert!(o.size.is_some());
+    assert_eq!(o.notes, None);
+    let mut with_notes = feed.clone();
+    with_notes["notes"] = serde_json::json!("Faster search.");
+    std::fs::write(w.root.join("feeds").join("demo-one-stable.json"), with_notes.to_string()).unwrap();
+    assert_eq!(a.offer(&a.find("demo-one").unwrap(), "stable").notes.as_deref(), Some("Faster search."), "and the feed's notes");
 
     // The feed carries only another platform's package.
     let fp = w.root.join("feeds").join("demo-one-stable.json");
@@ -868,7 +877,7 @@ fn the_catalog_platforms_list_decides_without_the_feed() {
     set(serde_json::json!(["other-platform"]));
     let a = w.armory();
     let o = a.offer(&a.find("demo-one").unwrap(), "stable");
-    assert_eq!(o, battalion_host::armory::Offer { version: None, unavailable: Some(not_available_here()) });
+    assert_eq!(o, battalion_host::armory::Offer { version: None, unavailable: Some(not_available_here()), ..Default::default() });
     assert!(matches!(a.install("demo-one", "stable"), Err(ArmoryError::NoPlatform(_))));
     set(serde_json::json!(["other-platform", platform_key()]));
     let o = a.offer(&a.find("demo-one").unwrap(), "stable");

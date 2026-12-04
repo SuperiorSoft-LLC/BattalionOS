@@ -936,16 +936,29 @@ pub(crate) async fn catalog(host: &Host) -> R<Value> {
     })
     .await?
     .map_err(|e| e.to_string())?;
-    Ok(json!({
+    Ok(catalog_json(&l, offered, host.armory.settings().max_screenshots))
+}
+
+/// The page's view of a listing: every catalog field and, from the offered feed, its version, notes and package size
+/// (CATALOG-FIELDS-1). Urls the page would load (icon, screenshots, homepage) pass only as an inline image or https.
+pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<battalion_host::armory::Offer>, max_screenshots: usize) -> Value {
+    use battalion_host::armory::info::{catalog_homepage, catalog_screenshots};
+    json!({
         "apps": l.apps.iter().zip(offered).map(|(e, v)| json!({
             "id": e.app.id, "name": e.app.name, "publisher": e.app.publisher, "summary": e.app.summary,
             "icon": catalog_icon(e.app.icon.as_deref()), "version": v.version, "unavailable": v.unavailable, "source": e.source, "compatible": e.compatible,
             "fromLocalRepo": e.from_local_repo, "label": e.from_local_repo.then_some(battalion_host::armory::LOCAL_LABEL),
             // PCREPO-4: from a paired PC ("Your PC").
-            "fromPc": e.source.starts_with(battalion_host::armory::pcsource::PC_SOURCE_PREFIX)
+            "fromPc": e.source.starts_with(battalion_host::armory::pcsource::PC_SOURCE_PREFIX),
+            "category": e.app.category, "description": e.app.description,
+            "screenshots": catalog_screenshots(e.app.screenshots.as_deref(), max_screenshots),
+            "permissions": e.app.permissions, "license": e.app.license, "homepage": catalog_homepage(e.app.homepage.as_deref()),
+            // A local repo offers what is in it (no channel to pick): `null`, as the Armory expects.
+            "channels": (!e.from_local_repo).then(|| e.app.channels.keys().collect::<Vec<_>>()), "platforms": e.app.platforms,
+            "notes": v.notes, "size": v.size
         })).collect::<Vec<_>>(),
         "rejected": l.rejected, "sourceErrors": l.source_errors, "fromCache": l.from_cache, "pc": l.pc
-    }))
+    })
 }
 
 #[tauri::command]
@@ -2613,4 +2626,48 @@ pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: S
     let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock)).await?.map_err(|e| e.to_string())?;
     keystore_changed(&app, &host);
     Ok(s)
+}
+
+#[cfg(test)]
+mod catalog_json_tests {
+    use super::*;
+    use battalion_host::armory::{CatalogEntry, Listing, Offer};
+
+    fn entry(extra: Value, source: &str, local: bool) -> CatalogEntry {
+        let mut v = json!({"id": "demo-app", "name": "Demo", "publicKey": "RWQabc", "contract": {"min": 1, "max": 1}, "channels": {"stable": "https://x.example/f.json", "beta": "https://x.example/b.json"}});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        CatalogEntry { app: serde_json::from_value(v).unwrap(), source: source.into(), compatible: true, from_local_repo: local }
+    }
+
+    #[test]
+    fn the_catalog_command_passes_every_catalog_and_feed_field() {
+        // CATALOG-FIELDS-1: what the Armory's detail page and category rows read.
+        let full = entry(
+            json!({"summary": "One line", "publisher": "Pub", "license": "MPL-2.0", "homepage": "https://x.example", "permissions": ["window", "files.read"],
+                   "category": "Productivity", "description": "Longer.", "screenshots": ["data:image/png;base64,AA==", "file:///c:/x.png", "https://x.example/s.png"],
+                   "platforms": ["windows-x86_64"]}),
+            "https://x.example/catalog.json",
+            false,
+        );
+        let l = Listing { apps: vec![full, entry(json!({"homepage": "javascript:x"}), "local:Mine", true)], ..Default::default() };
+        let offers = vec![Offer { version: Some("1.2.0".into()), notes: Some("Faster.".into()), size: Some(2_400_000), ..Default::default() }, Offer::default()];
+        let out = catalog_json(&l, offers, 8);
+        let a = &out["apps"][0];
+        assert_eq!(a["category"], "Productivity");
+        assert_eq!(a["description"], "Longer.");
+        assert_eq!(a["screenshots"], json!(["data:image/png;base64,AA==", "https://x.example/s.png"]), "only what the page may load");
+        assert_eq!(a["permissions"], json!(["window", "files.read"]));
+        assert_eq!(a["license"], "MPL-2.0");
+        assert_eq!(a["homepage"], "https://x.example");
+        assert_eq!(a["channels"], json!(["beta", "stable"]), "names only, never the feed urls");
+        assert_eq!(a["platforms"], json!(["windows-x86_64"]));
+        assert_eq!((a["version"].as_str(), a["notes"].as_str(), a["size"].as_u64()), (Some("1.2.0"), Some("Faster."), Some(2_400_000)));
+        assert_eq!((a["summary"].as_str(), a["publisher"].as_str()), (Some("One line"), Some("Pub")));
+        // An old entry (none of the new fields) and a local repo's: nulls and empties, never an error.
+        let b = &out["apps"][1];
+        assert!(b["category"].is_null() && b["description"].is_null() && b["notes"].is_null() && b["size"].is_null());
+        assert_eq!(b["screenshots"], json!([]));
+        assert!(b["homepage"].is_null(), "not https");
+        assert!(b["channels"].is_null(), "a local repo has no channel to pick");
+    }
 }

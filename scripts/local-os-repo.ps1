@@ -180,6 +180,10 @@ function Do-Catalog {
             # folder and nothing is fetched over the network. The feed is not signed itself (each package carries its own
             # signature), so pointing its urls at the same files changes no trust.
             foreach ($c in @($e.channels.PSObject.Properties)) { $c.Value = "apps/$($m.id)/" + ($c.Value -split '/')[-1] }
+            # CATALOG-FIELDS-1: a screenshot bos-pack copied beside the feed becomes a path relative to catalog.json too (the OS
+            # inlines it for the page); an https one stays.
+            $pre = "$base/apps/$($m.id)/"
+            if ($e.screenshots) { $e.screenshots = @($e.screenshots | ForEach-Object { if ($_.StartsWith($pre)) { "apps/$($m.id)/" + $_.Substring($pre.Length) } else { $_ } }) }
             $feedPath = Join-Path $out 'feed.json'
             $feed = Get-Content $feedPath -Raw | ConvertFrom-Json
             foreach ($p in @($feed.platforms.PSObject.Properties)) { $p.Value.url = ($p.Value.url -split '/')[-1] }

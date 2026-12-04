@@ -121,6 +121,8 @@ impl Armory {
             let fresh = self.read_checked(src, self.settings.max_catalog_bytes, "catalog", &cache, |t| {
                 // SVC-APP-2 (gap 3): an http catalog's relative channel urls resolve against the catalog's own url.
                 let t = resolve_http_relative(t, src, &["apps", "*", "channels", "*"]);
+                // CATALOG-FIELDS-1: and its relative screenshot urls the same way.
+                let t = resolve_http_relative(t, src, &["apps", "*", "screenshots", "*"]);
                 Catalog::parse_lenient(&t).map(|p| (t, p)).map_err(|e| ArmoryError::Catalog(e.to_string()))
             });
             let (apps, bad) = match fresh {

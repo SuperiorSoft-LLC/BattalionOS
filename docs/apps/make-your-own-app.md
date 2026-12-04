@@ -125,7 +125,7 @@ pnpm package -- --base-url https://example.org/my-app/releases/0.1.0/
 | `<id>-<version>-windows-x86_64.bosapp`, `...-android-aarch64.bosapp` | the zip of `dist-app/` (the same page for both) |
 | `*.bosapp.minisig` | the minisign signature of each package |
 | `feed.json` | version, contract, and for each platform `url`, `signature`, `sha256`, `size` |
-| `catalog-entry.json` | your app's entry for a catalog: `publicKey`, `channels`, `platforms` |
+| `catalog-entry.json` | your app's entry for a catalog: `publicKey`, `channels`, `platforms` (+ `category`, `description`, `screenshots` when `app.json` has them) |
 | `public.key` | the base64 line of your public key |
 
 **The key comes from the environment only.** The script never opens a key file:
