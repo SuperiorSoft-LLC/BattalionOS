@@ -169,7 +169,10 @@ function Do-Catalog {
         $m = Get-Content (Join-Path $dist 'app.json') -Raw | ConvertFrom-Json
         $out = Join-Path $appsDir $m.id
         Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms windows-x86_64 --channel stable | Out-Null
+        # CAL-PHONE-1: an entry may name its platforms (e.g. ["windows-x86_64", "android-aarch64"] for a page app that also runs
+        # on the phone OS); left out, this PC's windows-x86_64 alone, as before.
+        $plats = if ($a.platforms) { @($a.platforms) -join ',' } else { 'windows-x86_64' }
+        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms $plats --channel stable | Out-Null
         $e = Get-Content (Join-Path $out 'catalog-entry.json') -Raw | ConvertFrom-Json
         if ($Linkable) {
             # SVC-APP-1: the shape a linked local repo reads (ARMORY-LOCAL-2, in every release since 0.2.13): each channel is a
