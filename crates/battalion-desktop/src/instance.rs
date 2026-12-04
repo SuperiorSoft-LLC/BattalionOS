@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn the_instance_is_keyed_by_the_home_folder_too() {
         use std::path::Path;
-        let def = Path::new("C:\\Users\\a\\AppData\\Local\\SuperiorSoft\\BattalionOS");
+        let def = Path::new("C:\\Users\\user\\AppData\\Local\\SuperiorSoft\\BattalionOS");
         assert_eq!(instance_id("org.battalionos.desktop", def, Some(def)), "org.battalionos.desktop", "the default home keeps the identifier");
         let sand = instance_id("org.battalionos.desktop", Path::new("D:\\sandbox\\os"), Some(def));
         assert!(sand.starts_with("org.battalionos.desktop.h") && sand.len() == "org.battalionos.desktop.h".len() + 8, "{sand}");
@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(instance_id("x.y", Path::new("D:\\h"), None), instance_id("x.y", Path::new("D:\\h"), None), "stable");
         if cfg!(windows) {
             assert_eq!(sand, instance_id("org.battalionos.desktop", Path::new("d:/SANDBOX/os"), Some(def)), "case and slashes fold on Windows");
-            assert_eq!(instance_id("org.battalionos.desktop", Path::new("c:/users/a/appdata/local/superiorsoft/battalionos/"), Some(def)), "org.battalionos.desktop");
+            assert_eq!(instance_id("org.battalionos.desktop", Path::new("c:/users/user/appdata/local/superiorsoft/battalionos/"), Some(def)), "org.battalionos.desktop");
         }
     }
 
