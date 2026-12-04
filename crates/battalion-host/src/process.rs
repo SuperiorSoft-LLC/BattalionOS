@@ -524,8 +524,13 @@ The app is already running with this data. End it, then press Retry.
     }
 }
 
-/// 32 hex characters from the OS-seeded hasher: a per-start secret for the stop call.
+/// 32 hex characters: a per-start secret for the stop call and (SVC-APP-2) the app's credential at the OS capabilities. From
+/// the OS's random source; the OS-seeded hasher only if that source fails.
 pub fn random_token() -> String {
+    let mut b = [0u8; 16];
+    if getrandom::getrandom(&mut b).is_ok() {
+        return b.iter().map(|x| format!("{x:02x}")).collect();
+    }
     use std::hash::{BuildHasher, Hasher};
     let mut out = String::new();
     for i in 0..2u64 {

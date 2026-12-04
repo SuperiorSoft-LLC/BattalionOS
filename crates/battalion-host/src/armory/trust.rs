@@ -58,13 +58,14 @@ impl Armory {
     /// The install gate: an app asking for a privileged permission must have verified against the OS key (`key`: the key
     /// its package verified with; `None` = unsigned).
     pub(crate) fn check_privileged(&self, m: &Manifest, key: Option<&str>) -> Result<()> {
-        let Some(p) = m.permissions.iter().find(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str())) else {
+        // SVC-APP-2: an optional permission this OS knows is granted like the others, so it is gated like them.
+        let Some(p) = m.granted_permissions().into_iter().find(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str())) else {
             return Ok(());
         };
         if key.is_some_and(|k| self.is_os_key(k)) {
             Ok(())
         } else {
-            Err(ArmoryError::Privileged { id: m.id.clone(), permission: p.clone() })
+            Err(ArmoryError::Privileged { id: m.id.clone(), permission: p })
         }
     }
 
@@ -74,7 +75,7 @@ impl Armory {
         if !self.is_os_key(&cur.public_key) {
             return false;
         }
-        self.installed_manifest(id, &cur.version).is_some_and(|m| m.permissions.iter().any(|p| p == permission))
+        self.installed_manifest(id, &cur.version).is_some_and(|m| m.granted_permissions().iter().any(|p| p == permission))
     }
 
     /// The manifest of installed version `version` of `id`, when its files are whole.

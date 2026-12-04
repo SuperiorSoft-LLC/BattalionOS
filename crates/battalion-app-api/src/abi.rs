@@ -56,4 +56,9 @@ pub struct Context {
     /// whose manifest has a `ui`. The app lets exactly this origin reach its socket.
     #[serde(rename = "uiOrigin", default, skip_serializing_if = "Option::is_none")]
     pub ui_origin: Option<String>,
+    /// SVC-APP-2: the OS capabilities (`http://127.0.0.1:<port>`), the same value as `BATTALION_OS_URL`: `POST /v1/call`
+    /// `{cmd, args}` and `GET /v1/events`, with headers `X-Battalion-App: <appId>` and `Authorization: Bearer <tokenFile>`
+    /// (docs/app-abi.md "OS capabilities"). Absent on an OS before SVC-APP-2: an app then runs without them.
+    #[serde(rename = "osUrl", default, skip_serializing_if = "Option::is_none")]
+    pub os_url: Option<String>,
 }

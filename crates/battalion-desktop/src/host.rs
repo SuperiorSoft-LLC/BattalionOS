@@ -165,10 +165,11 @@ pub fn page_exists(paths: &Paths, id: &str) -> Result<(), String> {
     m.ui.as_ref().map(|_| ()).ok_or_else(|| format!("app '{id}' has no page"))
 }
 
-/// The permissions the installed manifest of app `id` declares (BOS-25: the native calls of a frame check them). Read at every call,
+/// The permissions the installed manifest of app `id` is granted (BOS-25: the native calls of a frame check them; SVC-APP-2: with the
+/// `optionalPermissions` this OS knows). Read at every call,
 /// so an update that changes them is followed.
 pub fn permissions_of(paths: &Paths, id: &str) -> Result<Vec<String>, String> {
-    Ok(manifest_of(paths, id)?.permissions)
+    Ok(manifest_of(paths, id)?.granted_permissions())
 }
 
 /// OPEN-WITH-1: the installed manifest of app `id` (its `fileTypes`, name and permissions).
@@ -193,7 +194,7 @@ fn manifest_in(vdir: &std::path::Path) -> Result<Manifest, String> {
 /// BOS-NOTIFY-1: the installed manifest's permissions and name of app `id` (a desktop notice names the app it is for).
 pub fn permissions_and_name(paths: &Paths, id: &str) -> Result<(Vec<String>, String), String> {
     let m = manifest_of(paths, id)?;
-    Ok((m.permissions, m.name))
+    Ok((m.granted_permissions(), m.name))
 }
 
 /// The app's own url while it runs, asked at every request of the page server: an app that restarts listens on a new port, and the
