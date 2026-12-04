@@ -17,12 +17,6 @@ pub mod lowmem;
 pub mod osupdate;
 pub mod tray_apps;
 pub mod serve;
-pub mod session_lock;
-pub mod services_calls;
-#[cfg(not(target_os = "android"))]
-pub mod services_host;
-#[cfg(not(target_os = "android"))]
-pub mod services_remote;
 #[cfg(feature = "gui")]
 pub mod shortcuts;
 pub mod webview2;

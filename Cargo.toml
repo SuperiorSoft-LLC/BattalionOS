@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/battalion-app-api", "crates/battalion-services-api", "crates/battalion-services", "crates/battalion-services-discovery", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app", "tools/fs-service", "crates/battalion-keystore", "crates/battalion-ssh", "crates/battalion-docker", "crates/battalion-services-auth", "crates/battalion-cosign", "crates/bos-cloud-manager", "crates/bos-backup", "crates/battalion-services-remote"]
+# SVC-APP-1: the OS core is abstract. Every tool is an app; the Services app and its engine crates live in their own repository
+# (SuperiorSoft-LLC/battalionos-services) and ship as an app's process part.
+members = ["crates/battalion-app-api", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app", "tools/fs-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,11 +13,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 battalion-app-api = { path = "crates/battalion-app-api" }
 battalion-fs = { path = "crates/battalion-fs" }
-battalion-services-api = { path = "crates/battalion-services-api" }
-
-# CM-K1: Argon2id unlocks the keystore; unoptimised it takes tens of seconds at the tuned cost, so dev builds optimise it.
-[profile.dev.package.argon2]
-opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3

@@ -203,8 +203,6 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 | `os_pc_repo_approvals` | | main | REMOTE-APPROVE-1: `{pending: [request], audit: [{at, rid, appId, version, decision, by: "phone"\|"pc", deviceId, deviceName, outcome, detail?}]}`: the requests waiting for a phone and the newest 50 lines of `<home>/pc-repo/approvals-audit.jsonl` (offered, accepted, installed, declined, failed, refused:<why>, dropped:<why>) |
 | `os_pc_approvals` | | main | REMOTE-APPROVE-1 (phone): `{enabled: [pcId], requests: [{pc, pcName, rid, appId, name, agent, version, kind, from?, permissions, addedPermissions, removedPermissions, sha256, at}]}`: each paired PC's install requests for this phone (a new app lists its permissions; an update only the difference). Registers the phone's key with a PC that has the switch on and no key yet |
 | `os_pc_approval_answer` | `pc`, `rid`, `approve` | main | REMOTE-APPROVE-1 (phone): the Approve / Decline tap. Reads the request again from the PC, signs `{rid, appId, version, sha256, decision, at, nonce}` with the phone's own OS device key (the phone never holds a key of the PC's) and sends it over the pinned TLS: `{state: "sent", approve, name, pcName}`, or the PC's refusal in one sentence |
-| `os_pc_services` | | main | CM-B8 (phone): `{enabled: [pcId], requests: [{pc, pcName, rid, target, targetName, instanceId, op, subject, args, plan, planSha256, title, lines, at, deviceId, role}]}`: the server changes each paired PC asks this phone to approve (`GET /v1/services`). Only servers the PC let this phone manage (`devices.add` signed by the PC, as a member by default), and only ops its role allows: a member is never offered a `devices.*` change. A `pc.services` notice with route `services:<rid>` opens the plan sheet; `pc.servicesClosed` dismisses it when answered elsewhere |
-| `os_pc_services_answer` | `pc`, `rid`, `approve` | main | CM-B8 (phone): the plan sheet's Approve / Decline. Reads the request again from the PC; on Approve re-hashes the plan (a plan that does not match `planSha256` is never signed), then signs the `battalionos-services-v1` message (`instanceId`, its own `deviceId` on that server, `rid`, `op`, `subject`, `planSha256`, `at`, `nonce`) with the phone's own OS device key and sends it (`POST /v1/services/answer`). The PC checks it (member, role, key, signature, pending, plan hash, `pcRepo.approvalWindowMs`, nonce new) and relays it unchanged to the server's manager (`ManagerRelay`; the tunnel arrives with B4), whose `DeviceSigned` checks it again and audits the phone as signer. A Decline is not signed and changes nothing on the server: `{state: "sent", approve}`, or the PC's refusal in one sentence |
 | `os_pc_sources` | | main | PCREPO-4: `{sources:[{id, name, source, online, unpaired, lastSeenMs, error, stale}], autoUpdate, pollMinutes}`: the paired PCs ("Your PC") as last seen, no network. `os_catalog` carries the same per PC in `pc` (with `stale`: the last saved list is shown) and marks their entries `fromPc: true` |
 | `os_pc_pair_check` | `payload` | main | PCREPO-5: the same checks as `os_pc_pair` on an untrusted `battalion://pair` text (v=2 short or v=1 long; a deep link or a scanned QR), without contacting the PC: `{name, endpoints}` for the confirm. Nothing pairs; a bad payload is refused with the reason |
 | `os_pc_pair` | `payload`, `deviceName`? | main | PCREPO-4: pairs with the PC of a `battalion://pair` text (the QR, pasted; v=2 short or v=1 long): TLS 1.3 pinned to the `cert`/`c` SHA-256 (nothing is sent to another certificate), then `POST /v1/pair` with the one-time code; for v=2 then `GET /v1/hello` over the same pinned TLS, whose `pub` is pinned. PCREPO-8 errors, one sentence each: `Code expired: click Pair a phone again on your PC` (code used or expired), `Can't reach your PC. On the PC, turn on Allow on my home network; on the go, check Tailscale is on`, `This isn't the PC that made the code` (another certificate). `{id, name, source}`. The source goes into os.json `armory.pcSources`; the device secret into `<home>/keys/pc-sources/<id>.secret`, never os.json. Its entries are listed only when signed by the paired `pub` key |
@@ -565,91 +563,13 @@ Schema: `crates/battalion-app-api/schemas/actions.schema.json`. Not on a phone y
 | `os_frame_action_take` | `id` | main, `win-<id>-<n>` | the calls handed to app `id` (`os_app_action_take`) |
 | `os_frame_action_done` | `id`, `args: {rid, ok, result?, error?}` | main, `win-<id>-<n>` | app `id`'s answer (`os_app_action_done`) |
 
-### Services by name (CM-A9)
+### Services (SVC-APP-1)
 
-Design: `docs/plans/CLOUD-MANAGER.md` 8.3. The rules live in `crates/battalion-services-discovery` (`Discovery::page_call`);
-the desktop shell routes these calls to it once the embedded engine (A2) is in. The app is the frame that asked, never an
-argument. `<name>` is the service's `discover.name`.
-
-| Command | Args | Permission | Returns |
-|---|---|---|---|
-| `os_services_resolve` | `name` | `services.connect:<name>` | `{target, url, kind?, healthy}`: the person's pick for this app, else This PC, else the only target that has it, else `choose_target`. `url` is the public address; no credential, no internal address |
-| `os_services_fetch` | `name`, `path`, `method?`, `headers?`, `body?` | `services.connect:<name>` | `{status, headers, body}`. The OS adds the credential (the first of `discover.credentials`, as `Authorization: Bearer`) and calls the service itself: loopback for This PC, the tunnel for a server. `path` starts with one `/` (no host, no `..`); `method` GET, HEAD, POST, PUT, PATCH or DELETE. Credential, cookie, host, framing and forwarding headers the page sets are dropped; `Set-Cookie` is not returned; a reply that echoes the credential has it replaced by `[redacted]`. Bounds: `services.fetchMaxPath`, `fetchMaxBodyBytes`, `fetchMaxReplyBytes`, `fetchMaxHeaders`, `fetchTimeoutMs` |
-| `os_services_credentials` | `name` | `services.credentials:<name>`, process part only | `{target, url, credentials: {<secret>: <value>}}` to the app's process. From a page: always refused (`permission`) |
-
-Codes: `permission`, `not_found`, `choose_target`, `bad_args`, `not_available` (a server's service before the tunnel is
-wired), `upstream`.
-
-### The Services app's calls (CM-A7)
-
-Design: `docs/plans/CLOUD-MANAGER.md` 1.1, 3.3 and 8.1. The OS embeds the Cloud Manager engine for the target **This PC**
-(`crates/battalion-desktop/src/services_host.rs`; the call names and gate in `services_calls.rs`). Docker is Docker Desktop's
-named pipe (`/var/run/docker.sock` elsewhere). The Services app (`apps/services`, preinstalled like the Armory) reaches it
-through `os_frame_services`, behind the manifest permission **`services.manage`**. Like `armory.manage` it is privileged: only
-an app whose package verified against the OS publisher key may hold it, refused at install on every path otherwise, and
-checked again at every call. The calls' names are the app's `apps/services/src/api.ts` `CMD`. A server's target (CM-B4,
-`battalion-services-remote`) goes over the SSH tunnel to its manager: `os_services_list`, `_logs`, `_plan` and `_apply`
-are served there (reads and plans on a session, `install` / `remove` / `update` / `rollback` signed by the vault's services
-key over the plan hash shown; an `update` carries the new version's manifest from this PC's verified catalog, CM-E2E-1),
-and `os_services_settings_set` becomes the manager's signed `settings.set` (an `update` passes the plan sheet's
-`downgrade` and `acceptKeyChange` approvals on, CM-SEC4 M2/M3; a plan's `warnings` carry their `code`, `signature-removed` and
-`key-changed` as `danger`, and the plan says `downgrade`); the other calls answer `not_available` for a server until their slice. An error is `"<code>: <one sentence>"` (the engine's refusal codes, plus
-`runtime-down`, `bad_args`, `not_available`, `permission`, `not-a-server`, `internal`; for a server also `unreachable`,
-`host-key-changed`, `host-key-rejected`, `auth-rejected`, `forwarding`, `locked`, `check-failed`, `manager-exists`,
-`install-failed`, `unknown-target`). Nothing internal (paths, stack traces,
-secrets) is returned.
-
-| Page message `cmd` | Args | Engine | Result |
-|---|---|---|---|
-| `os_services_targets` | | `targets.json` + Docker | `[{id: "this-pc", label, kind: "local", reachable, reason?, runtime?: {engine, version, os, arch, memoryMb}, docker: {installed, running, canStart}}, ...servers]`. Docker not answering is not an error: `reachable: false`, `reason` "Docker Desktop is not running." (or "... is not installed on this PC."), `canStart` when its program is there |
-| `os_services_docker_start` | | | "Start Docker Desktop": starts its program (it shows its own window). `{started, running}`; when it answers (within `services.dockerStartWaitMs`) the page hears `os_services_changed` |
-| `os_services_list` | `target` | `services.list` | the installed services (`InstalledService`): state and health read from each container, `url` = its published loopback port, `usedBy` / `depends` from the bindings, `available` = a newer catalog version. No secret value |
-| `os_services_catalog` | `target` | `catalog.list` | `{sources, entries, rejected}` from the sources of `os.json` `services.sources`, each read through `battalion_services::catalogs` (CM-A7b): minisign-signed by a key in `<home>/trust/catalog-keys.json`, the last good copy under `<home>/services/local/catalog/` served (`fromCache`) while the source is down. A source answers `{url, ok, signer?, fromCache?, warning?, error?}`. Each `service.json` is verified against its entry's minisign `publicKey`; an entry that does not verify is listed in `rejected` with the reason. The manifests of an `https:` catalog are not read yet (its entries are `rejected`) |
-| `os_services_catalog_probe` | `url` | | who signed a source, nothing saved (types.ts `CatalogProbe`): `{state: "trusted", signer: {label, keyId, fingerprint}, services, skipped}`, `{state: "untrusted", keyId, fingerprint?, publicKey?, name?}` (the key is offered only when the catalog names it and it verified the file), `{state: "unsigned", fromFile, services, warning}` (a local file with no `.minisig`), or `{state: "refused", code, error}` (`catalog-bad-signature`, `catalog-unsigned`, `bad-catalog`, `catalog-source-down`) |
-| `os_services_catalog_trust` | `keyId`, `publicKey`, `label?` | | adds the key to the trust list (once); `publicKey` must be the key `keyId` names. `{keyId, fingerprint, label}` |
-| `os_services_catalog_add` | `url`, `allowUnsigned?` | settings | adds an `https:` or `file:` source that loads by the rules above (an unsigned local file only with `allowUnsigned`, kept in `services.unsignedSources`); its last good copy is kept. `{url, signer, services, warning?}`; a refusal is `"<catalog code>: <sentence>"` |
-| `os_services_settings_set` | `target`, `key`, `value` | `settings.set` | one engine setting of `battalion_services_api::settings::SETTABLE` (`edgeTls`: `auto` / `internal`; `managerReleaseKey`: a minisign key line) into `os.json` `"services"` (CM-E2E-1: also `domain`, a DNS name: `auto` web routes become `<id>.<domain>`; a server routes nothing without it; CM-BKP-1: `backupImage`, the backup helper `<repository>@sha256:<hex>`, `backupCosignKey`, the PEM key it is signed with, `keepBackups`, 1 to 100, default 3: without a helper an update of a service with data is refused `no-snapshot`); `value: null` takes the default again. Audited (`settings.set`). The headless manager takes the same command signed by an admin device (`DeviceSigned`; the plan is the sha256 of `{key, value}`). `{key, value}` |
-| `os_services_logs` | `target`, `service`, `tail?` | `logs` | `[{at, stream, text}]`; `tail` defaults to `services.logTailDefault`, at most `services.logTailMax` |
-| `os_services_plan` | `target`, `op`, `service`, `version?`, `deleteData?`, `settings?` | `plan` | `{plan, planSha256}`: the plan sheet's `Plan` and the engine plan's hash. `install` (the named catalog version, else the newest; `settings` carries the `ask` secrets typed), `update` (the named catalog version, else the newest newer than the installed one; `up-to-date` when there is none), `rollback` (manual, back to `previous` while its container is kept) and `remove` (`deleteData` default false). Other ops answer `not_available` until their slice |
-| `os_services_apply` | the plan's args, `planSha256` | `install` / `update` / `rollback` / `remove` | `{rid}` at once; refused with `plan-changed` when a fresh plan hashes differently. The engine runs on its own thread (it re-plans inside its lock and runs only when the hash still matches) and the page hears `os_services_progress`, then `os_services_done` |
-| `os_services_start` / `os_services_stop` / `os_services_restart` | `target`, `service` | `start` / `stop` / `restart` | nothing; recorded in `installed.json` and the audit log |
-| `os_services_adoptable` | `target` | `adoptable.list` | containers this engine does not manage, read-only (`AdoptableContainer`); env names only, never values. Adopting is phase B |
-| `os_services_audit` | `target`, `side` | `audit.list` | `{entries, chain: {ok, brokenAt?}}`: This PC's hash-chained `audit.jsonl` (on This PC both sides are the same log) |
-| `os_services_backups` | `target`, `service` | | `[]` (backups: slice A11) |
-| `os_services_backup_run` | `target`, `service` | | `not_available` until slice A11 |
-| `os_services_devices` | `target` | `devices.list` | `not-a-server` on This PC |
-| `os_services_devices_known` | | | `[]` |
-| `os_services_server_probe` | `host`, `port`, `user` | | "Add server" step 1 (CM-B4): connects and reads the host key against a throwaway `known_hosts` (nothing trusted, nothing sent). `{host, port, user, probeId, hostKey: {alg, fingerprint}, deviceSshKey}`; `deviceSshKey` is the vault's SSH public line for the server's `authorized_keys` |
-| `os_services_server_trust` | `probeId`, `fingerprint` | | the person confirmed: TOFU pin in `<home>/ssh/known_hosts` (exactly that key; a different pinned key is `host-key-changed`, a hard stop), key login with the vault's SSH key, the checks of design 5.3: `{os, arch, memoryMb, diskFreeGb, docker, dockerAccess, forwarding, manager: "none" \| "unpaired", problems}` |
-| `os_services_server_install` | `probeId`, `name` | `hello`, `session` | installs the manager: the image `os.json` `services.managerImage` (default `bos-cloud-manager:local`) from this PC's Docker, or a digest-pinned registry image `<repository>@sha256:<hex>` whose cosign signature is checked against `services.managerCosignKey` before it is pulled (refused `image-signature` otherwise; CM-E2E-1), `docker save` here and `docker load` on the server (no registry), run as `docker run -d --name battalion-cloud-manager --restart unless-stopped --network host -v /var/run/docker.sock:/var/run/docker.sock -v battalion-manager-state:/state <image id> serve --admin-key '<this device's services public line>' --admin-name '<name>'`; then `hello` through a `direct-tcpip` channel must say `paired` and a session signed by this device must open. Saved in `targets.json`. `ServerAdded` `{target, admin: {deviceId, name, fingerprint}, setVersion, via: "install"}` |
-| `os_services_server_pair` | `probeId`, `name`, `code` | `pair` | a manager already runs unpaired: pairs with its one-time code (design 4.2 B). `ServerAdded` with `via: "code"` |
-| `os_services_server_remove` | `target` | | CM-UI4 "Remove server": forgets a server on this PC (its `targets.json` entry, connection, session and pinned host key). What runs there stays; to remove its services and data too, the page first removes each one (`os_services_plan` / `_apply` `remove`, `deleteData: true`). `{removed}` |
-| `os_services_manager_plan` | `target`, `release`, `downgrade?` | | CM-UI4 "Update manager": `release` is the `file:` url of a manager release `service.json` (the OS picker); its `.minisig` is read from beside it. Saves and sends nothing. `{plan: {target, fromVersion, toVersion, downgrade, image: {ref, digest}, signedAs, warnings}, planSha256}`; `planSha256` is what the device signs (the manifest's sha256; for an approved downgrade the sha256 of the canonical `{"downgrade": true, "manifestSha256"}`, CM-SEC4 M2). An older release without `downgrade` is refused `downgrade`; the same version `up-to-date` |
-| `os_services_manager_update` | `target`, `release`, `downgrade?`, `planSha256` | `manager.update` | re-reads the release and plans again; refused `plan-changed` unless it hashes to `planSha256`, then `manager.update` signed by this device over that hash. The manager checks the release signature against its pinned `managerReleaseKey` and hands over to the new image (takeover); the page hears `os_services_changed` |
-
-Events to the page (only to the frame of an app whose `os_services_*` call the host answered): `{bos: 1, event:
-"os_services_progress", target, service, op, step, text, percent, rid}` (`os://services-progress`), `{bos: 1, event:
-"os_services_done", target, service, op, ok, error?, rolledBack?, rid?}` (`rolledBack`: an update whose new version failed and the engine put the old one back) (`os://services-done`) and `{bos: 1, event: "os_services_changed",
-target}` (`os://services-changed`: a page call changed something, Docker Desktop came up or went away, or Docker reported
-die / health / oom for one of this engine's containers).
-
-| Command | Args | Who | Returns |
-|---|---|---|---|
-| `os_frame_services` | `id` (the calling frame's app), `cmd` (one of the `os_services_*` above), `args?` | main, `win-<id>-<n>` | the call's result; refused unless app `id` holds `services.manage` and is installed signed by the OS key |
-
-**Reconcile at start.** Containers run under Docker's restart policy (`unless-stopped`), so they keep running while
-BattalionOS is closed. Each time Docker answers (the first time at start, again after Docker Desktop restarts) the engine:
-settles a transaction a crash left open (an install is undone, a remove finished: the journal of `<home>/services/local/`);
-reads each installed service's container and records what it is (`running`, `stopped`, `unhealthy`, `failed` when its
-container is gone); and reports containers that carry its labels but that no state names (never removed). The page then hears
-`os_services_changed`.
-
-**State and settings** (section 3.3). `<home>/services/local/` is This PC's engine state (the `/state` layout minus devices,
-pairing and nonces), `<home>/services/targets.json` the servers. `os.json` `"services"`: `sources` (catalog urls),
-`domain` (This PC's `${target.domain}`, default `localhost`; `""` = none), `reserveMb` (256, memory kept out of the fit
-check), `watchRetryMs` (5000), `logTailDefault` (200), `logTailMax` (5000), `dockerStartWaitMs` (120000),
-`dockerDesktopPath` (default: its usual place), and the engine's own (`healthPollMs`, `healthGraceMs`, `execTimeoutMs`,
-`stopTimeoutMs`, `bindingPasswordBytes`).
+The OS serves no Services, key-vault or server-relay call any more: `os_frame_services` and the `os_services_*` calls
+(CM-A7), `os_services_resolve` / `_fetch` / `_credentials` (CM-A9), `os_keystore_*` and `os://keystore` (CM-K1, CM-UI3)
+and `os_pc_services*` (CM-B8) left with the Services app, which ships its engine as its own process part
+([battalionos-services](https://github.com/SuperiorSoft-LLC/battalionos-services), `docs/engine-api.md` there). The
+manifest permission `services.manage` is retired: an app that still names it loads, and it grants nothing.
 
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
@@ -702,43 +622,6 @@ broken (failed, its files gone or unreadable) or older than the bundled copy; a 
 It is installed on the `stable` channel, so it updates from its own catalog entry like any app (that entry's `publicKey` must
 be the OS key: the key is pinned at the first install).
 
-### The key vault (CM-K1)
-
-The OS key vault (`battalion-keystore`, CLOUD-MANAGER 4.6) lives at `<root>/keystore/` (`vault.json`, `vault.bin`). It holds the
-services device key and the device's SSH identity; nothing goes to Windows Credential Manager, DPAPI, `~/.ssh` or an ssh-agent.
-It is locked when BattalionOS starts and locks itself after `services.lockAfterMs` without a signature (os.json
-`{"services": {"lockAfterMs": 1800000}}`, default 30 minutes), on `os_keystore_lock` (Start and the tray: "Lock keystore now"),
-at exit, and when the Windows session locks (CM-UI3: Win+L, the screen lock, a switch of user; a message-only window registered with
-`WTSRegisterSessionNotification`, `session_lock.rs`; os.json `services.lockOnOsLock`, default `true`). Signers are made from it in the host: SSH logins
-(`battalion_ssh::VaultSshSigner`, `KeyRef::SshDevice`) and Cloud Manager messages (`keyvault::ServicesSigner`,
-`KeyRef::ServicesDevice`). A signature asked for while it is locked fails with an error whose text starts with `locked`
-(SSH: `SshError::Locked`); a UI turns that into an unlock prompt and tries again.
-
-Errors are strings that start with a code: `locked`, `no-vault`, `already-exists`, `wrong-passphrase`, `weak-passphrase`,
-`failed`. The passphrase is never logged or stored; only the Argon2id wrap of the vault key is written.
-
-| Command | Args | Who | Returns |
-|---|---|---|---|
-| `os_keystore_status` | | main | `{exists, unlocked, lockAfterMs, servicesPublic, sshPublic}`: the public keys (minisign line, `ssh-ed25519 ...` line) once a vault exists, else null. Never a secret |
-| `os_keystore_create` | `passphrase` | main | status. First use: a new vault with fresh keys, sealed by `passphrase` (at least `services.minPassphraseChars`, default 8), left unlocked. Refused (`already-exists`) when a vault exists: it is never overwritten. The shell asks for the passphrase twice before calling it |
-| `os_keystore_unlock` | `passphrase` | main | status. About 0.5 s (Argon2id, see below) |
-| `os_keystore_lock` | | main | nothing. "Lock now": the keys leave memory |
-| `os_keystore_settings` | `lockAfterMs?`, `lockOnOsLock?` | main | status. CM-UI3, the Settings control: the idle lock (1 minute to 1 day) and the lock when Windows locks, written to os.json `services` and applied at once |
-
-The status also carries `minPassphraseChars` (the create sheet's rule) and `lockOnOsLock`. Every change of the state (create, unlock,
-lock, the idle lock, the OS session lock, a settings change) is the event `os://keystore` with the status.
-
-The shell (CM-UI3): first use is the sheet "Create your BattalionOS passphrase" (the length rule, a strength hint, the passphrase twice,
-the warning that a lost passphrase cannot be recovered). A Services or Armory call of an app's page that fails with `locked` or
-`no-vault` opens the unlock (or create) sheet, and the call runs again after it; Cancel gives the app the first error. The taskbar
-shows the lock state at its right end (a click locks, unlocks or creates); Settings > Keystore holds Lock now, "Lock after" and "Lock
-when Windows locks". "Remember on this device" is not offered (the TPM latch waits for the owner's decision, Q1).
-
-Argon2id cost for a new vault or passphrase (os.json `services`): `kdfMemoryKib` 262144 (256 MiB), `kdfIterations` 3,
-`kdfParallelism` 1, tuned to 0.524 s per unlock on the reference PC (release build, `cargo run --release -p battalion-keystore
---example kdf_tune`). An existing vault keeps the values in its `vault.json`; one asking for more than `kdfMaxMemoryKib`
-(1 GiB) is refused.
-
 ## Events (emitted to all windows)
 
 | Event | Payload |
@@ -749,7 +632,6 @@ Argon2id cost for a new vault or passphrase (os.json `services`): `kdfMemoryKib`
 | `os://app-open` | the app id; the shell opens the view of that app inside its window |
 | `os://open-file` | `{id, path}` (OPEN-WITH-1): a file was handed to app `id`; the shell tells that app's frame only (`os_open_file`) |
 | `os://app-window-closed` | the app id |
-| `os://keystore` | the key vault's status (`os_keystore_status`'s answer) after a create, unlock, lock (Lock now, the idle lock, the OS session lock) or settings change (CM-UI3) |
 | `os://login-changed` | `true` |
 | `os://frame-login-url` | `{id, url}` (BOS-25) |
 | `os://frame-login-closed` | `{id}` (BOS-25) |

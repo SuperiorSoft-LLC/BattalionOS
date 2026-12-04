@@ -30,10 +30,9 @@ fn no_source_file_of_the_os_names_an_app() {
     files.push(root.join("Cargo.toml"));
     assert!(files.len() > 10, "guard found too few files: {}", files.len());
     // Files that may name the app, each with its reason. Everything else is OS source and must not.
-    let allowed: [(&str, &str); 7] = [
+    // SVC-APP-1: battalion-services (catalogs.rs and its test) left with the Services app, so their two entries went too.
+    let allowed: [(&str, &str); 5] = [
         ("battalion-desktop/tests/local_repo_guard.rs", "asserts the OS refuses the app's real signing-key folder"),
-        ("battalion-services/src/catalogs.rs", "FORBIDDEN_KEY_DIRS: the OS refuses to publish from the app's real key folder"),
-        ("battalion-services/tests/catalog.rs", "tests that the app's key folder is refused"),
         ("battalion-desktop/ui/test/pairlink.test.ts", "tests that the app's own pair-link scheme is refused as a pair code"),
         ("battalion-desktop/ui/test/yourpc.test.ts", "tests that the app's own pair-link scheme is not a pair code"),
         ("battalion-desktop/ui/test/z-order.test.ts", "scenario of the owner-reported z-order bug, with a fill app and a float as app ids"),

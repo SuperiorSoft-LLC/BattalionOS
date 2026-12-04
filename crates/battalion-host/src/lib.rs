@@ -12,7 +12,6 @@ pub mod firstrun;
 pub mod fs;
 pub mod job;
 pub mod journal;
-pub mod keyvault;
 pub mod lock;
 pub mod openwith;
 pub mod oslog;

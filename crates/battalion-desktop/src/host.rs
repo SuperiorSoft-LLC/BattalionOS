@@ -35,17 +35,6 @@ pub struct Host {
     pub windows: crate::windows::Windows,
     /// PCREPO-1/2: "My apps" shared with paired phones (off by default; the desktop starts it, never Android).
     pub pc_repo: std::sync::Arc<battalion_host::armory::pcrepo::PcRepo>,
-    /// CM-K1: the OS key vault at `<root>/keystore/` (locked at start; `os_keystore_*`). Signers for SSH and the Cloud
-    /// Manager are made from it; nothing goes to Windows Credential Manager or DPAPI.
-    pub vault: battalion_host::keyvault::KeyVault,
-    /// CM-A7: the embedded Cloud Manager engine of This PC (`<home>/services/local/`); `None` when its state cannot be opened
-    /// (said once at start; the Services calls then refuse).
-    #[cfg(not(target_os = "android"))]
-    pub services: Option<std::sync::Arc<crate::services_host::LocalServices>>,
-    /// CM-B4: the server targets (`<home>/services/targets.json`, `<home>/ssh/known_hosts`, the tunnel pool), signing with
-    /// the vault. `None` when This PC's services state cannot be opened.
-    #[cfg(not(target_os = "android"))]
-    pub remote_services: Option<std::sync::Arc<crate::services_remote::RemoteServices>>,
 }
 
 impl Host {
@@ -60,25 +49,7 @@ impl Host {
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
         let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
-        let vault = battalion_host::keyvault::KeyVault::open(&paths);
-        #[cfg(not(target_os = "android"))]
-        let services = crate::services_host::LocalServices::open(paths.root(), crate::services_host::LocalServices::docker())
-            .map_err(|e| eprintln!("services: {e}"))
-            .ok();
-        #[cfg(not(target_os = "android"))]
-        let remote_services = services.as_ref().and_then(|local| {
-            let settings = battalion_services_remote::RemoteSettings::from_section(&local.os_section());
-            battalion_services_remote::Remote::open(paths.root(), vault.clone(), settings)
-                .map(|remote| std::sync::Arc::new(crate::services_remote::RemoteServices { remote, pc: local.clone() }))
-                .map_err(|e| eprintln!("services: {e}"))
-                .ok()
-        });
         Host {
-            #[cfg(not(target_os = "android"))]
-            services,
-            #[cfg(not(target_os = "android"))]
-            remote_services,
-            vault,
             pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()) }
     }
 

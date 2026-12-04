@@ -41,19 +41,8 @@ export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armor
 /** BOS-ARMORY-APP-1: the apps whose Armory call the host answered in this window: only their frames hear the Armory events. */
 export const ARMORY_HOLDERS = new Set<string>();
 
-/** CM-A7: the Services app's calls (`os_frame_services`; the host checks that the frame's app holds `services.manage` and is
- *  installed signed by the OS key). The same names as `services_calls.rs` COMMANDS (test/frames.test.ts reads it). */
-export const SERVICES_COMMANDS = ["os_services_targets", "os_services_list", "os_services_catalog", "os_services_catalog_add", "os_services_catalog_probe", "os_services_catalog_trust", "os_services_logs", "os_services_backups", "os_services_backup_run", "os_services_plan", "os_services_apply", "os_services_restart", "os_services_start", "os_services_stop", "os_services_server_probe", "os_services_server_trust", "os_services_server_install", "os_services_server_pair", "os_services_server_remove", "os_services_manager_plan", "os_services_manager_update", "os_services_adoptable", "os_services_audit", "os_services_devices", "os_services_devices_known", "os_services_docker_start", "os_services_settings_set"] as const;
-export type ServicesCommand = (typeof SERVICES_COMMANDS)[number];
-
-/** CM-A7: the host events the Services app hears (`os://services-progress`, `os://services-done`, `os://services-changed`), as page events. */
-export type ServicesEvent = "os_services_progress" | "os_services_done" | "os_services_changed";
-
-/** CM-A7: the apps whose Services call the host answered in this window: only their frames hear the Services events. */
-export const SERVICES_HOLDERS = new Set<string>();
-
 /** The app commands a page may call from a frame (the `app-*` capability of docs/commands.md), same names and results. */
-export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", "os_phone_call", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ACTION_COMMANDS, ...ARMORY_COMMANDS, ...SERVICES_COMMANDS] as const;
+export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", "os_phone_call", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ACTION_COMMANDS, ...ARMORY_COMMANDS] as const;
 export type FrameCommand = (typeof FRAME_COMMANDS)[number];
 
 /** A frame the shell made: the app it shows, the origin its page has, and its window (null once the frame is gone). `wid` (WM-6):
@@ -99,8 +88,6 @@ export interface FrameBackend {
   refusal?(id: string, cmd: string): Promise<string | undefined>;
   /** BOS-ARMORY-APP-1: an Armory call of app `id` (`os_frame_armory`; the host checks `armory.manage`). Absent = not on this device. */
   armory?(id: string, cmd: ArmoryCommand, args: Record<string, unknown>): Promise<unknown>;
-  /** CM-A7: a Services call of app `id` (`os_frame_services`; the host checks `services.manage`). Absent = not on this device. */
-  services?(id: string, cmd: ServicesCommand, args: Record<string, unknown>): Promise<unknown>;
 }
 
 export interface FrameEvent { source: unknown; origin: string; data: unknown }
@@ -225,12 +212,6 @@ export async function answer(frames: readonly FrameEntry[], ev: FrameEvent, be: 
         if (typeof args.rid !== "string" || typeof args.ok !== "boolean") return reply({ ok: false, error: "os_app_action_done needs rid and ok [bad_args]" });
         return reply({ ok: true, result: (await be.actionDone(frame.id, args)) ?? null });
       default: {
-        if ((SERVICES_COMMANDS as readonly string[]).includes(d.cmd)) {
-          if (!be.services) return reply({ ok: false, error: "not_available: the Services calls are not available on this device" });
-          const result = (await be.services(frame.id, d.cmd as ServicesCommand, args)) ?? null;
-          SERVICES_HOLDERS.add(frame.id);
-          return reply({ ok: true, result });
-        }
         if (!(ARMORY_COMMANDS as readonly string[]).includes(d.cmd)) return reply({ ok: false, error: `'${d.cmd}' is not available to an app's page` });
         if (!be.armory) return reply({ ok: false, error: "the Armory calls are not available on this device yet" });
         const result = (await be.armory(frame.id, d.cmd as ArmoryCommand, args)) ?? null;
@@ -251,7 +232,7 @@ export function eventFor(frames: readonly FrameEntry[], appId: string, event: "o
 
 /** BOS-ARMORY-APP-1: a host Armory event for the frames of the apps in `holders` only (an app whose Armory call the host
  *  answered, so it holds `armory.manage`): `{bos: 1, event, ...payload}` (a payload that is not an object is `value`). */
-export function armoryEventsFor(frames: readonly FrameEntry[], holders: ReadonlySet<string>, event: ArmoryEvent | ServicesEvent, payload: unknown): { to: unknown; origin: string; message: Record<string, unknown> }[] {
+export function armoryEventsFor(frames: readonly FrameEntry[], holders: ReadonlySet<string>, event: ArmoryEvent, payload: unknown): { to: unknown; origin: string; message: Record<string, unknown> }[] {
   const body = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : { value: payload ?? null };
   return frames.filter((f) => f.window != null && holders.has(f.id)).map((f) => ({ to: f.window, origin: f.origin, message: { ...body, bos: 1, event } }));
 }

@@ -85,7 +85,7 @@ jobs:
         with: { node-version: '22' }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # BOS-PREINSTALL-1: the preinstalled apps (packaging/bundled-apps.json: the Armory, Files, Services). Each from its repo's latest
+      # BOS-PREINSTALL-1: the preinstalled apps (packaging/bundled-apps.json: the Armory and Files). Each from its repo's latest
       # release, or, with none yet, its public repo at the pinned commit built and signed here with the same OS key. All are
       # verified with the OS key; one missing or unverified fails the run, so no release ships without them.
       - name: Gather the preinstalled apps (packaging/fetch-bundled.ps1)
@@ -95,8 +95,8 @@ jobs:
           BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
           & ./packaging/fetch-bundled.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled')
-      # BOS-P0-2: each MSI build is packaging/release-os.ps1, which installs the UI's packages AND apps/services' (the UI typecheck
-      # reads the Services sources and @battalionos/app-api; without them a clean build fails with TS2307). No separate step here.
+      # BOS-P0-2: each MSI build is packaging/release-os.ps1, which installs the UI's packages (SVC-APP-1: apps/services left
+      # this repository, so the UI no longer needs its packages). No separate step here.
       - name: Build and sign one MSI per suite, write latest.json (packaging/release-suites.ps1)
         shell: pwsh
         env:

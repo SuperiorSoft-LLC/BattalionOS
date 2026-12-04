@@ -333,12 +333,6 @@
           "markdownDescription": "Enables the os_frame_pick_folder command without any pre-configured scope."
         },
         {
-          "description": "Enables the os_frame_services command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-frame-services",
-          "markdownDescription": "Enables the os_frame_services command without any pre-configured scope."
-        },
-        {
           "description": "Enables the os_frame_store command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-frame-store",
@@ -415,36 +409,6 @@
           "type": "string",
           "const": "allow-os-install-from-folder",
           "markdownDescription": "Enables the os_install_from_folder command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_keystore_create command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-keystore-create",
-          "markdownDescription": "Enables the os_keystore_create command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_keystore_lock command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-keystore-lock",
-          "markdownDescription": "Enables the os_keystore_lock command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_keystore_settings command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-keystore-settings",
-          "markdownDescription": "Enables the os_keystore_settings command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_keystore_status command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-keystore-status",
-          "markdownDescription": "Enables the os_keystore_status command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_keystore_unlock command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-keystore-unlock",
-          "markdownDescription": "Enables the os_keystore_unlock command without any pre-configured scope."
         },
         {
           "description": "Enables the os_list_apps command without any pre-configured scope.",
@@ -613,18 +577,6 @@
           "type": "string",
           "const": "allow-os-pc-repo-test-notice",
           "markdownDescription": "Enables the os_pc_repo_test_notice command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_pc_services command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-pc-services",
-          "markdownDescription": "Enables the os_pc_services command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the os_pc_services_answer command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-os-pc-services-answer",
-          "markdownDescription": "Enables the os_pc_services_answer command without any pre-configured scope."
         },
         {
           "description": "Enables the os_pc_sources command without any pre-configured scope.",
@@ -981,12 +933,6 @@
           "markdownDescription": "Denies the os_frame_pick_folder command without any pre-configured scope."
         },
         {
-          "description": "Denies the os_frame_services command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-frame-services",
-          "markdownDescription": "Denies the os_frame_services command without any pre-configured scope."
-        },
-        {
           "description": "Denies the os_frame_store command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-frame-store",
@@ -1063,36 +1009,6 @@
           "type": "string",
           "const": "deny-os-install-from-folder",
           "markdownDescription": "Denies the os_install_from_folder command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_keystore_create command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-keystore-create",
-          "markdownDescription": "Denies the os_keystore_create command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_keystore_lock command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-keystore-lock",
-          "markdownDescription": "Denies the os_keystore_lock command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_keystore_settings command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-keystore-settings",
-          "markdownDescription": "Denies the os_keystore_settings command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_keystore_status command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-keystore-status",
-          "markdownDescription": "Denies the os_keystore_status command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_keystore_unlock command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-keystore-unlock",
-          "markdownDescription": "Denies the os_keystore_unlock command without any pre-configured scope."
         },
         {
           "description": "Denies the os_list_apps command without any pre-configured scope.",
@@ -1261,18 +1177,6 @@
           "type": "string",
           "const": "deny-os-pc-repo-test-notice",
           "markdownDescription": "Denies the os_pc_repo_test_notice command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_pc_services command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-pc-services",
-          "markdownDescription": "Denies the os_pc_services command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the os_pc_services_answer command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-os-pc-services-answer",
-          "markdownDescription": "Denies the os_pc_services_answer command without any pre-configured scope."
         },
         {
           "description": "Denies the os_pc_sources command without any pre-configured scope.",

@@ -169,8 +169,6 @@ fn main() {
             os_pc_repo_approvals,
             os_pc_approvals,
             os_pc_approval_answer,
-            os_pc_services,
-            os_pc_services_answer,
             os_pc_sources,
             os_pc_pair_check,
             os_pc_pair,
@@ -193,11 +191,6 @@ fn main() {
             os_take_first_run_notice,
             os_app_page,
             os_frame_badge,
-            os_keystore_status,
-            os_keystore_create,
-            os_keystore_unlock,
-            os_keystore_lock,
-            os_keystore_settings,
             os_frame_pick_folder,
             os_frame_pick_file,
             os_frame_phone_call,
@@ -243,7 +236,6 @@ fn main() {
             os_shell_win_main,
             os_shell_win,
             os_frame_armory,
-            os_frame_services,
             os_armory_repair
         ])
         .setup(move |app| {
@@ -329,13 +321,6 @@ fn main() {
                     eprintln!("pc repo: {e}");
                 }
             });
-            // CM-A7: the embedded Cloud Manager for This PC: its events go to the shell, and its watcher reconciles each time Docker
-            // Desktop answers (the first time at start) and follows Docker's events for its containers.
-            #[cfg(not(target_os = "android"))]
-            if let Some(s) = app.state::<Host>().services.clone() {
-                s.set_events(std::sync::Arc::new(battalion_desktop::commands::ServicesEvents(app.handle().clone())));
-                s.spawn_watcher();
-            }
             // First open: install what the installer asked for (its checkbox), in the background, with progress events.
             let h2 = app.handle().clone();
             std::thread::spawn(move || {
@@ -351,18 +336,6 @@ fn main() {
             });
             // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon); BOS-BG-1 builds it again from the tray.
             battalion_desktop::front::build_main(app.handle())?;
-            // CM-UI3: the vault's lock state goes to the shell (the idle lock too), and the OS session locking locks it when
-            // `services.lockOnOsLock` is on (Windows: WTS session notifications).
-            battalion_desktop::commands::watch_keystore(app.handle().clone());
-            let h6 = app.handle().clone();
-            if !battalion_desktop::session_lock::watch(move || {
-                let host = h6.state::<Host>();
-                if host.vault.locks_on_os_lock() {
-                    battalion_desktop::commands::lock_keystore(&h6, &host);
-                }
-            }) {
-                eprintln!("keystore: the OS session lock is not watched on this system");
-            }
             // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
             battalion_desktop::front::tray(app.handle())?;
             oslog::line("start: setup done, the desktop window is built");
@@ -394,8 +367,6 @@ fn main() {
         // Exit: every app is stopped cleanly (its stop, the timeout, then its job); then the OS goes.
         tauri::RunEvent::Exit => {
             if let Some(h) = handle.try_state::<Host>() {
-                // CM-K1: the vault's keys leave memory before the apps stop.
-                h.vault.lock();
                 for (id, e) in h.armory.exit_os() {
                     eprintln!("stop {id} at exit: {e}");
                 }
