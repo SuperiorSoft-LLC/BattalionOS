@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // `pnpm dev`: the page on http://127.0.0.1:5173 with live reload (point BattalionOS at it, see README).
 // `pnpm build`: the app folder `dist-app/` = app.json + ui/ (the page), the layout a .bosapp holds.
 import react from "@vitejs/plugin-react";

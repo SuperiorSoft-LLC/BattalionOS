@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! The C ABI between BattalionOS and an app's library (version 1).
 //!
 //! An app is a library, not a program. BattalionOS starts its own worker for the app (the OS's own

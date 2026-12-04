@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // REF-UI-6: one os_window_info reader that never throws; the three readers on it keep their defaults.
 import { afterEach, describe, expect, it } from "vitest";

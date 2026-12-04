@@ -2,7 +2,7 @@
   "name": "@battalionos/app-api",
   "version": "0.1.0",
   "description": "The typed client for BattalionOS apps: files, the app's own store, notices, badges, windows and pickers, with a local backend for the plain browser.",
-  "license": "Apache-2.0",
+  "license": "MPL-2.0",
   "type": "module",
   "private": true,
   "exports": {

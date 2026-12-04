@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // The banner a tab shows when the daemon refused what it asked, with a Dismiss (moved into the kit by WEBUI-1).
 import { Button } from "../components/button";

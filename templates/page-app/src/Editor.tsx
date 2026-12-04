@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // The open text file: a text area and Save. It only shows; App owns the file and the save.
 export type Doc = { state: "none" } | { state: "loading"; path: string } | { state: "error"; path: string; message: string } | { state: "ready"; path: string; text: string; dirty: boolean; saving: boolean };
 

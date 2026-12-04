@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // The demo's OS calls on the local backend: what the page does, without a browser.
 import { connect } from "@battalionos/app-api";
 import { describe, expect, it } from "vitest";

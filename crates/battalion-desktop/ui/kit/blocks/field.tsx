@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // A labelled form field with an optional hint line (moved into the kit by WEBUI-1).
 import type { ReactNode } from "react";

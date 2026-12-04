@@ -1,7 +1,7 @@
 # App ABI v1
 
 An app is a library, not a program. This page is the whole contract between the OS's worker and the library.
-The Rust form is `battalion_app_api::abi` (Apache-2.0); a library in any language that exports these C symbols works.
+The Rust form is `battalion_app_api::abi` (MPL-2.0); a library in any language that exports these C symbols works.
 
 This `process` part is the OS's one generic sidecar capability (SVC-APP-1). The OS core is abstract and every tool is an
 app, so an app that needs native code (an engine, Docker, SSH) ships it here, inside its own signed package. The OS links

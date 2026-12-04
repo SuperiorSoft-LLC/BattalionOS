@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // WM-5: `localBackend`, the in-page window manager for standalone Tauri and the browser. It runs the OS's own rules
 // (battalion-desktop win_calls.rs / windows.rs): focus instead of a duplicate key, saved state wins over the given

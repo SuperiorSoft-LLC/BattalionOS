@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 import { cn } from "../lib/utils";
 import type { StatusKind as AgentStatus } from "../types";

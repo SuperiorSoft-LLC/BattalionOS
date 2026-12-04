@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // BOS-SDK-LIGHT-1: the no-build template (templates/plain-app) ships the frame transport as plain JavaScript. That file is
 // not a second implementation: it is src/transport.ts with the types taken out (TypeScript's own transpile), kept fresh here.
 // Regenerate: UPDATE_GEN=1 pnpm vitest run test/plain.test.ts

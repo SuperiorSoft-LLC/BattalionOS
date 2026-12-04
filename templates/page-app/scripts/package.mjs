@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Pack and sign the built app (`pnpm build` first) for the Armory (docs/apps/package-and-sign.md):
 //   out/<id>-<version>-<platform>.bosapp  (+ .minisig)   one per platform; a page-only app is the same content on each
 //   out/feed.json                                         version, contract, and per platform: url, signature, sha256, size

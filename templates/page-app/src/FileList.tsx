@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // One folder of the OS root: breadcrumbs, its entries, and a "new file" button. It only shows; App owns the state.
 import type { FsEntry } from "@battalionos/app-api";
 import { crumbs, join } from "./path";

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // APP-API-1: the client against a fake bridge (the frame protocol), typed errors, chunked reads, and the local backend.
 import { describe, expect, it } from "vitest";
 import {

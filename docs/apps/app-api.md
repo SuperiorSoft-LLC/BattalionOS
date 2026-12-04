@@ -1,6 +1,6 @@
 # @battalionos/app-api
 
-The typed client a BattalionOS app's page uses (`packages/app-api`, Apache-2.0). One promise per OS call, typed errors, and a
+The typed client a BattalionOS app's page uses (`packages/app-api`, MPL-2.0). One promise per OS call, typed errors, and a
 local backend so a page runs in a plain browser without the OS. No framework dependency. Not on npm yet: use it from this
 repository (the template links it). A walkthrough: [Make your own app](make-your-own-app.md).
 

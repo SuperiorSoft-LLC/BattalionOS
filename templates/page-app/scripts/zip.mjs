@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // A small zip writer (deflate, no links, no encryption): what a .bosapp is. Entries are written in the order given, with
 // forward-slash names and one fixed time, so the same input gives the same bytes.
 import { deflateRawSync } from "node:zlib";

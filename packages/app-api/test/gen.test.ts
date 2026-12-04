@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // APP-API-1: the package's types are generated from battalion-app-api's schemas and kept fresh (the schema is the contract).
 // Regenerate: UPDATE_GEN=1 pnpm vitest run test/gen.test.ts
 import { describe, expect, it } from "vitest";

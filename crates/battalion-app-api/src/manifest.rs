@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! `app.json`: the manifest at the root of a `.bosapp` package.
 
 use crate::version::Version;
