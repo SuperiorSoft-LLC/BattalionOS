@@ -189,6 +189,12 @@
           "markdownDescription": "Enables the os_action_requests command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_app_back_to_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-app-back-to-release",
+          "markdownDescription": "Enables the os_app_back_to_release command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_app_health command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-app-health",
@@ -229,6 +235,12 @@
           "type": "string",
           "const": "allow-os-close-app-window",
           "markdownDescription": "Enables the os_close_app_window command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_developer_installs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-developer-installs",
+          "markdownDescription": "Enables the os_developer_installs command without any pre-configured scope."
         },
         {
           "description": "Enables the os_exit command without any pre-configured scope.",
@@ -409,6 +421,36 @@
           "type": "string",
           "const": "allow-os-install-from-folder",
           "markdownDescription": "Enables the os_install_from_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-create",
+          "markdownDescription": "Enables the os_keystore_create command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-lock",
+          "markdownDescription": "Enables the os_keystore_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-settings",
+          "markdownDescription": "Enables the os_keystore_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-status",
+          "markdownDescription": "Enables the os_keystore_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-unlock",
+          "markdownDescription": "Enables the os_keystore_unlock command without any pre-configured scope."
         },
         {
           "description": "Enables the os_list_apps command without any pre-configured scope.",
@@ -663,6 +705,12 @@
           "markdownDescription": "Enables the os_stop_app command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_switch_app_source command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-switch-app-source",
+          "markdownDescription": "Enables the os_switch_app_source command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_take_first_run_notice command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-take-first-run-notice",
@@ -685,6 +733,12 @@
           "type": "string",
           "const": "allow-os-update-app",
           "markdownDescription": "Enables the os_update_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_update_app_local command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-update-app-local",
+          "markdownDescription": "Enables the os_update_app_local command without any pre-configured scope."
         },
         {
           "description": "Enables the os_update_check command without any pre-configured scope.",
@@ -789,6 +843,12 @@
           "markdownDescription": "Denies the os_action_requests command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_app_back_to_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-app-back-to-release",
+          "markdownDescription": "Denies the os_app_back_to_release command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_app_health command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-app-health",
@@ -829,6 +889,12 @@
           "type": "string",
           "const": "deny-os-close-app-window",
           "markdownDescription": "Denies the os_close_app_window command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_developer_installs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-developer-installs",
+          "markdownDescription": "Denies the os_developer_installs command without any pre-configured scope."
         },
         {
           "description": "Denies the os_exit command without any pre-configured scope.",
@@ -1009,6 +1075,36 @@
           "type": "string",
           "const": "deny-os-install-from-folder",
           "markdownDescription": "Denies the os_install_from_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-create",
+          "markdownDescription": "Denies the os_keystore_create command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-lock",
+          "markdownDescription": "Denies the os_keystore_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-settings",
+          "markdownDescription": "Denies the os_keystore_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-status",
+          "markdownDescription": "Denies the os_keystore_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-unlock",
+          "markdownDescription": "Denies the os_keystore_unlock command without any pre-configured scope."
         },
         {
           "description": "Denies the os_list_apps command without any pre-configured scope.",
@@ -1263,6 +1359,12 @@
           "markdownDescription": "Denies the os_stop_app command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_switch_app_source command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-switch-app-source",
+          "markdownDescription": "Denies the os_switch_app_source command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_take_first_run_notice command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-take-first-run-notice",
@@ -1285,6 +1387,12 @@
           "type": "string",
           "const": "deny-os-update-app",
           "markdownDescription": "Denies the os_update_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_update_app_local command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-update-app-local",
+          "markdownDescription": "Denies the os_update_app_local command without any pre-configured scope."
         },
         {
           "description": "Denies the os_update_check command without any pre-configured scope.",
