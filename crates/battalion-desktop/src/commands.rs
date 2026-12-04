@@ -2154,6 +2154,7 @@ pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: Stri
                 Confirm::Unsigned { .. } => "unsigned",
                 Confirm::ReplacesCatalog { .. } => "replacesCatalog",
                 Confirm::ReplacesPublisher { .. } => "replacesPublisher",
+                Confirm::TrustsSource { .. } => "trustsSource",
             };
             Ok(json!({"confirm": kind, "message": c.to_string(), "path": path}))
         }

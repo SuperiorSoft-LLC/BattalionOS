@@ -75,9 +75,20 @@ impl Armory {
 
     /// The version the cached feed of the app's channel offers, when newer than `installed`. KEY-MISMATCH-UPDATE-1: only the
     /// feed of a source signed by `key` (the pinned one) counts.
+    /// APP-COMPAT-1: a newer version this OS cannot run is no update (see [`Armory::cached_needs`]).
     pub(crate) fn cached_newer(&self, id: &str, installed: &str, channel: Option<&str>, key: &str) -> Option<String> {
         let feed = Feed::parse(&std::fs::read_to_string(self.feed_cache(id, channel.unwrap_or("stable"), key)).ok()?).ok()?;
-        (Version::parse(&feed.version)? > Version::parse(installed)?).then_some(feed.version)
+        (Version::parse(&feed.version)? > Version::parse(installed)? && feed.compat(&self.os_version, battalion_app_api::OS_APIS).is_ok()).then_some(feed.version)
+    }
+
+    /// APP-COMPAT-1: what a newer cached version needs that this OS lacks ("Needs bos.net 2.0.0"), so the list shows that in
+    /// place of an Update; `None` when there is no newer version or it runs here.
+    pub(crate) fn cached_needs(&self, id: &str, installed: &str, channel: Option<&str>, key: &str) -> Option<String> {
+        let feed = Feed::parse(&std::fs::read_to_string(self.feed_cache(id, channel.unwrap_or("stable"), key)).ok()?).ok()?;
+        if Version::parse(&feed.version)? <= Version::parse(installed)? {
+            return None;
+        }
+        feed.compat(&self.os_version, battalion_app_api::OS_APIS).text()
     }
 
     /// The version the cached feed of the app's channel names, newer or not (no network).
@@ -95,16 +106,22 @@ impl Armory {
     /// cannot install it, the plain reason. The catalog's optional `platforms` decides first (no feed read);
     /// without it the feed's packages decide. A feed that cannot be read says nothing either way.
     pub fn offer(&self, e: &CatalogEntry, channel: &str) -> Offer {
+        self.offer_full(e, channel).0
+    }
+
+    /// [`Armory::offer`] and (APP-COMPAT-1) the offered version judged against this OS (`None` when its feed cannot be read).
+    pub fn offer_full(&self, e: &CatalogEntry, channel: &str) -> (Offer, Option<battalion_app_api::Compat>) {
         let here = platform_key();
         if e.app.platforms.as_ref().is_some_and(|p| !p.iter().any(|x| *x == here)) {
-            return Offer { version: None, unavailable: Some(not_available_here()) };
+            return (Offer { version: None, unavailable: Some(not_available_here()) }, None);
         }
         match self.feed(&e.app, channel) {
             Ok((f, _)) => {
                 let unavailable = (!f.platforms.contains_key(&here)).then(not_available_here);
-                Offer { version: Some(f.version), unavailable }
+                let compat = f.compat(&self.os_version, battalion_app_api::OS_APIS);
+                (Offer { version: Some(f.version), unavailable }, Some(compat))
             }
-            Err(_) => Offer::default(),
+            Err(_) => (Offer::default(), None),
         }
     }
 }
