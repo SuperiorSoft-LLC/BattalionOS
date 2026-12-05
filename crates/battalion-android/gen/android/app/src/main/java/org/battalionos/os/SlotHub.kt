@@ -76,7 +76,7 @@ object SlotHub {
   private fun recentTaskClasses(): List<String?>? {
     val am = appCtx?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
     return try {
-      am.appTasks.mapNotNull { t -> try { t.taskInfo.baseIntent.component?.className } catch (_: Exception) { null } }
+      am.appTasks.mapNotNull { t -> try { t.taskInfo?.baseIntent?.component?.className } catch (_: Exception) { null } }
     } catch (_: Exception) { null }
   }
 
