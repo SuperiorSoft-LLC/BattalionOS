@@ -686,6 +686,8 @@ On Android (PHONE-ARMORY-1) the APK carries the same apps as their `android-aarc
 files are left alone, a package the build no longer carries is deleted), then the same rules apply, and `os_armory_repair`
 reads that folder. With the Armory app installed the phone's "Open Armory" opens it; the built-in panel is the fallback
 without it (and still serves pairing, package files and PC notices).
+The Armory app's page runs in its phone slot; its `os_armory_*` calls reach `os_frame_armory` as on the desktop, and the
+Armory events (`os_armory_progress`, `os_armory_changed`, `os_armory_os_update`) reach that slot (PHONE-ARMORY-2).
 
 ## Events (emitted to all windows)
 

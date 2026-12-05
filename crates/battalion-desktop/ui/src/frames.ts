@@ -247,6 +247,24 @@ export function armoryEventsFor(frames: readonly FrameEntry[], holders: Readonly
   return frames.filter((f) => f.window != null && holders.has(f.id)).map((f) => ({ to: f.window, origin: f.origin, message: { ...body, bos: 1, event } }));
 }
 
+/** PHONE-ARMORY-2: the Armory calls of an app's page, on every device whose host serves `os_frame_armory` (the desktop, and the
+ *  phone since PHONE-ARMORY-1 registers it). The host checks `armory.manage` and the OS key; absent only where the host has none. */
+export function armoryBackend(os: { frameArmory?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown> }): FrameBackend["armory"] {
+  const f = os.frameArmory;
+  return f ? (id, cmd, args) => f(id, cmd, args) : undefined;
+}
+
+/** PHONE-ARMORY-2: events addressed to frame windows, as replies to the slots that show them (a phone's app page runs in a slot,
+ *  whose window token is the frame's `window`). An event for a window no frame owns is dropped. */
+export function slotReplies(frames: readonly FrameEntry[], rs: readonly { to: unknown; message: Record<string, unknown> }[]): { id: string; message: Record<string, unknown> }[] {
+  const out: { id: string; message: Record<string, unknown> }[] = [];
+  for (const r of rs) {
+    const owner = frames.find((f) => f.window != null && f.window === r.to);
+    if (owner) out.push({ id: owner.id, message: r.message });
+  }
+  return out;
+}
+
 /** FS-API-2: the apps whose frame was in `before` and is gone in `after` (their file watches are dropped). */
 export function closedFrames(before: readonly string[], after: readonly string[]): string[] {
   const now = new Set(after);
