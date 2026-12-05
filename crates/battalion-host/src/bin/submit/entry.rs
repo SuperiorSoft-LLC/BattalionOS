@@ -14,10 +14,17 @@
 //!
 //! The pull request is a list of `gh` calls ([`pr_plan`]): fork the catalog repository, branch from its default branch,
 //! put the merged `catalog.json` ([`merge_entry`]) on that branch, open the PR. Nothing here reads or writes a secret key.
+//!
+//! CORE-OUT-1: this is developer tooling, so it lives in the `bos-pack` binary, not in the battalion-host library the OS
+//! links (`crates/battalion-desktop/tests/dev_tooling_guard.rs`). It uses only the library's public package-check pieces (the fetcher, the key line,
+//! sha256, the catalog/feed/manifest readers).
 
-use super::*;
 use battalion_app_api::manifest::{ContractRange, PRIVILEGED_PERMISSIONS};
 use battalion_app_api::{Catalog, CatalogApp, Feed, Manifest, CONTRACT};
+use battalion_host::armory::{sha256_hex, trust, ArmoryError, DefaultFetcher, Fetcher, Result, Settings};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// The catalog repository a submission goes to when none is named.
 pub const DEFAULT_CATALOG_REPO: &str = "SuperiorSoft-LLC/battalionOS-apps";
@@ -498,5 +505,98 @@ mod tests {
         assert!(plan[0].args.contains(&"repos/me/apps/git/refs".to_string()));
         assert!(plan[2].args.contains(&"me:submit-x-1.0.0".to_string()));
         assert_eq!(branch_name(&entry("x"), "1.0.0+b/1"), "submit-x-1.0.0-b-1");
+    }
+}
+
+/// `bos-pack submit` reads what `bos-pack` wrote, builds the catalog entry, and checks every package the way the Armory
+/// does; a changed package and a privileged permission are refused. (CORE-OUT-1: moved here from `tests/bos_pack.rs`
+/// with the code; run with `cargo test -p battalion-host --bin bos-pack`.)
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use battalion_host::armory::devicekey::DeviceKey;
+    use battalion_host::armory::pack::{pack, PackOptions};
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bos-pack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sample(dir: &Path, perms: &str) -> PathBuf {
+        let app = dir.join("app");
+        std::fs::create_dir_all(app.join("ui")).unwrap();
+        std::fs::write(app.join("ui/index.html"), "<!doctype html><title>Sample</title>").unwrap();
+        std::fs::write(app.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(
+            app.join("app.json"),
+            format!(r#"{{"manifest":1,"id":"sample-app","name":"Sample","version":"0.2.0","publisher":"Someone","license":"MIT","icon":"icon.png",
+                "contract":{{"min":1,"max":1}},"ui":{{"entry":"ui/index.html"}},"permissions":[{perms}]}}"#),
+        )
+        .unwrap();
+        app
+    }
+
+    fn packed(name: &str, perms: &str) -> (PathBuf, PathBuf) {
+        let d = tmp(name);
+        let app = sample(&d, perms);
+        let mut o = PackOptions::new(&app, d.join("out"));
+        o.base_url = Some("https://github.com/someone/sample-app/releases/download/bos-stable/".into());
+        o.platforms = vec!["windows-x86_64".into()];
+        pack(&o, &DeviceKey::generate().unwrap()).unwrap();
+        (app, d.join("out"))
+    }
+
+    #[test]
+    fn the_entry_comes_from_app_json_the_feed_and_the_key() {
+        let (app, out) = packed("submit-ok", r#""network""#);
+        let mut o = SubmitOptions::new(&app);
+        o.release_dir = Some(out.clone());
+        o.summary = Some("A sample.".into());
+        let s = prepare(&o).unwrap();
+        let e = &s.entry;
+        assert_eq!((e.id.as_str(), e.name.as_str(), s.version.as_str()), ("sample-app", "Sample", "0.2.0"));
+        assert_eq!(e.public_key, std::fs::read_to_string(out.join("public.key")).unwrap().trim());
+        assert_eq!(e.channels["stable"], "https://github.com/someone/sample-app/releases/download/bos-stable/feed.json");
+        assert_eq!(e.permissions, ["network"]);
+        assert_eq!(e.platforms, ["windows-x86_64"]);
+        assert!(e.icon.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        assert!(s.passed.iter().any(|(c, _)| c == "windows-x86_64: package"), "{:?}", s.passed);
+        let (cat, _) = merge_entry("{\"schema\":2,\"apps\":[]}", e).unwrap();
+        assert_eq!(Catalog::parse(&cat).unwrap().apps[0].public_key, e.public_key);
+    }
+
+    #[test]
+    fn a_changed_package_is_refused() {
+        let (app, out) = packed("submit-tamper", "");
+        let pkg = out.join("sample-app-0.2.0-windows-x86_64.bosapp");
+        let mut b = std::fs::read(&pkg).unwrap();
+        let n = b.len();
+        b[n / 2] ^= 1;
+        std::fs::write(&pkg, b).unwrap();
+        let mut o = SubmitOptions::new(&app);
+        o.release_dir = Some(out);
+        let e = prepare(&o).unwrap_err().to_string();
+        assert!(e.contains("sha256"), "{e}");
+    }
+
+    #[test]
+    fn another_key_is_refused() {
+        let (app, out) = packed("submit-key", "");
+        let mut o = SubmitOptions::new(&app);
+        o.release_dir = Some(out);
+        o.public_key = Some(DeviceKey::generate().unwrap().public_line());
+        let e = prepare(&o).unwrap_err().to_string();
+        assert!(e.contains("--public-key"), "{e}");
+    }
+
+    #[test]
+    fn a_privileged_permission_is_refused() {
+        let (app, out) = packed("submit-priv", r#""armory.manage""#);
+        let mut o = SubmitOptions::new(&app);
+        o.release_dir = Some(out);
+        let e = prepare(&o).unwrap_err().to_string();
+        assert!(e.contains("privileged"), "{e}");
     }
 }
