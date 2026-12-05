@@ -48,6 +48,21 @@ fn every_command_is_named_in_the_build_the_handler_and_the_docs() {
 }
 
 #[test]
+fn build_rs_commands_parse_as_the_phone_reads_them() {
+    // AND-BUILD-FIX-1: battalion-android's build.rs reads this list as text (comma split, `//` lines dropped). Every entry
+    // must then be one quoted name, or the phone's acl autogenerate fails on it.
+    let build = read("build.rs");
+    let list = build.split("const COMMANDS: &[&str] = &[").nth(1).and_then(|r| r.split("];").next()).expect("COMMANDS list");
+    let list: String = list.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let entries: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    assert!(!entries.is_empty());
+    for e in entries {
+        let name = e.strip_prefix('"').and_then(|e| e.strip_suffix('"')).unwrap_or_else(|| panic!("not one quoted name: {e:?}"));
+        assert!(name.starts_with("os_") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "bad command name: {name:?}");
+    }
+}
+
+#[test]
 fn every_command_checks_the_calling_window() {
     // The label comes from the runtime window. A command without a check would let any window act.
     let src = read("src/commands.rs");
