@@ -66,25 +66,65 @@ impl Armory {
         self.paths.catalog_dir().join("feeds").join(format!("{id}-{}.json", cache_name(channel)))
     }
 
+    fn validators_path(&self) -> PathBuf {
+        self.paths.catalog_dir().join("validators.json")
+    }
+
+    fn validators(&self) -> std::collections::BTreeMap<String, Validator> {
+        store::read_json(&self.validators_path()).ok().flatten().unwrap_or_default()
+    }
+
+    /// SOURCES-LIVE-1: remember (or, with empty validators, forget) what the server said about `url`'s copy.
+    fn keep_validator(&self, url: &str, v: Validator) {
+        let _g = self.validators_gate.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = self.validators();
+        let changed = if v.is_empty() { all.remove(url).is_some() } else { all.insert(url.to_string(), v.clone()) != Some(v) };
+        if changed {
+            let _ = store::write_json(&self.validators_path(), &all);
+        }
+    }
+
+    /// SOURCES-LIVE-1: read a catalog or feed at `url` and turn it into checked text with `check`; the checked text is kept at
+    /// `cache`. With a copy in the cache the read is conditional (`If-None-Match` / `If-Modified-Since`): a `304` serves the
+    /// cached copy as current, so an unchanged remote file costs one small answer. A broken answer never replaces the cache
+    /// and keeps no validators. Returns the checked value and `true` when the server sent a new body.
+    pub(crate) fn read_checked<T>(&self, url: &str, max: u64, what: &'static str, cache: &Path, check: impl Fn(String) -> Result<(String, T)>) -> Result<(T, bool)> {
+        let utf8 = |b: Vec<u8>| String::from_utf8(b).map_err(|e| if what == "feed" { ArmoryError::Feed(e.to_string()) } else { ArmoryError::Catalog(e.to_string()) });
+        let known = if cache.is_file() { self.validators().remove(url).unwrap_or_default() } else { Validator::default() };
+        let got = net::fetch_small_if(&*self.fetcher, url, max, what, &known)?;
+        let (bytes, v) = match got {
+            Some(fresh) => fresh,
+            None => {
+                if let Some(Ok((_, t))) = std::fs::read_to_string(cache).ok().map(&check) {
+                    return Ok((t, false));
+                }
+                // The cached copy is gone or no longer reads: ask for the whole file.
+                self.keep_validator(url, Validator::default());
+                net::fetch_small_if(&*self.fetcher, url, max, what, &Validator::default())?.ok_or_else(|| ArmoryError::Fetch { url: url.into(), reason: "not modified, and no copy is kept".into() })?
+            }
+        };
+        let (text, t) = check(utf8(bytes)?)?;
+        let _ = store::write_atomic(cache, text.as_bytes());
+        self.keep_validator(url, v);
+        Ok((t, true))
+    }
+
     /// Read every source. `Err(Offline)` only when sources are set and none gave anything, not
     /// even from the cache.
     pub fn catalog(&self) -> Result<Listing> {
         let mut out = Listing::default();
         let mut seen = std::collections::BTreeSet::new();
         let mut any = false;
-        for src in &self.settings.sources {
+        let sources = self.source_urls();
+        for src in &sources {
             let cache = self.catalog_cache_path(src);
-            let fresh = self
-                .fetch_small(src, self.settings.max_catalog_bytes, "catalog")
-                .and_then(|b| String::from_utf8(b).map_err(|e| ArmoryError::Catalog(e.to_string())))
+            let fresh = self.read_checked(src, self.settings.max_catalog_bytes, "catalog", &cache, |t| {
                 // SVC-APP-2 (gap 3): an http catalog's relative channel urls resolve against the catalog's own url.
-                .map(|t| resolve_http_relative(t, src, &["apps", "*", "channels", "*"]))
-                .and_then(|t| Catalog::parse_lenient(&t).map(|p| (t, p)).map_err(|e| ArmoryError::Catalog(e.to_string())));
+                let t = resolve_http_relative(t, src, &["apps", "*", "channels", "*"]);
+                Catalog::parse_lenient(&t).map(|p| (t, p)).map_err(|e| ArmoryError::Catalog(e.to_string()))
+            });
             let (apps, bad) = match fresh {
-                Ok((text, parsed)) => {
-                    let _ = store::write_atomic(&cache, text.as_bytes());
-                    parsed
-                }
+                Ok((parsed, _)) => parsed,
                 Err(why) => match std::fs::read_to_string(&cache).ok().and_then(|t| Catalog::parse_lenient(&t).ok()) {
                     Some(parsed) => {
                         out.from_cache.push(src.clone());
@@ -117,7 +157,7 @@ impl Armory {
         self.pc_catalog(&mut out, &mut seen);
         // LOCAL-REPO-1: local repos after the remote sources (a remote id wins), read from disk, never cached.
         self.local_catalog(&mut out, &mut seen);
-        if !self.settings.sources.is_empty() && !any && out.apps.len() == before {
+        if !sources.is_empty() && !any && out.apps.len() == before {
             let why = out.source_errors.first().map(|(_, e)| e.clone()).unwrap_or_default();
             return Err(ArmoryError::Offline(why));
         }
@@ -128,7 +168,7 @@ impl Armory {
     /// network; first source wins, as in [`Armory::catalog`]). An app no cached catalog names is absent.
     pub fn cached_channels(&self) -> std::collections::BTreeMap<String, Vec<String>> {
         let mut out = std::collections::BTreeMap::new();
-        for src in &self.settings.sources {
+        for src in &self.source_urls() {
             let Some((apps, _)) = std::fs::read_to_string(self.catalog_cache_path(src)).ok().and_then(|t| Catalog::parse_lenient(&t).ok()) else { continue };
             for app in apps {
                 out.entry(app.id.clone()).or_insert_with(|| app.channels.keys().cloned().collect());
@@ -147,23 +187,19 @@ impl Armory {
     pub fn feed(&self, app: &CatalogApp, channel: &str) -> Result<(Feed, bool)> {
         let url = app.channels.get(channel).ok_or_else(|| ArmoryError::NoChannel { id: app.id.clone(), channel: channel.into() })?;
         let cache = self.feed_cache(&app.id, channel);
-        let fresh = self
-            .fetch_small(url, self.settings.max_feed_bytes, "feed")
-            .and_then(|b| String::from_utf8(b).map_err(|e| ArmoryError::Feed(e.to_string())))
+        let fresh = self.read_checked(url, self.settings.max_feed_bytes, "feed", &cache, |t| {
             // ARMORY-LOCAL-2: a feed read from a file may name its packages by a path relative to itself.
-            .map(|t| match file_url_path(url).as_deref().and_then(Path::parent) {
+            let t = match file_url_path(url).as_deref().and_then(Path::parent) {
                 Some(dir) => super::localrepo::resolve_relative(&t, dir, &["platforms", "*", "url"]),
                 // SVC-APP-2 (gap 3): an http feed's relative package urls resolve against the feed's own url.
                 None => resolve_http_relative(t, url, &["platforms", "*", "url"]),
-            })
+            };
             // PCREPO-4: a paired PC's feed names its packages relative to itself, and never another host.
-            .and_then(|t| if url.starts_with(super::pcsource::PC_SCHEME) { super::pcsource::resolve_feed(&t, url) } else { super::pcsource::no_pc_urls(t) })
-            .and_then(|t| Feed::parse(&t).map(|f| (t, f)).map_err(|e| ArmoryError::Feed(e.to_string())));
+            let t = if url.starts_with(super::pcsource::PC_SCHEME) { super::pcsource::resolve_feed(&t, url)? } else { super::pcsource::no_pc_urls(t)? };
+            Feed::parse(&t).map(|f| (t, f)).map_err(|e| ArmoryError::Feed(e.to_string()))
+        });
         match fresh {
-            Ok((text, feed)) => {
-                let _ = store::write_atomic(&cache, text.as_bytes());
-                Ok((feed, false))
-            }
+            Ok((feed, _)) => Ok((feed, false)),
             Err(why) => match std::fs::read_to_string(&cache).ok().and_then(|t| Feed::parse(&t).ok()) {
                 Some(feed) => Ok((feed, true)),
                 None => Err(why),

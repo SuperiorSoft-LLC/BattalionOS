@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, sessionEvents, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -303,6 +303,22 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       os.onSession?.((locked) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
         for (const r of sessionEvents(frames, locked)) {
+          if (slots) {
+            const owner = frames.find((f) => f.window === r.to);
+            if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+          } else (r.to as Window).postMessage(r.message, r.origin);
+        }
+      }),
+    [os, slots],
+  );
+
+  // SOURCES-LIVE-1: where apps come from changed (the OS noticed it by itself): every app page hears `os_sources_changed`, its
+  // process part the `sources` event. One generic event; no app is special.
+  useEffect(
+    () =>
+      os.onSourcesChanged?.((change) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        for (const r of sourcesEvents(frames, change)) {
           if (slots) {
             const owner = frames.find((f) => f.window === r.to);
             if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });

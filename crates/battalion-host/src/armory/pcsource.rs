@@ -450,6 +450,13 @@ impl Fetcher for PcRouter {
             None => self.inner.open_sized(url),
         }
     }
+    /// SOURCES-LIVE-1: a paired PC is always read whole (its server keeps no validators); every other url keeps its own.
+    fn open_if(&self, url: &str, known: &super::Validator) -> io::Result<super::Conditional> {
+        if url.starts_with(PC_SCHEME) {
+            return Ok(super::Conditional::Fresh(self.open(url)?, super::Validator::default()));
+        }
+        self.inner.open_if(url, known)
+    }
 }
 
 impl PcRouter {

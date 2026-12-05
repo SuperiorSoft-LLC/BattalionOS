@@ -255,6 +255,8 @@ fn main() {
             // locking and unlocking is told to every app, and locks the keystore when `keystore.lockOnOsLock` is on.
             battalion_desktop::commands::set_app_handle(app.handle().clone());
             battalion_desktop::commands::watch_keystore(app.handle().clone());
+            // SOURCES-LIVE-1: the OS notices by itself when where apps come from changes (file watch, timers, resume, network).
+            battalion_desktop::sources::start(app.handle().clone());
             let h_session = app.handle().clone();
             if !battalion_desktop::session_lock::watch(move |locked| battalion_desktop::commands::session_changed(&h_session, locked)) {
                 oslog::line("keystore: the OS session lock is not watched on this system");

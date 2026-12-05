@@ -244,6 +244,9 @@ export interface Os {
   keystore?: KeystoreApi;
   /** SVC-APP-2: the OS session locked or unlocked (`os://session`); every app page hears it as `os_session`. Returns the unsubscribe. */
   onSession?(cb: (locked: boolean) => void): () => void;
+  /** SOURCES-LIVE-1: where apps come from changed (`os://sources-changed`, `{what, sources, updates}`): the OS noticed it by itself.
+   *  The shell reads its lists again and tells every app page `os_sources_changed`. Returns the unsubscribe. */
+  onSourcesChanged?(cb: (change: unknown) => void): () => void;
 }
 
 interface Tauri {
@@ -401,6 +404,10 @@ export const hostOs: Os = {
     const sub = tauri().event.listen("os://session", (e) => cb(!!(e.payload as { locked?: boolean } | null)?.locked));
     return () => void sub.then((off) => off());
   },
+  onSourcesChanged(cb) {
+    const sub = tauri().event.listen("os://sources-changed", (e) => cb(e.payload));
+    return () => void sub.then((off) => off());
+  },
   onPersonalAnswered(cb) {
     const sub = tauri().event.listen("os://personal-answered", (e) => cb(e.payload as RemoteAnswered));
     return () => void sub.then((off) => off());
@@ -466,7 +473,7 @@ export const hostOs: Os = {
     return cmd === "os_armory_os_install" ? handAndroidApk(r, () => call("os_update_abort")) : r;
   },
   onArmoryEvent(cb) {
-    const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"], ["os://catalog-changed", "os_armory_catalog_changed"]];
+    const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
     const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
     return () => subs.forEach((s) => void s.then((off) => off()));
   },
