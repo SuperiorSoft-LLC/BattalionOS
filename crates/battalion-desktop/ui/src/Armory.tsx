@@ -420,10 +420,16 @@ export interface PairOfferIn {
   n: number;
 }
 
-export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCount = 0 }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null; /** PCREPO-6: a tapped "New from your PC" notice: open this app's entry. */ focus?: { id: string; n: number } | null; /** Notices still waiting (the badge on Your PC). */ pcCount?: number }) {
+export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, pcTab, focus, pcCount = 0 }: { /** ARMORY-PC-1: "Connect to PC": open Your PC (a new value each time). */ pcTab?: number | null; m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null; /** PCREPO-6: a tapped "New from your PC" notice: open this app's entry. */ focus?: { id: string; n: number } | null; /** Notices still waiting (the badge on Your PC). */ pcCount?: number }) {
   const [page, setPage] = useState<string | null>(focus?.id ?? null);
   // PCREPO-5: a deep link opens the Your PC tab (and leaves an app page) so its confirm is in view.
-  const [tab, setTab] = useState((pc && pairOffer) || focus ? "pc" : "browse");
+  const [tab, setTab] = useState((pc && (pairOffer || pcTab)) || focus ? "pc" : "browse");
+  useEffect(() => {
+    if (pc && pcTab) {
+      setPage(null);
+      setTab("pc");
+    }
+  }, [pcTab]);
   useEffect(() => {
     if (pc && pairOffer) {
       setPage(null);

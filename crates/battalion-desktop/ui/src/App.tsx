@@ -22,7 +22,7 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, confirmText, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { armoryCallBreaks, armoryLoadFailed, armoryOpenTarget, checkOsNow, type NoticeStep } from "./osUpdateSafe";
+import { armoryCallBreaks, armoryLoadFailed, armoryOpenTarget, checkOsNow, pcRouteTarget, type NoticeStep } from "./osUpdateSafe";
 import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, homeIcons, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
 import { frameOwner, watchFrameFocus } from "./frameFocus";
 import { Taskbar, type WinOp } from "./Taskbar";
@@ -43,6 +43,7 @@ import { KeystoreSheetPhone } from "./KeystoreSheet.phone";
 import { LockButton } from "./KeystoreSettings";
 import { NetOriginSheet } from "./NetOriginSheet";
 import { useNetOrigins } from "./useNetOrigins";
+import { ArmoryRouteQueue, armoryShellAnswer, PC_ICON, PC_ICON_LABEL, type ArmoryRoute } from "./armoryRoutes";
 import { allPcsOffline, findPcNotices, loadSeen, noticeTarget, pcNoticeText, saveSeen, startPcPoll, type PcNotice } from "./pcNotices";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
@@ -430,7 +431,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   // OS carries it); without it the phone falls back to its built-in Armory panel (and its own icon), which also keeps the
   // pairing, package-file and PC notice flows below.
   const manager = managerOf(m);
-  const icons = useMemo(() => homeIcons(m, phone), [m, phone]);
+  // ARMORY-PC-1: a phone's home screen also has "Connect to PC" (Armory > Your PC).
+  const icons = useMemo(() => (phone ? [...homeIcons(m, phone), PC_ICON] : homeIcons(m, phone)), [m, phone]);
   const [armoryMissing, setArmoryMissing] = useState(false);
   // PCREPO-6: while BattalionOS is open (a phone with a paired PC) ask each PC every pcRepo.pollMinutes (longer while it is offline), and
   // again when the app comes back to the foreground. A new app or a newer version raises a notice once per version.
@@ -473,8 +475,12 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   }, [phone, m.catalog, m.installed, m.loaded]);
   const top = pcNotices[0];
   const openPcNotice = (n: PcNotice) => {
-    setPcFocus({ id: noticeTarget(n).page, n: Date.now() });
-    setArmory(true);
+    const page = noticeTarget(n).page;
+    // ARMORY-PC-1: the Armory app's entry for that app when it serves Your PC; else the built-in panel's.
+    routeArmoryRef.current({ kind: "pcApp", app: page }, () => {
+      setPcFocus({ id: page, n: Date.now() });
+      setArmory(true);
+    });
     setPcNotices((cur) => cur.filter((x) => x.key !== n.key));
   };
   // The phone's built-in Armory panel (the fallback, and the pairing / package-file / PC notice flows that only it has).
@@ -519,12 +525,31 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   openPanelRef.current = openPanel;
   const openArmoryRef = useRef(openArmory);
   openArmoryRef.current = openArmory;
+  // ARMORY-PC-1: the pairing link, the package files, PC notices and "Connect to PC" go to the Armory app when it serves Your PC
+  // (it holds armory.pc and works): queued as a route its page takes, then the app opens. Otherwise the built-in panel, as before.
+  const pcInApp = !!m.installed.find((a) => a.id === manager)?.armoryPc;
+  const routes = useRef(new ArmoryRouteQueue());
+  const [routeN, setRouteN] = useState(0);
+  const routeArmory = useCallback((r: ArmoryRoute, panel: () => void) => {
+    if (manager && pcRouteTarget(phone, manager, armoryBroken, pcInApp) === "app") {
+      routes.current.push(r);
+      setRouteN((n) => n + 1);
+      setArmoryMissing(false);
+      void open(manager);
+    } else panel();
+  }, [phone, manager, armoryBroken, pcInApp, open]);
+  const routeArmoryRef = useRef(routeArmory);
+  routeArmoryRef.current = routeArmory;
+  // "Connect to PC" (Start, the phone's home screen): Your PC in the Armory app, else in the built-in panel.
+  const [pcTab, setPcTab] = useState<number | null>(null);
+  useEffect(() => { if (!armory) setPcTab(null); }, [armory]);
+  const connectPc = useCallback(() => routeArmory({ kind: "pc" }, () => { setPcTab(Date.now()); openPanel(); }), [routeArmory, openPanel]);
   // PCREPO-5: a `battalion://pair` deep link (the camera read the PC's QR) and the Scan QR button, over the Android host's
   // `bosPair` channel. The link opens Armory > Your PC with the host-checked confirm; nothing pairs until the person taps Pair.
   const [pairOffer, setPairOffer] = useState<PairOfferIn | null>(null);
   const pairBridge = useMemo(() => {
     const c = pairChannel();
-    return c ? new PairBridge(c, (text) => setPairOffer((o) => ({ text, n: (o?.n ?? 0) + 1 }))) : null;
+    return c ? new PairBridge(c, (text) => routeArmoryRef.current({ kind: "pair", text }, () => setPairOffer((o) => ({ text, n: (o?.n ?? 0) + 1 })))) : null;
   }, []);
   useEffect(() => {
     if (pairOffer && phone) openPanelRef.current();
@@ -536,8 +561,9 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     const c = packageChannel();
     return c
       ? new PackageBridge(c, (e) => {
-          if (e.kind === "file") setPkgIn((o) => ({ path: e.path, name: e.name, n: (o?.n ?? 0) + 1 }));
-          else if (e.kind === "error") setPkgIn((o) => ({ error: e.error, n: (o?.n ?? 0) + 1 }));
+          // ARMORY-PC-1: to the Armory app when it serves these; else the built-in panel's Installed tab.
+          if (e.kind === "file") routeArmoryRef.current({ kind: "package", path: e.path, name: e.name }, () => setPkgIn((o) => ({ path: e.path, name: e.name, n: (o?.n ?? 0) + 1 })));
+          else if (e.kind === "error") routeArmoryRef.current({ kind: "packageError", error: e.error }, () => setPkgIn((o) => ({ error: e.error, n: (o?.n ?? 0) + 1 })));
         })
       : null;
   }, []);
@@ -552,8 +578,11 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const openRouteRef = useRef<(r: NoticeRoute) => void>(() => {});
   openRouteRef.current = (r: NoticeRoute) => {
     if (r.kind === "pc") {
-      if (r.app) setPcFocus({ id: r.app, n: Date.now() });
-      openPanelRef.current();
+      const app = r.app;
+      routeArmoryRef.current(app ? { kind: "pcApp", app } : { kind: "pc" }, () => {
+        if (app) setPcFocus({ id: app, n: Date.now() });
+        openPanelRef.current();
+      });
     } else if (r.kind === "approve") {
       setApproval({ rid: r.rid, n: Date.now() });
     } else if (r.kind === "app" && appView(m, r.id).kind === "installed") {
@@ -564,6 +593,20 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     const c = noticesChannel();
     return c ? new NoticesBridge(c, (r) => openRouteRef.current(r), setNoticesState) : null;
   }, []);
+  // ARMORY-PC-1: the Armory calls the shell answers for the Armory app (only one holding armory.pc): its routes, Scan QR, the PC
+  // notices switch and the phone's package picker (the Android host's channels).
+  const noticesStateRef = useRef(noticesState);
+  noticesStateRef.current = noticesState;
+  const armoryShell = useCallback(
+    (id: string, cmd: string, args: Record<string, unknown>) =>
+      armoryShellAnswer(m.installed, id, cmd, args, {
+        take: () => routes.current.take(),
+        scan: pairBridge ? () => pairBridge.scan() : undefined,
+        notices: noticesBridge ? { state: () => noticesStateRef.current, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined,
+        pickPackage: packageBridge ? () => packageBridge.pick() : undefined,
+      }),
+    [m.installed, pairBridge, noticesBridge, packageBridge],
+  );
   // BOS-ARMORY-APP-1: "Repair Armory": the OS puts its own copy back (no Armory needed for this, nor for the OS update).
   const repairArmory = useCallback(() => {
     setArmoryMissing(false);
@@ -592,7 +635,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     }, (e) => setNotice(errText(e)));
   }, [os, loadWins]);
   const openRef = useRef<(id: string) => void>(() => {});
-  openRef.current = (id) => (id === ARMORY_ICON ? openArmory() : void open(id));
+  openRef.current = (id) => (id === ARMORY_ICON ? openArmory() : id === PC_ICON ? connectPc() : void open(id));
   useEffect(() => {
     if (!ready) return;
     void takeEarlyTap().then((t) => {
@@ -601,7 +644,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     });
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const view = useCallback((id: string) => appView(m, id), [m]);
-  const label = useCallback((id: string) => (id === ARMORY_ICON ? "Armory" : labelOf(m, id)), [m]);
+  const label = useCallback((id: string) => (id === ARMORY_ICON ? "Armory" : id === PC_ICON ? PC_ICON_LABEL : labelOf(m, id)), [m]);
   // The update mark (an OS or app update) sits on the Armory's icon: the built-in one on a phone, the Armory app's on the desktop.
   const badge = useCallback((id: string) => (id === ARMORY_ICON || id === manager ? (armoryHasUpdate(m.installed, osInfo) ? "↑" : pcNotices.length ? String(pcNotices.length) : (m.installed.find((a) => a.id === id)?.badge ?? null)) : (m.installed.find((a) => a.id === id)?.badge ?? null)), [m, manager, osInfo, pcNotices.length]);
   const icon = useCallback((id: string) => iconOf(m, id), [m]);
@@ -660,18 +703,18 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       <div className="px-3 pt-2 empty:hidden">
         <RefusalBanner tone={notice?.tone ?? "danger"} text={notice?.text ?? (m.listError ? `Could not read the installed apps: ${m.listError}` : null)} onDismiss={() => setNotice(null)} />
       </div>
-      <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={badge} onOpen={(id) => (id === ARMORY_ICON ? openArmory() : void open(id))}>
+      <Desktop ids={icons} view={view} label={label} icon={icon} tapOpens={phone} badge={badge} onOpen={(id) => openRef.current(id)}>
         {/* OS-WINDOWS-1: the fill area and the floats in ONE isolated stacking context: each is drawn at its window's z (the WM's), so
             the window raised last is in front, and no z here reaches the Loading cover or the taskbar. */}
         <div className="pointer-events-none absolute inset-0 isolate z-[5]" data-testid="window-stack">
-          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} exited={exitedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} onCallFailed={onCallFailed} />
+          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} exited={exitedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} onCallFailed={onCallFailed} armoryShell={armoryShell} armoryRouteN={routeN} armoryNotices={pcInApp ? noticesState : null} />
           {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         </div>
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
         {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
-        {armory && <Armory m={m} pairOffer={pairOffer} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), developerInstalls: os.developerInstalls ? (on) => os.developerInstalls!(on) : undefined, changed: () => void loadCatalog(), notices: noticesBridge ? { state: noticesState, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }), pick: packageBridge ? () => packageBridge.pick() : undefined, incoming: pkgIn } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, switchSource: os.switchSource ? switchSource : undefined, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
+        {armory && <Armory m={m} pairOffer={pairOffer} pcTab={pcTab} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), developerInstalls: os.developerInstalls ? (on) => os.developerInstalls!(on) : undefined, changed: () => void loadCatalog(), notices: noticesBridge ? { state: noticesState, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }), pick: packageBridge ? () => packageBridge.pick() : undefined, incoming: pkgIn } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, switchSource: os.switchSource ? switchSource : undefined, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
-      <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onBuiltinArmory={manager ? openPanel : undefined} onCheckOs={checkOs} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} onLock={ks.status?.unlocked ? () => void ks.lockNow().catch((e) => setNotice(`Could not lock the keystore: ${errText(e)}`)) : undefined} tray={<LockButton ks={ks} phone={phone} />} />
+      <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onBuiltinArmory={manager ? openPanel : undefined} onConnectPc={phone ? connectPc : undefined} onCheckOs={checkOs} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} onLock={ks.status?.unlocked ? () => void ks.lockNow().catch((e) => setNotice(`Could not lock the keystore: ${errText(e)}`)) : undefined} tray={<LockButton ks={ks} phone={phone} />} />
       {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} net={phone ? undefined : os.net} onCheckOs={checkOs} />}
       {ks.sheet && <KeystoreView key={ks.sheet.kind} ks={ks} />}
       {!ks.sheet && netAsk.current && <NetOriginSheet key={netAsk.current.rid} req={netAsk.current} answer={netAsk.answer} />}

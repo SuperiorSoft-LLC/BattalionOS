@@ -662,10 +662,36 @@ not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_
 | `os_armory_os_set_channel` | `channel` | `os_update_set_channel` | the OS update state |
 | `os_armory_os_install` | | `os_update_install` | `{ok}`; the OS stops its apps and hands over to the installer |
 | `os_armory_open` | `app` | (`--open`, BOS-19) | nothing; the shell opens app `app` as from its icon |
+| `os_armory_pc_sources` | | `os_pc_sources` | `{sources, autoUpdate, pollMinutes, developerInstalls}` (ARMORY-PC-1, needs `armory.pc`) |
+| `os_armory_pc_pair_check` | `payload` | `os_pc_pair_check` | `{name, endpoints}`; never pairs |
+| `os_armory_pc_pair` | `payload`, `deviceName?` | `os_pc_pair` | `{id, name, source}` |
+| `os_armory_pc_unpair` | `id` | `os_pc_unpair` | `{ok}` |
+| `os_armory_pc_auto_update` | | `os_pc_auto_update` | `{updated}` |
+| `os_armory_developer_installs` | `on?` | `os_developer_installs` | `{on}` |
+
+**Your PC in the Armory app (ARMORY-PC-1).** The `os_armory_pc_*` calls and `os_armory_developer_installs` also need the
+privileged permission **`armory.pc`** (bos.armory 1.1; declare it in `optionalPermissions` so the app still installs on an OS
+before it). `os_list_apps` then marks the app `armoryPc: true`, and the shell hands it what only the shell can catch (the
+Android host's channels) as ROUTES instead of opening its built-in panel: a `battalion://pair` deep link or camera scan, a .bosapp
+opened with BattalionOS, shared or picked, a tapped PC notice, and "Connect to PC" (Start and the phone's home screen). The page
+takes them with `os_armory_route_take`, at its start and on the `os_armory_route` event. An Armory app without `armory.pc`, or
+a broken one, keeps the built-in panel for these. The shell keeps polling each PC (PCREPO-6). These calls the shell answers
+itself, for the Armory app holding `armory.pc` only (refused otherwise, `[permission]`; `[unavailable]` on a device without the
+channel):
+
+| Page message `cmd` | Args | Result |
+|---|---|---|
+| `os_armory_route_take` | | `[route]`, oldest first, each handed over once: `{kind: "pc"}` (open Your PC), `{kind: "pair", text}` (untrusted: check it with `os_armory_pc_pair_check`, pair only after the person taps Pair), `{kind: "pcApp", app}` (open that app's entry), `{kind: "package", path, name}` (install it with `os_armory_install_from_folder`), `{kind: "packageError", error}` |
+| `os_armory_pc_device` | | `{scan, notices, pick}`: what this device has of the three below (an Android OS has all three; a desktop none) |
+| `os_armory_pc_scan` | | the scanned text, or null when cancelled (the Android code scanner) |
+| `os_armory_pc_notices` | | the PC notices state `{fast, permitted, ...}` (PUSH-1), or null where the device has none |
+| `os_armory_pc_notices_fast` | `on` | nothing; "Check every minute" |
+| `os_armory_pc_notices_permission` | | nothing; asks for the notification permission |
+| `os_armory_package_pick` | | nothing; the phone's file picker opens and the file arrives as a `package` route |
 
 Events to the page (only to the frame of an app whose `os_armory_*` call was answered): `{bos: 1, event: "os_armory_progress",
 ...}` (the `os://armory-progress` payload), `{bos: 1, event: "os_armory_changed", id, state}` (`os://app-state`) and
-`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`). A change in where apps come from is not an Armory event: every
+`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`), `{bos: 1, event: "os_armory_route", n}` (ARMORY-PC-1: a route waits) and `{bos: 1, event: "os_armory_pc_notices", state}` (the PC notices state changed; to an app holding `armory.pc`). A change in where apps come from is not an Armory event: every
 app page hears the generic `os_sources_changed` (`os://sources-changed` below, SOURCES-LIVE-1; it replaces SVC-APP-2's link-only
 `os_armory_catalog_changed`).
 

@@ -99,7 +99,7 @@ pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_,
 /// `armory.manage` (signed by the OS key): the shell's "Open Armory" opens it and its icon carries the update mark.
 pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
     let a = host.armory.clone();
-    let list = blocking(move || a.installed().map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); let m = a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_MANAGE); (x, p, m) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
+    let list = blocking(move || a.installed().map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); let m = a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_MANAGE); let pc = m && a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_PC); (x, p, m, pc) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
     // A badge belongs to a running app: one whose app is no longer running is dropped here.
     let badge_of = |a: &battalion_host::armory::InstalledApp| {
         if a.state == "running" {
@@ -113,7 +113,7 @@ pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
     };
     Ok(json!(list
         .iter()
-        .map(|(a, p, m)| json!({"manager": m, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
+        .map(|(a, p, m, pc)| json!({"manager": m, "armoryPc": pc, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
             // APP-COMPAT-1: the installed version's compatibility, what a newer version needs, and where it came from.
             "compat": a.compat, "needs": a.needs, "origin": a.origin}))
         .collect::<Vec<_>>()))
@@ -2281,6 +2281,11 @@ fn pc_json(l: &battalion_host::armory::PcListing) -> Value {
 #[tauri::command]
 pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_sources").map_err(|e| e.to_string())?;
+    pc_sources(&host).await
+}
+
+/// The body of `os_pc_sources` (and `os_armory_pc_sources`).
+pub(crate) async fn pc_sources(host: &Host) -> R<Value> {
     let a = host.armory.clone();
     let (list, s, dev) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()), a.developer_installs())).await?;
     Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes, "developerInstalls": dev}))
@@ -2292,6 +2297,11 @@ pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Va
 #[tauri::command]
 pub async fn os_developer_installs(window: WebviewWindow, host: State<'_, Host>, on: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_developer_installs").map_err(|e| e.to_string())?;
+    developer_installs(&host, on).await
+}
+
+/// The body of `os_developer_installs` (and `os_armory_developer_installs`).
+pub(crate) async fn developer_installs(host: &Host, on: Option<bool>) -> R<Value> {
     let a = host.armory.clone();
     let now = blocking(move || match on {
         Some(v) => a.set_developer_installs(v),
@@ -2311,7 +2321,12 @@ pub async fn os_developer_installs(window: WebviewWindow, host: State<'_, Host>,
 #[tauri::command]
 pub async fn os_pc_pair_check(window: WebviewWindow, payload: String) -> R<Value> {
     authorize_shell(window.label(), "os_pc_pair_check").map_err(|e| e.to_string())?;
-    let p = battalion_host::armory::parse_pair(&payload).map_err(|e| e.to_string())?;
+    pc_pair_check(&payload)
+}
+
+/// The body of `os_pc_pair_check` (and `os_armory_pc_pair_check`).
+pub(crate) fn pc_pair_check(payload: &str) -> R<Value> {
+    let p = battalion_host::armory::parse_pair(payload).map_err(|e| e.to_string())?;
     Ok(json!({"name": p.name, "endpoints": p.endpoints}))
 }
 
@@ -2319,6 +2334,11 @@ pub async fn os_pc_pair_check(window: WebviewWindow, payload: String) -> R<Value
 #[tauri::command]
 pub async fn os_pc_pair(window: WebviewWindow, host: State<'_, Host>, payload: String, device_name: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_pair").map_err(|e| e.to_string())?;
+    pc_pair(&host, payload, device_name).await
+}
+
+/// The body of `os_pc_pair` (and `os_armory_pc_pair`).
+pub(crate) async fn pc_pair(host: &Host, payload: String, device_name: Option<String>) -> R<Value> {
     let a = host.armory.clone();
     let src = blocking(move || a.pc_pair(&payload, device_name.as_deref().unwrap_or("Phone"))).await?.map_err(|e| e.to_string())?;
     Ok(json!({"id": src.id, "name": src.name, "source": src.source()}))
@@ -2328,6 +2348,11 @@ pub async fn os_pc_pair(window: WebviewWindow, host: State<'_, Host>, payload: S
 #[tauri::command]
 pub async fn os_pc_unpair(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_pc_unpair").map_err(|e| e.to_string())?;
+    pc_unpair(&host, id).await
+}
+
+/// The body of `os_pc_unpair` (and `os_armory_pc_unpair`).
+pub(crate) async fn pc_unpair(host: &Host, id: String) -> R<Value> {
     let a = host.armory.clone();
     blocking(move || a.pc_unpair(&id)).await?.map_err(|e| e.to_string())?;
     Ok(json!({"ok": true}))
@@ -2338,11 +2363,16 @@ pub async fn os_pc_unpair(window: WebviewWindow, host: State<'_, Host>, id: Stri
 #[tauri::command]
 pub async fn os_pc_auto_update(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_auto_update").map_err(|e| e.to_string())?;
+    pc_auto_update(&app, &host).await
+}
+
+/// The body of `os_pc_auto_update` (and `os_armory_pc_auto_update`).
+pub(crate) async fn pc_auto_update(app: &AppHandle, host: &Host) -> R<Value> {
     let a = host.armory.clone();
     let ids = blocking(move || a.pc_auto_updates()).await?;
     let mut out = Vec::new();
     for id in ids {
-        let r = update_app(&app, &host, id.clone(), None).await;
+        let r = update_app(app, host, id.clone(), None).await;
         out.push(json!({"id": id, "ok": r.is_ok(), "error": r.err()}));
     }
     Ok(json!({"updated": out}))
@@ -2360,6 +2390,11 @@ pub async fn os_frame_armory(window: WebviewWindow, app: AppHandle, host: State<
     let (a, who) = (host.armory.clone(), id.clone());
     let holds = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_ARMORY_MANAGE)).await?;
     crate::armory_calls::require(&id, holds, &cmd)?;
+    if crate::armory_calls::PC_COMMANDS.contains(&cmd.as_str()) {
+        let (a, who) = (host.armory.clone(), id.clone());
+        let holds_pc = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_ARMORY_PC)).await?;
+        crate::armory_calls::needs_pc(&id, holds_pc, &cmd)?;
+    }
     armory_call(&app, &host, &cmd, &args.unwrap_or(Value::Null)).await
 }
 
@@ -2410,6 +2445,13 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
             let _ = app.emit(crate::events::OPEN_REQUEST, ());
             Ok(Value::Null)
         }
+        // ARMORY-PC-1: Your PC in the Armory app.
+        c::PC_SOURCES => pc_sources(host).await,
+        c::PC_PAIR_CHECK => pc_pair_check(&need(args, "payload", cmd)?),
+        c::PC_PAIR => pc_pair(host, need(args, "payload", cmd)?, text(args, "deviceName")).await,
+        c::PC_UNPAIR => pc_unpair(host, need(args, "id", cmd)?).await,
+        c::PC_AUTO_UPDATE => pc_auto_update(app, host).await,
+        c::DEVELOPER_INSTALLS => developer_installs(host, flag(args, "on")).await,
         _ => Err(format!("'{cmd}' is not an Armory call")),
     }
 }

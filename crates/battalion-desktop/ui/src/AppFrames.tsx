@@ -41,7 +41,7 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
 /** OPEN-WITH-1: the shell's chooser: the app the person picked and whether to always use it, or null when cancelled. */
 export type ChooseOpenWith = (req: { path: string; ext: string; choose: OpenWithCandidate[] }) => Promise<{ appId: string; always: boolean } | null>;
 
-export function AppFrames({ m, os, close, ended, exited, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, onCallFailed }: { /** PHONE-UPDATE-SAFE-1: a page's call was answered with an error (the shell watches the Armory app's). */ onCallFailed?: (id: string, cmd: string, error: string) => void; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; /** PHONE-TASKS-1: the app's slot was swiped away in Recents: close it and stop the app. */ exited?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
+export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os, close, ended, exited, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, onCallFailed }: { /** ARMORY-PC-1: the Armory calls the shell answers itself (routes, Scan QR, PC notices, the package picker). */ armoryShell?: (id: string, cmd: string, args: Record<string, unknown>) => Promise<unknown>; /** ARMORY-PC-1: grows each time a route waits for the Armory app: its page hears `os_armory_route`. */ armoryRouteN?: number; /** ARMORY-PC-1: the PC notices state (PUSH-1); each change is told to the Armory app as `os_armory_pc_notices`. */ armoryNotices?: unknown; /** PHONE-UPDATE-SAFE-1: a page's call was answered with an error (the shell watches the Armory app's). */ onCallFailed?: (id: string, cmd: string, error: string) => void; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; /** PHONE-TASKS-1: the app's slot was swiped away in Recents: close it and stop the app. */ exited?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
   // AND-3: on Android every app's page runs in its own process slot (the host's channel); everywhere else in a frame here.
   const slots = useMemo(() => (given === undefined ? slotChannel() : given), [given]);
   const slotWin = useRef(new SlotWindows());
@@ -180,6 +180,7 @@ export function AppFrames({ m, os, close, ended, exited, onSlotLimit, minimize, 
     // BOS-ARMORY-APP-1: the Armory app's calls. PHONE-ARMORY-2: on the phone too (its host serves os_frame_armory since
     // PHONE-ARMORY-1); without them the Armory app's catalog call failed and the app showed "Offline".
     armory: armoryBackend(os),
+    armoryShell,
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
     refusal: slots ? (id, cmd) => os.framePhoneCall(id, cmd).then(() => undefined) : undefined,
     failed: onCallFailed,
@@ -403,6 +404,23 @@ export function AppFrames({ m, os, close, ended, exited, onSlotLimit, minimize, 
       }),
     [os, slots],
   );
+
+  // ARMORY-PC-1: a route waits for the Armory app: its page (once it made an Armory call) is told to take it. A page that opens
+  // later takes it at its start.
+  useEffect(() => {
+    if (!armoryRouteN) return;
+    const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const rs = armoryEventsFor(frames, ARMORY_HOLDERS, "os_armory_route", { n: armoryRouteN });
+    if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
+    else for (const r of rs) (r.to as Window).postMessage(r.message, r.origin);
+  }, [armoryRouteN, slots]);
+  useEffect(() => {
+    if (armoryNotices == null) return;
+    const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const rs = armoryEventsFor(frames, ARMORY_HOLDERS, "os_armory_pc_notices", { state: armoryNotices });
+    if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
+    else for (const r of rs) (r.to as Window).postMessage(r.message, r.origin);
+  }, [armoryNotices, slots]);
 
   // FS-API-1: a watched path under the OS root changed: told to THAT app's frame only.
   useEffect(

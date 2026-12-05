@@ -31,11 +31,21 @@ pub const OS_CHECK: &str = "os_armory_os_check";
 pub const OS_SET_CHANNEL: &str = "os_armory_os_set_channel";
 pub const OS_INSTALL: &str = "os_armory_os_install";
 pub const OPEN: &str = "os_armory_open";
+/// ARMORY-PC-1: "Your PC" in the Armory app (the bodies of os_pc_sources / os_pc_pair_check / os_pc_pair / os_pc_unpair /
+/// os_pc_auto_update / os_developer_installs). They also need `armory.pc` ([`needs_pc`]).
+pub const PC_SOURCES: &str = "os_armory_pc_sources";
+pub const PC_PAIR_CHECK: &str = "os_armory_pc_pair_check";
+pub const PC_PAIR: &str = "os_armory_pc_pair";
+pub const PC_UNPAIR: &str = "os_armory_pc_unpair";
+pub const PC_AUTO_UPDATE: &str = "os_armory_pc_auto_update";
+pub const DEVELOPER_INSTALLS: &str = "os_armory_developer_installs";
+/// ARMORY-PC-1: the calls that need `armory.pc` as well as `armory.manage`.
+pub const PC_COMMANDS: &[&str] = &[PC_SOURCES, PC_PAIR_CHECK, PC_PAIR, PC_UNPAIR, PC_AUTO_UPDATE, DEVELOPER_INSTALLS];
 
 /// Every page call, in the order docs/commands.md lists them.
 pub const COMMANDS: &[&str] = &[
     LIST, CATALOG, INSTALL, UPDATE, UPDATE_LATER, ROLLBACK, REMOVE, SET_CHANNEL, SWITCH_SOURCE, UPDATE_LOCAL, BACK_TO_RELEASE, INSTALL_FROM_FOLDER, LOCAL_REPOS, LOCAL_REPO_ADD, LOCAL_REPO_RENAME, LOCAL_REPO_REMOVE, LOCAL_REPO_LINK, OS_STATE, OS_CHECK,
-    OS_SET_CHANNEL, OS_INSTALL, OPEN,
+    OS_SET_CHANNEL, OS_INSTALL, OPEN, PC_SOURCES, PC_PAIR_CHECK, PC_PAIR, PC_UNPAIR, PC_AUTO_UPDATE, DEVELOPER_INSTALLS,
 ];
 
 /// May app `id` make Armory call `cmd`? `holds`: the host's check (the installed manifest asks for `armory.manage` and its
@@ -48,6 +58,15 @@ pub fn require(id: &str, holds: bool, cmd: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("app '{id}' may not make Armory calls: only an app with the '{}' permission, signed by BattalionOS itself, may [permission]", battalion_app_api::manifest::PERM_ARMORY_MANAGE))
+    }
+}
+
+/// ARMORY-PC-1: does `cmd` need `armory.pc` too? `holds_pc`: the host's check of that permission (OS key, as `armory.manage`).
+pub fn needs_pc(id: &str, holds_pc: bool, cmd: &str) -> Result<(), String> {
+    if !PC_COMMANDS.contains(&cmd) || holds_pc {
+        Ok(())
+    } else {
+        Err(format!("app '{id}' may not make '{cmd}': it needs the '{}' permission, signed by BattalionOS itself [permission]", battalion_app_api::manifest::PERM_ARMORY_PC))
     }
 }
 
@@ -80,6 +99,16 @@ mod tests {
         }
         assert!(require("armory", true, "os_exit").is_err(), "a holder gets the Armory calls, nothing else");
         assert!(require("armory", true, "os_install_app").is_err(), "the shell command names are not page calls");
+    }
+    #[test]
+    fn your_pc_calls_also_need_armory_pc() {
+        for c in PC_COMMANDS {
+            assert!(COMMANDS.contains(c), "{c} is an Armory call");
+            assert!(needs_pc("armory", true, c).is_ok());
+            let e = needs_pc("armory", false, c).unwrap_err();
+            assert!(e.contains("armory.pc") && e.contains("[permission]"), "{e}");
+        }
+        assert!(needs_pc("armory", false, LIST).is_ok(), "the other calls need armory.manage only");
     }
     #[test]
     fn the_target_app_is_an_argument_of_its_own() {

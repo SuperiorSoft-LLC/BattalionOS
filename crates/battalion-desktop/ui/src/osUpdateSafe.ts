@@ -34,6 +34,8 @@ const ARMORY = new Set<string>(ARMORY_COMMANDS);
  *  failed, a refused install) is the app's own business and does not count. */
 export function armoryCallBreaks(cmd: string, error: string): boolean {
   if (!ARMORY.has(cmd)) return false;
+  // ARMORY-PC-1: Your PC's calls fail when the PC is away or a code is wrong; that is never a broken Armory.
+  if (cmd.startsWith("os_armory_pc_") || cmd === "os_armory_developer_installs") return false;
   if (cmd.startsWith("os_armory_os_")) return true;
   return /not available/i.test(error);
 }
@@ -44,6 +46,12 @@ export function armoryOpenTarget(phone: boolean, manager: string | null, broken:
   if (manager && !broken) return "app";
   if (phone || broken) return "panel";
   return "missing";
+}
+
+/** ARMORY-PC-1: where a Your PC flow goes (armoryRoutes.ts): the Armory app when it works AND holds `armory.pc`; else the built-in
+ *  panel (a phone always has one; PHONE-UPDATE-SAFE-1 renders it on the desktop too). */
+export function pcRouteTarget(phone: boolean, manager: string | null, broken: boolean, managerHasPc: boolean): "app" | "panel" {
+  return armoryOpenTarget(phone, manager, broken) === "app" && managerHasPc ? "app" : "panel";
 }
 
 /** Whether the Armory app (`manager`) failed to load: its install is failed, or its page ended with an error. */

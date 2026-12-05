@@ -7,6 +7,7 @@
 // window the shell did not make gets no answer at all. Only today's app commands are served; the rest are refused.
 
 import { osThemeEvent, type OsThemeEvent, type WinTokens } from "../kit/lib/win-tokens";
+import { ARMORY_SHELL_COMMANDS, isArmoryShellCommand } from "./armoryRoutes";
 
 /** WM-2 (OS-WINDOW-1): the window calls. The host checks the `window` permission and that a wid is the app's own. */
 export const WIN_COMMANDS = ["os_win_open", "os_win_close", "os_win_minimize", "os_win_restore", "os_win_maximize", "os_win_focus", "os_win_snap", "os_win_set", "os_win_list"] as const;
@@ -35,17 +36,17 @@ export const CAP_COMMANDS = ["os_cap_call"] as const;
 
 /** BOS-ARMORY-APP-1: the Armory app's calls (`os_frame_armory`; the host checks that the frame's app holds `armory.manage` and is
  *  installed signed by the OS key). The same names as `armory_calls.rs` COMMANDS (test/frames.test.ts reads it). */
-export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armory_install", "os_armory_update", "os_armory_update_later", "os_armory_rollback", "os_armory_remove", "os_armory_set_channel", "os_armory_switch_source", "os_armory_update_local", "os_armory_back_to_release", "os_armory_install_from_folder", "os_armory_local_repos", "os_armory_local_repo_add", "os_armory_local_repo_rename", "os_armory_local_repo_remove", "os_armory_local_repo_link", "os_armory_os_state", "os_armory_os_check", "os_armory_os_set_channel", "os_armory_os_install", "os_armory_open"] as const;
+export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armory_install", "os_armory_update", "os_armory_update_later", "os_armory_rollback", "os_armory_remove", "os_armory_set_channel", "os_armory_switch_source", "os_armory_update_local", "os_armory_back_to_release", "os_armory_install_from_folder", "os_armory_local_repos", "os_armory_local_repo_add", "os_armory_local_repo_rename", "os_armory_local_repo_remove", "os_armory_local_repo_link", "os_armory_os_state", "os_armory_os_check", "os_armory_os_set_channel", "os_armory_os_install", "os_armory_open", "os_armory_pc_sources", "os_armory_pc_pair_check", "os_armory_pc_pair", "os_armory_pc_unpair", "os_armory_pc_auto_update", "os_armory_developer_installs"] as const;
 export type ArmoryCommand = (typeof ARMORY_COMMANDS)[number];
 
 /** BOS-ARMORY-APP-1: the host events the Armory app hears (`os://armory-progress`, `os://app-state`, `os://os-update`), as page events. */
-export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update";
+export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update" | "os_armory_route" | "os_armory_pc_notices";
 
 /** BOS-ARMORY-APP-1: the apps whose Armory call the host answered in this window: only their frames hear the Armory events. */
 export const ARMORY_HOLDERS = new Set<string>();
 
 /** The app commands a page may call from a frame (the `app-*` capability of docs/commands.md), same names and results. */
-export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", "os_phone_call", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ACTION_COMMANDS, ...CAP_COMMANDS, ...ARMORY_COMMANDS] as const;
+export const FRAME_COMMANDS = ["os_window_info", "os_app_status", "os_app_health", "os_close_app_window", "os_badge", "os_show_desktop", "os_pick_folder", "os_pick_file", "os_open_external", "os_login_window_open", "os_login_window_close", "os_notify", "os_scan_code", "os_phone_call", ...WIN_COMMANDS, ...FS_COMMANDS, ...STORE_COMMANDS, ...OPEN_COMMANDS, ...ACTION_COMMANDS, ...CAP_COMMANDS, ...ARMORY_COMMANDS, ...ARMORY_SHELL_COMMANDS] as const;
 export type FrameCommand = (typeof FRAME_COMMANDS)[number];
 
 /** A frame the shell made: the app it shows, the origin its page has, and its window (null once the frame is gone). `wid` (WM-6):
@@ -94,6 +95,9 @@ export interface FrameBackend {
   refusal?(id: string, cmd: string): Promise<string | undefined>;
   /** BOS-ARMORY-APP-1: an Armory call of app `id` (`os_frame_armory`; the host checks `armory.manage`). Absent = not on this device. */
   armory?(id: string, cmd: ArmoryCommand, args: Record<string, unknown>): Promise<unknown>;
+  /** ARMORY-PC-1: an Armory call the shell answers itself (armoryRoutes.ts ARMORY_SHELL_COMMANDS: routes, Scan QR, PC notices,
+   *  the package picker). Absent = refused like an unknown call. */
+  armoryShell?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
   /** PHONE-UPDATE-SAFE-1: a call of app `id`'s page was answered with `error` (told after the reply is made; never changes it). */
   failed?(id: string, cmd: string, error: string): void;
 }
@@ -236,6 +240,10 @@ async function answerOnce(frames: readonly FrameEntry[], ev: FrameEvent, be: Fra
         if (typeof args.rid !== "string" || typeof args.ok !== "boolean") return reply({ ok: false, error: "os_app_action_done needs rid and ok [bad_args]" });
         return reply({ ok: true, result: (await be.actionDone(frame.id, args)) ?? null });
       default: {
+        if (isArmoryShellCommand(d.cmd)) {
+          if (!be.armoryShell) return reply({ ok: false, error: `'${d.cmd}' is not available on this device yet [unavailable]` });
+          return reply({ ok: true, result: (await be.armoryShell(frame.id, d.cmd, args)) ?? null });
+        }
         if (!(ARMORY_COMMANDS as readonly string[]).includes(d.cmd)) return reply({ ok: false, error: `'${d.cmd}' is not available to an app's page` });
         if (!be.armory) return reply({ ok: false, error: "the Armory calls are not available on this device yet" });
         const result = (await be.armory(frame.id, d.cmd as ArmoryCommand, args)) ?? null;

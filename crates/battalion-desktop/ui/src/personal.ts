@@ -15,6 +15,7 @@ const PERMISSION_TEXT: Record<string, string> = {
   "files.write": "change files in the folders it is allowed",
   "phone.call": "place phone calls (the phone asks you to confirm each one)",
   "armory.manage": "install, update and remove apps and BattalionOS itself (only the Armory, signed by BattalionOS, may have it)",
+  "armory.pc": "pair this phone with your PC and install its apps (only the Armory, signed by BattalionOS, may have it)",
 };
 
 /** Each permission exactly as the manifest names it, with what it lets the app do. */

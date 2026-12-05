@@ -348,7 +348,8 @@ impl std::error::Error for ManifestError {}
 /// OS-GAP-NET-1: `keystore` is served to the app's page too; `net.user-origins` (`net.*`: the OS makes HTTP(S) requests for the
 /// app, to origins the person approved at run time) and `schedule` (`schedule.*`: the OS wakes the app every N minutes), for the
 /// page and the process part.
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE];
+/// ARMORY-PC-1 adds `armory.pc` (the Armory app's "Your PC": `os_armory_pc_*` and the shell's Armory routes); privileged.
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE, PERM_ARMORY_PC];
 
 /// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
 /// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
@@ -358,7 +359,7 @@ pub const RETIRED_PERMISSIONS: &[&str] = &["services.manage"];
 
 /// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
 /// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
-pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE, PERM_ARMORY_PC];
 
 // REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
 pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
@@ -376,6 +377,9 @@ pub const PERM_KEYSTORE: &str = "keystore";
 pub const PERM_SSH: &str = "ssh";
 pub const PERM_NET_USER_ORIGINS: &str = "net.user-origins";
 pub const PERM_SCHEDULE: &str = "schedule";
+/// ARMORY-PC-1: the Armory app serves "Your PC" itself (pairing, the PC's apps, PC notices): its `os_armory_pc_*` calls, and
+/// the shell hands it the pairing links, package files and PC notices. Privileged, like `armory.manage`.
+pub const PERM_ARMORY_PC: &str = "armory.pc";
 
 /// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
 /// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no

@@ -110,7 +110,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.keystore` | `keystore.*`; 1.1: also from the page | `keystore` |
 | `bos.schedule` | `schedule.*`, `os_schedule` events: the OS timer wakes the app | `schedule` |
 | `bos.ssh` | `ssh.*` | `ssh` |
-| `bos.armory` | `os_armory_*` (BattalionOS-signed apps only) | `armory.manage` |
+| `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes | `armory.manage`, `armory.pc` |
 | `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
 
 - **Compatible** = every required version lies in `[oldest, current]` of an API this OS has, and `engines.battalionos` (a

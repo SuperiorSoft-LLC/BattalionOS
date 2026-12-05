@@ -28,6 +28,8 @@ export interface InstalledApp {
   personal?: { agent: string; repo: string } | null;
   /** BOS-ARMORY-APP-1: the app holds `armory.manage` (the Armory, signed by the OS key): "Open Armory" opens it, its icon has the mark. */
   manager?: boolean;
+  /** ARMORY-PC-1: the Armory app also holds `armory.pc`: it serves Your PC, so the shell hands it the pairing links, package files and PC notices. */
+  armoryPc?: boolean;
 }
 /** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
 export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
