@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "org.battalionos.os",
   "build": {
-    "beforeBuildCommand": "pnpm --dir battalion-desktop/ui install --frozen-lockfile && pnpm --dir ../apps/services install --frozen-lockfile && pnpm --dir battalion-desktop/ui build",
+    "beforeBuildCommand": "pnpm --dir battalion-desktop/ui install --frozen-lockfile && pnpm --dir battalion-desktop/ui build",
     "frontendDist": "../battalion-desktop/ui/dist"
   },
   "app": {

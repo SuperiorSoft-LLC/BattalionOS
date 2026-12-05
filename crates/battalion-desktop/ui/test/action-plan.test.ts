@@ -27,8 +27,8 @@ const PLAN = {
 };
 
 const offer = (more: Partial<ActionOffer> = {}): ActionOffer => ({
-  rid: "r1", id: "services", name: "Services", action: "services_install", title: "Install a service", write: true, agent: "Backend",
-  args: { service: "postgres", target: "home" }, previewAction: "services_plan_preview", ...more,
+  rid: "r1", id: "deploy", name: "Deploy", action: "deploy_install", title: "Install a service", write: true, agent: "Backend",
+  args: { service: "postgres", target: "home" }, previewAction: "deploy_plan_preview", ...more,
 });
 
 const render = (o: ActionOffer) =>
@@ -95,7 +95,7 @@ describe("the Allow prompt rendered with a mock plan", () => {
   });
   it("an app that could not plan: says why, shows the arguments, Allow works; no preview = the old prompt", () => {
     const failed = render(offer({ previewError: "engine offline" }));
-    expect(failed).toContain("Services could not work out the plan: engine offline");
+    expect(failed).toContain("Deploy could not work out the plan: engine offline");
     expect(failed).toMatch(/<button(?![^>]*disabled="")[^>]*data-action-allow/);
     const plain = render(offer({ previewAction: null }));
     expect(plain).toContain('data-plan-state="none"');

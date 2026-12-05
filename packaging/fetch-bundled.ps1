@@ -6,7 +6,7 @@
 #   release  its repo's latest release (the signed package installed copies update to; made by that repo's release.yml)
 #   build    no release yet: the public repo checked out at the pinned commit `ref`, built, packed and signed here with
 #            the key in $env:BOS_APP_SIGNING_KEY (+ BOS_APP_SIGNING_KEY_PASSWORD): in CI, the OS updater secrets.
-#   path     CM-A7: an app kept IN this repository (`path`, e.g. apps/services, no `repo`): built from this checkout (the OS's
+#   path     CM-A7: an app kept IN this repository (`path`, no `repo`; none today: SVC-APP-1 moved Services to its own repo): built from this checkout (the OS's
 #            own commit), packed with templates/page-app/scripts/package.mjs and signed with the same key as `build`.
 #            pnpm 11, as the app repos build with (npx pnpm@11), whatever pnpm the OS build uses
 # Every package is then checked against the OS public key (verify-minisig.mjs). An app that cannot be had, or does not

@@ -328,13 +328,17 @@ impl std::error::Error for ManifestError {}
 /// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
 /// ([`PRIVILEGED_PERMISSIONS`]).
 /// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
-/// CM-A7 adds `services.manage` (install, run and remove services on This PC and the servers: the Services app); it is
-/// privileged ([`PRIVILEGED_PERMISSIONS`]).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_SERVICES_MANAGE];
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL];
+
+/// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
+/// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
+/// for one; nothing checks for it any more. `services.manage` was the Services app's while the OS carried its engine (CM-A7);
+/// the Services app now ships its engine as its own process part.
+pub const RETIRED_PERMISSIONS: &[&str] = &["services.manage"];
 
 /// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
 /// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
-pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE, PERM_SERVICES_MANAGE];
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
 
 // REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
 pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
@@ -348,33 +352,12 @@ pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 pub const PERM_PHONE_CALL: &str = "phone.call";
-/// CM-A7 (CLOUD-MANAGER 8.1): the Services app's `os_services_*` calls (`os_frame_services`). Privileged.
-pub const PERM_SERVICES_MANAGE: &str = "services.manage";
 
-/// CM-A9 (CLOUD-MANAGER 8.3): a permission with a service name after the colon, `services.connect:<name>` (the page may reach
-/// service `<name>` through the OS proxy: `bos.services.resolve` and `bos.services.fetch`; it never holds the credential) and
-/// `services.credentials:<name>` (rare: the app's PROCESS part may read the service's credentials to open its own connection,
-/// shown at install as "can read the password of <name>"; never handed to a page). `<name>` follows the id rule ([`valid_id`]).
-pub const PERM_SERVICES_CONNECT: &str = "services.connect";
-pub const PERM_SERVICES_CREDENTIALS: &str = "services.credentials";
-/// The permission families that take a `:<name>` (CM-A9).
-pub const PARAMETRIC_PERMISSIONS: &[&str] = &[PERM_SERVICES_CONNECT, PERM_SERVICES_CREDENTIALS];
-
-/// CM-A9: `(family, name)` of a parametric permission such as `services.connect:starbase`, or `None`.
-pub fn parametric_permission(p: &str) -> Option<(&'static str, &str)> {
-    let (family, name) = p.split_once(':')?;
-    let family = PARAMETRIC_PERMISSIONS.iter().find(|f| **f == family)?;
-    valid_id(name).then_some((*family, name))
-}
-
-/// A permission the OS knows: one of [`PERMISSIONS`] or a well-formed parametric one ([`parametric_permission`]).
+/// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
+/// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no
+/// OS ever served) are gone with the Services engine; no app asked for them.
 pub fn known_permission(p: &str) -> bool {
-    PERMISSIONS.contains(&p) || parametric_permission(p).is_some()
-}
-
-/// CM-A9: does `permissions` hold `<family>:<name>` (e.g. [`PERM_SERVICES_CONNECT`], `starbase`)?
-pub fn has_service_permission(permissions: &[String], family: &str, name: &str) -> bool {
-    permissions.iter().any(|p| parametric_permission(p) == Some((family, name)))
+    PERMISSIONS.contains(&p) || RETIRED_PERMISSIONS.contains(&p)
 }
 
 pub fn valid_id(id: &str) -> bool {

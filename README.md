@@ -7,6 +7,16 @@
 The core and shell that Infantry AI runs on: an OS that installs, runs, updates and removes **apps**, on Windows and as
 an Android app. Work happens on the `battalion-os` branch.
 
+## The core is abstract
+
+The OS core is abstract: it names no app and carries no app's engine. Every tool is an app, installed, updated and removed
+through the Armory like any other. An app that needs native code (a server, Docker, SSH, a database) ships it as a sidecar
+through the one generic capability, its `app.json` `process` part: a library in the app's own signed package that the OS
+runs in its own worker process and Job Object, with the app's own state folder and no OS secrets, and whose loopback url
+only that app's page may reach ([docs/app-abi.md](docs/app-abi.md)). The Services app (SVC-APP-1) is one:
+[SuperiorSoft-LLC/battalionos-services](https://github.com/SuperiorSoft-LLC/battalionos-services) holds the app and its
+engine; this repository holds nothing of it.
+
 ## Docs
 
 | Page | For |
@@ -28,9 +38,7 @@ an Android app. Work happens on the `battalion-os` branch.
 | OS host (app manager, Armory, page runner) | `crates/battalion-host` | MPL-2.0 |
 | OS desktop shell and its UI | `crates/battalion-desktop` | MPL-2.0 |
 | OS as an Android app | `crates/battalion-android` | MPL-2.0 |
-| Cloud Manager engine (fake runtime, `/state` store, resolver, planner, journaled install and remove with crash recovery) | `crates/battalion-services` | MPL-2.0 |
 | App contract (`app.json`, catalog, feed, ABI) | `crates/battalion-app-api` | Apache-2.0 |
-| Cloud Manager contract (`service.json`, commands, refusals, plan hash, signed messages) | `crates/battalion-services-api` | Apache-2.0 |
 | Demo app and page-only app fixtures | `fixtures/demo-app`, `fixtures/page-app` | Apache-2.0 |
 
 Each crate and `fixtures/demo-app` hold their own `LICENSE`; the full texts are also `LICENSE-MPL-2.0` and `LICENSE-Apache-2.0` at the root. Source files carry an `SPDX-License-Identifier` header.

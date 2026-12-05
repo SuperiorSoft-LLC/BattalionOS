@@ -28,17 +28,10 @@ tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", optional = true }
 rfd = { version = "0.17", optional = true }
-# CM-A7: the embedded Cloud Manager engine for This PC (Docker Desktop). Not on a phone: it has no Docker.
-battalion-services = { path = "../battalion-services" }
-battalion-services-api = { path = "../battalion-services-api" }
-battalion-docker = { path = "../battalion-docker" }
-# CM-B4: the server targets (Add server, the tunnel pool).
-battalion-services-remote = { path = "../battalion-services-remote" }
-minisign-verify = "0.3"
 
 [target.'cfg(windows)'.dependencies]
-# BOS-P0-1: Win32_System_DataExchange for the single-instance hand-off message (WM_COPYDATA) the guard sends itself. CM-UI3: RemoteDesktop + LibraryLoader for the WTS session-lock watch.
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_DataExchange", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_RemoteDesktop", "Win32_System_LibraryLoader"] }
+# BOS-P0-1: Win32_System_DataExchange for the single-instance hand-off message (WM_COPYDATA) the guard sends itself.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_DataExchange", "Win32_System_ApplicationInstallationAndServicing"] }
 # WM-7: WebView2 MemoryUsageTargetLevel and process infos (the versions Tauri/wry already use).
 webview2-com = { version = "0.39.1", optional = true }
 windows-core = { version = "0.62", optional = true }
@@ -50,5 +43,3 @@ tauri-build = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
-# CM-A7: the reconcile test leaves a transaction open with the engine's crash points.
-battalion-services = { path = "../battalion-services", features = ["crash-points"] }

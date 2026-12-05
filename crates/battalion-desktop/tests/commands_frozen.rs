@@ -362,16 +362,18 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
 }
 
 #[test]
-fn the_services_calls_need_services_manage() {
-    // CM-A7: the Services app's page reaches the embedded engine only through os_frame_services, which checks the calling window,
-    // then that the frame's app holds services.manage (installed signed by the OS key), before anything runs. Not for app windows.
-    let src = read("src/commands.rs");
-    let body = src.split("pub async fn os_frame_services(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
-    let gate = body.find("authorize_frame(").expect("checks the calling window");
-    let holds = body.find("holds_privileged(").expect("checks the permission and the key");
-    let run = body.find("services_call(").expect("then runs the call");
-    assert!(gate < holds && holds < run && body.contains("services_calls::require(") && body.contains("PERM_SERVICES_MANAGE"), "window, then holder, then the call");
-    let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
-    assert!(main.contains("allow-os-frame-services\"") && native.contains("allow-os-frame-services\""));
-    assert!(!app.contains("os-frame-services"), "not for app windows");
+fn the_os_carries_no_app_engine() {
+    // SVC-APP-1 (it replaces CM-A7's `os_frame_services` gate test): the OS core is abstract. The Services app and its engine are
+    // an app's own (its process part, in its own repository); the OS links no Services or Docker crate and serves no Services,
+    // key-vault or phone-relay call. An app that needs native code ships it as its process part (docs/app-abi.md).
+    let cargo = read("Cargo.toml");
+    for dep in ["battalion-services", "battalion-docker", "battalion-ssh", "battalion-keystore", "bos-cloud-manager"] {
+        assert!(!cargo.contains(dep), "the OS links {dep}");
+    }
+    let (src, build, main) = (read("src/commands.rs"), read("build.rs"), read("src/main.rs"));
+    let caps = [read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json")].concat();
+    for gone in ["os_frame_services", "os_services_", "os_keystore_", "os_pc_services"] {
+        assert!(!src.contains(gone) && !build.contains(gone) && !main.contains(gone), "{gone} is back in the OS");
+        assert!(!caps.contains(&gone.replace('_', "-")), "{gone} is granted to a window");
+    }
 }

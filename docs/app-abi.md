@@ -3,6 +3,12 @@
 An app is a library, not a program. This page is the whole contract between the OS's worker and the library.
 The Rust form is `battalion_app_api::abi` (Apache-2.0); a library in any language that exports these C symbols works.
 
+This `process` part is the OS's one generic sidecar capability (SVC-APP-1). The OS core is abstract and every tool is an
+app, so an app that needs native code (an engine, Docker, SSH) ships it here, inside its own signed package. The OS links
+none of it. The page reaches its sidecar at the url from `os_app_status`; the OS adds that url to the page's
+`connect-src`, and the sidecar lets in only `uiOrigin`. The Services app and its engine (`services_engine.dll`,
+[battalionos-services](https://github.com/SuperiorSoft-LLC/battalionos-services)) are the worked example.
+
 ```c
 uint32_t battalion_abi_version(void);                 /* returns 1 */
 int32_t  battalion_app_run(const char *context_json); /* blocks until the app ends; returns a code */

@@ -30,9 +30,8 @@
 //!   verifies before it installs exactly as its own Install does. Routes: `GET /v1/approvals`, `POST /v1/approvals/key`,
 //!   `POST /v1/approvals/answer`.
 //!
-//! - CM-B8 server changes (`services.rs`): a phone the PC let manage a server (`devices.add`, member by default) gets the
-//!   Services app's plans as `pc.services` notices, signs its approval with its own key, and the PC relays the signature to
-//!   the server's manager. Routes: `GET /v1/services`, `POST /v1/services/answer`.
+//! SVC-APP-1: the CM-B8 relay of the Services app's server changes to a phone (`services.rs`, `/v1/services`) left the OS with
+//! the Services app; the OS core names no app.
 //!
 //! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
 
@@ -43,7 +42,6 @@ pub mod server;
 pub mod tls;
 pub mod notices;
 pub mod approvals;
-pub mod services;
 
 use crate::paths::Paths;
 use pairing::{DeviceView, Devices, PairCodes};
@@ -188,7 +186,6 @@ pub(crate) struct Shared {
     rate: Mutex<HashMap<String, VecDeque<u64>>>,
     notices: Mutex<notices::Queue>,
     approvals: Mutex<approvals::Approvals>,
-    services: Mutex<services::Services>,
 }
 
 impl Shared {
@@ -273,7 +270,6 @@ impl PcRepo {
         let codes = PairCodes::new(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
         let queue = notices::Queue::load(&dir_of(&paths));
         let approvals = approvals::Approvals::load(&dir_of(&paths));
-        let services = services::Services::load(&dir_of(&paths));
         PcRepo {
             shared: Arc::new(Shared {
                 paths,
@@ -287,7 +283,6 @@ impl PcRepo {
                 rate: Mutex::new(HashMap::new()),
                 notices: Mutex::new(queue),
                 approvals: Mutex::new(approvals),
-                services: Mutex::new(services),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
@@ -412,7 +407,6 @@ impl PcRepo {
         self.shared.rate.lock().unwrap().remove(device_id);
         self.shared.notices.lock().unwrap().drop_device(device_id)?;
         self.shared.approvals.lock().unwrap().drop_device(device_id, "revoked", now_ms());
-        self.shared.services.lock().unwrap().drop_device(device_id, "revoked", now_ms());
         Ok(removed)
     }
 
@@ -421,7 +415,6 @@ impl PcRepo {
         self.shared.devices.lock().unwrap().clear()?;
         self.shared.notices.lock().unwrap().clear()?;
         self.shared.approvals.lock().unwrap().clear()?;
-        self.shared.services.lock().unwrap().clear()?;
         self.shared.codes.lock().unwrap().cancel();
         self.shared.close_connections(|_| true);
         let was_running = self.listening().is_some();
@@ -692,147 +685,6 @@ impl PcRepo {
     /// REMOTE-APPROVE-1: the requests still waiting for an answer.
     pub fn pending_approvals(&self) -> Vec<approvals::ApprovalRequest> {
         self.shared.approvals.lock().unwrap().list()
-    }
-}
-
-// ---- CM-B8: the paired phone approves server changes through this PC ----------------------------------------------------------
-
-/// Sent when a phone has no registered key yet (it can not sign).
-pub const PHONE_NO_KEY: &str = "this phone has not registered its key yet; open BattalionOS on the phone once, then try again";
-
-impl Shared {
-    /// What `GET /v1/services` answers `phone`: whether it manages any server, whether its key is registered, and the
-    /// offers it may answer.
-    pub(crate) fn services_for(&self, phone: &str) -> (bool, bool, Vec<services::ServicesRequest>) {
-        let has_key = self.approver(phone).is_some_and(|(_, _, k)| k.is_some());
-        let s = self.services.lock().unwrap();
-        (s.members().contains_key(phone), has_key, s.list_for(phone))
-    }
-
-    /// `POST /v1/services/answer`: the checks of [`services::verify`]; an approval is queued for the relay.
-    pub(crate) fn services_answer(&self, phone: &str, a: &services::ServicesAnswer) -> Result<Option<services::Relayed>, services::Refusal> {
-        let (name, key) = match self.approver(phone) {
-            Some((_, name, key)) => (name, key),
-            None => (String::new(), None),
-        };
-        let r = self.services.lock().unwrap().answer(phone, &name, key.as_deref(), a, now_ms(), self.settings.approval_window_ms);
-        if r.is_ok() {
-            let others: Vec<String> = self.services.lock().unwrap().members().keys().filter(|d| d.as_str() != phone).cloned().collect();
-            let _ = self.push_services_closed(&others, &a.rid, &format!("Answered on {name}"));
-        }
-        r
-    }
-
-    fn push_services_closed(&self, devices: &[String], rid: &str, text: &str) -> io::Result<usize> {
-        let s = &self.settings;
-        let n = notices::NewNotice { kind: services::KIND_SERVICES_CLOSED.into(), title: "Server change answered".into(), text: text.into(), tag: Some(format!("services-{rid}")), route: None };
-        self.notices.lock().unwrap().push(devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
-    }
-}
-
-impl PcRepo {
-    /// CM-B8: lets paired phone `phone` manage `target`: the PC, an admin of that manager, signs `devices.add` with its
-    /// own services key for the phone's registered key, as `role` (`member` unless the person picks admin), sends it through
-    /// `relay`, and records the membership. Answers the membership, or the manager's refusal as a sentence.
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_phone_to_server(&self, relay: &dyn services::ManagerRelay, pc: &services::PcSigner, phone: &str, target: &str, target_name: &str, instance_id: &str, role: battalion_services_api::command::Role) -> io::Result<services::Member> {
-        let (name, key) = match self.shared.approver(phone) {
-            Some((_, name, Some(key))) => (name, key),
-            Some(_) => return Err(io::Error::other(PHONE_NO_KEY)),
-            None => return Err(io::Error::other(format!("no paired phone '{phone}'"))),
-        };
-        let id = services::manager_device_id(phone);
-        let mut cmd = services::phone_add_command(&id, &name, role, &key);
-        let (_, plan) = relay.plan(target, &cmd).map_err(io::Error::other)?;
-        let rid = format!("add-{}", approvals::new_nonce());
-        services::sign_command(&mut cmd, instance_id, pc.device_id, &rid[..rid.len().min(64)], &plan, now_ms(), &approvals::new_nonce(), pc.sign).map_err(|e| io::Error::other(e.to_string()))?;
-        relay.apply(target, &cmd).map_err(io::Error::other)?;
-        let m = services::Member { target: target.into(), target_name: target_name.into(), instance_id: instance_id.into(), manager_device_id: id, role, added_at: now_ms() };
-        let mut s = self.shared.services.lock().unwrap();
-        s.add_member(phone, m.clone())?;
-        s.audit(&services::AuditEntry { at: now_ms(), rid, target: target.into(), op: "devices.add".into(), subject: m.manager_device_id.clone(), by: "pc".into(), device_id: phone.into(), device_name: name, outcome: "member-added".into(), detail: format!("{role:?}").to_lowercase(), ..Default::default() });
-        Ok(m)
-    }
-
-    /// CM-B8: the PC forgets `phone`'s membership on `target` (after an admin's `devices.remove` on the manager). Its
-    /// approvals not yet relayed are dropped.
-    pub fn forget_phone_on_server(&self, phone: &str, target: &str) -> io::Result<bool> {
-        self.shared.services.lock().unwrap().remove_member(phone, target)
-    }
-
-    /// CM-B8: offers a plan to every member phone of `offer.target` whose role allows the op, with a `pc.services` notice
-    /// that opens the phone's plan sheet. Needs sharing on (the phone answers over it); returns how many phones got it.
-    pub fn offer_services(&self, offer: services::ServicesOffer) -> io::Result<usize> {
-        services::check_offer(&offer).map_err(io::Error::other)?;
-        if !self.share().enabled {
-            return Ok(0);
-        }
-        let devices = self.shared.services.lock().unwrap().phones_for(&offer.target, &offer.op);
-        if devices.is_empty() {
-            return Ok(0);
-        }
-        let n = notices::NewNotice {
-            kind: services::KIND_SERVICES.into(),
-            title: format!("Approve on {}: {}", offer.target_name, offer.title),
-            text: offer.lines.first().cloned().unwrap_or_else(|| "Tap to see the plan and approve or decline.".into()),
-            tag: Some(format!("services-{}", offer.rid)),
-            route: Some(format!("services:{}", offer.rid)),
-        };
-        {
-            let mut s = self.shared.services.lock().unwrap();
-            s.audit(&services::AuditEntry { at: now_ms(), rid: offer.rid.clone(), target: offer.target.clone(), op: offer.op.clone(), subject: offer.subject.clone(), by: "pc".into(), outcome: "offered".into(), detail: format!("{} phone(s)", devices.len()), ..Default::default() });
-            s.offer(offer, devices.clone())?;
-        }
-        let st = &self.shared.settings;
-        self.shared.notices.lock().unwrap().push(&devices, &n, now_ms(), st.notices_per_device, st.notice_ttl_ms)
-    }
-
-    /// CM-B8: the plan was answered on the PC (or it changed): it leaves the pending list and the phones' notices close.
-    pub fn close_services(&self, rid: &str, text: &str) -> io::Result<bool> {
-        let closed = self.shared.services.lock().unwrap().close(rid)?;
-        let Some(p) = closed else { return Ok(false) };
-        self.shared.services.lock().unwrap().audit(&services::AuditEntry { at: now_ms(), rid: rid.into(), target: p.offer.target.clone(), op: p.offer.op.clone(), subject: p.offer.subject.clone(), by: "pc".into(), outcome: "closed".into(), detail: text.into(), ..Default::default() });
-        self.shared.push_services_closed(&p.devices, rid, text)?;
-        Ok(true)
-    }
-
-    /// CM-B8: relays every queued phone approval to its server's manager through `relay`, as the phone signed it. An
-    /// approval of a phone that was revoked or lost its membership since is dropped. Every outcome is audited; the
-    /// manager's refusal comes back as its sentence.
-    pub fn relay_services_answers(&self, relay: &dyn services::ManagerRelay) -> Vec<(services::Relayed, Result<serde_json::Value, String>)> {
-        let queue = self.shared.services.lock().unwrap().take_queue();
-        let mut out = Vec::new();
-        for r in queue {
-            let still = self.shared.approver(&r.device_id).is_some() && self.shared.services.lock().unwrap().member(&r.device_id, &r.target).is_some();
-            let entry = |outcome: String, detail: String| services::AuditEntry { at: now_ms(), rid: r.rid.clone(), target: r.target.clone(), op: r.command.op.clone(), subject: r.command.subject.clone(), decision: services::APPROVE.into(), by: "phone".into(), device_id: r.device_id.clone(), device_name: r.device_name.clone(), outcome, detail };
-            if !still {
-                self.shared.services.lock().unwrap().audit(&entry("dropped:not-member".into(), String::new()));
-                continue;
-            }
-            let res = relay.apply(&r.target, &r.command);
-            let e = match &res {
-                Ok(_) => entry("relayed".into(), String::new()),
-                Err(why) => entry("failed".into(), why.clone()),
-            };
-            self.shared.services.lock().unwrap().audit(&e);
-            out.push((r, res));
-        }
-        out
-    }
-
-    /// CM-B8: each paired phone's server memberships.
-    pub fn services_members(&self) -> std::collections::BTreeMap<String, Vec<services::Member>> {
-        self.shared.services.lock().unwrap().members().clone()
-    }
-
-    /// CM-B8: the plans still waiting for a phone's answer.
-    pub fn pending_services(&self) -> Vec<services::ServicesOffer> {
-        self.shared.services.lock().unwrap().list()
-    }
-
-    /// CM-B8: the newest audit lines, newest first.
-    pub fn services_audit(&self, limit: usize) -> Vec<services::AuditEntry> {
-        self.shared.services.lock().unwrap().audit_log(limit)
     }
 }
 

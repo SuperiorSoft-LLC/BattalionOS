@@ -244,16 +244,8 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     if req.path == "/v1/approvals/answer" {
         return if req.method == "POST" { approval_answer(shared, &device, req) } else { error(405, "use POST") };
     }
-    // CM-B8: the phone's signed approval of a server change, relayed by the PC to the server's manager.
-    if req.path == "/v1/services/answer" {
-        return if req.method == "POST" { services_answer(shared, &device, req) } else { error(405, "use POST") };
-    }
     if req.method != "GET" {
         return error(405, "read-only: use GET");
-    }
-    if req.path == "/v1/services" {
-        let (enabled, has_key, list) = shared.services_for(&device);
-        return json(200, serde_json::json!({"enabled": enabled, "hasKey": has_key, "requests": list}));
     }
     if req.path == "/v1/approvals" {
         let (enabled, list) = shared.approvals_for(&device);
@@ -362,15 +354,6 @@ fn approval_answer(shared: &Arc<Shared>, device: &str, req: &Request) -> Respons
     let Ok(a) = serde_json::from_slice::<super::approvals::SignedAnswer>(&req.body) else { return error(400, "send a signed answer {rid, appId, version, sha256, decision, at, nonce, signature}") };
     match shared.remote_answer(device, &a) {
         Ok(ans) => json(200, serde_json::json!({"state": "accepted", "approve": ans.approve})),
-        Err(r) => error(r.status(), r.message()),
-    }
-}
-
-/// CM-B8: `POST /v1/services/answer` with a [`super::services::ServicesAnswer`].
-fn services_answer(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
-    let Ok(a) = serde_json::from_slice::<super::services::ServicesAnswer>(&req.body) else { return error(400, "send a services answer {rid, decision, at, nonce, signature}") };
-    match shared.services_answer(device, &a) {
-        Ok(r) => json(200, serde_json::json!({"state": "accepted", "approve": r.is_some()})),
         Err(r) => error(r.status(), r.message()),
     }
 }

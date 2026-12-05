@@ -13,8 +13,6 @@ pub const TRAY_EXIT: &str = "bos-exit";
 pub const TRAY_BACKGROUND: &str = "bos-background";
 pub const TRAY_ID: &str = "bos-tray";
 pub const TRAY_APPS: &str = "bos-apps";
-/// CM-UI3: "Lock keystore now".
-pub const TRAY_LOCK: &str = "bos-keystore-lock";
 
 /// In a new start, before the single-instance hand-off: any process may take the foreground from this one.
 /// Windows gives the foreground right to the process the user just started, not to the running OS it signals.
@@ -125,16 +123,9 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = kids.iter().map(|k| k.as_ref()).collect();
     let apps = Submenu::with_id_and_items(app, TRAY_APPS, "Apps", true, &refs)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    // CM-UI3: Lock now, only while a vault exists (enabled while it is unlocked; the menu is rebuilt on each lock change).
-    let vault = app.try_state::<crate::host::Host>().map(|h| h.vault.status());
-    let lock = MenuItem::with_id(app, TRAY_LOCK, if vault.as_ref().is_some_and(|s| s.unlocked) { "Lock keystore now" } else { "Keystore locked" }, vault.as_ref().is_some_and(|s| s.unlocked), None::<&str>)?;
     let open = MenuItem::with_id(app, TRAY_OPEN, "Open BattalionOS", true, None::<&str>)?;
     let background = MenuItem::with_id(app, TRAY_BACKGROUND, "Run OS in background", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, TRAY_EXIT, "Exit BattalionOS", true, None::<&str>)?;
-    if vault.as_ref().is_some_and(|s| s.exists) {
-        let sep2 = PredefinedMenuItem::separator(app)?;
-        return Menu::with_items(app, &[&apps, &sep, &lock, &sep2, &open, &background, &exit]);
-    }
     Menu::with_items(app, &[&apps, &sep, &open, &background, &exit])
 }
 
@@ -217,11 +208,6 @@ fn on_tray_menu(app: &AppHandle, id: &str) {
         TRAY_OPEN => bring_main_to_front(app),
         TRAY_BACKGROUND => run_in_background(app),
         TRAY_EXIT => app.exit(0),
-        TRAY_LOCK => {
-            if let Some(h) = app.try_state::<crate::host::Host>() {
-                crate::commands::lock_keystore(app, &h);
-            }
-        }
         other => {
             if let Some(id) = crate::tray_apps::app_of_menu_id(other) {
                 open_app_from_tray(app, id);

@@ -1,1 +1,0 @@
-{"name": "posts", "fields": [{"name": "title", "type": "text"}, {"name": "body", "type": "text"}], "access": {"list": {"permission": "posts.list"}, "get": {"permission": "posts.get"}, "create": {"permission": "posts.create"}, "update": {"permission": "posts.update"}, "delete": {"permission": "posts.delete"}}}

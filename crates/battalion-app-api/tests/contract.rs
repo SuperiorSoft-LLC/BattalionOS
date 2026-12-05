@@ -212,36 +212,29 @@ fn ui_window_mode_and_options() {
 #[test]
 fn ref_perm_1_schema_permissions_equal_the_os_list() {
     let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
-    // CM-A9: `items` is `anyOf` [the parametric pattern, the enum]; the enum is the second branch.
-    let mut schema: Vec<String> = v["properties"]["permissions"]["items"]["anyOf"][1]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
+    // SVC-APP-1: `items` is the enum again (CM-A9's parametric pattern is gone); a retired permission is not offered to authors.
+    let mut schema: Vec<String> = v["properties"]["permissions"]["items"]["enum"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
     let mut os: Vec<String> = battalion_app_api::manifest::PERMISSIONS.iter().map(|s| s.to_string()).collect();
     schema.sort();
     os.sort();
     assert_eq!(schema, os);
 }
 
-/// CM-A9: `services.connect:<name>` and `services.credentials:<name>` are known with a valid service name, refused otherwise,
-/// and the schema's pattern lists the same two families as `manifest::PARAMETRIC_PERMISSIONS`.
+/// SVC-APP-1: the OS core names no app. `services.manage` is retired: a manifest that still names it loads (an app installed
+/// before keeps working until it updates), it is neither offered nor privileged, and CM-A9's `services.*:<name>` permissions
+/// are unknown again.
 #[test]
-fn cm_a9_parametric_service_permissions() {
-    use battalion_app_api::manifest::{has_service_permission, known_permission, parametric_permission, PARAMETRIC_PERMISSIONS, PERM_SERVICES_CONNECT, PERM_SERVICES_CREDENTIALS};
-    assert_eq!(parametric_permission("services.connect:starbase"), Some((PERM_SERVICES_CONNECT, "starbase")));
-    assert_eq!(parametric_permission("services.credentials:postgres"), Some((PERM_SERVICES_CREDENTIALS, "postgres")));
-    for bad in ["services.connect", "services.connect:", "services.connect:Star", "services.connect:a", "services.connect:x/y", "services.other:starbase", "network:starbase"] {
-        assert!(!known_permission(bad), "{bad}");
+fn svc_app_1_services_permissions_are_retired() {
+    use battalion_app_api::manifest::{known_permission, PERMISSIONS, PRIVILEGED_PERMISSIONS, RETIRED_PERMISSIONS};
+    assert!(RETIRED_PERMISSIONS.contains(&"services.manage") && known_permission("services.manage"));
+    assert!(!PERMISSIONS.contains(&"services.manage") && !PRIVILEGED_PERMISSIONS.contains(&"services.manage"));
+    for gone in ["services.connect:starbase", "services.credentials:postgres"] {
+        assert!(!known_permission(gone), "{gone}");
     }
-    assert!(known_permission("network") && known_permission("services.connect:starbase"));
-    let perms = vec!["services.connect:starbase".to_string()];
-    assert!(has_service_permission(&perms, PERM_SERVICES_CONNECT, "starbase"));
-    assert!(!has_service_permission(&perms, PERM_SERVICES_CONNECT, "postgres"));
-    assert!(!has_service_permission(&perms, PERM_SERVICES_CREDENTIALS, "starbase"));
-    let mut ok = good();
-    ok["permissions"] = json!(["window", "services.connect:starbase", "services.credentials:postgres"]);
-    assert!(Manifest::parse(&ok.to_string(), P, CONTRACT).is_ok());
-    assert_eq!(refuse(|v| v["permissions"] = json!(["services.connect:Bad"])), ManifestError::UnknownPermission("services.connect:Bad".into()));
+    let mut old = good();
+    old["permissions"] = json!(["services.manage", "files.user"]);
+    assert!(Manifest::parse(&old.to_string(), P, CONTRACT).is_ok(), "an installed Services 0.1.0 still loads");
+    assert_eq!(refuse(|v| v["permissions"] = json!(["services.connect:starbase"])), ManifestError::UnknownPermission("services.connect:starbase".into()));
     let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
-    let pattern = v["properties"]["permissions"]["items"]["anyOf"][0]["pattern"].as_str().unwrap();
-    for f in PARAMETRIC_PERMISSIONS {
-        assert!(pattern.contains(f.trim_start_matches("services.")), "{f} missing from {pattern}");
-    }
+    assert!(!v["properties"]["permissions"].to_string().contains("services"), "the schema offers no services permission");
 }
