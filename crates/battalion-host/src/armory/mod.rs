@@ -48,6 +48,7 @@ pub mod update;
 
 pub use bundled::{Bundled, BundledOutcome, BUNDLED_DIR};
 pub use catalog::{CatalogEntry, Listing};
+pub use sig::key_fingerprint;
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
@@ -128,6 +129,10 @@ pub struct Settings {
     pub max_screenshots: usize,
     /// A local repo's screenshot file (inlined for the page) larger than this is left out.
     pub max_screenshot_bytes: u64,
+    /// DEV-INSTALL-1, "Developer installs" (off by default, per device, revocable): this device also lists the test apps a
+    /// paired PC shares from its other local repos, which are signed by their own publisher keys, not the PC's. Each install
+    /// shows that key's fingerprint first and pins it like any install. Off: those entries are not listed (installed ones stay).
+    pub developer_installs: bool,
 }
 
 impl Default for Settings {
@@ -160,6 +165,7 @@ impl Default for Settings {
             sources_resume_gap_ms: 120_000,
             max_screenshots: 8,
             max_screenshot_bytes: 1 << 20,
+            developer_installs: false,
         }
     }
 }

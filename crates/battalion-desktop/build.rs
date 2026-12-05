@@ -107,6 +107,7 @@ const COMMANDS: &[&str] = &[
     "os_pc_pair",
     "os_pc_unpair",
     "os_pc_auto_update",
+    "os_developer_installs",
     "os_personal_requests",
     "os_personal_answer",
     "os_action_requests",

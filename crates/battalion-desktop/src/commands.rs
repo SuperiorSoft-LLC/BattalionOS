@@ -932,7 +932,9 @@ pub(crate) async fn catalog(host: &Host) -> R<Value> {
         // AND-2: and whether this device can install it (the catalog's `platforms`, else the feed's packages), with the reason.
         // LOCAL-REPO-1: an app a local repo publishes on another channel only is offered on that channel.
         let offered: Vec<battalion_host::armory::Offer> = l.apps.iter().map(|e| a.offer(e, default_channel(&e.app))).collect();
-        Ok::<_, battalion_host::armory::ArmoryError>((l, offered))
+        // DEV-INSTALL-1: a test app from a paired PC's local repo: the fingerprint of its own publisher key, for the confirm.
+        let test_keys: Vec<Option<String>> = l.apps.iter().map(|e| a.pc_test_key(e)).collect();
+        Ok::<_, battalion_host::armory::ArmoryError>((l, offered.into_iter().zip(test_keys).collect::<Vec<_>>()))
     })
     .await?
     .map_err(|e| e.to_string())?;
@@ -941,10 +943,10 @@ pub(crate) async fn catalog(host: &Host) -> R<Value> {
 
 /// The page's view of a listing: every catalog field and, from the offered feed, its version, notes and package size
 /// (CATALOG-FIELDS-1). Urls the page would load (icon, screenshots, homepage) pass only as an inline image or https.
-pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<battalion_host::armory::Offer>, max_screenshots: usize) -> Value {
+pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<(battalion_host::armory::Offer, Option<String>)>, max_screenshots: usize) -> Value {
     use battalion_host::armory::info::{catalog_homepage, catalog_screenshots};
     json!({
-        "apps": l.apps.iter().zip(offered).map(|(e, v)| json!({
+        "apps": l.apps.iter().zip(offered).map(|(e, (v, test_key))| json!({
             "id": e.app.id, "name": e.app.name, "publisher": e.app.publisher, "summary": e.app.summary,
             "icon": catalog_icon(e.app.icon.as_deref()), "version": v.version, "unavailable": v.unavailable, "source": e.source, "compatible": e.compatible,
             "fromLocalRepo": e.from_local_repo, "label": e.from_local_repo.then_some(battalion_host::armory::LOCAL_LABEL),
@@ -955,7 +957,8 @@ pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<bat
             "permissions": e.app.permissions, "license": e.app.license, "homepage": catalog_homepage(e.app.homepage.as_deref()),
             // A local repo offers what is in it (no channel to pick): `null`, as the Armory expects.
             "channels": (!e.from_local_repo).then(|| e.app.channels.keys().collect::<Vec<_>>()), "platforms": e.app.platforms,
-            "notes": v.notes, "size": v.size
+            "notes": v.notes, "size": v.size,
+            "testKey": test_key
         })).collect::<Vec<_>>(),
         "rejected": l.rejected, "sourceErrors": l.source_errors, "fromCache": l.from_cache, "pc": l.pc
     })
@@ -1941,12 +1944,20 @@ pub async fn os_pc_repo_status(window: WebviewWindow, host: State<'_, Host>) -> 
     Ok(json!(blocking(move || pc.status()).await?))
 }
 
-/// Turns sharing on or off; `lan` is the LAN opt-in (ignored while `enabled` is false).
+/// Turns sharing on or off; `lan` is the LAN opt-in (ignored while `enabled` is false). DEV-INSTALL-1: `localRepos`, when given,
+/// sets "Share my local repos with my phone" (the PC's other local repos are served too; off by default).
 #[tauri::command]
-pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool, lan: Option<bool>) -> R<Value> {
+pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool, lan: Option<bool>, local_repos: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_set").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
-    Ok(json!(blocking(move || pc.set_sharing(enabled, lan.unwrap_or(false))).await?.map_err(|e| e.to_string())?))
+    Ok(json!(blocking(move || {
+        if let Some(on) = local_repos {
+            pc.set_local_repos(on)?;
+        }
+        pc.set_sharing(enabled, lan.unwrap_or(false))
+    })
+    .await?
+    .map_err(|e| e.to_string())?))
 }
 
 /// A new one-time code and the short `battalion://pair?v=2` QR payload (PCREPO-8).
@@ -2086,6 +2097,14 @@ async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option
 #[tauri::command]
 pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
+    // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
+    #[cfg(target_os = "android")]
+    {
+        let a = host.armory.clone();
+        if !blocking(move || a.developer_installs()).await? {
+            return Err("turn on Developer installs (Armory > Your PC) to install an app from a file [developer_installs_off]".into());
+        }
+    }
     let path = match path {
         Some(p) => p,
         None => match shell_pick(&window, file.unwrap_or(false), "Install an app from a folder").await? {
@@ -2154,8 +2173,28 @@ fn pc_json(l: &battalion_host::armory::PcListing) -> Value {
 pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_sources").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
-    let (list, s) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()))).await?;
-    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes}))
+    let (list, s, dev) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()), a.developer_installs())).await?;
+    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes, "developerInstalls": dev}))
+}
+
+/// DEV-INSTALL-1: "Developer installs" on this device (os.json `armory.developerInstalls`, off by default): with `on` given it is
+/// set, then read back. On: the test apps a paired PC shares from its local repos are listed (each install confirms its
+/// publisher key fingerprint first). Off: they are not listed and get no updates; installed ones stay. `{on}`.
+#[tauri::command]
+pub async fn os_developer_installs(window: WebviewWindow, host: State<'_, Host>, on: Option<bool>) -> R<Value> {
+    authorize_shell(window.label(), "os_developer_installs").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let now = blocking(move || match on {
+        Some(v) => a.set_developer_installs(v),
+        None => Ok(a.developer_installs()),
+    })
+    .await?
+    .map_err(|e| e.to_string())?;
+    if on.is_some() {
+        // SOURCES-LIVE-1: the lists change with the switch; read them now.
+        crate::sources::nudge(crate::sources::Nudge::Resume);
+    }
+    Ok(json!({"on": now}))
 }
 
 /// PCREPO-5: check a `battalion://pair` text (v=2 short, v=1 long) (a deep link or a scanned QR: untrusted) with the same checks as `os_pc_pair`,
@@ -2785,7 +2824,7 @@ mod catalog_json_tests {
         );
         let l = Listing { apps: vec![full, entry(json!({"homepage": "javascript:x"}), "local:Mine", true)], ..Default::default() };
         let offers = vec![Offer { version: Some("1.2.0".into()), notes: Some("Faster.".into()), size: Some(2_400_000), ..Default::default() }, Offer::default()];
-        let out = catalog_json(&l, offers, 8);
+        let out = catalog_json(&l, offers.into_iter().map(|o| (o, None)).collect(), 8);
         let a = &out["apps"][0];
         assert_eq!(a["category"], "Productivity");
         assert_eq!(a["description"], "Longer.");

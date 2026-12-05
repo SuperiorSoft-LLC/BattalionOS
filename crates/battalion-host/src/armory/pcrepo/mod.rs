@@ -3,7 +3,7 @@
 //! (design: PCREPO-0 DESIGN.md).
 //!
 //! ```text
-//! <home>/pc-repo/share.json         {"enabled": false, "lan": false}   the share switch (off by default)
+//! <home>/pc-repo/share.json         {"enabled": false, "lan": false, "notices": true, "localRepos": false}   the switches
 //! <home>/pc-repo/tls-{cert,key}.der the self-signed P-256 identity; the phone pins sha256(cert DER)
 //! <home>/pc-repo/devices.json       paired devices: {id, name, hash, pairedAt, lastSeen}; sha256(secret) only
 //! os.json "pcRepo": {...}           port (18994), limits, peer ranges: [`Settings`]
@@ -32,6 +32,10 @@
 //!
 //! SVC-APP-1: the CM-B8 relay of the Services app's server changes to a phone (`services.rs`, `/v1/services`) left the OS with
 //! the Services app; the OS core names no app.
+//!
+//! DEV-INSTALL-1: `"localRepos"` ("Share my local repos with my phone", off by default) also serves the PC's other local repos,
+//! linked ones included, at `/v1/repos/<slug>/...` (`repo.rs`), so a paired phone with "Developer installs" on can install test
+//! apps straight from them, before any release. Their new apps and versions are noticed with "My apps".
 //!
 //! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
 
@@ -85,6 +89,11 @@ pub struct Settings {
     pub notice_scan_ms: u64,
     /// REMOTE-APPROVE-1: how far a phone's signed answer may be from the PC's clock (and how long its nonce is kept).
     pub approval_window_ms: u64,
+    /// DEV-INSTALL-1: extra addresses the pairing code names first (`host` or `host:port`, e.g. this PC's Tailscale name when
+    /// `tailscale serve --tcp <port> tcp://127.0.0.1:<port>` forwards to the loopback server), so a phone away from home
+    /// reaches the PC with no LAN mode and no firewall change. Nothing more listens here; the TLS stays pinned end to end.
+    /// Empty by default. A phone paired before keeps the addresses it was given (pair it again).
+    pub advertise: Vec<String>,
 }
 
 impl Default for Settings {
@@ -104,6 +113,7 @@ impl Default for Settings {
             notice_ttl_ms: 7 * 24 * 60 * 60_000,
             notice_scan_ms: 60_000,
             approval_window_ms: 60 * 60_000,
+            advertise: Vec::new(),
         }
     }
 }
@@ -122,11 +132,14 @@ pub struct Share {
     pub lan: bool,
     /// PUSH-1: "Send notifications to my phone" (on by default: only this PC's own paired phones get them).
     pub notices: bool,
+    /// DEV-INSTALL-1: "Share my local repos with my phone" (off by default): the PC's other local repos are served too.
+    #[serde(rename = "localRepos")]
+    pub local_repos: bool,
 }
 
 impl Default for Share {
     fn default() -> Share {
-        Share { enabled: false, lan: false, notices: true }
+        Share { enabled: false, lan: false, notices: true, local_repos: false }
     }
 }
 
@@ -149,6 +162,8 @@ pub struct Status {
     pub notices: bool,
     /// PUSH-1: notices waiting for a phone to fetch them (all devices).
     pub queued_notices: usize,
+    /// DEV-INSTALL-1: "Share my local repos with my phone".
+    pub local_repos: bool,
 }
 
 /// The answer of [`PcRepo::pair`]: the QR text and its parts.
@@ -309,7 +324,7 @@ impl PcRepo {
 
     /// Turns sharing on or off (and the LAN opt-in), saves the switch, and starts or stops the server to match.
     pub fn set_sharing(&self, enabled: bool, lan: bool) -> io::Result<Status> {
-        let share = Share { enabled, lan: enabled && lan, notices: self.share().notices };
+        let share = Share { enabled, lan: enabled && lan, ..self.share() };
         std::fs::create_dir_all(self.dir())?;
         crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
         if enabled {
@@ -358,7 +373,7 @@ impl PcRepo {
     }
 
     pub fn status(&self) -> Status {
-        let Share { enabled, lan, notices } = self.share();
+        let Share { enabled, lan, notices, local_repos } = self.share();
         let pin = std::fs::read(self.dir().join(tls::CERT_FILE)).ok().map(|c| tls::pin_of(&c));
         Status {
             enabled,
@@ -372,6 +387,7 @@ impl PcRepo {
             pair_code_until: self.shared.codes.lock().unwrap().live_until(now_ms()),
             notices,
             queued_notices: self.shared.notices.lock().unwrap().queued(),
+            local_repos,
         }
     }
 
@@ -385,6 +401,8 @@ impl PcRepo {
         let lan = self.share().lan;
         let endpoints = if lan { rank(&route_sources(), addr.port()) } else { Vec::new() };
         let endpoints = if endpoints.is_empty() { vec![format!("https://127.0.0.1:{}", addr.port())] } else { endpoints };
+        // DEV-INSTALL-1: the advertised addresses (a forwarder such as Tailscale Serve) come first.
+        let endpoints = with_advertised(&self.shared.settings.advertise, addr.port(), endpoints);
         let (code, expires_at) = self.shared.codes.lock().unwrap().issue(now_ms());
         let name = self.shared.name();
         let payload = payload(&endpoints, &pin, &code);
@@ -462,9 +480,14 @@ impl Shared {
     /// catalog-seen.json yet) only records what is there.
     fn scan_my_apps(&self) -> io::Result<usize> {
         let paths = &self.paths;
-        let (Some(dir), Some(key)) = (repo::find(paths, &self.settings.repo), crate::armory::localrepo::device_key(paths)) else { return Ok(0) };
+        // DEV-INSTALL-1: with "Share my local repos" on, the other local repos' apps count too (a linked repo needs no device key).
+        let repos = repo::served(paths, &self.settings.repo, self.share().local_repos);
+        let key = crate::armory::localrepo::device_key(paths);
+        if repos.is_empty() || (key.is_none() && !repos.iter().any(|r| r.linked)) {
+            return Ok(0);
+        }
         let armory = crate::armory::Settings::load(paths);
-        let now = notices::snapshot(&dir, &key, armory.max_catalog_bytes, armory.max_feed_bytes)?;
+        let now = notices::snapshot_of(&repos, key.as_deref(), armory.max_catalog_bytes, armory.max_feed_bytes)?;
         let pc = dir_of(paths);
         let mut sent = 0;
         if let Some(before) = notices::load_seen(&pc) {
@@ -481,6 +504,15 @@ impl Shared {
 }
 
 impl PcRepo {
+    /// DEV-INSTALL-1: "Share my local repos with my phone" on or off (kept in share.json; sharing itself is not changed). A paired
+    /// phone sees the change on its next catalog read.
+    pub fn set_local_repos(&self, on: bool) -> io::Result<Status> {
+        let share = Share { local_repos: on, ..self.share() };
+        std::fs::create_dir_all(self.dir())?;
+        crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
+        Ok(self.status())
+    }
+
     /// PUSH-1: "Send notifications to my phone" on or off (kept in share.json; sharing itself is not changed).
     pub fn set_notices(&self, on: bool) -> io::Result<Status> {
         let share = Share { notices: on, ..self.share() };
@@ -699,6 +731,31 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// DEV-INSTALL-1: `pcRepo.advertise` (each `host` or `host:port`; no port = the server's) as `https://` endpoints, ahead of
+/// `rest`. An entry that is not a plain host[:port] (a scheme, a path, a space, a user) is skipped; duplicates go.
+pub fn with_advertised(advertise: &[String], port: u16, rest: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in advertise.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        if a.contains("://") || a.contains(['/', '?', '#', '@', ' ', ',', '&']) {
+            continue;
+        }
+        let has_port = match a.rfind(']') {
+            Some(b) => a[b..].contains(':'),
+            None => a.contains(':'),
+        };
+        let e = if has_port { format!("https://{a}") } else { format!("https://{a}:{port}") };
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    for e in rest {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
 /// The short `battalion://pair?v=2` text (PCREPO-8; module doc). `cert_pin` is the hex pin; the QR carries it as base64url.
 pub fn payload(endpoints: &[String], cert_pin: &str, code: &str) -> String {
     // `:` and `[ ]` stay as they are (a host:port, or a bracketed IPv6 address); anything else is %-encoded.
@@ -763,6 +820,18 @@ mod tests {
     }
 
     #[test]
+    fn advertised_addresses_come_first_take_the_port_and_skip_junk() {
+        let rest = vec!["https://127.0.0.1:18994".to_string()];
+        let adv = ["pc.tail1234.ts.net".to_string(), "pc.example.com:443".into(), "https://evil.example".into(), "a/b".into(), " ".into(), "pc.tail1234.ts.net".into()];
+        assert_eq!(with_advertised(&adv, 18994, rest.clone()), vec!["https://pc.tail1234.ts.net:18994", "https://pc.example.com:443", "https://127.0.0.1:18994"]);
+        assert_eq!(with_advertised(&[], 18994, rest.clone()), rest);
+        // The QR carries them (the default port is left out), and the phone reads them back in that order.
+        let p = payload(&with_advertised(&adv[..1], 18994, rest), &"ab".repeat(32), "ABCD-EFGH-JKMN-PQRS");
+        assert!(p.contains("e=pc.tail1234.ts.net,127.0.0.1&"), "{p}");
+        assert!(Settings::default().advertise.is_empty());
+    }
+
+    #[test]
     fn endpoints_rank_home_then_tailscale_and_drop_public() {
         let home = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
         let ips: Vec<IpAddr> = vec!["100.101.102.103".parse().unwrap(), "8.8.8.8".parse().unwrap(), home, "127.0.0.1".parse().unwrap(), home];
@@ -773,7 +842,7 @@ mod tests {
     fn defaults_are_off_and_the_design_port() {
         let s = Settings::default();
         assert_eq!((s.port, s.repo.as_str(), s.pair_code_ttl_ms, s.max_connections, s.requests_per_minute, s.pair_attempts_per_minute), (18994, "My apps", 600_000, 8, 120, 5));
-        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true });
+        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true, local_repos: false });
         assert_eq!((s.notices_per_device, s.notice_ttl_ms, s.notice_scan_ms), (100, 604_800_000, 60_000));
         assert_eq!(s.approval_window_ms, 3_600_000);
     }

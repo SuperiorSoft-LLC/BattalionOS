@@ -20,10 +20,12 @@ export interface PcSourcesInfo {
   autoUpdate: boolean;
   /** pcRepo.pollMinutes: how often the foreground shell asks each PC (15 by default). */
   pollMinutes: number;
+  /** DEV-INSTALL-1: "Developer installs" on this device (an older host leaves it out: off). */
+  developerInstalls?: boolean;
 }
 
 export const PC_OFFLINE = "Your PC is offline";
-export const PC_INTRO = "Apps from your own PC (its My apps), sent straight to this phone over your Wi-Fi or Tailscale. Only apps signed by your PC are shown, and every install is checked before it runs.";
+export const PC_INTRO = "Apps from your own PC (its My apps), sent straight to this phone over your Wi-Fi or Tailscale. Only apps signed by your PC are shown (with Developer installs on, also the test apps of its local repos), and every install is checked before it runs.";
 export const PC_HOW = "On the PC: Settings > Your phone > Pair a phone. Paste the text under its QR code here.";
 /** PCREPO-5: the same, where the phone can scan (Android). */
 export const PC_HOW_SCAN = "On the PC: Settings > Your phone > Pair a phone. Scan its QR code (here or with the camera app), or paste the text under it.";
@@ -45,6 +47,14 @@ export function pcStatusText(p: PcListing): string {
 /** The ids of the apps the catalog lists from this PC. */
 export const pcAppIds = (c: Catalog | null | undefined, source: string): string[] => (c?.apps ?? []).filter((a) => a.source === source).map((a) => a.id);
 
-/** The words of the confirm before a new app from the PC is installed (a new app always asks). */
-export const pcInstallText = (app: string, version: string | null | undefined, pc: string): string =>
-  `Install ${app}${version ? ` ${version}` : ""} from ${pc}? It is signed by ${pc}'s key and checked before it runs.`;
+/** The words of the confirm before a new app from the PC is installed (a new app always asks). DEV-INSTALL-1: a test app from one
+ *  of the PC's local repos is signed by its own key: the confirm names that key's fingerprint, which is trusted for this app only. */
+export const pcInstallText = (app: string, version: string | null | undefined, pc: string, testKey?: string | null): string =>
+  testKey
+    ? `Install the test app ${app}${version ? ` ${version}` : ""} from ${pc}'s local repo? It is signed by its own publisher key, fingerprint ${testKey}. Check it matches the key on your PC: once you install, this app trusts that key for its updates, and every install is still checked before it runs.`
+    : `Install ${app}${version ? ` ${version}` : ""} from ${pc}? It is signed by ${pc}'s key and checked before it runs.`;
+
+/** DEV-INSTALL-1: the switch and its warning (like Android's "install unknown apps"). */
+export const DEV_INSTALLS_LABEL = "Developer installs";
+export const DEV_INSTALLS_HINT =
+  "Lets this phone install test apps from your PC's local repos, before they are released. They are signed by their own keys, not your PC's: only turn this on for apps you build or trust. You confirm each app's key before its first install. Turning it off hides them again; installed apps stay.";

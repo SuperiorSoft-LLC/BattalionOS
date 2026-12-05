@@ -18,7 +18,13 @@ export interface PcRepoStatus {
   notices: boolean;
   /** PUSH-1: notices waiting for a phone to fetch them. */
   queuedNotices: number;
+  /** DEV-INSTALL-1: "Share my local repos with my phone" (an older host leaves it out: off). */
+  localRepos?: boolean;
 }
+
+/** DEV-INSTALL-1: the hint under "Share my local repos with my phone". */
+export const LOCAL_REPOS_HINT =
+  "Your other local repos (the ones in Armory > Local repos, linked checkouts too) go to your paired phones as test apps, before any release. A phone lists them only when its own Developer installs is on, and asks before trusting each app's key.";
 
 /** `os_pc_repo_pair` (pcrepo::PairOffer): the QR payload, the one-time code and its expiry (ms since the epoch). */
 export interface PcRepoPairOffer {
@@ -60,6 +66,8 @@ export interface PcRepoApi {
   deviceApprove?(deviceId: string, enabled: boolean): Promise<PcRepoDevice[]>;
   /** REMOTE-APPROVE-1: the requests waiting for a phone, and the audit log (newest first). */
   approvals?(): Promise<{ pending: unknown[]; audit: import("./remoteApprove").ApprovalAudit[] }>;
+  /** DEV-INSTALL-1: "Share my local repos with my phone" on or off (sharing itself unchanged). Optional: an older host has no switch. */
+  localRepos?(on: boolean, s: PcRepoStatus): Promise<PcRepoStatus>;
 }
 
 /** PUSH-1: the line after "Send a test to your phone". */

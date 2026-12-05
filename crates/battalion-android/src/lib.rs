@@ -87,6 +87,10 @@ pub fn run() {
             os_pc_pair,
             os_pc_unpair,
             os_pc_auto_update,
+            // DEV-INSTALL-1: Developer installs (the test apps of the paired PC's local repos).
+            os_developer_installs,
+            // DEV-INSTALL-1: install an app from a package file handed over by open with, share or the picker (MainActivity bosPackage).
+            os_install_from_folder,
             // REMOTE-APPROVE-1: approve or decline the PC's install requests from this phone.
             os_pc_approvals,
             os_pc_approval_answer,

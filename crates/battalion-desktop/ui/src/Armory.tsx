@@ -9,8 +9,9 @@ import { AppIcon } from "./AppIcon";
 import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { tabSwitched } from "./pcNotices";
-import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
+import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { offerOf, pairConfirmText } from "./pairLink";
+import { INSTALL_FROM_FILE, INSTALL_FROM_FILE_HINT } from "./packageIn";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
 
@@ -96,6 +97,11 @@ export interface FolderActions {
   changed(): void;
   /** REF-UI-5: the host answered for this app: its op state (and the progress it reported) ends, like any app op. */
   settled?(id: string): void;
+  /** DEV-INSTALL-1 (Android): open the system file picker for a .bosapp; it arrives as `incoming`. Present: the phone's
+   *  "Install from file" bar replaces the desktop's folder buttons. */
+  pick?(): void;
+  /** DEV-INSTALL-1 (Android): the latest package handed over (opened with BattalionOS, shared, or picked); `n` grows each time. */
+  incoming?: { path: string; name: string; n: number } | { error: string; n: number } | null;
 }
 
 /** ARMORY-LOCAL-2: run one folder install, asking for each confirm the host needs, then report. */
@@ -167,6 +173,30 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
 /** ARMORY-LOCAL-2: the "Install from folder…" bar (a folder, or a .bosapp package file). */
 function InstallFromFolder({ f, m }: { f: FolderActions; m: Model }) {
   const { run, view, busy } = useFolderInstall(f, m);
+  const [refused, setRefused] = useState<string | null>(null);
+  // DEV-INSTALL-1: a package handed over by the phone (open with, share, the picker) runs the same checked install.
+  useEffect(() => {
+    const p = f.incoming;
+    if (!p) return;
+    if ("path" in p) {
+      setRefused(null);
+      run({ path: p.path });
+    } else setRefused(p.error);
+  }, [f.incoming?.n]);
+  if (f.pick) {
+    return (
+      <div className="flex flex-col gap-2" data-install-from-file>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => f.pick!()}>
+            {INSTALL_FROM_FILE}
+          </Button>
+          <span className="text-xs text-muted-foreground">{INSTALL_FROM_FILE_HINT}</span>
+        </div>
+        {refused && <RefusalBanner text={refused} onDismiss={() => setRefused(null)} />}
+        {view}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-2" data-install-from-folder>
       <div className="flex flex-wrap items-center gap-2">
@@ -372,6 +402,13 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
   useEffect(() => {
     if (focus) setPage(focus.id);
   }, [focus?.n]);
+  // DEV-INSTALL-1: a package handed over by the phone opens the Installed tab, where its install and confirm show.
+  useEffect(() => {
+    if (folder?.incoming) {
+      setPage(null);
+      setTab("installed");
+    }
+  }, [folder?.incoming?.n]);
   // PCREPO-6: switching to Your PC asks the PC again.
   const pickTab = (t: string) => {
     setTab(t);
@@ -516,6 +553,8 @@ export interface PcActions {
   unpair(id: string): Promise<void>;
   /** pcRepo.autoUpdate on: the host updates the apps from the PC that have a newer version; off: it does nothing. */
   autoUpdate(): Promise<void>;
+  /** DEV-INSTALL-1: "Developer installs" on this device: `on` given sets it; answers the switch. Absent: no switch. */
+  developerInstalls?(on?: boolean): Promise<boolean>;
   /** A PC was paired or unpaired, or it is time to ask the PC again: the catalog is read again. */
   changed(): void;
   /** PUSH-1 (Android): notices from the PC while BattalionOS is closed. Absent: no notices section. */
@@ -534,6 +573,18 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
   const [unpair, setUnpair] = useState<string | null>(null);
   // PCREPO-5: a deep link or a scan, checked by the host; nothing pairs until the person taps Pair here.
   const [confirm, setConfirm] = useState<{ text: string; name: string } | null>(null);
+  // DEV-INSTALL-1: turning Developer installs on asks first (its warning); off is at once.
+  const [devAsk, setDevAsk] = useState(false);
+  const setDev = (on: boolean) =>
+    void pc.developerInstalls?.(on).then(
+      () => {
+        setDevAsk(false);
+        setError(null);
+        pc.changed();
+        return load();
+      },
+      (e) => setError(String(e)),
+    );
   const load = () => pc.list().then(setInfo, (e) => setError(String(e)));
   const take = (t: string | null) =>
     offerOf(t, (p) => pc.check(p)).then((o) => {
@@ -638,6 +689,18 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
           )}
         </div>
       )}
+      {pc.developerInstalls && info && sources.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border bg-card p-3" aria-label={DEV_INSTALLS_LABEL}>
+          <span className="flex items-center justify-between gap-2">
+            <label htmlFor="pc-dev-installs" className="text-sm font-medium">{DEV_INSTALLS_LABEL}</label>
+            <Switch id="pc-dev-installs" checked={!!info.developerInstalls} onCheckedChange={(on) => (on ? setDevAsk(true) : setDev(false))} aria-label={DEV_INSTALLS_LABEL} />
+          </span>
+          <span className="text-xs text-muted-foreground">{DEV_INSTALLS_HINT}</span>
+          {devAsk && (
+            <ConfirmBlock label={`Turn on ${DEV_INSTALLS_LABEL}`} text={DEV_INSTALLS_HINT} confirm="Turn on" onConfirm={() => setDev(true)} onCancel={() => setDevAsk(false)} />
+          )}
+        </div>
+      )}
       {info && sources.length === 0 && <EmptyState icon={<Monitor />} title="No PC paired yet" hint="Pair your PC above and its apps show here." />}
       {sources.map((p) => {
         const ids = pcAppIds(m.catalog, p.source);
@@ -699,6 +762,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
                     icon={<AppIcon icon={iconOf(m, id)} className="size-5" />}
                     trailing={
                       <span className="flex items-center gap-1">
+                        {entry?.testKey && <Chip tone="amber">Test app</Chip>}
                         <StateChip m={m} id={id} />
                         {!installed && !working && entry?.compatible !== false && !entry?.unavailable && (
                           <Button size="xs" disabled={offline} onClick={() => setAsk(id)} aria-label={`Install ${labelOf(m, id)}`}>
@@ -719,7 +783,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
                   {ask === id && (
                     <ConfirmBlock
                       label={`Install ${labelOf(m, id)}`}
-                      text={pcInstallText(labelOf(m, id), entry?.version, p.name)}
+                      text={pcInstallText(labelOf(m, id), entry?.version, p.name, entry?.testKey)}
                       confirm="Install"
                       onConfirm={() => {
                         setAsk(null);

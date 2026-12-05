@@ -277,6 +277,17 @@ fn write_secret(paths: &Paths, id: &str, secret: &str) -> io::Result<()> {
 
 /// Read-modify-write `os.json` `armory.pcSources`. A corrupt os.json is the person's file: refused, never overwritten.
 fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<()> {
+    edit_os_json(paths, |armory| {
+        let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
+        if !list.is_array() {
+            *list = serde_json::json!([]);
+        }
+        f(list.as_array_mut().expect("array"));
+    })
+}
+
+/// Read-modify-write the `os.json` `armory` object. A corrupt os.json is the person's file: refused, never overwritten.
+fn edit_os_json(paths: &Paths, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Result<()> {
     let mut os: serde_json::Value = match store::read_json(&paths.os_json()) {
         Ok(v) => v.unwrap_or_else(|| serde_json::json!({})),
         Err(e) => return Err(bad(format!("os.json is unreadable, left as it was: {e}"))),
@@ -284,11 +295,7 @@ fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> R
     let obj = os.as_object_mut().ok_or_else(|| bad("os.json is not an object"))?;
     let armory = obj.entry("armory").or_insert_with(|| serde_json::json!({}));
     let armory = armory.as_object_mut().ok_or_else(|| bad("os.json armory is not an object"))?;
-    let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
-    if !list.is_array() {
-        *list = serde_json::json!([]);
-    }
-    f(list.as_array_mut().expect("array"));
+    f(armory);
     paths.ensure()?;
     store::write_json(&paths.os_json(), &os)?;
     Ok(())
@@ -873,10 +880,18 @@ impl Armory {
             };
             out.rejected.extend(bad_entries.into_iter().map(|(id, e)| (id, e.to_string())));
             let own = src.base();
+            // DEV-INSTALL-1: read now, so the switch takes effect on the next list without a restart.
+            let developer = Settings::load(&self.paths).developer_installs;
             for app in apps {
+                // DEV-INSTALL-1: a test app from one of the PC's other local repos carries its own publisher key. Listed only with
+                // Developer installs on (and only under the PC's own repos folder); the install pins that key like any other.
                 if app.public_key.trim() != src.key.trim() {
-                    out.rejected.push((app.id.clone(), format!("{source}: not signed by {}", src.name)));
-                    continue;
+                    let test_app = !app.channels.is_empty() && app.channels.values().all(|u| u.starts_with(&format!("{own}{}", pcrepo::repo::REPOS_PREFIX)));
+                    if !developer || !test_app {
+                        let why = if test_app { format!("{source}: a test app signed by another key than {}; turn on Developer installs to list it", src.name) } else { format!("{source}: not signed by {}", src.name) };
+                        out.rejected.push((app.id.clone(), why));
+                        continue;
+                    }
                 }
                 if let Some(u) = app.channels.values().find(|u| !u.starts_with(&own)) {
                     out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file on {}", src.name)));
@@ -890,6 +905,29 @@ impl Armory {
                 out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
             }
         }
+    }
+
+    /// DEV-INSTALL-1: for an entry a paired PC lists from one of its other local repos (a test app, signed by its own key), the
+    /// fingerprint of that key, which the person confirms before the first install. `None` for anything else (an app signed by
+    /// the PC itself, or from another source).
+    pub fn pc_test_key(&self, e: &CatalogEntry) -> Option<String> {
+        let id = e.source.strip_prefix(PC_SOURCE_PREFIX)?;
+        let src = self.pc_sources().into_iter().find(|s| s.id == id)?;
+        (e.app.public_key.trim() != src.key.trim()).then(|| key_fingerprint(&e.app.public_key)).flatten()
+    }
+
+    /// DEV-INSTALL-1: "Developer installs" on this device (os.json `armory.developerInstalls`, off by default).
+    pub fn developer_installs(&self) -> bool {
+        Settings::load(&self.paths).developer_installs
+    }
+
+    /// DEV-INSTALL-1: turns "Developer installs" on or off (os.json `armory.developerInstalls`). Off: the test apps of a paired
+    /// PC are no longer listed and get no updates; apps installed from it stay installed. A corrupt os.json is refused.
+    pub fn set_developer_installs(&self, on: bool) -> Result<bool> {
+        edit_os_json(&self.paths, |armory| {
+            armory.insert("developerInstalls".into(), on.into());
+        })?;
+        Ok(on)
     }
 
     fn pc_listing(&self, src: &PcSource, stale: bool) -> PcListing {
