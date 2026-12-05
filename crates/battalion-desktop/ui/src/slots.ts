@@ -18,7 +18,7 @@ export type SlotEvent =
   | { ev: "request"; id: string; origin: string; data: unknown }
   | { ev: "left"; id: string }
   | { ev: "opened"; id: string; slot: number; pid: number }
-  | { ev: "ended"; id: string; reason: "reused" | "ended"; text: string }
+  | { ev: "ended"; id: string; reason: "reused" | "ended" | "removed"; text: string }
   | { ev: "error"; id: string; text: string }
   | { ev: "slots"; id: ""; slots: { slot: number; app: string | null; pid: number }[]; inUse?: number; max?: number }
   | { ev: "login"; id: string; url?: string; closed?: boolean }
@@ -35,6 +35,11 @@ export function parseSlotEvent(text: string): SlotEvent | null {
     return null;
   }
 }
+
+/** PHONE-TASKS-1: what an ended slot means for the taskbar. "removed" (the person swiped the app away in Android's Recents) is a
+ *  close, as Android's recents close an app: it leaves the taskbar and the app is stopped, with no notice. Any other end (Android
+ *  ended the process, or the slot was reused) keeps the AND-6 rule: the button stays, marked ended, and the person is told. */
+export const slotEndIsExit = (ev: object): boolean => (ev as { reason?: unknown }).reason === "removed";
 
 /** What the shell sends. */
 export type SlotOp =

@@ -12,7 +12,7 @@ import { answer, appActionEventFor, armoryBackend, armoryEventsFor, ARMORY_HOLDE
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
-import { NativeCalls, openOp, parseSlotEvent, send, slotChannel, slotLimit, SlotWindows, type SlotChannel } from "./slots";
+import { NativeCalls, openOp, parseSlotEvent, send, slotChannel, slotEndIsExit, slotLimit, SlotWindows, type SlotChannel } from "./slots";
 
 /** The query the shell adds to a page's url so the page knows it is shown inside the OS window (the frame is what the OS trusts, not this). */
 export const FRAME_FLAG = "bos-app";
@@ -41,7 +41,7 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
 /** OPEN-WITH-1: the shell's chooser: the app the person picked and whether to always use it, or null when cancelled. */
 export type ChooseOpenWith = (req: { path: string; ext: string; choose: OpenWithCandidate[] }) => Promise<{ appId: string; always: boolean } | null>;
 
-export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, onCallFailed }: { /** PHONE-UPDATE-SAFE-1: a page's call was answered with an error (the shell watches the Armory app's). */ onCallFailed?: (id: string, cmd: string, error: string) => void; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
+export function AppFrames({ m, os, close, ended, exited, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, onCallFailed }: { /** PHONE-UPDATE-SAFE-1: a page's call was answered with an error (the shell watches the Armory app's). */ onCallFailed?: (id: string, cmd: string, error: string) => void; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; /** PHONE-TASKS-1: the app's slot was swiped away in Recents: close it and stop the app. */ exited?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
   // AND-3: on Android every app's page runs in its own process slot (the host's channel); everywhere else in a frame here.
   const slots = useMemo(() => (given === undefined ? slotChannel() : given), [given]);
   const slotWin = useRef(new SlotWindows());
@@ -261,6 +261,11 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
           slotWin.current.drop(ev.id);
           if (shownSlot.current === ev.id) shownSlot.current = null;
           slotViews.current = slotViews.current.filter((v) => v !== ev.id);
+          // PHONE-TASKS-1: swiped away in Recents = closed (it leaves the taskbar, the app stops); any other end stays as ended.
+          if (slotEndIsExit(ev)) {
+            (exited ?? close)(ev.id);
+            break;
+          }
           (ended ?? close)(ev.id);
           notifyRef.current?.(ev.text);
           break;
@@ -272,7 +277,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     };
     send(slots, { op: "hello" });
     return () => void (slots.onmessage = null);
-  }, [slots, close, minimize, ended]);
+  }, [slots, close, minimize, ended, exited]);
 
   useEffect(() => {
     if (slots) return;

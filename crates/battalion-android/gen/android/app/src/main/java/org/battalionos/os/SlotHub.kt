@@ -5,6 +5,7 @@ package org.battalionos.os
 // lives in the OS's own process: it gives a slot to an app while the app is open, ends the slot's process before the slot serves
 // another app, and tells the shell what happened. The OS knows an app by the slot it gave, never by what a page says.
 
+import android.app.ActivityManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -19,6 +20,12 @@ import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** PHONE-TASKS-1: why slot `cls`'s process ended when the hub did not end it, from the base activity classes of the app's tasks in
+ *  Recents. Its task gone = the person swiped the app away there (close it, as Android's recents do: "removed"). Its task still
+ *  there = Android ended the process (a crash or memory: "ended", the app stays on the taskbar as ended). Android not saying
+ *  (null) = "ended", as before. Outside the hub object so it is tested without Android. */
+fun slotEndReason(cls: String, tasks: List<String?>?): String = if (tasks != null && cls !in tasks) "removed" else "ended"
 
 object SlotHub {
   const val TAG = "BosSlots"
@@ -62,6 +69,16 @@ object SlotHub {
   /** The page files of each app the shell opened (AND-3b), by app id. */
   private val pages = HashMap<String, PageFiles>()
   private val main = Handler(Looper.getMainLooper())
+  /** The OS's application context (set by `open`): used to ask Android whether a slot's task is still in Recents. */
+  @Volatile private var appCtx: Context? = null
+
+  /** PHONE-TASKS-1: the class names of the base activity of each task this app has in Recents, or null when Android does not say. */
+  private fun recentTaskClasses(): List<String?>? {
+    val am = appCtx?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+    return try {
+      am.appTasks.mapNotNull { t -> try { t.taskInfo.baseIntent.component?.className } catch (_: Exception) { null } }
+    } catch (_: Exception) { null }
+  }
 
   /** Sends one event to the shell page (set by MainActivity once the shell's channel is up). */
   @Volatile var toShell: ((JSONObject) -> Unit)? = null
@@ -143,6 +160,7 @@ object SlotHub {
 
   /** The shell opens (or shows) app `id` with its page `url` at `origin`, served by its slot from `files` (AND-3b). */
   fun open(ctx: Context, id: String, url: String, origin: String, name: String, files: JSONObject? = null) {
+    appCtx = ctx.applicationContext
     val pf = pageFiles(ctx, id, origin, files)
     if (pf == null) {
       emit("error", id) { put("text", "$name could not be opened: its page is not where BattalionOS keeps apps.") }
@@ -257,9 +275,14 @@ object SlotHub {
     val next = s.pending
     val name = s.name
     s.app = null; s.messenger = null; s.death = null; s.pid = 0; s.ending = null; s.pending = null
-    if (id != null && why == null) emit("ended", id) {
-      put("reason", "ended")
-      put("text", "$name was ended by Android (it crashed, or the phone needed the memory).")
+    if (id != null && why == null) {
+      if (slotEndReason(SLOT_CLASSES[i].name, recentTaskClasses()) == "removed") emit("ended", id) {
+        put("reason", "removed")
+        put("text", "$name was closed.")
+      } else emit("ended", id) {
+        put("reason", "ended")
+        put("text", "$name was ended by Android (it crashed, or the phone needed the memory).")
+      }
     }
     next?.invoke()
   }

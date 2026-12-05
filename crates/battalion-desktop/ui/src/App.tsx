@@ -318,6 +318,12 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   }, [mainCall, os, phone, loadInstalled]);
   const closeView = exitApp;
   const endedView = useCallback((id: string) => dispatch({ type: "view-ended", id }), []);
+  // PHONE-TASKS-1: an app swiped away in Android's Recents is closed like Android closes it: its view goes (its slot is already
+  // gone) and the app is stopped, so it leaves the taskbar. Stopping an app with no process is a no-op.
+  const exitedView = useCallback((id: string) => {
+    dispatch({ type: "view-close", id });
+    void os.stopApp(id).then(() => loadInstalled(), (e) => setNotice(`Could not end ${labelOf(mRef.current, id)}: ${errText(e)}`));
+  }, [os, loadInstalled]);
   // AND-6: phone Settings ("Apps open at once"); the host owns the value and reports it with the slots.
   const [settings, setSettings] = useState(false);
   const [slotLimit, setSlotLimit] = useState<{ inUse: number; max: number } | null>(null);
@@ -658,7 +664,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         {/* OS-WINDOWS-1: the fill area and the floats in ONE isolated stacking context: each is drawn at its window's z (the WM's), so
             the window raised last is in front, and no z here reaches the Loading cover or the taskbar. */}
         <div className="pointer-events-none absolute inset-0 isolate z-[5]" data-testid="window-stack">
-          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} onCallFailed={onCallFailed} />
+          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} exited={exitedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} onCallFailed={onCallFailed} />
           {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         </div>
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
