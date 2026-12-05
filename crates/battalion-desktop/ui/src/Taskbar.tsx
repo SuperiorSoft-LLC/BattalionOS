@@ -2,8 +2,8 @@
 // The taskbar: Start on the left, one button per live app (running dot, badge when it failed). The Start menu lists the installed
 // apps, opens the Armory and exits BattalionOS. On a phone (AND-UI-1) the bar is the app switcher: it scrolls sideways, the buttons are
 // finger sized, and Start spans the screen's width.
-import { Boxes, LayoutGrid, Power, Settings, Wrench, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Boxes, LayoutGrid, Lock, Power, Settings, Wrench, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, Button, Separator } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { BarItem, BarWindow } from "./store";
@@ -54,7 +54,7 @@ export function AppMenu({ app, background, phone, onEnd }: { app: string; backgr
   );
 }
 
-export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onRepair, onExit, start, onStart: setStart, phone = false, onSettings, onWin, onEnd }: { onEnd?: (id: string) => void; onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; /** BOS-ARMORY-APP-1: "Repair Armory" (the desktop). */ onRepair?: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
+export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onRepair, onExit, start, onStart: setStart, phone = false, onSettings, onWin, onEnd, onLock, tray }: { /** CM-UI3: "Lock keystore now" in Start (only while the keystore is unlocked). */ onLock?: () => void; /** CM-UI3: the status area at the bar's right end (the keystore's lock indicator). */ tray?: ReactNode; onEnd?: (id: string) => void; onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; /** BOS-ARMORY-APP-1: "Repair Armory" (the desktop). */ onRepair?: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
   const menu = useRef<HTMLDivElement>(null);
   // WM-3: the app whose window list is open (one at a time; Start closes it).
   const [list, setList] = useState<string | null>(null);
@@ -114,6 +114,11 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
             </Button>
           ))}
           <Separator />
+          {onLock && (
+            <Button variant="ghost" className="justify-start" role="menuitem" onClick={pick(onLock)} data-start-lock>
+              <Lock /> Lock keystore now
+            </Button>
+          )}
           {onSettings && (
             <Button variant="ghost" className="justify-start" role="menuitem" onClick={pick(onSettings)}>
               <Settings /> Settings
@@ -147,6 +152,7 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
         );
       })}
       </div>
+      {tray && <div className="ml-auto flex shrink-0 items-center gap-1 pl-1" data-taskbar-tray>{tray}</div>}
     </div>
   );
 }

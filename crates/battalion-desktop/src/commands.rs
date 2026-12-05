@@ -1886,6 +1886,7 @@ pub async fn os_local_repo_add(window: WebviewWindow, host: State<'_, Host>, nam
 pub(crate) async fn local_repo_add(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.add_local_repo(&name)).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-added");
     Ok(repo_json(&r))
 }
 
@@ -1899,6 +1900,7 @@ pub async fn os_local_repo_rename(window: WebviewWindow, host: State<'_, Host>, 
 pub(crate) async fn local_repo_rename(host: &Host, name: String, new_name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.rename_local_repo(&name, &new_name)).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-renamed");
     Ok(repo_json(&r))
 }
 
@@ -1912,7 +1914,16 @@ pub async fn os_local_repo_remove(window: WebviewWindow, host: State<'_, Host>, 
 pub(crate) async fn local_repo_remove(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     blocking(move || a.remove_local_repo(&name)).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-removed");
     Ok(json!({"ok": true}))
+}
+
+/// SVC-APP-2 (gap 6): tell every window the catalog may list other apps now (`os://catalog-changed`), whoever made the change (the
+/// shell, the Armory app, an agent): a Browse list reads the catalog again instead of waiting for a restart.
+pub(crate) fn catalog_changed(reason: &str) {
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = tauri::Emitter::emit(app, crate::events::CATALOG_CHANGED, json!({ "reason": reason }));
+    }
 }
 
 // ---- PCREPO-1/2: share "My apps" with paired phones -------------------------------------------------------------
@@ -2123,6 +2134,7 @@ pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, na
 pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
+    catalog_changed("local-repo-linked");
     Ok(repo_json(&r))
 }
 
@@ -2479,4 +2491,134 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
         after_change(&app, &host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
     }
     Ok(json!(r))
+}
+
+// ---------------------------------------------------------------------------------------------- SVC-APP-2: the OS keystore
+
+/// The running app, for the calls that arrive with no window (an app's process part asking the person to unlock the keystore).
+static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+/// Remember the app handle (setup, once).
+pub fn set_app_handle(app: AppHandle) {
+    let _ = APP_HANDLE.set(app);
+}
+
+/// What the shell's unlock sheet is asked to show: the app that asked and why (`os://keystore-request`).
+#[derive(Clone, serde::Serialize)]
+pub struct KeystoreRequest {
+    pub id: String,
+    pub name: String,
+    pub reason: Option<String>,
+}
+
+/// SVC-APP-2 `keystore.unlock_prompt`: app `id` needs the keystore open. The main window comes to the front and shows the OS's
+/// own sheet (create or unlock), naming the app; the app never sees the passphrase and hears the `keystore` event after.
+pub fn keystore_request(id: &str, reason: Option<String>) {
+    let Some(app) = APP_HANDLE.get() else { return };
+    let host = app.state::<Host>();
+    let name = crate::host::permissions_and_name(&host.paths, id).map(|(_, n)| n).unwrap_or_else(|_| id.to_string());
+    #[cfg(not(target_os = "android"))]
+    crate::front::bring_main_to_front(app);
+    let _ = app.emit(crate::events::KEYSTORE_REQUEST, KeystoreRequest { id: id.to_string(), name, reason });
+}
+
+/// Tell every window the vault's state changed (`os://keystore`, the status), and every app's process part (the `keystore`
+/// event). The shell's lock indicator and unlock sheet follow it; the idle lock is seen by [`watch_keystore`].
+pub fn keystore_changed(app: &AppHandle, host: &Host) {
+    let s = host.vault.status();
+    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+        d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
+    }
+    let _ = app.emit(crate::events::KEYSTORE, s);
+    // The tray's Lock item follows the state too.
+    #[cfg(not(target_os = "android"))]
+    crate::front::refresh_tray_apps(app);
+}
+
+/// Lock the vault now (the tray's "Lock now", the OS session locking) and say so.
+pub fn lock_keystore(app: &AppHandle, host: &Host) {
+    host.vault.lock();
+    keystore_changed(app, host);
+}
+
+/// The OS session locked or unlocked (`session_lock::watch`): the keystore locks when `keystore.lockOnOsLock` is on, every app's
+/// process part hears `session` and every page `os_session` (`os://session` `{locked}`).
+pub fn session_changed(app: &AppHandle, locked: bool) {
+    let host = app.state::<Host>();
+    if locked && host.vault.locks_on_os_lock() {
+        lock_keystore(app, &host);
+    }
+    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+        d.set_session_locked(locked);
+    }
+    let _ = app.emit(crate::events::SESSION, json!({ "locked": locked }));
+}
+
+/// How often the idle lock is looked for, so the lock indicator turns to Locked without a signature being asked for.
+pub const KEYSTORE_WATCH_MS: u64 = 2000;
+
+/// Follow the vault's lock state (the idle lock happens inside the keystore with no call): `os://keystore` on each change.
+pub fn watch_keystore(app: AppHandle) {
+    std::thread::spawn(move || {
+        let host = app.state::<Host>();
+        let mut was = host.vault.status().unlocked;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(KEYSTORE_WATCH_MS));
+            let now = host.vault.keystore().is_unlocked();
+            if now != was {
+                was = now;
+                keystore_changed(&app, &host);
+            }
+        }
+    });
+}
+
+/// The OS keystore's state: `{exists, unlocked, lockAfterMs, minPassphraseChars, lockOnOsLock}`. Never a secret. Main only.
+#[tauri::command]
+pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_status").map_err(|e| e.to_string())?;
+    let vault = host.vault.clone();
+    blocking(move || vault.status()).await
+}
+
+/// First use: make the (empty) vault, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked. Refused when one exists
+/// (`already-exists`). Main only: the OS's own sheet.
+#[tauri::command]
+pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_create").map_err(|e| e.to_string())?;
+    let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
+    let vault = host.vault.clone();
+    let s = blocking(move || vault.create(&pass)).await?.map_err(|e| e.to_string())?;
+    keystore_changed(&app, &host);
+    Ok(s)
+}
+
+/// Unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`). Main only.
+#[tauri::command]
+pub async fn os_keystore_unlock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_unlock").map_err(|e| e.to_string())?;
+    let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
+    let vault = host.vault.clone();
+    let s = blocking(move || vault.unlock(&pass)).await?.map_err(|e| e.to_string())?;
+    keystore_changed(&app, &host);
+    Ok(s)
+}
+
+/// "Lock now": the keys are wiped from memory. Main only.
+#[tauri::command]
+pub async fn os_keystore_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<()> {
+    authorize_shell(window.label(), "os_keystore_lock").map_err(|e| e.to_string())?;
+    lock_keystore(&app, &host);
+    Ok(())
+}
+
+/// The Settings control: `lockAfterMs` (the idle lock, 1 minute to 1 day) and `lockOnOsLock`, each optional. Written to os.json
+/// `keystore` and applied at once. Returns the status. Main only.
+#[tauri::command]
+pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> R<battalion_host::keyvault::VaultStatus> {
+    authorize_shell(window.label(), "os_keystore_settings").map_err(|e| e.to_string())?;
+    let (vault, paths) = (host.vault.clone(), host.paths.clone());
+    let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock)).await?.map_err(|e| e.to_string())?;
+    keystore_changed(&app, &host);
+    Ok(s)
 }

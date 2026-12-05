@@ -1,0 +1,27 @@
+[package]
+name = "battalion-ssh"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "CM-B1: the in-process SSH client (russh): key or OpenSSH-certificate login through a signer, known_hosts under the BattalionOS folder with TOFU, direct-tcpip channels, HTTP over a channel, and a tunnel pool"
+
+[features]
+# A signer that holds a private key in memory. For tests only: the real signer is the vault (battalion-keystore, CM-A6).
+test-signer = []
+# CM-K1: `VaultSshSigner`, the SSH identity in the BattalionOS vault.
+keystore = ["dep:battalion-keystore"]
+
+[dependencies]
+# ring, not the default aws-lc-rs: aws-lc-sys needs cmake + nasm to build on Windows.
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
+tokio = { version = "1", features = ["net", "sync", "time", "rt", "macros"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+getrandom = "0.4"
+battalion-keystore = { path = "../battalion-keystore", optional = true }
+
+[dev-dependencies]
+battalion-ssh = { path = ".", features = ["test-signer", "keystore"] }
+battalion-keystore = { path = "../battalion-keystore" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }

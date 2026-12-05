@@ -36,7 +36,7 @@ export const ARMORY_COMMANDS = ["os_armory_list", "os_armory_catalog", "os_armor
 export type ArmoryCommand = (typeof ARMORY_COMMANDS)[number];
 
 /** BOS-ARMORY-APP-1: the host events the Armory app hears (`os://armory-progress`, `os://app-state`, `os://os-update`), as page events. */
-export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update";
+export type ArmoryEvent = "os_armory_progress" | "os_armory_changed" | "os_armory_os_update" | "os_armory_catalog_changed";
 
 /** BOS-ARMORY-APP-1: the apps whose Armory call the host answered in this window: only their frames hear the Armory events. */
 export const ARMORY_HOLDERS = new Set<string>();
@@ -280,6 +280,12 @@ export function winEventFor(frames: readonly FrameEntry[], payload: unknown): { 
   const { id, ...rest } = p;
   const frame = frames.find((f) => f.id === id && f.window != null);
   return frame ? { to: frame.window, origin: frame.origin, message: { ...rest, bos: 1, event: "os_win" } } : null;
+}
+
+/** SVC-APP-2: the OS session locked or unlocked (`os://session`): `{bos: 1, event: "os_session", locked}` for every app frame that
+ *  has a window. No permission: it says nothing about any app. */
+export function sessionEvents(frames: readonly FrameEntry[], locked: boolean): { to: unknown; origin: string; message: Record<string, unknown> }[] {
+  return frames.filter((f) => f.window != null).map((f) => ({ to: f.window, origin: f.origin, message: { bos: 1, event: "os_session", locked } }));
 }
 
 /** WM-4: the `os_theme` event for every app frame that has a window (sent at start, on a frame load and on a light/dark change). */

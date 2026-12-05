@@ -36,6 +36,11 @@ pub struct Manifest {
     pub cli: Vec<CliSpec>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// SVC-APP-2: permissions the app uses when the OS offers them and runs without otherwise. An OS grants the ones it knows
+    /// (asked for like `permissions`) and ignores the rest, so one package installs on an OS from before a permission existed:
+    /// an older OS never reads this field. A name here is never refused as unknown.
+    #[serde(default, rename = "optionalPermissions", skip_serializing_if = "Vec::is_empty")]
+    pub optional_permissions: Vec<String>,
     /// OPEN-WITH-1: the file types the app opens (`os_open_with` offers it for them). Empty = it opens none.
     #[serde(default, rename = "fileTypes")]
     pub file_types: Vec<FileType>,
@@ -328,7 +333,9 @@ impl std::error::Error for ManifestError {}
 /// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
 /// ([`PRIVILEGED_PERMISSIONS`]).
 /// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL];
+/// SVC-APP-2 adds `keystore` (the app's own keys and values in the OS keystore, `keystore.*`) and `ssh` (the OS's SSH transport
+/// with the app's own key, `ssh.*`), both for the app's process part (`crate::abi::Context::os_url`).
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH];
 
 /// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
 /// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
@@ -352,6 +359,8 @@ pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 pub const PERM_PHONE_CALL: &str = "phone.call";
+pub const PERM_KEYSTORE: &str = "keystore";
+pub const PERM_SSH: &str = "ssh";
 
 /// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
 /// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no
@@ -382,6 +391,18 @@ impl Manifest {
         let m: Manifest = serde_json::from_str(json).map_err(|e| ManifestError::NotJson(e.to_string()))?;
         m.validate(platform, os_contract)?;
         Ok(m)
+    }
+
+    /// SVC-APP-2: what this OS grants the app: every one of `permissions`, then each of `optionalPermissions` this OS knows
+    /// (an unknown one is ignored, as an older OS ignores the whole field). The hosts check calls against this list.
+    pub fn granted_permissions(&self) -> Vec<String> {
+        let mut out = self.permissions.clone();
+        for p in &self.optional_permissions {
+            if PERMISSIONS.contains(&p.as_str()) && !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
     }
 
     pub fn validate(&self, platform: &str, os_contract: u32) -> Result<(), ManifestError> {
@@ -466,6 +487,12 @@ impl Manifest {
         }
         for p in &self.permissions {
             if !known_permission(p) {
+                return Err(UnknownPermission(p.clone()));
+            }
+        }
+        // SVC-APP-2: an optional permission may be one this OS does not know; it must still look like a permission name.
+        for p in &self.optional_permissions {
+            if p.is_empty() || p.len() > 64 || !p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_' | b':')) {
                 return Err(UnknownPermission(p.clone()));
             }
         }

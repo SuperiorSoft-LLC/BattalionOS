@@ -27,6 +27,12 @@ const COMMANDS: &[&str] = &[
     "os_take_first_run_notice",
     "os_app_page",
     "os_frame_badge",
+    // SVC-APP-2: the OS keystore's own sheet and settings (main only); apps reach their records through the capabilities.
+    "os_keystore_status",
+    "os_keystore_create",
+    "os_keystore_unlock",
+    "os_keystore_lock",
+    "os_keystore_settings",
     "os_frame_pick_folder",
     "os_frame_pick_file",
     "os_frame_phone_call",

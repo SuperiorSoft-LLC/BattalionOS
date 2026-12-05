@@ -34,6 +34,30 @@ fn cache_name(key: &str) -> String {
     sha256_hex(key.as_bytes())[..16].to_string()
 }
 
+/// SVC-APP-2 (gap 3): the folder of an `http(s)` url (everything up to its last `/`, query and fragment dropped), the base its
+/// relative urls resolve against; `None` for any other url (a `file:` source resolves against its folder on disk instead).
+pub(crate) fn http_base(url: &str) -> Option<&str> {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return None;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let host_end = path.find("://").map(|i| i + 3).and_then(|s| path[s..].find('/').map(|j| s + j))?;
+    let cut = path.rfind('/').filter(|c| *c >= host_end)?;
+    Some(&path[..=cut])
+}
+
+/// SVC-APP-2 (gap 3): a catalog or feed read over `http(s)` may name its channels or packages by a plain path relative to
+/// itself (`apps/x/feed.json`, `x-1.0.0.bosapp`), the same shape a linked local repo uses. Only plain relative paths are
+/// resolved (no scheme, no leading `/`, no `.` or `..`), so the result is always a file under the same folder of the same host.
+/// Text that is not json comes back as it was (the parser says what is wrong).
+pub(crate) fn resolve_http_relative(text: String, url: &str, at: &[&str]) -> String {
+    let Some(base) = http_base(url) else { return text };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else { return text };
+    super::pcsource::resolve_at(&mut v, at, base);
+    v.to_string()
+}
+
 impl Armory {
     pub(crate) fn catalog_cache_path(&self, source: &str) -> PathBuf {
         self.paths.catalog_dir().join(format!("{}.json", cache_name(source)))
@@ -53,6 +77,8 @@ impl Armory {
             let fresh = self
                 .fetch_small(src, self.settings.max_catalog_bytes, "catalog")
                 .and_then(|b| String::from_utf8(b).map_err(|e| ArmoryError::Catalog(e.to_string())))
+                // SVC-APP-2 (gap 3): an http catalog's relative channel urls resolve against the catalog's own url.
+                .map(|t| resolve_http_relative(t, src, &["apps", "*", "channels", "*"]))
                 .and_then(|t| Catalog::parse_lenient(&t).map(|p| (t, p)).map_err(|e| ArmoryError::Catalog(e.to_string())));
             let (apps, bad) = match fresh {
                 Ok((text, parsed)) => {
@@ -127,7 +153,8 @@ impl Armory {
             // ARMORY-LOCAL-2: a feed read from a file may name its packages by a path relative to itself.
             .map(|t| match file_url_path(url).as_deref().and_then(Path::parent) {
                 Some(dir) => super::localrepo::resolve_relative(&t, dir, &["platforms", "*", "url"]),
-                None => t,
+                // SVC-APP-2 (gap 3): an http feed's relative package urls resolve against the feed's own url.
+                None => resolve_http_relative(t, url, &["platforms", "*", "url"]),
             })
             // PCREPO-4: a paired PC's feed names its packages relative to itself, and never another host.
             .and_then(|t| if url.starts_with(super::pcsource::PC_SCHEME) { super::pcsource::resolve_feed(&t, url) } else { super::pcsource::no_pc_urls(t) })
@@ -142,5 +169,36 @@ impl Armory {
                 None => Err(why),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_base_of_an_http_url_is_its_folder() {
+        assert_eq!(http_base("http://127.0.0.1:4100/catalog.json"), Some("http://127.0.0.1:4100/"));
+        assert_eq!(http_base("https://example.org/repo/apps/x/feed.json?v=2#a"), Some("https://example.org/repo/apps/x/"));
+        assert_eq!(http_base("HTTPS://Example.org/a/b"), Some("HTTPS://Example.org/a/"));
+        assert_eq!(http_base("https://example.org"), None, "no path: nothing to be relative to");
+        assert_eq!(http_base("file:///C:/repo/catalog.json"), None);
+        assert_eq!(http_base("pc://abc/v1/catalog.json"), None);
+    }
+
+    #[test]
+    fn an_http_catalog_and_feed_resolve_plain_relative_urls_and_nothing_else() {
+        let cat = r#"{"schema":2,"apps":[{"id":"a","channels":{"stable":"apps/a/feed.json","beta":"https://other.example/feed.json","bad":"../x.json","rooted":"/etc/x.json"}}]}"#;
+        let out: serde_json::Value = serde_json::from_str(&resolve_http_relative(cat.into(), "https://repo.example/r/catalog.json", &["apps", "*", "channels", "*"])).unwrap();
+        let ch = &out["apps"][0]["channels"];
+        assert_eq!(ch["stable"], "https://repo.example/r/apps/a/feed.json", "the same shape as a linked folder");
+        assert_eq!(ch["beta"], "https://other.example/feed.json", "an absolute url stays");
+        assert_eq!(ch["bad"], "../x.json", "a parent is never resolved (the parser refuses it)");
+        assert_eq!(ch["rooted"], "/etc/x.json");
+        let feed = r#"{"version":"1.0.0","platforms":{"windows-x86_64":{"url":"a-1.0.0.bosapp"}}}"#;
+        let out: serde_json::Value = serde_json::from_str(&resolve_http_relative(feed.into(), "http://127.0.0.1:1/apps/a/feed.json", &["platforms", "*", "url"])).unwrap();
+        assert_eq!(out["platforms"]["windows-x86_64"]["url"], "http://127.0.0.1:1/apps/a/a-1.0.0.bosapp");
+        assert_eq!(resolve_http_relative("not json".into(), "http://h/x.json", &["a"]), "not json");
+        assert_eq!(resolve_http_relative(feed.into(), "file:///C:/r/feed.json", &["platforms", "*", "url"]), feed, "a file source is not touched here");
     }
 }

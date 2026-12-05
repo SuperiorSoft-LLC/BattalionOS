@@ -30,5 +30,30 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
   `battalion_app_stop`; the app makes `run` return; the worker exits with `run`'s code. After `stopTimeoutMs` the OS ends the
   worker's job (the worker and everything the app started).
 - **run returns by itself** = the app ended; the existing restart rules apply. A panic must not cross the ABI.
+- **OS capabilities** (SVC-APP-2). The OS core is abstract, but it hands every app the same generic tools, each behind a
+  manifest permission. A process part reaches them at `osUrl` (context) / `BATTALION_OS_URL` (loopback http):
+  - every request carries `X-Battalion-App: <appId>` and `Authorization: Bearer <contents of tokenFile>` (the per-start token,
+    from the OS's random source). A request with an `Origin` header or another `Host` is refused: pages use their frame calls.
+  - `POST /v1/call` `{cmd, args}` answers `{ok: true, value}` or `{ok: false, code, error}` (codes: `auth`, `permission`,
+    `bad-args`, `bad-name`, `unknown`, `locked`, `no-vault`, `not-found`, `wrong-kind`, `too-large`, `host-key-unknown`,
+    `host-key-changed`, `auth-rejected`, `timeout`, `failed`).
+  - `GET /v1/events?after=<seq>&waitMs=<ms>` long-polls `{seq, events: [{seq, kind, data}]}`: `session` `{locked}` (the OS
+    session locked or unlocked), `keystore` `{exists, unlocked}`. `session.state` (no permission) answers `{locked, seq}`.
+  - **`keystore.*`** (permission `keystore`): the app's own records in the OS keystore; it never sees the passphrase or a private
+    key. `keystore.status`; `keystore.key {name, use: "sign"|"ssh"}` -> `{public}` (made on first use; one use per key);
+    `keystore.public {name}`; `keystore.sign {name, data (base64), comment}` -> `{signature}` (minisign, prehashed `ED`);
+    `keystore.ssh_sign {name, data}` -> `{signature}` (base64 SSH blob); `keystore.value_put {name, value}` /
+    `value_get {name}` / `remove {name}`; `keystore.list`; `keystore.unlock_prompt {reason?}` (the OS shows its own sheet; hear
+    the `keystore` event). Names: 1 to 128 of `A-Z a-z 0-9 . _ - /`; the OS scopes them to the app.
+  - **`ssh.*`** (permission `ssh`): the OS's SSH transport with the app's own key (kept in the keystore, signing there).
+    `ssh.key {key?}` -> `{public}`; `ssh.exec {host, port?, user, command, hostKey?, key?, stdin?, timeoutMs?}` ->
+    `{status, stdout, stderr, truncated}` (base64); `ssh.tunnel_open {host, port?, user, hostKey?, key?, remoteHost, remotePort}`
+    -> `{id, localPort}`; `ssh.tunnel_close {id}`; `ssh.tunnels`. Without `hostKey`, an unknown host key is refused with
+    `host-key-unknown` and its fingerprint (show it, then call again with `hostKey`); the app's `known_hosts` is
+    `<root>/ssh/<appId>/known_hosts`.
+  - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows
+    and ignores the rest (an OS from before SVC-APP-2 ignores the field and gives no `osUrl`), so one package installs on both;
+    the app checks `osUrl` and falls back to its own way when it is absent.
+  Numbers are os.json settings: `caps` (`maxBodyBytes`, `maxWaitMs`, `maxEvents`, `maxInflight`), `keystore`, `ssh`.
 - **Ownership.** The worker is the OS's child. On Windows it is in a Job Object with KILL_ON_JOB_CLOSE: if the OS is killed,
   the worker and its grandchildren end with it. Elsewhere its stdin closes and its process group is ended on stop.

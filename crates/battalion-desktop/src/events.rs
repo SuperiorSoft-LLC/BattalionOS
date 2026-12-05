@@ -10,6 +10,9 @@ pub const BADGE: &str = "os://badge";
 pub const LOGIN_CHANGED: &str = "os://login-changed";
 /// `{id, op, stage, bytes, total, percent}` while the Armory installs, updates, rolls back or removes an app.
 pub const ARMORY_PROGRESS: &str = "os://armory-progress";
+/// `{reason}` (SVC-APP-2, gap 6): the apps a catalog lists may have changed (a local repo was added, linked, renamed or removed):
+/// a page showing the catalog reads it again. Armory pages hear `os_armory_catalog_changed`.
+pub const CATALOG_CHANGED: &str = "os://catalog-changed";
 /// `{status, ids?, id?, error?}` while the first-run install of the apps the installer asked for runs. `status` is `start`
 /// (`ids`), `installed` (`id`), `done` (`ids`), `offline` or `failed` (`id`, `error`; Retry is `os_first_run_retry`), `already-done` or `nothing`.
 pub const FIRST_RUN: &str = "os://first-run";
@@ -46,3 +49,11 @@ pub const APP_UPDATED: &str = "os://app-updated";
 /// native `win-<id>-<n>`). `change` is `state` (`state`, `bounds`), `closed` or `focus` (`z`, `state`). The shell forwards it to that app's
 /// frames without `id`.
 pub const WIN: &str = "os://win";
+/// SVC-APP-2: the OS keystore's status (`os_keystore_status`'s answer) after it was created, unlocked, locked (Lock now, the idle
+/// lock, the OS session locking) or its settings changed. The shell's lock indicator follows it.
+pub const KEYSTORE: &str = "os://keystore";
+/// SVC-APP-2: an app asks the person to unlock (or create) the OS keystore (`keystore.unlock_prompt`): `{id, name, reason}`. The
+/// shell shows its own sheet.
+pub const KEYSTORE_REQUEST: &str = "os://keystore-request";
+/// SVC-APP-2: the OS session locked or unlocked: `{locked}`. Each app's page hears it as `os_session`.
+pub const SESSION: &str = "os://session";

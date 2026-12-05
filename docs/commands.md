@@ -565,11 +565,27 @@ Schema: `crates/battalion-app-api/schemas/actions.schema.json`. Not on a phone y
 
 ### Services (SVC-APP-1)
 
-The OS serves no Services, key-vault or server-relay call any more: `os_frame_services` and the `os_services_*` calls
-(CM-A7), `os_services_resolve` / `_fetch` / `_credentials` (CM-A9), `os_keystore_*` and `os://keystore` (CM-K1, CM-UI3)
-and `os_pc_services*` (CM-B8) left with the Services app, which ships its engine as its own process part
+The OS serves no Services or server-relay call any more: `os_frame_services` and the `os_services_*` calls
+(CM-A7), `os_services_resolve` / `_fetch` / `_credentials` (CM-A9) and `os_pc_services*` (CM-B8) left with the Services app,
+which ships its engine as its own process part
 ([battalionos-services](https://github.com/SuperiorSoft-LLC/battalionos-services), `docs/engine-api.md` there). The
 manifest permission `services.manage` is retired: an app that still names it loads, and it grants nothing.
+
+### The OS keystore (SVC-APP-2)
+
+The keystore is an OS tool, not an app's (owner rule #1): one vault per BattalionOS folder at `<root>/vault/`, one passphrase,
+created and unlocked only in the shell's own sheet. Each app reaches only its own keys and values, from its process part, through
+the OS capabilities `keystore.*` and `ssh.*` (docs/app-abi.md "OS capabilities"; manifest permissions `keystore`, `ssh`). An app
+asks the person to unlock with `keystore.unlock_prompt`: the OS window comes forward and the shell shows the sheet naming the app
+(`os://keystore-request`). Settings: os.json `keystore` (`lockAfterMs`, `lockOnOsLock`, the KDF cost, `minPassphraseChars`).
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_keystore_status` | | main | `{exists, unlocked, lockAfterMs, minPassphraseChars, lockOnOsLock}`; never a secret |
+| `os_keystore_create` | `passphrase` | main | the status: a new, empty vault, left unlocked; `already-exists: ...` when there is one |
+| `os_keystore_unlock` | `passphrase` | main | the status; errors start with their code (`wrong-passphrase`, `no-vault`) |
+| `os_keystore_lock` | | main | nothing: the keys leave memory ("Lock now", also the tray's "Lock keystore now") |
+| `os_keystore_settings` | `lockAfterMs?` (1 minute to 1 day), `lockOnOsLock?` | main | the status, after writing os.json `keystore` |
 
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
@@ -609,7 +625,9 @@ not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_
 
 Events to the page (only to the frame of an app whose `os_armory_*` call was answered): `{bos: 1, event: "os_armory_progress",
 ...}` (the `os://armory-progress` payload), `{bos: 1, event: "os_armory_changed", id, state}` (`os://app-state`) and
-`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`).
+`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`) and `{bos: 1, event: "os_armory_catalog_changed", reason}`
+(`os://catalog-changed`, SVC-APP-2: a local repo was added, linked, renamed or removed, from any window; Browse reads the
+catalog again).
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
@@ -640,6 +658,10 @@ be the OS key: the key is pinned at the first install).
 | `os://app-action` | `{id}` (CAL-AGENT-1): an action call waits for app `id`; the shell tells that app's frame only (`os_app_action`) |
 | `os://personal-request` | `{rid, id}` (PERSONAL-APPS-1): an agent asked to install a personal app; the OS window comes forward and the shell shows the prompt (`os_personal_requests`) |
 | `os://win` | `{bos: 1, event: "os_win", id, wid, change, ...}` (WM-2): to the owning app's windows only, not to all windows (see Window calls) |
+| `os://catalog-changed` | `{reason}` (SVC-APP-2): a local repo was added, linked, renamed or removed; a catalog list reads the catalog again |
+| `os://keystore` | the `os_keystore_status` answer (SVC-APP-2) after a create, unlock, lock (Lock now, the idle lock, the OS session locking) or a settings change |
+| `os://keystore-request` | `{id, name, reason}` (SVC-APP-2): app `id` asked for the keystore (`keystore.unlock_prompt`); the shell shows its sheet |
+| `os://session` | `{locked}` (SVC-APP-2): the OS session locked or unlocked; every app frame hears `{bos: 1, event: "os_session", locked}` and every app's process part the `session` event |
 
 ## Lifetime
 
