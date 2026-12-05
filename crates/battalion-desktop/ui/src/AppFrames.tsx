@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -162,6 +162,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     // FS-API-1: the file calls under the OS root (desktop; a phone has none yet).
     fs: phone ? undefined : (id, cmd, args) => os.frameFs(id, cmd, args),
     store: os.frameStore ? (id, cmd, args) => os.frameStore!(id, cmd, args) : undefined,
+    // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page (desktop; a phone has no OS capabilities yet).
+    cap: phone || !os.frameCap ? undefined : (id, cmd, args) => os.frameCap!(id, cmd, args),
     // OPEN-WITH-1: the host picks the app (named, or the remembered default); otherwise the person chooses here.
     openWith:
       phone || !os.frameOpenWith
@@ -327,6 +329,36 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       }),
     [os, slots],
   );
+
+  // OS-GAP-NET-1: an app's schedule is due (that app's frames only), and the network changed (every app frame).
+  useEffect(() => {
+    const post = (rs: { to: unknown; origin: string; message: Record<string, unknown> }[], frames: FrameEntry[]) => {
+      for (const r of rs) {
+        if (slots) {
+          const owner = frames.find((f) => f.window === r.to);
+          if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+        } else (r.to as Window).postMessage(r.message, r.origin);
+      }
+    };
+    const entries = (): FrameEntry[] => Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const offWake = os.onAppWake?.((e) => {
+      const f = entries();
+      post(wakeEventsFor(f, e), f);
+    }) ?? (() => {});
+    const offNet = os.onNetwork?.(() => {
+      const f = entries();
+      post(networkEvents(f), f);
+    }) ?? (() => {});
+    const offKs = os.keystore?.onChange((s) => {
+      const f = entries();
+      post(keystoreEvents(f, s), f);
+    }) ?? (() => {});
+    return () => {
+      offWake();
+      offNet();
+      offKs();
+    };
+  }, [os, slots]);
 
   // The sign-in window of an app (opened for its page by os_login_window_open) reports to THAT app's frame only.
   useEffect(

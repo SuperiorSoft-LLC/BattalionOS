@@ -221,6 +221,8 @@ fn watch_network(tx: Sender<Nudge>) {
         if r != 0 || tx.send(Nudge::Network).is_err() {
             return;
         }
+        // OS-GAP-NET-1: every app hears the network changed (a sync app tries again now).
+        crate::commands::network_changed();
     });
 }
 

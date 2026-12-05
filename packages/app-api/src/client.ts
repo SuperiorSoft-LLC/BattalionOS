@@ -46,6 +46,81 @@ export interface Bos {
    *  arguments; what it returns (or throws) is the agent's answer. The OS has already asked the person for a `write` action,
    *  and opens the app when it is not open. Calls run one at a time, oldest first. Returns the unsubscribe. */
   onAction(handlers: ActionHandlers): () => void;
+  /** OS-GAP-NET-1: the app's own records in the OS keystore (`keystore`), the same ones its process part reaches. The page never
+   *  sees the passphrase; unlocking happens only in the OS's own sheet. */
+  keystore: KeystoreApi;
+  /** OS-GAP-NET-1: HTTP(S) requests the OS makes for the app, to origins the person allowed at run time (`net.user-origins`). */
+  net: NetApi;
+  /** OS-GAP-NET-1: the OS wakes the app every N minutes (`schedule`). */
+  schedule: ScheduleApi;
+}
+
+/** OS-GAP-NET-1: the keystore's public state. */
+export interface KeystoreStatus { exists: boolean; unlocked: boolean }
+
+export interface KeystoreApi {
+  status(): Promise<KeystoreStatus>;
+  /** A text value by name (1 to 128 of `A-Z a-z 0-9 . _ - /`), or `undefined` when there is none. Locked: a `locked` error. */
+  getText(name: string): Promise<string | undefined>;
+  putText(name: string, text: string): Promise<void>;
+  get(name: string): Promise<Uint8Array | undefined>;
+  put(name: string, bytes: Uint8Array): Promise<void>;
+  /** True when it was there. */
+  remove(name: string): Promise<boolean>;
+  list(): Promise<{ name: string; kind: string }[]>;
+  /** Ask the person to unlock (or create) the keystore: the OS shows its own sheet naming the app and `reason`. */
+  unlockPrompt(reason?: string): Promise<{ asked: boolean; exists: boolean; unlocked: boolean }>;
+  /** Unlocked now, or after asking the person (resolves false when it is still locked after `waitMs`, default 120000). */
+  ensureUnlocked(reason?: string, waitMs?: number): Promise<boolean>;
+  /** The keystore was created, unlocked or locked (`os_keystore`). Returns the unsubscribe. */
+  onChange(fn: (s: KeystoreStatus) => void): () => void;
+}
+
+/** OS-GAP-NET-1: one origin the person allowed this app. */
+export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
+/** OS-GAP-NET-1: the answer of `net.request_origin`. `asked`: the OS showed its prompt (false when already granted, or when
+ *  the person refused it a moment ago). */
+export interface NetOriginResult { origin: string; granted: boolean; localNet: boolean; insecure: boolean; asked: boolean }
+export interface NetRequest {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  /** A text body; or `bodyBase64` for bytes. */
+  body?: string;
+  bodyBase64?: string;
+  timeoutMs?: number;
+  /** `text` (default) or `base64` for the response body. */
+  as?: "text" | "base64";
+}
+export interface NetResponse {
+  status: number;
+  statusText: string;
+  /** Lowercase names. */
+  headers: Record<string, string>;
+  body?: string;
+  bodyBase64?: string;
+  url: string;
+}
+export interface NetApi {
+  /** Ask the person (the OS's own prompt) to let this app reach the origin of `url`. Already granted: answers at once. */
+  requestOrigin(url: string, reason?: string): Promise<NetOriginResult>;
+  origins(): Promise<NetGrant[]>;
+  /** Drop this app's grant for `origin` (or a url on it). */
+  forgetOrigin(origin: string): Promise<boolean>;
+  /** One request through the OS (no CORS involved). Any status is an answer; a refused origin is an `origin` error. */
+  fetch(req: NetRequest): Promise<NetResponse>;
+  /** A `fetch`-shaped function over `net.fetch` (text bodies; no redirects followed), for code written against `fetch`. */
+  fetcher(): typeof fetch;
+  /** The network changed (`os_network`): a good moment to try a sync. Returns the unsubscribe. */
+  onNetworkChange(fn: () => void): () => void;
+}
+export interface ScheduleApi {
+  /** Wake this app every `minutes` (os.json `schedule.minMinutes` to `maxMinutes`) as `name` (default `default`). */
+  every(minutes: number, name?: string): Promise<void>;
+  cancel(name?: string): Promise<boolean>;
+  list(): Promise<{ name: string; minutes: number; nextInMs: number }[]>;
+  /** `fn` gets the name of each wake (`os_schedule`). Returns the unsubscribe. */
+  onWake(fn: (name: string) => void): () => void;
 }
 
 /** PHONE-1: the answer of `os_phone_call`. */
@@ -280,9 +355,89 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
       }),
   };
 
+  // OS-GAP-NET-1: the OS capabilities a page reaches (`os_cap_call`).
+  const cap = <T = unknown>(cmd: string, args: Record<string, unknown> = {}) => call<T>("os_cap_call", { cmd, args });
+  const text = new TextDecoder();
+  const enc = new TextEncoder();
+  const isNotFound = (e: unknown) => (e as { code?: string } | null)?.code === "not_found";
+  const keystore: KeystoreApi = {
+    status: () => cap<KeystoreStatus>("keystore.status"),
+    async get(name) {
+      try {
+        return fromBase64((await cap<{ value: string }>("keystore.value_get", { name })).value);
+      } catch (e) {
+        if (isNotFound(e)) return undefined;
+        throw e;
+      }
+    },
+    put: async (name, bytes) => void (await cap("keystore.value_put", { name, value: toBase64(bytes) })),
+    getText: async (name) => {
+      const b = await keystore.get(name);
+      return b === undefined ? undefined : text.decode(b);
+    },
+    putText: (name, t) => keystore.put(name, enc.encode(t)),
+    remove: async (name) => (await cap<{ removed: boolean }>("keystore.remove", { name })).removed,
+    list: async () => (await cap<{ names: { name: string; kind: string }[] }>("keystore.list")).names,
+    unlockPrompt: (reason) => cap("keystore.unlock_prompt", opt({ reason })),
+    async ensureUnlocked(reason, waitMs = 120000) {
+      if ((await keystore.status()).unlocked) return true;
+      return new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (v: boolean) => {
+          if (done) return;
+          done = true;
+          off();
+          clearTimeout(timer);
+          resolve(v);
+        };
+        const off = keystore.onChange((s) => s.unlocked && finish(true));
+        const timer = setTimeout(() => void keystore.status().then((s) => finish(s.unlocked), () => finish(false)), waitMs);
+        keystore.unlockPrompt(reason).then((r) => r.unlocked && finish(true), () => finish(false));
+      });
+    },
+    onChange: (fn) =>
+      transport.listen((m) => {
+        if (m.event === "os_keystore") fn({ exists: m.exists === true, unlocked: m.unlocked === true });
+      }),
+  };
+  const net: NetApi = {
+    requestOrigin: (url, reason) => cap<NetOriginResult>("net.request_origin", opt({ url, reason })),
+    origins: async () => (await cap<{ origins: NetGrant[] }>("net.origins")).origins,
+    forgetOrigin: async (origin) => (await cap<{ removed: boolean }>("net.forget_origin", { origin })).removed,
+    fetch: (req) => cap<NetResponse>("net.fetch", opt({ ...req })),
+    fetcher() {
+      return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const headers: Record<string, string> = {};
+        new Headers(init.headers ?? (typeof input === "object" && "headers" in input ? input.headers : undefined)).forEach((v, k) => (headers[k] = v));
+        if (init.body != null && typeof init.body !== "string") throw new TypeError("net.fetcher sends text bodies only");
+        const r = await net.fetch(opt({ url, method: init.method ?? (typeof input === "object" && "method" in input ? input.method : undefined), headers, body: init.body ?? undefined }) as unknown as NetRequest);
+        // A Response with these statuses may not carry a body.
+        const empty = [101, 103, 204, 205, 304].includes(r.status) || (init.method ?? "GET").toUpperCase() === "HEAD";
+        return new Response(empty ? null : (r.body ?? ""), { status: r.status < 200 || r.status > 599 ? 502 : r.status, statusText: r.statusText, headers: r.headers });
+      }) as typeof fetch;
+    },
+    onNetworkChange: (fn) =>
+      transport.listen((m) => {
+        if (m.event === "os_network") fn();
+      }),
+  };
+  const schedule: ScheduleApi = {
+    every: async (minutes, name) => void (await cap("schedule.every", opt({ minutes, name }))),
+    cancel: async (name) => (await cap<{ cancelled: boolean }>("schedule.cancel", opt({ name }))).cancelled,
+    list: async () => (await cap<{ schedules: { name: string; minutes: number; nextInMs: number }[] }>("schedule.list")).schedules,
+    onWake: (fn) =>
+      transport.listen((m) => {
+        if (m.event === "os_schedule" && typeof m.name === "string") fn(m.name);
+      }),
+  };
+
   return {
     backend,
     call,
+    keystore,
+    net,
+    schedule,
     onEvent: (fn) => transport.listen(fn),
     fs,
     store,

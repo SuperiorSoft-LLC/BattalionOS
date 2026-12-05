@@ -171,6 +171,14 @@ export interface Os {
   frameFsClose?(id: string): Promise<void>;
   /** APP-API-1: a store call of app `id`'s page (`os_frame_store`): its own key/value store. */
   frameStore?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** OS-GAP-NET-1: an OS capability call of app `id`'s page (`os_frame_cap`: `keystore.*`, `net.*`, `schedule.*`). */
+  frameCap?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** OS-GAP-NET-1: app `id`'s schedule is due (`os://app-wake` `{id, name}`); returns the unsubscribe. */
+  onAppWake?(cb: (e: { id: string; name: string }) => void): () => void;
+  /** OS-GAP-NET-1: the network changed (`os://network`); returns the unsubscribe. */
+  onNetwork?(cb: () => void): () => void;
+  /** OS-GAP-NET-1: the origins the person allows apps (`net.*`): the prompt, its answer, and Settings' list and revoke. */
+  net?: NetApi;
   /** FS-API-1: a watched path of app `id` changed (`os://frame-fs-changed`); returns the unsubscribe. */
   onFrameFsChanged(cb: (e: { id: string; watch: string; path: string; change: string }) => void): () => void;
   /** OPEN-WITH-1: app `id`'s page asks to open a file (`os_frame_open_with`): `{opened, path}`, or `{choose, path, ext}` for the chooser. */
@@ -247,6 +255,19 @@ export interface Os {
   /** SOURCES-LIVE-1: where apps come from changed (`os://sources-changed`, `{what, sources, updates}`): the OS noticed it by itself.
    *  The shell reads its lists again and tells every app page `os_sources_changed`. Returns the unsubscribe. */
   onSourcesChanged?(cb: (change: unknown) => void): () => void;
+}
+
+/** OS-GAP-NET-1: one origin an app was allowed. */
+export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
+/** OS-GAP-NET-1: an app asks to connect to `origin` (`os://net-origin-request`). */
+export interface NetOriginRequest { rid: string; id: string; name: string; origin: string; localNet: boolean; insecure: boolean; reason?: string | null }
+export interface NetApi {
+  onRequest(cb: (r: NetOriginRequest) => void): () => void;
+  /** A prompt timed out on the host side (`os://net-origin-answered` `{rid}`): close it. */
+  onAnswered(cb: (rid: string) => void): () => void;
+  answer(rid: string, allow: boolean): Promise<boolean>;
+  grants(): Promise<{ id: string; name: string; origins: NetGrant[] }[]>;
+  revoke(id: string, origin: string): Promise<boolean>;
 }
 
 interface Tauri {
@@ -362,6 +383,28 @@ export const hostOs: Os = {
   frameFs: (id, cmd, args) => call("os_frame_fs", { id, cmd, args }),
   frameFsClose: async (id) => void (await call("os_frame_fs_close", { id })),
   frameStore: (id, cmd, args) => call("os_frame_store", { id, cmd, args }),
+  frameCap: (id, cmd, args) => call("os_frame_cap", { id, cmd, args }),
+  onAppWake(cb) {
+    const sub = tauri().event.listen("os://app-wake", (e) => cb(e.payload as { id: string; name: string }));
+    return () => void sub.then((off) => off());
+  },
+  onNetwork(cb) {
+    const sub = tauri().event.listen("os://network", () => cb());
+    return () => void sub.then((off) => off());
+  },
+  net: {
+    onRequest(cb) {
+      const sub = tauri().event.listen("os://net-origin-request", (e) => cb(e.payload as NetOriginRequest));
+      return () => void sub.then((off) => off());
+    },
+    onAnswered(cb) {
+      const sub = tauri().event.listen("os://net-origin-answered", (e) => cb(String((e.payload as { rid?: unknown } | null)?.rid ?? "")));
+      return () => void sub.then((off) => off());
+    },
+    answer: (rid, allow) => call<boolean>("os_net_origin_answer", { rid, allow }),
+    grants: () => call<{ id: string; name: string; origins: NetGrant[] }[]>("os_net_grants"),
+    revoke: (id, origin) => call<boolean>("os_net_grant_revoke", { id, origin }),
+  },
   onFrameFsChanged(cb) {
     const sub = tauri().event.listen("os://frame-fs-changed", (e) => cb(e.payload as { id: string; watch: string; path: string; change: string }));
     return () => void sub.then((off) => off());

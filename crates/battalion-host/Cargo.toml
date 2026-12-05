@@ -31,6 +31,8 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "crypt
 battalion-keystore = { path = "../battalion-keystore" }
 zeroize = "1"
 tiny_http = "0.12"
+# OS-GAP-NET-1: the origin of a url an app asks for (net.rs); already in the tree through ureq.
+url = "2"
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.
 dev = []

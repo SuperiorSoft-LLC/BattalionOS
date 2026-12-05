@@ -41,19 +41,31 @@ pub struct Host {
     /// SVC-APP-2: the OS capabilities an app's process part calls (`osUrl`). `None` when it could not start (apps then run without
     /// it) and on a phone (no process parts there).
     pub caps: Option<battalion_host::caps::CapsServer>,
+    /// OS-GAP-NET-1: the origins the person allowed each app (`net.*`); Settings lists and revokes them.
+    pub net_grants: std::sync::Arc<battalion_host::net::Grants>,
 }
 
 /// SVC-APP-2: start the OS capabilities (`keystore.*`, `ssh.*`, the session events) and hand their url to every app started
-/// from now on. Desktop only.
+/// from now on. OS-GAP-NET-1: also `net.*` (origins the person allows, asked on the OS's own sheet) and `schedule.*` (the OS's one
+/// timer wakes the app); an app's page reaches `keystore.*`, `net.*` and `schedule.*` through the same dispatch (`os_frame_cap`).
+/// Desktop only.
 #[cfg(not(target_os = "android"))]
-fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault) -> Option<battalion_host::caps::CapsServer> {
+fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Option<battalion_host::caps::CapsServer> {
     use battalion_host::caps::{Capability, CapsServer, CapsSettings, Dispatch, Events, KeystoreCap, UnlockPrompter};
+    use battalion_host::net::{NetCap, NetSettings, OriginPrompter};
+    use battalion_host::schedule::{ScheduleCap, ScheduleSettings, Schedules, Waker};
     use std::sync::Arc;
     let settings = CapsSettings::load(paths);
     let prompter: Arc<UnlockPrompter> = Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason));
+    let origin_prompter: Arc<OriginPrompter> = Arc::new(crate::commands::net_origin_prompt);
+    let schedules = Schedules::new(ScheduleSettings::load(paths));
+    let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
+    schedules.start(waker);
     let caps: Vec<Arc<dyn Capability>> = vec![
         Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
         Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths))),
+        Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter))),
+        Arc::new(ScheduleCap::new(schedules)),
     ];
     match CapsServer::start(paths.clone(), Dispatch::new(caps, Events::new(settings.max_events)), settings) {
         Ok(s) => {
@@ -68,7 +80,7 @@ fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault:
 }
 
 #[cfg(target_os = "android")]
-fn start_caps(_paths: &Paths, _sup: &Supervisor, _vault: &battalion_host::keyvault::KeyVault) -> Option<battalion_host::caps::CapsServer> {
+fn start_caps(_paths: &Paths, _sup: &Supervisor, _vault: &battalion_host::keyvault::KeyVault, _grants: &std::sync::Arc<battalion_host::net::Grants>) -> Option<battalion_host::caps::CapsServer> {
     None
 }
 
@@ -85,9 +97,10 @@ impl Host {
         tauri::async_runtime::spawn(wm);
         let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
-        let caps = start_caps(&paths, &sup, &vault);
+        let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
+        let caps = start_caps(&paths, &sup, &vault, &net_grants);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps }
+            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, net_grants }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
