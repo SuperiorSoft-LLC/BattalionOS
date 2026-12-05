@@ -103,11 +103,12 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.process` | run a program | `process.spawn` |
 | `bos.window` | the app's own windows | `window` |
 | `bos.files` | pickers and file calls | `files.user`, `files.read`, `files.write` |
-| `bos.net` | network, links, sign-in windows | `network`, `login.window` |
+| `bos.net` | network, links, sign-in windows; 1.1: allowed origins, OS fetch, network changes | `network`, `login.window`, `net.user-origins` |
 | `bos.notify` | notices | `notifications` |
 | `bos.scan` | QR scan | `scan.code` |
 | `bos.phone` | phone calls | `phone.call` |
-| `bos.keystore` | `keystore.*` | `keystore` |
+| `bos.keystore` | `keystore.*`; 1.1: also from the page | `keystore` |
+| `bos.schedule` | `schedule.*`, `os_schedule` events: the OS timer wakes the app | `schedule` |
 | `bos.ssh` | `ssh.*` | `ssh` |
 | `bos.armory` | `os_armory_*` (BattalionOS-signed apps only) | `armory.manage` |
 | `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
