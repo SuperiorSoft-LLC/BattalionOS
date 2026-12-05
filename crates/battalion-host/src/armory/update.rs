@@ -86,24 +86,40 @@ pub struct Available {
     pub newer: bool,
     /// The feed came from the cache (offline).
     pub stale: bool,
+    /// APP-COMPAT-1: the offered version cannot run on this OS ("Needs BattalionOS ≥ 0.3.0"); `newer` is then false.
+    pub needs: Option<String>,
 }
 
 impl Armory {
     /// Is a newer version offered? Downloads nothing.
     pub fn check_update(&self, id: &str, channel: Option<&str>) -> Result<Available> {
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        let entry = self.find_pinned(id, &cur.public_key)?;
+        let entry = self.update_entry_of(id, &cur, &self.load_meta(id).unwrap_or(Meta::default_for("stable")))?;
         // KEY-MISMATCH-UPDATE-1: a version under another key than the pinned one is no update (the update would refuse it).
         if !cur.public_key.trim().is_empty() && entry.app.public_key.trim() != cur.public_key.trim() {
-            return Ok(Available { id: id.into(), installed: cur.version.clone(), available: cur.version, newer: false, stale: false });
+            return Ok(Available { id: id.into(), installed: cur.version.clone(), available: cur.version, newer: false, stale: false, needs: None });
         }
         let channel = channel.map(str::to_string).or_else(|| self.load_meta(id).map(|m| m.channel)).unwrap_or_else(|| "stable".into());
         let (feed, stale) = self.feed(&entry.app, &channel)?;
-        let newer = match (Version::parse(&feed.version), Version::parse(&cur.version)) {
-            (Some(n), Some(o)) => n > o,
-            _ => false,
-        };
-        Ok(Available { id: id.into(), installed: cur.version, available: feed.version, newer, stale })
+        let needs = feed.compat(&self.os_version, battalion_app_api::OS_APIS).text();
+        let newer = needs.is_none()
+            && match (Version::parse(&feed.version), Version::parse(&cur.version)) {
+                (Some(n), Some(o)) => n > o,
+                _ => false,
+            };
+        Ok(Available { id: id.into(), installed: cur.version, available: feed.version, newer, stale, needs })
+    }
+
+    /// APP-COMPAT-1: the entry an installed app updates from: its origin's source when that still lists it under the pinned
+    /// key (a remote catalog updates from its origin only), else the entry signed by the pinned key (KEY-MISMATCH-UPDATE-1).
+    pub(crate) fn update_entry_of(&self, id: &str, cur: &Current, meta: &Meta) -> Result<CatalogEntry> {
+        if let Some(o) = &meta.origin {
+            let pinned = cur.public_key.trim();
+            if let Some(e) = self.entries_of(id)?.into_iter().find(|e| e.source == o.source && (pinned.is_empty() || e.app.public_key.trim() == pinned)) {
+                return Ok(e);
+            }
+        }
+        self.find_pinned(id, &cur.public_key)
     }
 
     pub fn update(&self, id: &str, opts: &UpdateOptions) -> Result<Updated> {
@@ -112,8 +128,8 @@ impl Armory {
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
         let meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
         let channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
-        // KEY-MISMATCH-UPDATE-1: the entry signed by the pinned key, wherever it is listed.
-        let entry = self.find_pinned(id, &cur.public_key)?;
+        // KEY-MISMATCH-UPDATE-1: the entry signed by the pinned key, wherever it is listed; APP-COMPAT-1: its origin's first.
+        let entry = self.update_entry_of(id, &cur, &meta)?;
         let key = entry.app.public_key.trim().to_string();
         let aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
         // The state and key are refused before anything is downloaded.
@@ -121,13 +137,18 @@ impl Armory {
         let (feed, _stale) = self.feed(&entry.app, &channel)?;
         let new = feed.version.clone();
         self.check_apply(id, &cur, &key, Some(&new), &aopts)?;
+        // APP-COMPAT-1: never a download this OS would refuse.
+        self.check_feed_compat(id, &feed)?;
         let plat = self.plan(&entry.app, &feed)?;
+        // An OS-owned app on a trusted developer source keeps what it kept; under the OS key the key decides.
+        let carry = if meta.os_owned && !self.is_os_key(&key) { meta.kept_privileges.clone() } else { Vec::new() };
+        let meta = Meta { origin: Some(self.origin_of(&entry, &feed, &plat)), ..meta };
         self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
             // Everything up to `prepare` leaves the running app alone. A version placed by an earlier try is used as it is.
             if let Some(m) = self.staged_manifest(id, &new) {
                 return Ok(m);
             }
-            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, "update", &mut |s| self.step(j, tx, s))?;
+            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, "update", &carry, &mut |s| self.step(j, tx, s))?;
             let placed = (|| -> Result<()> {
                 self.step(j, tx, "place")?;
                 remove_tree(vdir)?;

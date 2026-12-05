@@ -71,7 +71,7 @@ fn main() {
     #[cfg(feature = "dev")]
     let dev_ids = battalion_desktop::devmode::register_from_args(&paths, &std::env::args().skip(1).collect::<Vec<_>>());
     let boot_paths = paths.clone();
-    let host = Host::new(paths);
+    let host = Host::new(paths, &version);
     if let Some(id) = &boot_plan.hold {
         host.sup.hold(id);
     }
@@ -193,6 +193,8 @@ fn main() {
             os_update_later,
             os_set_app_channel,
             os_switch_app_source,
+            os_update_app_local,
+            os_app_back_to_release,
             os_rollback_app,
             os_remove_app,
             os_exit,

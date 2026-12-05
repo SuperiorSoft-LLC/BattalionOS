@@ -82,3 +82,42 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
   `maxPerApp` 8).
 - **Ownership.** The worker is the OS's child. On Windows it is in a Job Object with KILL_ON_JOB_CLOSE: if the OS is killed,
   the worker and its grandchildren end with it. Elsewhere its stdin closes and its process group is ended on stop.
+
+## Compatibility (APP-COMPAT-1)
+
+The OS publishes a version for each API it offers, and the oldest version of it it still serves
+(`battalion_app_api::compat::OS_APIS`; the desktop answers it in `os_catalog` as `os.apis`). An app names what it was built
+against; the same rule judges a page app and an app with a Rust process part.
+
+```json
+"requires": [{ "api": "bos.page", "version": "1.0.0" }, { "api": "bos.keystore", "version": "1.0.0" }],
+"engines": { "battalionos": ">=0.2.16 <0.4" }
+```
+
+| API | Covers | Permissions |
+|---|---|---|
+| `bos.page` | the page bridge: frame calls every page may make | none |
+| `bos.store` | the app's key/value store (`os_store_*`) | none |
+| `bos.actions` | actions offered to agents (`os_app_action_*`) | none |
+| `bos.sidecar` | the process part: worker, ready file, health, prepare, capability server, events | none |
+| `bos.process` | run a program | `process.spawn` |
+| `bos.window` | the app's own windows | `window` |
+| `bos.files` | pickers and file calls | `files.user`, `files.read`, `files.write` |
+| `bos.net` | network, links, sign-in windows | `network`, `login.window` |
+| `bos.notify` | notices | `notifications` |
+| `bos.scan` | QR scan | `scan.code` |
+| `bos.phone` | phone calls | `phone.call` |
+| `bos.keystore` | `keystore.*` | `keystore` |
+| `bos.ssh` | `ssh.*` | `ssh` |
+| `bos.armory` | `os_armory_*` (BattalionOS-signed apps only) | `armory.manage` |
+| `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
+
+- **Compatible** = every required version lies in `[oldest, current]` of an API this OS has, and `engines.battalionos` (a
+  semver range, npm spacing accepted, `||` for alternatives) holds. A prerelease OS build is judged as its release.
+- **Needs**: a version above the current one, or an API the OS lacks, shows "Needs bos.net 2.0.0"; an engines range the OS is
+  below shows "Needs BattalionOS ≥ x". A version below `oldest` needs a newer build of the app. Install and update are not
+  offered; the Armory never starts a download it would refuse.
+- **Legacy**: no `requires` and no `engines` = treated as compatible, shown with a muted "no compatibility info".
+- The packer copies `requires` and `engines` into each feed, so an offered version is judged before any download; the
+  installed manifest is checked again at install.
+- An API version moves like semver: a minor adds, a major breaks; `oldest` moves up only when an old major is no longer served.

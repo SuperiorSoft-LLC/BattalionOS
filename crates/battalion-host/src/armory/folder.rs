@@ -45,6 +45,9 @@ pub enum Confirm {
     ReplacesCatalog { id: String, installed: String },
     /// KEY-MISMATCH-UPDATE-1: a switch to another source replaces the app's publisher key with the one of this fingerprint.
     ReplacesPublisher { id: String, source: String, fingerprint: String },
+    /// APP-COMPAT-1: the first update from a local repo whose key is not the app's: trust that repo (this fingerprint) as a
+    /// developer source, once. Later builds from it apply like any update. `keeps`: the privileged permissions the app keeps.
+    TrustsSource { id: String, source: String, fingerprint: String, keeps: Vec<String> },
 }
 
 impl std::fmt::Display for Confirm {
@@ -54,6 +57,8 @@ impl std::fmt::Display for Confirm {
             Confirm::Unsigned { id, version, .. } => write!(f, "unsigned local app: '{id}' {version} has no signature; install it only if you built it"),
             Confirm::ReplacesCatalog { id, installed } => write!(f, "'{id}' {installed} is installed from the catalog; installing the local one replaces it"),
             Confirm::ReplacesPublisher { id, source, fingerprint } => write!(f, "'{id}' from {source} is signed by another publisher (key {fingerprint}); switching replaces the installed app's publisher, confirm that fingerprint"),
+            Confirm::TrustsSource { id, source, fingerprint, keeps } if keeps.is_empty() => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once), then its builds update like any update"),
+            Confirm::TrustsSource { id, source, fingerprint, keeps } => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once). The app keeps its {} permission", keeps.join(", ")),
         }
     }
 }
@@ -234,7 +239,7 @@ impl Armory {
         let (id, version) = (v.get("id").and_then(|x| x.as_str()).unwrap_or(""), v.get("version").and_then(|x| x.as_str()).unwrap_or(""));
         self.paths.app_dir(id)?;
         let manifest = self.check_manifest(dir, id, version)?;
-        self.check_privileged(&manifest, key.as_deref())?;
+        self.check_privileged(&manifest, key.as_deref(), &[])?;
         if self.settings.pages_only {
             package::pages_only_check(dir, &manifest)?;
         }

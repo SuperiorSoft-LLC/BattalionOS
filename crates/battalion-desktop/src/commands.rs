@@ -113,7 +113,9 @@ pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
     };
     Ok(json!(list
         .iter()
-        .map(|(a, p, m)| json!({"manager": m, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a)}))
+        .map(|(a, p, m)| json!({"manager": m, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
+            // APP-COMPAT-1: the installed version's compatibility, what a newer version needs, and where it came from.
+            "compat": a.compat, "needs": a.needs, "origin": a.origin}))
         .collect::<Vec<_>>()))
 }
 
@@ -927,33 +929,43 @@ pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 pub(crate) async fn catalog(host: &Host) -> R<Value> {
     let a = host.armory.clone();
     // The offered version needs each app's feed: read here, off the UI thread; a feed that cannot be read is just "no version".
-    let (l, offered, switches) = blocking(move || {
+    let (l, offered, switches, extra) = blocking(move || {
         let l = a.catalog()?;
         // AND-2: and whether this device can install it (the catalog's `platforms`, else the feed's packages), with the reason.
         // LOCAL-REPO-1: an app a local repo publishes on another channel only is offered on that channel.
-        let offered: Vec<battalion_host::armory::Offer> = l.apps.iter().map(|e| a.offer(e, default_channel(&e.app))).collect();
+        // APP-COMPAT-1: and whether this OS can run the offered version.
+        let offered: Vec<(battalion_host::armory::Offer, Option<battalion_app_api::Compat>)> = l.apps.iter().map(|e| a.offer_full(e, default_channel(&e.app))).collect();
         // DEV-INSTALL-1: a test app from a paired PC's local repo: the fingerprint of its own publisher key, for the confirm.
         let test_keys: Vec<Option<String>> = l.apps.iter().map(|e| a.pc_test_key(e)).collect();
         // KEY-MISMATCH-UPDATE-1: each installed app's sources. Reading them also caches the pinned publisher's feed when another
         // source's entry is the listed one, so "Update" is that publisher's. The other keys' offers are "Test version" switches.
         let switches: std::collections::BTreeMap<String, Vec<battalion_host::armory::SourceOffer>> =
             a.installed_offers(&l).into_iter().map(|(id, o)| (id, o.into_iter().filter(|o| !o.same_key).collect::<Vec<_>>())).filter(|(_, o)| !o.is_empty()).collect();
-        Ok::<_, battalion_host::armory::ArmoryError>((l, offered.into_iter().zip(test_keys).collect::<Vec<_>>(), switches))
+        // APP-COMPAT-1: each installed app's newer local builds ("Update x (local build: <repo>)") and its origin / release.
+        let local_builds = a.local_builds(&l);
+        let origins: std::collections::BTreeMap<String, battalion_host::armory::origin::OriginView> =
+            a.installed().unwrap_or_default().into_iter().filter_map(|x| a.origin_view(&x.id, &l).map(|v| (x.id, v))).collect();
+        let os = json!({"version": a.os_version_text(), "apis": battalion_app_api::OS_APIS.iter().map(|x| json!({"api": x.name, "version": x.version, "oldest": x.oldest})).collect::<Vec<_>>()});
+        Ok::<_, battalion_host::armory::ArmoryError>((l, offered.into_iter().zip(test_keys).collect::<Vec<_>>(), switches, json!({"localBuilds": local_builds, "origins": origins, "os": os})))
     })
     .await?
     .map_err(|e| e.to_string())?;
     let mut out = catalog_json(&l, offered, host.armory.settings().max_screenshots);
     // KEY-MISMATCH-UPDATE-1: {id: [{source, fromLocalRepo, channel, version, newer, sameKey: false, fingerprint, unavailable}]}
     out["switches"] = json!(switches);
+    // APP-COMPAT-1: {id: [SourceOffer with compat, trusted]}, {id: {origin, release}}, {version, apis: [{api, version, oldest}]}
+    out["localBuilds"] = extra["localBuilds"].clone();
+    out["origins"] = extra["origins"].clone();
+    out["os"] = extra["os"].clone();
     Ok(out)
 }
 
 /// The page's view of a listing: every catalog field and, from the offered feed, its version, notes and package size
 /// (CATALOG-FIELDS-1). Urls the page would load (icon, screenshots, homepage) pass only as an inline image or https.
-pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<(battalion_host::armory::Offer, Option<String>)>, max_screenshots: usize) -> Value {
+pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<((battalion_host::armory::Offer, Option<battalion_app_api::Compat>), Option<String>)>, max_screenshots: usize) -> Value {
     use battalion_host::armory::info::{catalog_homepage, catalog_screenshots};
     json!({
-        "apps": l.apps.iter().zip(offered).map(|(e, (v, test_key))| json!({
+        "apps": l.apps.iter().zip(offered).map(|(e, ((v, compat), test_key))| json!({
             "id": e.app.id, "name": e.app.name, "publisher": e.app.publisher, "summary": e.app.summary,
             "icon": catalog_icon(e.app.icon.as_deref()), "version": v.version, "unavailable": v.unavailable, "source": e.source, "compatible": e.compatible,
             "fromLocalRepo": e.from_local_repo, "label": e.from_local_repo.then_some(battalion_host::armory::LOCAL_LABEL),
@@ -965,7 +977,9 @@ pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<(ba
             // A local repo offers what is in it (no channel to pick): `null`, as the Armory expects.
             "channels": (!e.from_local_repo).then(|| e.app.channels.keys().collect::<Vec<_>>()), "platforms": e.app.platforms,
             "notes": v.notes, "size": v.size,
-            "testKey": test_key
+            "testKey": test_key,
+            // APP-COMPAT-1: {status: ok|legacy|needs, needs: [..]} of the offered version; null when its feed cannot be read.
+            "compat": compat
         })).collect::<Vec<_>>(),
         "rejected": l.rejected, "sourceErrors": l.source_errors, "fromCache": l.from_cache, "pc": l.pc
     })
@@ -1108,6 +1122,65 @@ pub(crate) async fn switch_app_source(app: &AppHandle, host: &Host, id: String, 
     let a = host.armory.clone();
     let id2 = id.clone();
     let r = blocking(move || a.switch_source(&id, &source, &fingerprint, &UpdateOptions::default())).await?;
+    match r {
+        Ok(u) => {
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(app, host, Change::Updated(u)).await;
+            Ok(out)
+        }
+        Err(e) => {
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
+/// APP-COMPAT-1: "Update x (local build: <repo>)": install the newer version local repo `source` offers for app `id`, in place,
+/// data and permissions kept. The first build from a repo signed by another key than the app's answers `{confirm: "trustsSource",
+/// source, fingerprint, keeps, message}` and changes nothing; called again with that `fingerprint`, the repo is trusted from then
+/// on and later builds apply with no confirm. An incompatible build is refused before any download.
+#[tauri::command]
+pub async fn os_update_app_local(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
+    authorize_shell(window.label(), "os_update_app_local").map_err(|e| e.to_string())?;
+    update_app_local(&app, &host, id, source, fingerprint).await
+}
+
+/// The body of `os_update_app_local` (and `os_armory_update_local`).
+pub(crate) async fn update_app_local(app: &AppHandle, host: &Host, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
+    use battalion_host::armory::Confirm;
+    let a = host.armory.clone();
+    let id2 = id.clone();
+    let r = blocking(move || a.update_from(&id, &source, fingerprint.as_deref(), &UpdateOptions::default())).await?;
+    match r {
+        Ok(u) => {
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(app, host, Change::Updated(u)).await;
+            Ok(out)
+        }
+        Err(ArmoryError::NeedsConfirm(c @ Confirm::TrustsSource { .. })) => {
+            let Confirm::TrustsSource { source, fingerprint, keeps, .. } = &c else { unreachable!() };
+            Ok(json!({"id": id2, "confirm": "trustsSource", "source": source, "fingerprint": fingerprint, "keeps": keeps, "message": c.to_string()}))
+        }
+        Err(e) => {
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
+/// APP-COMPAT-1: "Back to release": app `id` runs a local build; install the version its release source offers again (newer or
+/// older), under the release's key, data and permissions kept.
+#[tauri::command]
+pub async fn os_app_back_to_release(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
+    authorize_shell(window.label(), "os_app_back_to_release").map_err(|e| e.to_string())?;
+    app_back_to_release(&app, &host, id).await
+}
+
+/// The body of `os_app_back_to_release` (and `os_armory_back_to_release`).
+pub(crate) async fn app_back_to_release(app: &AppHandle, host: &Host, id: String) -> R<Value> {
+    let a = host.armory.clone();
+    let id2 = id.clone();
+    let r = blocking(move || a.back_to_release(&id, &UpdateOptions::default())).await?;
     match r {
         Ok(u) => {
             let out = json!({"id": u.id, "from": u.from, "to": u.to});
@@ -2168,6 +2241,7 @@ pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: Stri
                 Confirm::Unsigned { .. } => "unsigned",
                 Confirm::ReplacesCatalog { .. } => "replacesCatalog",
                 Confirm::ReplacesPublisher { .. } => "replacesPublisher",
+                Confirm::TrustsSource { .. } => "trustsSource",
             };
             Ok(json!({"confirm": kind, "message": c.to_string(), "path": path}))
         }
@@ -2303,6 +2377,8 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
         c::REMOVE => remove_app(app, host, target()?).await,
         c::SET_CHANNEL => set_app_channel(app, host, target()?, need(args, "channel", cmd)?).await.map(|()| Value::Null),
         c::SWITCH_SOURCE => switch_app_source(app, host, target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?).await,
+        c::UPDATE_LOCAL => update_app_local(app, host, target()?, need(args, "source", cmd)?, text(args, "fingerprint")).await,
+        c::BACK_TO_RELEASE => app_back_to_release(app, host, target()?).await,
         c::INSTALL_FROM_FOLDER => install_from_folder(app, host, need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")).await,
         c::LOCAL_REPOS => local_repos(host).await,
         c::LOCAL_REPO_ADD => local_repo_add(host, need(args, "name", cmd)?).await,
@@ -2860,7 +2936,7 @@ mod catalog_json_tests {
         );
         let l = Listing { apps: vec![full, entry(json!({"homepage": "javascript:x"}), "local:Mine", true)], ..Default::default() };
         let offers = vec![Offer { version: Some("1.2.0".into()), notes: Some("Faster.".into()), size: Some(2_400_000), ..Default::default() }, Offer::default()];
-        let out = catalog_json(&l, offers.into_iter().map(|o| (o, None)).collect(), 8);
+        let out = catalog_json(&l, offers.into_iter().map(|o| ((o, None), None)).collect(), 8);
         let a = &out["apps"][0];
         assert_eq!(a["category"], "Productivity");
         assert_eq!(a["description"], "Longer.");

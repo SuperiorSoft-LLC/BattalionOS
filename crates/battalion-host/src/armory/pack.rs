@@ -78,6 +78,11 @@ struct FeedOut<'a> {
     contract: u32,
     state_schema: u32,
     platforms: serde_json::Map<String, serde_json::Value>,
+    /// APP-COMPAT-1: copied from app.json so a device judges the version before it downloads it.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    requires: &'a [battalion_app_api::ApiRequire],
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    engines: &'a std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -267,7 +272,7 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
         platforms.insert(plat.clone(), serde_json::json!({"url": format!("{base}{name}"), "signature": signature, "sha256": sha, "size": bytes.len()}));
         packages.push(out_dir.join(name));
     }
-    let feed = FeedOut { version: &manifest.version, contract: manifest.contract.max, state_schema: install::schema_of(&manifest), platforms };
+    let feed = FeedOut { version: &manifest.version, contract: manifest.contract.max, state_schema: install::schema_of(&manifest), platforms, requires: &manifest.requires, engines: &manifest.engines };
     let feed_text = serde_json::to_string_pretty(&feed).map_err(|e| ArmoryError::Io(e.to_string()))? + "\n";
     let pub_line = key.public_line();
     let mut channels = serde_json::Map::new();

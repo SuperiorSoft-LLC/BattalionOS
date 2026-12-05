@@ -59,6 +59,20 @@ pub struct Feed {
     #[serde(default = "one", rename = "stateSchema")]
     pub state_schema: u32,
     pub platforms: BTreeMap<String, FeedPlatform>,
+    /// APP-COMPAT-1: the offered version's `requires` and `engines`, copied from its app.json by the packer, so a device can
+    /// tell before any download whether it can run that version. Absent = not said (legacy); the manifest still decides at
+    /// install.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::compat::ApiRequire>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engines: BTreeMap<String, String>,
+}
+
+impl Feed {
+    /// APP-COMPAT-1: the offered version judged against an OS of version `os` publishing `apis`.
+    pub fn compat(&self, os: &crate::Version, apis: &[crate::compat::OsApi]) -> crate::compat::Compat {
+        crate::compat::check(&self.requires, &self.engines, os, apis)
+    }
 }
 fn one() -> u32 {
     1

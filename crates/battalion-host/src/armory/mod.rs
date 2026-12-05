@@ -29,6 +29,7 @@ pub mod folder;
 pub mod info;
 pub mod install;
 pub mod localrepo;
+pub mod origin;
 pub(crate) mod net;
 pub mod osupdate;
 pub mod pack;
@@ -52,6 +53,7 @@ pub use catalog::{CatalogEntry, Listing};
 pub use sig::key_fingerprint;
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
+pub use origin::{LocalBuild, Origin, OriginKind, TrustedSource};
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
 pub use actions::{ActionCall, ActionOffer, ACTION_OP};
 pub use pcsource::{parse_pair, PairPayload, PAIR_CODE_EXPIRED, PAIR_UNREACHABLE, PAIR_WRONG_PC, PcListing, PcRepoSettings, PcSource, PcStatus};
@@ -192,6 +194,9 @@ pub enum ArmoryError {
     /// The app's contract range (or the feed's contract) does not include what this OS speaks.
     ContractNotSupported { id: String, os: u32, min: u32, max: u32 },
     OsTooOld { need: String, have: String },
+    /// APP-COMPAT-1: this OS lacks an API version (or the OS version) the app declares; `needs` is the plain text
+    /// ("Needs BattalionOS ≥ 0.3.0, bos.net 2.0.0"). Nothing was downloaded when the feed said so first.
+    Incompatible { id: String, needs: String },
     TooLarge { what: &'static str, limit: u64 },
     SizeMismatch { expected: u64, got: u64 },
     ShaMismatch,
@@ -253,6 +258,7 @@ impl std::fmt::Display for ArmoryError {
             Privileged { id, permission } => write!(f, "app '{id}' asks for the '{permission}' permission, which only an app signed by BattalionOS itself may have; refused"),
             ContractNotSupported { id, os, min, max } => write!(f, "app '{id}' needs contract {min}..{max}, this OS speaks {os}"),
             OsTooOld { need, have } => write!(f, "the app needs OS {need} or newer, this is {have}"),
+            Incompatible { id, needs } => write!(f, "'{id}' cannot run on this BattalionOS: {needs}"),
             TooLarge { what, limit } => write!(f, "{what} is larger than the limit of {limit} bytes"),
             SizeMismatch { expected, got } => write!(f, "package is {got} bytes, the feed says {expected}"),
             ShaMismatch => write!(f, "package sha256 does not match the feed"),
@@ -579,12 +585,25 @@ pub struct Meta {
     /// UPDATE-LIVE-1: "Later" was chosen for this version; it is applied at the app's next start or next idle moment.
     #[serde(default, rename = "pendingUpdate", skip_serializing_if = "Option::is_none")]
     pub pending_update: Option<String>,
+    /// APP-COMPAT-1: where the installed version came from (source, version, sha256 integrity). Updates follow it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// APP-COMPAT-1: the remote origin the app had before a local build replaced it ("Back to release").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Origin>,
+    /// APP-COMPAT-1: the app was installed under the OS publisher key (an OS-owned app such as the Armory).
+    #[serde(default, rename = "osOwned", skip_serializing_if = "std::ops::Not::not")]
+    pub os_owned: bool,
+    /// APP-COMPAT-1: the privileged permissions an OS-owned app keeps after the person moved it to a source they trust
+    /// (a local repo): same app id, a confirmed key. Empty while the app runs under the OS key.
+    #[serde(default, rename = "keptPrivileges", skip_serializing_if = "Vec::is_empty")]
+    pub kept_privileges: Vec<String>,
 }
 
 impl Meta {
     /// REF-SMALL-1: the sidecar of an app that has none yet, on `channel`.
     pub fn default_for(channel: &str) -> Meta {
-        Meta { channel: channel.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None }
+        Meta { channel: channel.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None, origin: None, release: None, os_owned: false, kept_privileges: Vec::new() }
     }
 }
 

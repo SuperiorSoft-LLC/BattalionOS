@@ -23,6 +23,13 @@ pub struct Manifest {
     pub contract: ContractRange,
     #[serde(default, rename = "minOs")]
     pub min_os: Option<String>,
+    /// APP-COMPAT-1: the OS APIs the app was built against (`[{"api": "bos.keystore", "version": "1.0.0"}]`, see
+    /// [`crate::compat`]). Empty = legacy: treated as compatible, shown with "no compatibility info".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::compat::ApiRequire>,
+    /// APP-COMPAT-1: npm-style engine ranges; `battalionos` is read (`">=0.2.16 <0.4"`), any other key is ignored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engines: BTreeMap<String, String>,
     /// Per platform key (`windows-x86_64`). Empty = no process part (UI-only app).
     #[serde(default)]
     pub process: BTreeMap<String, ProcessSpec>,
@@ -280,6 +287,8 @@ pub enum ManifestError {
     /// The OS speaks a contract outside the app's range.
     ContractNotSupported { os: u32, min: u32, max: u32 },
     BadMinOs(String),
+    /// APP-COMPAT-1: a `requires` entry or `engines.battalionos` does not read; the reason says which.
+    BadCompat(String),
     /// `process.<target>.exec`: an app is a library; BattalionOS never starts a program for it.
     ExecRefused(String),
     /// The library's extension does not fit the target (`.dll` windows, `.dylib` macos, `.so` linux).
@@ -311,6 +320,7 @@ impl std::fmt::Display for ManifestError {
             BadContractRange { min, max } => write!(f, "contract range {min}..{max} is empty or starts at 0"),
             ContractNotSupported { os, min, max } => write!(f, "app needs contract {min}..{max}, this OS speaks {os}"),
             BadMinOs(v) => write!(f, "minOs '{v}' is not major.minor.patch"),
+            BadCompat(m) => write!(f, "{m}"),
             ExecRefused(t) => write!(f, "process.{t}.exec is not allowed: an app ships a library (process.{t}.library), not a program; BattalionOS runs it on its own worker"),
             WrongLibraryKind { target, library } => write!(f, "process.{target}.library '{library}' is not a library for that target (windows .dll, macos .dylib, linux .so)"),
             UnsafePath { field, path } => write!(f, "{field} path '{path}' leaves the package"),
@@ -400,6 +410,11 @@ impl Manifest {
 
     /// SVC-APP-2: what this OS grants the app: every one of `permissions`, then each of `optionalPermissions` this OS knows
     /// (an unknown one is ignored, as an older OS ignores the whole field). The hosts check calls against this list.
+    /// APP-COMPAT-1: this manifest judged against an OS of version `os` publishing `apis`.
+    pub fn compat(&self, os: &Version, apis: &[crate::compat::OsApi]) -> crate::compat::Compat {
+        crate::compat::check(&self.requires, &self.engines, os, apis)
+    }
+
     pub fn granted_permissions(&self) -> Vec<String> {
         let mut out = self.permissions.clone();
         for p in &self.optional_permissions {
@@ -436,6 +451,7 @@ impl Manifest {
                 return Err(BadMinOs(v.clone()));
             }
         }
+        crate::compat::validate(&self.requires, &self.engines).map_err(BadCompat)?;
         let check = |field: &'static str, p: &str| {
             if safe_rel_path(p) {
                 Ok(())
