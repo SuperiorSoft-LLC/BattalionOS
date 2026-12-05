@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // REF-PATH-2: the OS's lexical path rules (battalion-fs `check_rel`, crates/battalion-fs/src/lib.rs) for the local backend,
 // so a path the OS refuses is refused here too, with the same `bad_path` code. Both are checked against ONE case table,

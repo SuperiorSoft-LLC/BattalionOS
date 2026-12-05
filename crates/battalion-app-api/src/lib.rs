@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
-//! BattalionOS app contract v1 (Apache-2.0).
+// SPDX-License-Identifier: MPL-2.0
+//! BattalionOS app contract v1 (MPL-2.0).
 //!
 //! Rules that keep it cheap to live with: unknown fields are ignored, optional parts stay optional,
 //! `contract` is a number an app and the OS compare, nothing here names an app.

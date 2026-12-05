@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Copyright (c) SuperiorSoft LLC */
 @import "tailwindcss";
 /* The kit's own classes: a workspace package sits in node_modules, which Tailwind does not scan by itself. */

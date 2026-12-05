@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: how a call reaches the OS. A page in an OS frame sends `{bos: 1, id, cmd, args}` to its parent and gets
 // `{bos: 1, id, ok, result | error}`; events (`os_fs_changed`, `os_win`, `os_notify_click`, ...) come as `{bos: 1, event, ...}`

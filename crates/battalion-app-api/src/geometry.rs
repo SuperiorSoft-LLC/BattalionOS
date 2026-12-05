@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! OS-WINDOW-1 window geometry: pure, shared by the OS and the SDKs (no GUI, no I/O).
 //!
 //! `clamp_box`, `drag_box` and `resize_box` are the first app's `popout.ts` functions (same rules, same numbers),

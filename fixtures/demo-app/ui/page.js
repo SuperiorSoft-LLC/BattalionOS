@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // The demo page's script: an external file, because the page server's policy allows no inline script.
   const out = {};
   const show = () => (document.getElementById("out").textContent = JSON.stringify(out, null, 2));

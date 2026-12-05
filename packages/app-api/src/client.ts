@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: the promise client. Every method is one documented OS call (docs/commands.md); errors are typed (errors.ts).
 import { toError } from "./errors";

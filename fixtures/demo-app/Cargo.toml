@@ -2,7 +2,7 @@
 name = "demo-app"
 version.workspace = true
 edition.workspace = true
-license = "Apache-2.0"
+license = "MPL-2.0"
 description = "Fixture app for the contract v1 tests: a library the OS runs on its own worker; also the template for new apps"
 
 [lib]

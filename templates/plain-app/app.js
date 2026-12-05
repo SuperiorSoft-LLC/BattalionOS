@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // The plain starter: one OS call on load (os_store_get, the app's own store, no permission needed) and one on each click
 // (os_store_set). bos-frame.js is the frame transport of @battalionos/app-api, as plain JavaScript (docs/apps/no-node.md).
 import { frameTransport } from "./bos-frame.js";

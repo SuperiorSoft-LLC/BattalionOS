@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Icon-only button with a tooltip and an accessible label. Every toolbar uses this.
 import type { ComponentProps, ReactNode } from "react";

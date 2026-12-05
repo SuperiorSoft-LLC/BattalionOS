@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: typed errors. The OS answers a refused call with a message that ends in its stable code, `... [leaves_root]`
 // (docs/commands.md). `toError` turns that message into one of these classes, so an app writes `if (e instanceof NotFoundError)`.

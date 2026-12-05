@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! One reader for a section of `os.json` (REF-SET-1).
 //!
 //! Each subsystem reads its own section (`logs`, `store`, `fs`...). A missing file, a missing section,

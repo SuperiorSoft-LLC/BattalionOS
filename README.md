@@ -38,7 +38,8 @@ engine; this repository holds nothing of it.
 | OS host (app manager, Armory, page runner) | `crates/battalion-host` | MPL-2.0 |
 | OS desktop shell and its UI | `crates/battalion-desktop` | MPL-2.0 |
 | OS as an Android app | `crates/battalion-android` | MPL-2.0 |
-| App contract (`app.json`, catalog, feed, ABI) | `crates/battalion-app-api` | Apache-2.0 |
-| Demo app and page-only app fixtures | `fixtures/demo-app`, `fixtures/page-app` | Apache-2.0 |
+| App contract (`app.json`, catalog, feed, ABI) | `crates/battalion-app-api` | MPL-2.0 |
+| App page client (`@battalionos/app-api`) | `packages/app-api` | MPL-2.0 |
+| Demo app and page-only app fixtures, app templates | `fixtures/`, `templates/` | MPL-2.0 |
 
-Each crate and `fixtures/demo-app` hold their own `LICENSE`; the full texts are also `LICENSE-MPL-2.0` and `LICENSE-Apache-2.0` at the root. Source files carry an `SPDX-License-Identifier` header.
+BattalionOS is licensed under the Mozilla Public License 2.0 (LICENSE-2, owner decision 2026-12-04): the full text is the root [LICENSE](LICENSE), and each crate holding its own `LICENSE` carries the same text. Source files carry an `SPDX-License-Identifier: MPL-2.0` header (`crates/battalion-host/tests/licence.rs` checks it). MPL-2.0 is file-level: an app that uses the app contract or the client unchanged keeps its own licence for its own files. Third-party code keeps its own licence.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // A usage meter: the used share fills in (animated from 0 on mount, eased on every change), a fainter band runs on to
 // where the burn lands at reset, and a thin tick marks the even pace. Tone follows the landing, not just the use.
