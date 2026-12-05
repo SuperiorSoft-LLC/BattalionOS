@@ -6,6 +6,8 @@
 //! <out>/<id>-<version>-<platform>.bosapp (+ .minisig)   one per platform; the same zip for each (a page app is the same everywhere)
 //! <out>/feed.json                                        version, contract, stateSchema, per platform: url, signature, sha256, size
 //! <out>/catalog-entry.json                               id, name, publisher, publicKey, contract, channels, platforms
+//!                                                        (+ category, description, screenshots when app.json has them)
+//! <out>/<screenshot path>                                each screenshot file app.json names, served beside the feed
 //! <out>/public.key                                       the base64 line of the signing key's .pub
 //! ```
 //!
@@ -89,6 +91,41 @@ struct EntryOut<'a> {
     contract: &'a battalion_app_api::manifest::ContractRange,
     channels: serde_json::Map<String, serde_json::Value>,
     platforms: &'a [String],
+    /// CATALOG-FIELDS-1: from app.json when it has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    screenshots: Vec<String>,
+}
+
+/// CATALOG-FIELDS-1: app.json's optional store fields: `category`, `description` and `screenshots` (each an https url, or an
+/// image file of the app folder by a plain relative path). A file is copied to the same path under `out_dir` and named by its
+/// url under `base`, so it is served beside the feed. A path that is not a safe image file of the folder is refused.
+fn store_fields(text: &str, app: &Path, out_dir: &Path, base: &str) -> Result<(Option<String>, Option<String>, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+    let mut shots = Vec::new();
+    for x in v.get("screenshots").and_then(|x| x.as_array()).map(Vec::as_slice).unwrap_or_default() {
+        let Some(rel) = x.as_str().map(str::trim) else { return Err(ArmoryError::Manifest("screenshots: each is a string".into())) };
+        if rel.starts_with("https://") {
+            shots.push(rel.to_string());
+            continue;
+        }
+        let image = matches!(rel.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"));
+        let src = app.join(rel);
+        if !safe_rel_path(rel) || !image || !src.is_file() {
+            return Err(ArmoryError::Manifest(format!("screenshot '{rel}' is not an https url or an image file in {}", app.display())));
+        }
+        let dest = out_dir.join(rel);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(&src, &dest)?;
+        shots.push(format!("{base}{rel}"));
+    }
+    Ok((s("category"), s("description"), shots))
 }
 
 /// The files of `dir` as package names, in package.mjs's order (sorted names, depth first). `skip` (the out folder) is left
@@ -235,7 +272,8 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
     let pub_line = key.public_line();
     let mut channels = serde_json::Map::new();
     channels.insert(o.channel.clone(), format!("{base}feed.json").into());
-    let entry = EntryOut { id: &manifest.id, name: &manifest.name, publisher: manifest.publisher.as_deref(), public_key: &pub_line, contract: &manifest.contract, channels, platforms: &o.platforms };
+    let (category, description, screenshots) = store_fields(&text, &o.app, &out_dir, &base)?;
+    let entry = EntryOut { id: &manifest.id, name: &manifest.name, publisher: manifest.publisher.as_deref(), public_key: &pub_line, contract: &manifest.contract, channels, platforms: &o.platforms, category, description, screenshots };
     let entry_text = serde_json::to_string_pretty(&entry).map_err(|e| ArmoryError::Io(e.to_string()))? + "\n";
     // The reader checks the writer: what the Armory would refuse is never written.
     let parsed = Feed::parse(&feed_text).map_err(|e| ArmoryError::Io(format!("the written feed does not parse: {e}")))?;

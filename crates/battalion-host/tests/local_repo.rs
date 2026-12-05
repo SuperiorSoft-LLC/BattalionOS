@@ -128,6 +128,24 @@ fn publish_list_install_and_update_from_a_local_repo() {
 }
 
 #[test]
+fn a_local_repo_screenshot_by_relative_path_is_inlined_for_the_page() {
+    // CATALOG-FIELDS-1: a path relative to catalog.json is a file in the repo; the listing carries it as a data url.
+    let w = World::new("shots");
+    w.publish("My apps", "hello", "1.0.0", &w.device, &w.device);
+    let dir = w.paths.root().join("local-repos").join("my-apps");
+    std::fs::create_dir_all(dir.join("apps/hello/shots")).unwrap();
+    std::fs::write(dir.join("apps/hello/shots/a.png"), [1u8, 2, 3]).unwrap();
+    let mut cat: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("catalog.json")).unwrap()).unwrap();
+    cat["apps"][0]["category"] = "Productivity".into();
+    cat["apps"][0]["screenshots"] = serde_json::json!(["apps/hello/shots/a.png", "apps/hello/shots/missing.png", "../outside.png", "https://x.example/b.png"]);
+    std::fs::write(dir.join("catalog.json"), cat.to_string()).unwrap();
+    let l = w.armory(vec![]).catalog().unwrap();
+    let e = l.apps.iter().find(|e| e.app.id == "hello").expect("listed");
+    assert_eq!(e.app.category.as_deref(), Some("Productivity"));
+    assert_eq!(e.app.screenshots.as_deref().unwrap(), ["data:image/png;base64,AQID", "https://x.example/b.png"], "missing and outside files are left out");
+}
+
+#[test]
 fn a_tampered_local_package_is_refused() {
     let w = World::new("tamper");
     let pkg = w.publish("My apps", "hello", "1.0.0", &w.device, &w.device);

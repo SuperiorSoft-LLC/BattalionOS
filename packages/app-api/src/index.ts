@@ -19,6 +19,7 @@ export type * from "./store.gen";
 export type * from "./open.gen";
 export type * from "./window.gen";
 export type * from "./actions.gen";
+export type * from "./catalog.gen";
 
 export interface ConnectOptions {
   /** `auto` (default): the OS when the page is in a frame, else `remote` when `remote` is given, else local. */

@@ -221,3 +221,39 @@ fn an_author_key_file_signs_and_a_password_key_is_refused() {
 
 // CORE-OUT-1: the APPS-SUBMIT-1 tests of `bos-pack submit` moved with the code into src/bin/submit/entry.rs
 // (`cargo test -p battalion-host --bin bos-pack`).
+
+#[test]
+fn app_json_store_fields_reach_the_catalog_entry_and_screenshots_are_served_beside_the_feed() {
+    // CATALOG-FIELDS-1: category, description and screenshots come from app.json when it has them.
+    let root = tmp("store");
+    let app = root.join("app");
+    copy_dir(&repo().join("fixtures/page-app"), &app);
+    std::fs::create_dir_all(app.join("shots")).unwrap();
+    std::fs::write(app.join("shots/one.png"), [137u8, 80, 78, 71]).unwrap();
+    let mut m = json(&app.join("app.json"));
+    m["category"] = "Productivity".into();
+    m["description"] = "Longer text.".into();
+    m["screenshots"] = serde_json::json!(["shots/one.png", "https://x.example/two.png"]);
+    std::fs::write(app.join("app.json"), m.to_string()).unwrap();
+    let out = root.join("out");
+    let mut o = PackOptions::new(&app, &out);
+    o.base_url = Some("https://example.invalid/r/".into());
+    pack(&o, &DeviceKey::generate().unwrap()).unwrap();
+    let e = json(&out.join("catalog-entry.json"));
+    assert_eq!((e["category"].as_str(), e["description"].as_str()), (Some("Productivity"), Some("Longer text.")));
+    assert_eq!(e["screenshots"], serde_json::json!(["https://example.invalid/r/shots/one.png", "https://x.example/two.png"]));
+    assert_eq!(std::fs::read(out.join("shots/one.png")).unwrap(), [137u8, 80, 78, 71], "the file is served beside the feed");
+    // A screenshot that is not an image file of the folder is refused, never written.
+    m["screenshots"] = serde_json::json!(["../outside.png"]);
+    std::fs::write(app.join("app.json"), m.to_string()).unwrap();
+    assert!(pack(&o, &DeviceKey::generate().unwrap()).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() { copy_dir(&p, &to.join(e.file_name())) } else { std::fs::copy(&p, to.join(e.file_name())).unwrap(); }
+    }
+}

@@ -114,6 +114,29 @@ fn catalog_v2_refusals_and_lenient_reading() {
 }
 
 #[test]
+fn catalog_store_fields_round_trip_and_an_old_catalog_still_parses() {
+    // CATALOG-FIELDS-1: category, description and screenshots are optional; an entry with them survives a write and a read.
+    let mut full = entry("full-app");
+    full["category"] = json!("Productivity");
+    full["description"] = json!("Longer text.\nTwo lines.");
+    full["screenshots"] = json!(["shots/one.png", "https://example.org/two.png"]);
+    full["somethingNewer"] = json!(true);
+    let c = Catalog::parse(&json!({"schema": 2, "apps": [full]}).to_string()).unwrap();
+    let a = &c.apps[0];
+    assert_eq!(a.category.as_deref(), Some("Productivity"));
+    assert_eq!(a.description.as_deref(), Some("Longer text.\nTwo lines."));
+    assert_eq!(a.screenshots.as_deref().unwrap(), ["shots/one.png", "https://example.org/two.png"]);
+    let again = Catalog::parse(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(again, c, "round trip");
+    // An old catalog (none of the new fields) still parses, and writes back without them.
+    let old = Catalog::parse(&json!({"schema": 2, "apps": [entry("old-app")]}).to_string()).unwrap();
+    let a = &old.apps[0];
+    assert!(a.category.is_none() && a.description.is_none() && a.screenshots.is_none());
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("category") && !text.contains("screenshots") && !text.contains("description"), "{text}");
+}
+
+#[test]
 fn feed_v1_refusals() {
     let sha = "a".repeat(64);
     let feed = |sha: &str, url: &str, sig: &str| {

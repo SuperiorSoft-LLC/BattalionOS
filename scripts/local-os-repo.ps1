@@ -169,7 +169,10 @@ function Do-Catalog {
         $m = Get-Content (Join-Path $dist 'app.json') -Raw | ConvertFrom-Json
         $out = Join-Path $appsDir $m.id
         Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms windows-x86_64 --channel stable | Out-Null
+        # CAL-PHONE-1: an entry may name its platforms (e.g. ["windows-x86_64", "android-aarch64"] for a page app that also runs
+        # on the phone OS); left out, this PC's windows-x86_64 alone, as before.
+        $plats = if ($a.platforms) { @($a.platforms) -join ',' } else { 'windows-x86_64' }
+        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms $plats --channel stable | Out-Null
         $e = Get-Content (Join-Path $out 'catalog-entry.json') -Raw | ConvertFrom-Json
         if ($Linkable) {
             # SVC-APP-1: the shape a linked local repo reads (ARMORY-LOCAL-2, in every release since 0.2.13): each channel is a
@@ -177,6 +180,10 @@ function Do-Catalog {
             # folder and nothing is fetched over the network. The feed is not signed itself (each package carries its own
             # signature), so pointing its urls at the same files changes no trust.
             foreach ($c in @($e.channels.PSObject.Properties)) { $c.Value = "apps/$($m.id)/" + ($c.Value -split '/')[-1] }
+            # CATALOG-FIELDS-1: a screenshot bos-pack copied beside the feed becomes a path relative to catalog.json too (the OS
+            # inlines it for the page); an https one stays.
+            $pre = "$base/apps/$($m.id)/"
+            if ($e.screenshots) { $e.screenshots = @($e.screenshots | ForEach-Object { if ($_.StartsWith($pre)) { "apps/$($m.id)/" + $_.Substring($pre.Length) } else { $_ } }) }
             $feedPath = Join-Path $out 'feed.json'
             $feed = Get-Content $feedPath -Raw | ConvertFrom-Json
             foreach ($p in @($feed.platforms.PSObject.Properties)) { $p.Value.url = ($p.Value.url -split '/')[-1] }

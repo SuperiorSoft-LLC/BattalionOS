@@ -3,11 +3,13 @@
 // Regenerate: UPDATE_GEN=1 pnpm vitest run test/gen.test.ts
 import { describe, expect, it } from "vitest";
 import actionsSchema from "../../../crates/battalion-app-api/schemas/actions.schema.json?raw";
+import catalogSchema from "../../../crates/battalion-app-api/schemas/catalog.schema.json?raw";
 import fsSchema from "../../../crates/battalion-app-api/schemas/fs.schema.json?raw";
 import openSchema from "../../../crates/battalion-app-api/schemas/open.schema.json?raw";
 import storeSchema from "../../../crates/battalion-app-api/schemas/store.schema.json?raw";
 import windowSchema from "../../../crates/battalion-app-api/schemas/window.schema.json?raw";
 import actionsCurrent from "../src/actions.gen.ts?raw";
+import catalogCurrent from "../src/catalog.gen.ts?raw";
 import fsCurrent from "../src/fs.gen.ts?raw";
 import openCurrent from "../src/open.gen.ts?raw";
 import storeCurrent from "../src/store.gen.ts?raw";
@@ -20,6 +22,7 @@ const cases: [string, string, string][] = [
   ["open", openSchema, openCurrent],
   ["window", windowSchema, windowCurrent],
   ["actions", actionsSchema, actionsCurrent],
+  ["catalog", catalogSchema, catalogCurrent],
 ];
 
 describe("generated types", () => {

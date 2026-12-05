@@ -124,6 +124,10 @@ pub struct Settings {
     pub sources_debounce_ms: u64,
     /// A rescan tick this much later than planned means the machine slept: the remote sources are read at once.
     pub sources_resume_gap_ms: u64,
+    /// CATALOG-FIELDS-1: a catalog entry's screenshots past this many are not listed.
+    pub max_screenshots: usize,
+    /// A local repo's screenshot file (inlined for the page) larger than this is left out.
+    pub max_screenshot_bytes: u64,
 }
 
 impl Default for Settings {
@@ -154,6 +158,8 @@ impl Default for Settings {
             sources_rescan_ms: 30_000,
             sources_debounce_ms: 400,
             sources_resume_gap_ms: 120_000,
+            max_screenshots: 8,
+            max_screenshot_bytes: 1 << 20,
         }
     }
 }

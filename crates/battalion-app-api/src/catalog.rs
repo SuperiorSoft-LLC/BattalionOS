@@ -39,6 +39,15 @@ pub struct CatalogApp {
     /// Absent = not said; the feed decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<String>>,
+    /// CATALOG-FIELDS-1, optional: the shelf a store lists the app under ("Productivity", "Developer").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// CATALOG-FIELDS-1, optional: the longer text of a detail page (`summary` is the one line of a card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// CATALOG-FIELDS-1, optional: picture urls, https or a plain path relative to the catalog (resolved like its channels).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
