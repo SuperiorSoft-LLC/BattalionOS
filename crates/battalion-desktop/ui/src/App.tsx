@@ -22,7 +22,7 @@ import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, armoryTarget, homeIcons, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
 import { frameOwner, watchFrameFocus } from "./frameFocus";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
@@ -419,9 +419,11 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
 
   const ids = useMemo(() => desktopIds(m), [m]);
   // BOS-ARMORY-APP-1: on the desktop the Armory is an app (the one holding armory.manage): its icon is an app icon like any other,
-  // and "Open Armory" opens it in the standard app window. The phone keeps its built-in Armory panel for now.
+  // and "Open Armory" opens it in the standard app window. PHONE-ARMORY-1: the phone too, once the Armory app is installed (the
+  // OS carries it); without it the phone falls back to its built-in Armory panel (and its own icon), which also keeps the
+  // pairing, package-file and PC notice flows below.
   const manager = managerOf(m);
-  const icons = useMemo(() => (phone ? iconIds(m) : desktopIds(m)), [m, phone]);
+  const icons = useMemo(() => homeIcons(m, phone), [m, phone]);
   const [armoryMissing, setArmoryMissing] = useState(false);
   // PCREPO-6: while BattalionOS is open (a phone with a paired PC) ask each PC every pcRepo.pollMinutes (longer while it is offline), and
   // again when the app comes back to the foreground. A new app or a newer version raises a notice once per version.
@@ -468,18 +470,25 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     setArmory(true);
     setPcNotices((cur) => cur.filter((x) => x.key !== n.key));
   };
+  // The phone's built-in Armory panel (the fallback, and the pairing / package-file / PC notice flows that only it has).
+  const openPanel = useCallback(() => {
+    setArmory(true);
+    void loadCatalog();
+    void os.osUpdateCheck().then(setOsInfo, () => {});
+  }, [loadCatalog, os]);
   const openArmory = useCallback(() => {
-    if (phone) {
-      setArmory(true);
-      void loadCatalog();
-      void os.osUpdateCheck().then(setOsInfo, () => {});
-    } else if (manager) {
+    const to = armoryTarget(phone, manager);
+    if (to === "app" && manager) {
       setArmoryMissing(false);
       void open(manager);
+    } else if (to === "panel") {
+      openPanel();
     } else {
       setArmoryMissing(true);
     }
-  }, [phone, manager, open, loadCatalog, os]);
+  }, [phone, manager, open, openPanel]);
+  const openPanelRef = useRef(openPanel);
+  openPanelRef.current = openPanel;
   const openArmoryRef = useRef(openArmory);
   openArmoryRef.current = openArmory;
   // PCREPO-5: a `battalion://pair` deep link (the camera read the PC's QR) and the Scan QR button, over the Android host's
@@ -490,7 +499,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     return c ? new PairBridge(c, (text) => setPairOffer((o) => ({ text, n: (o?.n ?? 0) + 1 }))) : null;
   }, []);
   useEffect(() => {
-    if (pairOffer && phone) openArmoryRef.current();
+    if (pairOffer && phone) openPanelRef.current();
   }, [pairOffer?.n, phone]);
   // DEV-INSTALL-1: a .bosapp opened with BattalionOS, shared to it, or picked in Armory > Installed > Install from file (Android
   // host, `bosPackage`): Armory opens and runs the host-checked install of that file.
@@ -505,7 +514,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       : null;
   }, []);
   useEffect(() => {
-    if (pkgIn && phone) openArmoryRef.current();
+    if (pkgIn && phone) openPanelRef.current();
   }, [pkgIn?.n, phone]);
   // PUSH-1: notices from the paired PC while BattalionOS is closed (Android host, `bosNotices`). A tapped one opens Armory >
   // Your PC on the app it names, or the app it came from when that app is on this phone.
@@ -516,7 +525,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   openRouteRef.current = (r: NoticeRoute) => {
     if (r.kind === "pc") {
       if (r.app) setPcFocus({ id: r.app, n: Date.now() });
-      openArmoryRef.current();
+      openPanelRef.current();
     } else if (r.kind === "approve") {
       setApproval({ rid: r.rid, n: Date.now() });
     } else if (r.kind === "app" && appView(m, r.id).kind === "installed") {

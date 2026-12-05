@@ -12,22 +12,25 @@
 # Every package is then checked against the OS public key (verify-minisig.mjs). An app that cannot be had, or does not
 # verify, stops the script with an error: a release never ships without one of its preinstalled apps.
 #
-#   pwsh packaging/fetch-bundled.ps1 -OutDir <folder> [-Route auto|release|build] [-PublicKey <key>] [-WorkDir <folder>]
+#   pwsh packaging/fetch-bundled.ps1 -OutDir <folder> [-Route auto|release|build] [-PublicKey <key>] [-WorkDir <folder>] [-Platform <key>]
+# PHONE-ARMORY-1: -Platform picks the package of each app (default windows-x86_64, the MSI's); android-release.yml passes
+# android-aarch64 and compiles the result into the APK (crates/battalion-android/build.rs, BOS_BUNDLED_DIR).
 # -PublicKey defaults to the OS's own (crates/battalion-desktop/tauri.conf.json plugins.updater.pubkey). A local test passes
 # a throwaway key's .pub instead, with that key in BOS_APP_SIGNING_KEY and -Route build.
 param(
     [Parameter(Mandatory)][string]$OutDir,
     [ValidateSet('auto', 'release', 'build')][string]$Route = 'auto',
     [string]$PublicKey,
-    [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "bos-bundled-$PID")
+    [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "bos-bundled-$PID"),
+    [ValidateSet('windows-x86_64', 'android-aarch64')][string]$Platform = 'windows-x86_64'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $list = (Get-Content (Join-Path $PSScriptRoot 'bundled-apps.json') -Raw | ConvertFrom-Json).apps
 if (-not $list) { throw 'packaging/bundled-apps.json names no app' }
-if (-not $PublicKey) { $PublicKey = (Get-Content (Join-Path $repo 'crates\battalion-desktop\tauri.conf.json') -Raw | ConvertFrom-Json).plugins.updater.pubkey }
+if (-not $PublicKey) { $PublicKey = (Get-Content (Join-Path $repo 'crates/battalion-desktop/tauri.conf.json') -Raw | ConvertFrom-Json).plugins.updater.pubkey }
 if (-not $PublicKey) { throw 'no OS public key to check the bundled apps with' }
-$plat = 'windows-x86_64'
+$plat = $Platform
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
@@ -62,7 +65,7 @@ function Get-FromPath($app, $dir) {
     if (-not $env:BOS_APP_SIGNING_KEY) { throw "$($app.id): BOS_APP_SIGNING_KEY is not set to sign the in-repo app $($app.path) (never a throwaway key in a release)" }
     $src = Join-Path $repo $app.path
     if (-not (Test-Path (Join-Path $src 'app.json'))) { throw "$($app.id): $($app.path) has no app.json" }
-    $pack = Join-Path $repo 'templates\page-app\scripts\package.mjs'
+    $pack = Join-Path $repo 'templates/page-app/scripts/package.mjs'
     $ErrorActionPreference = 'Continue'
     Push-Location $src
     try {

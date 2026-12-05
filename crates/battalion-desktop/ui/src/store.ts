@@ -429,6 +429,11 @@ export const ARMORY_ICON = "os:armory";
 export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
 /** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
 export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;
+/** PHONE-ARMORY-1: what "Open Armory" opens: the Armory app when one is installed (desktop and phone alike), else the phone's
+ *  built-in panel (its fallback), else on the desktop the "no Armory" notice with Repair Armory. */
+export const armoryTarget = (phone: boolean, manager: string | null): "app" | "panel" | "missing" => (manager ? "app" : phone ? "panel" : "missing");
+/** PHONE-ARMORY-1: the home screen's icons: the built-in Armory icon only on a phone without the Armory app (no duplicate). */
+export const homeIcons = (m: Model, phone: boolean): string[] => (phone && !managerOf(m) ? iconIds(m) : desktopIds(m));
 
 /** KEY-MISMATCH-UPDATE-1: the sources offering installed app `id` under another publisher key (never an update). */
 export const switchesOf = (m: Model, id: string): SourceSwitch[] => m.catalog?.switches?.[id] ?? [];

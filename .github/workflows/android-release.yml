@@ -100,6 +100,21 @@ jobs:
           yes | "$sdkm" --licenses >/dev/null || true
           "$sdkm" --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      # PHONE-ARMORY-1: the APK carries the same preinstalled apps as the desktop MSI (packaging/bundled-apps.json: the Armory and
+      # Files), as their android-aarch64 packages, gathered and verified with the OS key exactly like os-desktop-release.yml
+      # (each repo's latest release, or its pinned commit built and signed with the OS updater key). build.rs compiles the folder
+      # named by BOS_BUNDLED_DIR into the OS; at start the phone installs them like the desktop's bundled/ folder. One missing
+      # or unverified app fails the run: no APK ships without them.
+      - name: Gather the preinstalled apps for the phone (packaging/fetch-bundled.ps1 -Platform android-aarch64)
+        shell: pwsh
+        env:
+          BOS_APP_SIGNING_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'bundled'
+          & ./packaging/fetch-bundled.ps1 -OutDir $out -Platform android-aarch64
+          & ./packaging/check-carried.ps1 -Dir $out -Platform android-aarch64
+          "BOS_BUNDLED_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build the APK (arm64)

@@ -333,8 +333,20 @@ pub fn app_icon_path(paths: &Paths, id: &str) -> Option<std::path::PathBuf> {
 }
 
 /// BOS-ARMORY-APP-1: the folder beside the OS executable that holds the apps the OS carries (`bundled/`, laid down by the MSI).
+/// PHONE-ARMORY-1: a device with no install folder (Android) names its own with [`set_bundled_dir`] once, at start.
 pub fn bundled_dir() -> Option<std::path::PathBuf> {
+    if let Some(d) = BUNDLED_DIR_SET.get() {
+        return Some(d.clone());
+    }
     Some(std::env::current_exe().ok()?.parent()?.join(battalion_host::armory::BUNDLED_DIR))
+}
+
+static BUNDLED_DIR_SET: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// PHONE-ARMORY-1: where this OS keeps the apps it carries, when that is not beside the executable (Android stages them from
+/// its build into its home, `battalion_host::armory::stage_carried`). The first call wins.
+pub fn set_bundled_dir(dir: std::path::PathBuf) {
+    let _ = BUNDLED_DIR_SET.set(dir);
 }
 
 pub fn app_id_of_label(label: &str) -> Option<&str> {

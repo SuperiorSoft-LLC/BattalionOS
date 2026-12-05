@@ -7,6 +7,10 @@
 //! - its own update: the APK feed and Android's installer (BOS-AND-SELFUPDATE-1, `selfupdate.rs`).
 
 pub mod selfupdate;
+/// PHONE-ARMORY-1: the apps this build carries (build.rs, from BOS_BUNDLED_DIR); empty in a dev build.
+pub mod carried {
+    include!(concat!(env!("OUT_DIR"), "/carried.rs"));
+}
 #[cfg(target_os = "android")]
 mod notices_jni;
 
@@ -97,6 +101,9 @@ pub fn run() {
             // REMOTE-APPROVE-1: approve or decline the PC's install requests from this phone.
             os_pc_approvals,
             os_pc_approval_answer,
+            // PHONE-ARMORY-1: the Armory app's page calls (as on the desktop) and "Repair Armory" from the OS's own copy.
+            os_frame_armory,
+            os_armory_repair,
             selfupdate::os_update_state,
             selfupdate::os_update_check,
             selfupdate::os_update_install,
@@ -124,6 +131,10 @@ pub fn run() {
             if let Err(e) = battalion_host::firstrun::seed_source_list(&paths, &sources) {
                 eprintln!("catalog sources: {e}");
             }
+            // PHONE-ARMORY-1: the apps this build carries live in <home>/bundled (a phone has no folder beside an exe); the
+            // desktop's ensure / Repair Armory read them there.
+            let carried_dir = paths.root().join(battalion_host::armory::BUNDLED_DIR);
+            battalion_desktop::host::set_bundled_dir(carried_dir.clone());
             // BOS-DEFAULT-INF: the plan's apps are installed on the first open, as on the desktop (once; a removed app stays removed).
             let host = Host::new(paths, &app.package_info().version.to_string()).with_first_run_plan(PLAN);
             if let Some(id) = &plan.hold {
@@ -148,12 +159,21 @@ pub fn run() {
             // on a phone) and coming back to the front reads them at once (below).
             battalion_desktop::sources::start(app.handle().clone());
             // BOS-AND-SAFE-1: safe mode installs nothing on its own (as on the desktop).
-            if !safe_mode {
-                let h2 = app.handle().clone();
-                std::thread::spawn(move || {
-                    battalion_desktop::host::run_first_run(&h2, &h2.state::<Host>());
-                });
-            }
+            // PHONE-ARMORY-1: the carried apps are written to <home>/bundled first (also in safe mode, so Repair Armory has them),
+            // then, as on the desktop, each one missing, broken or older is installed from them before the first-run plan.
+            let h2 = app.handle().clone();
+            std::thread::spawn(move || {
+                match battalion_host::armory::stage_carried(&carried_dir, carried::CARRIED) {
+                    Ok(n) if n > 0 => oslog::line(format!("carried apps: {n} file(s) written to {}", carried_dir.display())),
+                    Ok(_) => {}
+                    Err(e) => oslog::line(format!("carried apps: {e}")),
+                }
+                if !safe_mode {
+                    let host = h2.state::<Host>();
+                    tauri::async_runtime::block_on(battalion_desktop::commands::ensure_bundled(&h2, &host));
+                    battalion_desktop::host::run_first_run(&h2, &host);
+                }
+            });
             // BOS-AND-SELFUPDATE-1: an OS update stopped the apps and wrote what ran; this start (the new version, or the old one
             // when Android's install did not happen) starts them again. Then the OS reads its own feed, and every few hours after.
             let h3 = app.handle().clone();

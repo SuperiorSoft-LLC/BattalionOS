@@ -2,6 +2,7 @@
 //! The os_* command list and the window capabilities are the desktop's own (one source): the list is read from
 //! battalion-desktop's build.rs, the capabilities from its folder.
 fn main() {
+    carried();
     let desk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../battalion-desktop");
     let text = std::fs::read_to_string(desk.join("build.rs")).expect("battalion-desktop/build.rs");
     println!("cargo:rerun-if-changed={}", desk.join("build.rs").display());
@@ -20,4 +21,38 @@ fn main() {
             .app_manifest(tauri_build::AppManifest::new().commands(Box::leak(commands.into_boxed_slice()))),
     )
     .expect("tauri build");
+}
+
+/// PHONE-ARMORY-1: the apps this build carries (the Armory, Files: packaging/bundled-apps.json), from the folder named by
+/// BOS_BUNDLED_DIR at build time (android-release.yml fills it with packaging/fetch-bundled.ps1 -Platform android-aarch64).
+/// Each `<id>-<version>-android-aarch64.bosapp` and its `.minisig` is compiled in (`$OUT_DIR/carried.rs`, the CARRIED list);
+/// at start the OS writes them to its home and installs them like the desktop's `bundled/` folder. Unset: a dev build carries
+/// none. Set to a folder without a signature for a package: the build fails (a package is never carried unsigned).
+fn carried() {
+    println!("cargo:rerun-if-env-changed=BOS_BUNDLED_DIR");
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("carried.rs");
+    let mut items: Vec<(String, String)> = Vec::new();
+    if let Some(dir) = std::env::var_os("BOS_BUNDLED_DIR").filter(|d| !d.is_empty()) {
+        let dir = std::path::PathBuf::from(dir);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let rd = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("BOS_BUNDLED_DIR {}: {e}", dir.display()));
+        let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with("-android-aarch64.bosapp")).collect();
+        names.sort();
+        assert!(!names.is_empty(), "BOS_BUNDLED_DIR {} holds no *-android-aarch64.bosapp", dir.display());
+        for n in names {
+            let sig = format!("{n}.minisig");
+            assert!(dir.join(&sig).is_file(), "BOS_BUNDLED_DIR: {n} has no {sig}");
+            for f in [n, sig] {
+                let p = dir.join(&f);
+                println!("cargo:rerun-if-changed={}", p.display());
+                items.push((f, p.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    let mut code = String::from("/// The packages this build carries: (file name, bytes).\npub const CARRIED: &[(&str, &[u8])] = &[\n");
+    for (name, path) in &items {
+        code.push_str(&format!("    ({name:?}, include_bytes!({path:?})),\n"));
+    }
+    code.push_str("];\n");
+    std::fs::write(&out, code).expect("write carried.rs");
 }

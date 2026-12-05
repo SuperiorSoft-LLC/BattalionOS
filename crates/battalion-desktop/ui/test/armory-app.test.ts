@@ -6,7 +6,7 @@ import rs from "../../src/armory_calls.rs?raw";
 import { describe, expect, it } from "vitest";
 import { answer, ARMORY_COMMANDS, ARMORY_HOLDERS, armoryEventsFor, type FrameBackend, type FrameEntry } from "../src/frames";
 import { nativeBackend } from "../src/nativeWindow";
-import { managerOf, initial, reduce } from "../src/store";
+import { managerOf, armoryTarget, homeIcons, ARMORY_ICON, initial, reduce } from "../src/store";
 import type { InstalledApp } from "../src/os";
 
 const winA = { name: "armory" };
@@ -99,5 +99,24 @@ describe("Open Armory on the desktop", () => {
     m = reduce(m, { type: "installed-loaded", apps: [app("files")] });
     expect(Object.keys(m.wins ?? {})).toEqual(["files"]);
     expect(managerOf(m)).toBeNull();
+  });
+});
+
+describe("Open Armory on the phone (PHONE-ARMORY-1)", () => {
+  const app = (id: string, manager?: boolean): InstalledApp => ({ id, version: "1.0.0", state: "installed", channel: "stable", ...(manager ? { manager } : {}) });
+  it("opens the Armory app once the OS has installed its carried copy, the built-in panel only without it", () => {
+    expect(armoryTarget(true, "armory")).toBe("app");
+    expect(armoryTarget(true, null)).toBe("panel");
+    expect(armoryTarget(false, "armory")).toBe("app");
+    expect(armoryTarget(false, null)).toBe("missing");
+  });
+  it("shows one Armory icon on the home screen: the app's when installed, else the built-in one", () => {
+    const without = reduce(initial, { type: "installed-loaded", apps: [app("files")] });
+    expect(homeIcons(without, true)).toEqual([ARMORY_ICON, "files"]);
+    const withApp = reduce(initial, { type: "installed-loaded", apps: [app("armory", true), app("files")] });
+    expect(homeIcons(withApp, true)).not.toContain(ARMORY_ICON);
+    expect(homeIcons(withApp, true)).toContain("armory");
+    expect(homeIcons(withApp, false)).toEqual(homeIcons(withApp, true));
+    expect(homeIcons(without, false)).not.toContain(ARMORY_ICON);
   });
 });

@@ -8,6 +8,9 @@
 //! repair  the bundled copy replaces whatever is installed ("Repair Armory"); the app's data stays
 //! ```
 //!
+//! PHONE-ARMORY-1: a device with no install folder (Android: the OS is one APK) carries the same packages inside its build
+//! and writes them to a `bundled/` folder in its own home with [`stage_carried`] before `ensure`; the rules above are the same.
+//!
 //! The copy is checked like a package file (size, signature against the OS key only, unpack limits, manifest, the privileged
 //! gate) and placed like a catalog install on the `stable` channel, so it updates from its catalog entry afterwards (that
 //! entry's key must be the OS key too: the key is pinned, a different one is refused as `KeyChanged`).
@@ -180,6 +183,40 @@ impl Armory {
     }
 }
 
+/// PHONE-ARMORY-1: write the packages a build carries inside itself (`(file name, bytes)`) into `dir`, so [`Armory::ensure_bundled`]
+/// and [`Armory::repair_bundled`] read them like an install folder. A file already there with the same bytes is left alone; a
+/// changed one is replaced through a temporary file (no half-written package is ever read); a carried kind of file
+/// (`.bosapp`, `.minisig`) that the build no longer carries is deleted, so an OS update that drops or upgrades an app leaves no
+/// stale copy. Only plain file names are taken. Returns how many files were written.
+pub fn stage_carried(dir: &Path, carried: &[(&str, &[u8])]) -> io::Result<usize> {
+    std::fs::create_dir_all(dir)?;
+    let plain = |n: &str| !n.is_empty() && !n.contains(['/', '\\']) && n != "." && n != ".." && (n.ends_with(".bosapp") || n.ends_with(".bosapp.minisig"));
+    let mut written = 0;
+    for (name, bytes) in carried {
+        if !plain(name) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a carried package name: {name:?}")));
+        }
+        let path = dir.join(name);
+        if std::fs::read(&path).is_ok_and(|b| b == *bytes) {
+            continue;
+        }
+        let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, bytes)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        written += 1;
+    }
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if plain(&n) && !carried.iter().any(|(c, _)| *c == n) && e.path().is_file() {
+            std::fs::remove_file(e.path())?;
+        }
+    }
+    Ok(written)
+}
+
 fn newer(a: &str, b: &str) -> bool {
     match (battalion_app_api::Version::parse(a), battalion_app_api::Version::parse(b)) {
         (Some(a), Some(b)) => a > b,
@@ -190,6 +227,38 @@ fn newer(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carried_packages_are_staged_updated_and_pruned() {
+        let root = std::env::temp_dir().join(format!("bos-carried-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("bundled");
+        let a1: &[(&str, &[u8])] = &[("armory-1.2.0-android-aarch64.bosapp", b"pkg"), ("armory-1.2.0-android-aarch64.bosapp.minisig", b"sig")];
+        assert_eq!(stage_carried(&dir, a1).unwrap(), 2);
+        assert_eq!(std::fs::read(dir.join("armory-1.2.0-android-aarch64.bosapp")).unwrap(), b"pkg");
+        // The same bytes again: nothing is written.
+        assert_eq!(stage_carried(&dir, a1).unwrap(), 0);
+        // Something else in the folder that is not a package stays.
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        // An OS update carries a newer Armory: the old copy goes, the new one is there, no temp file is left.
+        let a2: &[(&str, &[u8])] = &[("armory-1.3.0-android-aarch64.bosapp", b"pkg2"), ("armory-1.3.0-android-aarch64.bosapp.minisig", b"sig2")];
+        assert_eq!(stage_carried(&dir, a2).unwrap(), 2);
+        let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["armory-1.3.0-android-aarch64.bosapp", "armory-1.3.0-android-aarch64.bosapp.minisig", "notes.txt"]);
+        // A changed file under the same name is replaced.
+        let a3: &[(&str, &[u8])] = &[("armory-1.3.0-android-aarch64.bosapp", b"fixed"), ("armory-1.3.0-android-aarch64.bosapp.minisig", b"sig2")];
+        assert_eq!(stage_carried(&dir, a3).unwrap(), 1);
+        assert_eq!(std::fs::read(dir.join("armory-1.3.0-android-aarch64.bosapp")).unwrap(), b"fixed");
+        // A build that carries nothing (a dev build) leaves an empty folder: ensure_bundled then does nothing.
+        assert_eq!(stage_carried(&dir, &[]).unwrap(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Only plain package names.
+        for bad in ["../x.bosapp", "a/b.bosapp", "x.exe", ""] {
+            assert!(stage_carried(&dir, &[(bad, b"z")]).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_bundled_name_splits_into_id_and_version() {

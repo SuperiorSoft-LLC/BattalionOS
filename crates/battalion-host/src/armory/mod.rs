@@ -48,7 +48,7 @@ pub(crate) mod sig;
 pub mod trust;
 pub mod update;
 
-pub use bundled::{Bundled, BundledOutcome, BUNDLED_DIR};
+pub use bundled::{stage_carried, Bundled, BundledOutcome, BUNDLED_DIR};
 pub use catalog::{CatalogEntry, Listing};
 pub use sig::key_fingerprint;
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};

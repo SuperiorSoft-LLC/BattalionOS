@@ -680,6 +680,13 @@ broken (failed, its files gone or unreadable) or older than the bundled copy; a 
 It is installed on the `stable` channel, so it updates from its own catalog entry like any app (that entry's `publicKey` must
 be the OS key: the key is pinned at the first install).
 
+On Android (PHONE-ARMORY-1) the APK carries the same apps as their `android-aarch64` packages, compiled into the OS
+(`android-release.yml` gathers them with `packaging/fetch-bundled.ps1 -Platform android-aarch64` into `BOS_BUNDLED_DIR`, which
+`crates/battalion-android/build.rs` reads). At each start they are written to `<home>/bundled` (`stage_carried`: unchanged
+files are left alone, a package the build no longer carries is deleted), then the same rules apply, and `os_armory_repair`
+reads that folder. With the Armory app installed the phone's "Open Armory" opens it; the built-in panel is the fallback
+without it (and still serves pairing, package files and PC notices).
+
 ## Events (emitted to all windows)
 
 | Event | Payload |
