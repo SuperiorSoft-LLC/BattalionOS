@@ -92,7 +92,11 @@ impl Armory {
     /// Is a newer version offered? Downloads nothing.
     pub fn check_update(&self, id: &str, channel: Option<&str>) -> Result<Available> {
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        let entry = self.find(id)?;
+        let entry = self.find_pinned(id, &cur.public_key)?;
+        // KEY-MISMATCH-UPDATE-1: a version under another key than the pinned one is no update (the update would refuse it).
+        if !cur.public_key.trim().is_empty() && entry.app.public_key.trim() != cur.public_key.trim() {
+            return Ok(Available { id: id.into(), installed: cur.version.clone(), available: cur.version, newer: false, stale: false });
+        }
         let channel = channel.map(str::to_string).or_else(|| self.load_meta(id).map(|m| m.channel)).unwrap_or_else(|| "stable".into());
         let (feed, stale) = self.feed(&entry.app, &channel)?;
         let newer = match (Version::parse(&feed.version), Version::parse(&cur.version)) {
@@ -108,7 +112,8 @@ impl Armory {
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
         let meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
         let channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
-        let entry = self.find(id)?;
+        // KEY-MISMATCH-UPDATE-1: the entry signed by the pinned key, wherever it is listed.
+        let entry = self.find_pinned(id, &cur.public_key)?;
         let key = entry.app.public_key.trim().to_string();
         let aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
         // The state and key are refused before anything is downloaded.

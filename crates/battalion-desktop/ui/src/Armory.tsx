@@ -13,7 +13,7 @@ import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInsta
 import { offerOf, pairConfirmText } from "./pairLink";
 import { INSTALL_FROM_FILE, INSTALL_FROM_FILE_HINT } from "./packageIn";
 import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
+import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, sourceLabel, switchConfirmText, switchesOf, testOfferOf, waitText, type Model } from "./store";
 
 export interface ArmoryActions {
   install(id: string): void;
@@ -25,6 +25,8 @@ export interface ArmoryActions {
   rollback(id: string): void;
   /** ARMORY-CHANNEL-SWITCH: move the app to another channel (installs nothing). */
   setChannel(id: string, channel: string): void;
+  /** KEY-MISMATCH-UPDATE-1: install another publisher's version and pin its key (after the fingerprint confirm). */
+  switchSource?(id: string, source: string, fingerprint: string): void;
   remove(id: string): void;
   /** Clears a failed action's error. */
   dismiss(id: string): void;
@@ -226,6 +228,10 @@ function AppPage({ m, id, a, back, folder }: { m: Model; id: string; a: ArmoryAc
   const note = channelText(channelNoteOf(m, id));
   const busy = op?.kind === "working" || v.kind === "installing";
   const [confirm, setConfirm] = useState(false);
+  // KEY-MISMATCH-UPDATE-1: another publisher's versions (a Dev local repo, or the release after a test version): a switch, never an update.
+  const switches = v.kind === "installed" && a.switchSource ? switchesOf(m, id).filter((s) => s.fingerprint && s.version && !s.unavailable) : [];
+  const [ask, setAsk] = useState<string | null>(null);
+  const asking = switches.find((s) => s.source === ask);
   return (
     <div className="flex flex-col gap-3 p-4">
       <Button variant="ghost" size="sm" className="self-start" onClick={back}>
@@ -256,6 +262,31 @@ function AppPage({ m, id, a, back, folder }: { m: Model; id: string; a: ArmoryAc
       {v.kind === "failed" && !op && <RefusalBanner text={`Install failed: ${v.error}`} onDismiss={() => a.dismiss(id)} />}
       <OpError m={m} id={id} a={a} />
       {reinstall.view}
+      {asking && !busy && (
+        <ConfirmBlock
+          label={`Switch ${labelOf(m, id)} to ${sourceLabel(asking.source)}`}
+          text={switchConfirmText(labelOf(m, id), asking)}
+          confirm={asking.newer ? "Install test version" : "Switch"}
+          onConfirm={() => {
+            setAsk(null);
+            a.switchSource?.(id, asking.source, asking.fingerprint!);
+          }}
+          onCancel={() => setAsk(null)}
+        />
+      )}
+      {switches.length > 0 && !busy && (
+        <div className="flex flex-col gap-1 text-sm" data-switches={id}>
+          <span className="text-xs text-muted-foreground">Other publishers (switch source)</span>
+          {switches.map((s) => (
+            <div key={s.source} className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setAsk(s.source)}>
+                {s.newer ? `Test version ${s.version} from ${sourceLabel(s.source)}` : `Switch to ${sourceLabel(s.source)} (${s.version})`}
+              </Button>
+              <span className="font-mono text-xs text-muted-foreground">key {s.fingerprint}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {confirm && !busy && (
         <ConfirmBlock
           label={`Remove ${labelOf(m, id)}`}
@@ -444,6 +475,7 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
     const op = m.ops[id];
     const busy = op?.kind === "working" || appView(m, id).kind === "installing";
     const newer = availableOf(m, id);
+    const test = !newer && a.switchSource ? testOfferOf(m, id) : null;
     return (
       <div key={id} className="flex flex-col gap-1" data-installed={id}>
         <ListRow
@@ -457,6 +489,11 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
               {!busy && newer && (
                 <Button size="xs" onClick={() => a.update(id)} aria-label={`Update ${labelOf(m, id)}`}>
                   Update
+                </Button>
+              )}
+              {!busy && test && (
+                <Button size="xs" variant="outline" onClick={() => setPage(id)} aria-label={`Test version ${test.version} of ${labelOf(m, id)} from ${sourceLabel(test.source)}`}>
+                  Test {test.version}
                 </Button>
               )}
               <Button size="xs" variant="outline" onClick={() => setPage(id)} aria-label={`Open ${labelOf(m, id)} page`}>

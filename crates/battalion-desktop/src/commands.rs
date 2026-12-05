@@ -927,18 +927,25 @@ pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 pub(crate) async fn catalog(host: &Host) -> R<Value> {
     let a = host.armory.clone();
     // The offered version needs each app's feed: read here, off the UI thread; a feed that cannot be read is just "no version".
-    let (l, offered) = blocking(move || {
+    let (l, offered, switches) = blocking(move || {
         let l = a.catalog()?;
         // AND-2: and whether this device can install it (the catalog's `platforms`, else the feed's packages), with the reason.
         // LOCAL-REPO-1: an app a local repo publishes on another channel only is offered on that channel.
         let offered: Vec<battalion_host::armory::Offer> = l.apps.iter().map(|e| a.offer(e, default_channel(&e.app))).collect();
         // DEV-INSTALL-1: a test app from a paired PC's local repo: the fingerprint of its own publisher key, for the confirm.
         let test_keys: Vec<Option<String>> = l.apps.iter().map(|e| a.pc_test_key(e)).collect();
-        Ok::<_, battalion_host::armory::ArmoryError>((l, offered.into_iter().zip(test_keys).collect::<Vec<_>>()))
+        // KEY-MISMATCH-UPDATE-1: each installed app's sources. Reading them also caches the pinned publisher's feed when another
+        // source's entry is the listed one, so "Update" is that publisher's. The other keys' offers are "Test version" switches.
+        let switches: std::collections::BTreeMap<String, Vec<battalion_host::armory::SourceOffer>> =
+            a.installed_offers(&l).into_iter().map(|(id, o)| (id, o.into_iter().filter(|o| !o.same_key).collect::<Vec<_>>())).filter(|(_, o)| !o.is_empty()).collect();
+        Ok::<_, battalion_host::armory::ArmoryError>((l, offered.into_iter().zip(test_keys).collect::<Vec<_>>(), switches))
     })
     .await?
     .map_err(|e| e.to_string())?;
-    Ok(catalog_json(&l, offered, host.armory.settings().max_screenshots))
+    let mut out = catalog_json(&l, offered, host.armory.settings().max_screenshots);
+    // KEY-MISMATCH-UPDATE-1: {id: [{source, fromLocalRepo, channel, version, newer, sameKey: false, fingerprint, unavailable}]}
+    out["switches"] = json!(switches);
+    Ok(out)
 }
 
 /// The page's view of a listing: every catalog field and, from the offered feed, its version, notes and package size
@@ -1087,6 +1094,33 @@ fn update_err(id2: String, e: ArmoryError) -> R<Value> {
     }
 }
 
+/// KEY-MISMATCH-UPDATE-1: install the version `source` offers for app `id` in place of the installed one and pin that source's
+/// publisher key ("Test version X from <source>", and the way back to the release). `fingerprint` is the key fingerprint the
+/// person confirmed; another one is refused with the real one and changes nothing. The app's data is kept.
+#[tauri::command]
+pub async fn os_switch_app_source(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: String) -> R<Value> {
+    authorize_shell(window.label(), "os_switch_app_source").map_err(|e| e.to_string())?;
+    switch_app_source(&app, &host, id, source, fingerprint).await
+}
+
+/// The body of `os_switch_app_source` (and `os_armory_switch_source`).
+pub(crate) async fn switch_app_source(app: &AppHandle, host: &Host, id: String, source: String, fingerprint: String) -> R<Value> {
+    let a = host.armory.clone();
+    let id2 = id.clone();
+    let r = blocking(move || a.switch_source(&id, &source, &fingerprint, &UpdateOptions::default())).await?;
+    match r {
+        Ok(u) => {
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(app, host, Change::Updated(u)).await;
+            Ok(out)
+        }
+        Err(e) => {
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
 /// ARMORY-CHANNEL-SWITCH: move app `id` to another channel its catalog entry lists. Nothing is installed: only the channel is
 /// saved, the channel's feed is read (so the list shows its version), and every window hears the change. An update from there
 /// still refuses a version that is not newer than the installed one (never a silent downgrade).
@@ -1103,7 +1137,7 @@ pub(crate) async fn set_app_channel(app: &AppHandle, host: &Host, id: String, ch
     blocking(move || -> battalion_host::armory::Result<()> {
         a.set_channel(&id, &channel)?;
         // A channel with no feed yet (404, offline, nothing cached) is no offer, not an error.
-        let entry = a.find(&id)?;
+        let entry = a.update_entry(&id)?;
         let _ = a.feed(&entry.app, &channel);
         Ok(())
     })
@@ -1870,7 +1904,7 @@ pub async fn os_shell_win(window: WebviewWindow, app: AppHandle, host: State<'_,
 
 /// `stable` when the app has it, else its first channel.
 fn default_channel(app: &battalion_app_api::CatalogApp) -> &str {
-    if app.channels.contains_key("stable") { "stable" } else { app.channels.keys().next().map(String::as_str).unwrap_or("stable") }
+    battalion_host::armory::default_channel(app)
 }
 
 // ---- LOCAL-REPO-1: local repos -----------------------------------------------------------------
@@ -2133,6 +2167,7 @@ pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: Stri
             let kind = match &c {
                 Confirm::Unsigned { .. } => "unsigned",
                 Confirm::ReplacesCatalog { .. } => "replacesCatalog",
+                Confirm::ReplacesPublisher { .. } => "replacesPublisher",
             };
             Ok(json!({"confirm": kind, "message": c.to_string(), "path": path}))
         }
@@ -2267,6 +2302,7 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
         c::ROLLBACK => rollback_app(app, host, target()?).await,
         c::REMOVE => remove_app(app, host, target()?).await,
         c::SET_CHANNEL => set_app_channel(app, host, target()?, need(args, "channel", cmd)?).await.map(|()| Value::Null),
+        c::SWITCH_SOURCE => switch_app_source(app, host, target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?).await,
         c::INSTALL_FROM_FOLDER => install_from_folder(app, host, need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")).await,
         c::LOCAL_REPOS => local_repos(host).await,
         c::LOCAL_REPO_ADD => local_repo_add(host, need(args, "name", cmd)?).await,

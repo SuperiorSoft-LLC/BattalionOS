@@ -91,8 +91,8 @@ impl Armory {
                 let channel = meta.map(|m| m.channel);
                 let (name, icon) = self.card_of(&id, &cur.version);
                 let previous = cur.previous.clone().filter(|v| self.paths.version_dir(&id, v).is_ok_and(|d| d.join("app.json").is_file()));
-                let available = self.cached_newer(&id, &cur.version, channel.as_deref());
-                let channel_version = self.cached_version(&id, channel.as_deref());
+                let available = self.cached_newer(&id, &cur.version, channel.as_deref(), &cur.public_key);
+                let channel_version = self.cached_version(&id, channel.as_deref(), &cur.public_key);
                 let channels = channels_of.remove(&id).unwrap_or_default();
                 let local = self.local_install(&id);
                 out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local });
@@ -108,10 +108,10 @@ impl Armory {
     pub fn set_channel(&self, id: &str, channel: &str) -> Result<()> {
         self.paths.app_dir(id)?;
         let _lock = self.lock_app(id)?;
-        if self.load_current(id)?.is_none() {
+        let Some(cur) = self.load_current(id)? else {
             return Err(ArmoryError::NotInstalled(id.into()));
-        }
-        let entry = self.find(id)?;
+        };
+        let entry = self.find_pinned(id, &cur.public_key)?;
         if !entry.app.channels.contains_key(channel) {
             return Err(ArmoryError::NoChannel { id: id.into(), channel: channel.into() });
         }

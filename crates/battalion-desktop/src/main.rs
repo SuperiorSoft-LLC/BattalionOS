@@ -192,6 +192,7 @@ fn main() {
             os_update_app,
             os_update_later,
             os_set_app_channel,
+            os_switch_app_source,
             os_rollback_app,
             os_remove_app,
             os_exit,

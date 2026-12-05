@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // The shell's state, pure so every app state, offline and failed install are tested without a window. One owner: the model; the views
 // only read it through the selectors below. Nothing here names an app.
-import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady } from "./os";
+import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady, SourceSwitch } from "./os";
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
@@ -429,3 +429,15 @@ export const ARMORY_ICON = "os:armory";
 export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
 /** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
 export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;
+
+/** KEY-MISMATCH-UPDATE-1: the sources offering installed app `id` under another publisher key (never an update). */
+export const switchesOf = (m: Model, id: string): SourceSwitch[] => m.catalog?.switches?.[id] ?? [];
+/** The newer version another publisher offers ("Test version X from <source>"), when this device can install it. */
+export const testOfferOf = (m: Model, id: string): SourceSwitch | null => switchesOf(m, id).find((s) => s.newer && !!s.fingerprint && !s.unavailable && !!s.version) ?? null;
+/** A source as a person reads it: a local repo by its name, a paired PC as "your PC", a catalog url as it is. */
+export const sourceLabel = (source: string): string => (source.startsWith("local:") ? source.slice(6) : source.startsWith("pc:") ? "your PC" : source);
+/** The confirm before a source switch: the new key's fingerprint, that it replaces the publisher, that data is kept, the way back. */
+export const switchConfirmText = (app: string, s: SourceSwitch): string =>
+  `Install ${app}${s.version ? ` ${s.version}` : ""} from ${sourceLabel(s.source)}? It is signed by another publisher, key fingerprint ${s.fingerprint}. ` +
+  `This replaces the installed app's publisher: from now on its updates come from ${sourceLabel(s.source)} only. Its data is kept. ` +
+  `To go back, open Details and switch to the release source.`;
