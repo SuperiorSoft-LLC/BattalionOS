@@ -47,6 +47,9 @@ pub fn run() {
             os_update_app,
             os_update_later,
             os_set_app_channel,
+            os_switch_app_source,
+            os_update_app_local,
+            os_app_back_to_release,
             os_rollback_app,
             os_remove_app,
             os_exit,
@@ -70,17 +73,30 @@ pub fn run() {
             os_open_with_pick,
             os_open_with_defaults,
             os_frame_open_file_take,
+            // PHONE-PICKER-BUG-1 add-on: the OS capabilities of an app's page on the phone (keystore.*, net.*, schedule.*: OS-GAP-NET-1's
+            // os_cap_call), the origin sheet and Settings > Connections, and the keystore sheet the page's keystore.* unlocks through.
+            os_frame_cap,
+            os_net_origin_answer,
+            os_net_grants,
+            os_net_grant_revoke,
+            os_keystore_status,
+            os_keystore_create,
+            os_keystore_unlock,
+            os_keystore_lock,
+            os_keystore_settings,
             // PCREPO-4: "Your PC", the paired PC as an Armory source.
             os_pc_sources,
             os_pc_pair_check,
             os_pc_pair,
             os_pc_unpair,
             os_pc_auto_update,
+            // DEV-INSTALL-1: Developer installs (the test apps of the paired PC's local repos).
+            os_developer_installs,
+            // DEV-INSTALL-1: install an app from a package file handed over by open with, share or the picker (MainActivity bosPackage).
+            os_install_from_folder,
             // REMOTE-APPROVE-1: approve or decline the PC's install requests from this phone.
             os_pc_approvals,
             os_pc_approval_answer,
-            os_pc_services,
-            os_pc_services_answer,
             selfupdate::os_update_state,
             selfupdate::os_update_check,
             selfupdate::os_update_install,
@@ -109,11 +125,15 @@ pub fn run() {
                 eprintln!("catalog sources: {e}");
             }
             // BOS-DEFAULT-INF: the plan's apps are installed on the first open, as on the desktop (once; a removed app stays removed).
-            let host = Host::new(paths).with_first_run_plan(PLAN);
+            let host = Host::new(paths, &app.package_info().version.to_string()).with_first_run_plan(PLAN);
             if let Some(id) = &plan.hold {
                 host.sup.hold(id);
             }
             app.manage(host);
+            // PHONE-PICKER-BUG-1 add-on: a page's keystore.* / net.* prompts and schedule wakes reach the shell through the app handle
+            // (as on the desktop), and the keystore's lock state (the idle lock too) goes to the shell and every page.
+            battalion_desktop::commands::set_app_handle(app.handle().clone());
+            battalion_desktop::commands::watch_keystore(app.handle().clone());
             for (id, r) in app.state::<Host>().sup.recover_all() {
                 if let Err(e) = r {
                     eprintln!("recover {id}: {e:?}");
@@ -124,6 +144,9 @@ pub fn run() {
                 let _ = tauri::Emitter::emit(&handle, battalion_desktop::events::ARMORY_PROGRESS, p);
             });
             app.state::<Host>().armory.set_progress_sink(Some(sink));
+            // SOURCES-LIVE-1: the OS notices source changes by itself: a timer reads the local and the remote sources (no file watch
+            // on a phone) and coming back to the front reads them at once (below).
+            battalion_desktop::sources::start(app.handle().clone());
             // BOS-AND-SAFE-1: safe mode installs nothing on its own (as on the desktop).
             if !safe_mode {
                 let h2 = app.handle().clone();
@@ -159,6 +182,12 @@ pub fn run() {
             oslog::line("start: setup done, the shell window is built");
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("run BattalionOS");
+        .build(tauri::generate_context!())
+        .expect("build BattalionOS")
+        .run(|_, ev| {
+            // SOURCES-LIVE-1: the phone came back to the front: read the sources now (a catalog may have changed meanwhile).
+            if let tauri::RunEvent::Resumed = ev {
+                battalion_desktop::sources::nudge(battalion_desktop::sources::Nudge::Resume);
+            }
+        });
 }

@@ -8,8 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { retryOnLocked } from "./keystore";
-import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, SERVICES_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -42,7 +41,7 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
 /** OPEN-WITH-1: the shell's chooser: the app the person picked and whether to always use it, or null when cancelled. */
 export type ChooseOpenWith = (req: { path: string; ext: string; choose: OpenWithCandidate[] }) => Promise<{ appId: string; always: boolean } | null>;
 
-export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, askUnlock }: { /** CM-UI3: a Services or Armory call found the keystore locked: the shell asks for the passphrase (true once unlocked) and the call runs again. */ askUnlock?: (why: string) => Promise<boolean>; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
+export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots }: { /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
   // AND-3: on Android every app's page runs in its own process slot (the host's channel); everywhere else in a frame here.
   const slots = useMemo(() => (given === undefined ? slotChannel() : given), [given]);
   const slotWin = useRef(new SlotWindows());
@@ -140,7 +139,6 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
   // AND-4: on a phone the native calls run in the app's own slot, after the host checked them against the app's manifest.
   const phone = slots ? async (id: string, cmd: string, args: Record<string, unknown>) => native.current.call(slots, id, await os.framePhoneCall(id, cmd, args)) : null;
   const notOnDesktop = async () => Promise.reject(new Error("not available on this device yet"));
-  const unlocked = <T,>(call: () => Promise<T>): Promise<T> => (askUnlock ? retryOnLocked(call, askUnlock) : call());
   const backend: FrameBackend = {
     appStatus: (id) => os.appStatus(id),
     appHealth: (id) => os.appHealth(id),
@@ -164,6 +162,8 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     // FS-API-1: the file calls under the OS root (desktop; a phone has none yet).
     fs: phone ? undefined : (id, cmd, args) => os.frameFs(id, cmd, args),
     store: os.frameStore ? (id, cmd, args) => os.frameStore!(id, cmd, args) : undefined,
+    // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page; on a phone too (PHONE-PICKER-BUG-1 add-on: the phone OS answers os_frame_cap).
+    cap: os.frameCap ? (id, cmd, args) => os.frameCap!(id, cmd, args) : undefined,
     // OPEN-WITH-1: the host picks the app (named, or the remembered default); otherwise the person chooses here.
     openWith:
       phone || !os.frameOpenWith
@@ -178,10 +178,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     actionTake: os.frameActionTake ? (id) => os.frameActionTake!(id) : undefined,
     actionDone: os.frameActionDone ? (id, args) => os.frameActionDone!(id, args) : undefined,
     // BOS-ARMORY-APP-1: the Armory app's calls (desktop; the phone keeps its Armory panel for now).
-    armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => unlocked(() => os.frameArmory!(id, cmd, args)),
-    // CM-A7: the Services app's calls (desktop only: a phone has no Docker). CM-UI3: a call the locked keystore refused (a server
-    // install, an SSH login, a signed command) asks for the passphrase and runs again; the app sees only the final answer.
-    services: phone || !os.frameServices ? undefined : (id, cmd, args) => unlocked(() => os.frameServices!(id, cmd, args)),
+    armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => os.frameArmory!(id, cmd, args),
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
     refusal: slots ? (id, cmd) => os.framePhoneCall(id, cmd).then(() => undefined) : undefined,
   };
@@ -302,6 +299,66 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     ob.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => ob.disconnect();
   }, [slots]);
+  // SVC-APP-2: the OS session locked or unlocked: every app page hears `os_session` (its process part hears the `session` event).
+  useEffect(
+    () =>
+      os.onSession?.((locked) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        for (const r of sessionEvents(frames, locked)) {
+          if (slots) {
+            const owner = frames.find((f) => f.window === r.to);
+            if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+          } else (r.to as Window).postMessage(r.message, r.origin);
+        }
+      }),
+    [os, slots],
+  );
+
+  // SOURCES-LIVE-1: where apps come from changed (the OS noticed it by itself): every app page hears `os_sources_changed`, its
+  // process part the `sources` event. One generic event; no app is special.
+  useEffect(
+    () =>
+      os.onSourcesChanged?.((change) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        for (const r of sourcesEvents(frames, change)) {
+          if (slots) {
+            const owner = frames.find((f) => f.window === r.to);
+            if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+          } else (r.to as Window).postMessage(r.message, r.origin);
+        }
+      }),
+    [os, slots],
+  );
+
+  // OS-GAP-NET-1: an app's schedule is due (that app's frames only), and the network changed (every app frame).
+  useEffect(() => {
+    const post = (rs: { to: unknown; origin: string; message: Record<string, unknown> }[], frames: FrameEntry[]) => {
+      for (const r of rs) {
+        if (slots) {
+          const owner = frames.find((f) => f.window === r.to);
+          if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+        } else (r.to as Window).postMessage(r.message, r.origin);
+      }
+    };
+    const entries = (): FrameEntry[] => Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const offWake = os.onAppWake?.((e) => {
+      const f = entries();
+      post(wakeEventsFor(f, e), f);
+    }) ?? (() => {});
+    const offNet = os.onNetwork?.(() => {
+      const f = entries();
+      post(networkEvents(f), f);
+    }) ?? (() => {});
+    const offKs = os.keystore?.onChange((s) => {
+      const f = entries();
+      post(keystoreEvents(f, s), f);
+    }) ?? (() => {});
+    return () => {
+      offWake();
+      offNet();
+      offKs();
+    };
+  }, [os, slots]);
 
   // The sign-in window of an app (opened for its page by os_login_window_open) reports to THAT app's frame only.
   useEffect(
@@ -333,17 +390,6 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       os.onArmoryEvent?.((event, payload) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         for (const r of armoryEventsFor(frames, ARMORY_HOLDERS, event, payload)) (r.to as Window).postMessage(r.message, r.origin);
-      }),
-    [os],
-  );
-
-  // CM-A7: the embedded engine's progress, done and changed: told only to the frames of apps whose Services call the host
-  // answered (they hold services.manage).
-  useEffect(
-    () =>
-      os.onServicesEvent?.((event, payload) => {
-        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
-        for (const r of armoryEventsFor(frames, SERVICES_HOLDERS, event, payload)) (r.to as Window).postMessage(r.message, r.origin);
       }),
     [os],
   );

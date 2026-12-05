@@ -56,25 +56,30 @@ impl Armory {
     }
 
     /// The install gate: an app asking for a privileged permission must have verified against the OS key (`key`: the key
-    /// its package verified with; `None` = unsigned).
-    pub(crate) fn check_privileged(&self, m: &Manifest, key: Option<&str>) -> Result<()> {
-        let Some(p) = m.permissions.iter().find(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str())) else {
-            return Ok(());
-        };
+    /// its package verified with; `None` = unsigned). APP-COMPAT-1: `carry` = the privileged permissions an OS-owned app
+    /// already holds and keeps across a move the person accepted (same app id); a permission not in it is still refused.
+    pub(crate) fn check_privileged(&self, m: &Manifest, key: Option<&str>, carry: &[String]) -> Result<()> {
         if key.is_some_and(|k| self.is_os_key(k)) {
-            Ok(())
-        } else {
-            Err(ArmoryError::Privileged { id: m.id.clone(), permission: p.clone() })
+            return Ok(());
+        }
+        // SVC-APP-2: an optional permission this OS knows is granted like the others, so it is gated like them.
+        match m.granted_permissions().into_iter().find(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str()) && !carry.contains(p)) {
+            None => Ok(()),
+            Some(p) => Err(ArmoryError::Privileged { id: m.id.clone(), permission: p }),
         }
     }
 
-    /// The call gate: installed app `id` asks for `permission` in its manifest and its pinned key is the OS key.
+    /// The call gate: installed app `id` asks for `permission` in its manifest, and its pinned key is the OS key, or (APP-COMPAT-1)
+    /// it is an OS-owned app that kept that permission when the person moved it to a source they trust.
     pub fn holds_privileged(&self, id: &str, permission: &str) -> bool {
         let Ok(Some(cur)) = self.load_current(id) else { return false };
         if !self.is_os_key(&cur.public_key) {
-            return false;
+            let kept = self.load_meta(id).is_some_and(|m| m.os_owned && m.kept_privileges.iter().any(|p| p == permission));
+            if !kept {
+                return false;
+            }
         }
-        self.installed_manifest(id, &cur.version).is_some_and(|m| m.permissions.iter().any(|p| p == permission))
+        self.installed_manifest(id, &cur.version).is_some_and(|m| m.granted_permissions().iter().any(|p| p == permission))
     }
 
     /// The manifest of installed version `version` of `id`, when its files are whole.

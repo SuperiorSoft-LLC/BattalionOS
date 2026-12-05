@@ -17,6 +17,24 @@
       "properties": { "min": { "type": "integer", "minimum": 1 }, "max": { "type": "integer", "minimum": 1 } }
     },
     "minOs": { "type": "string" },
+    "requires": {
+      "type": "array",
+      "description": "APP-COMPAT-1: the OS APIs the app was built against (docs/app-abi.md, Compatibility). Compatible when each version is within [oldest, current] of that API on the OS. Left out = legacy (treated as compatible).",
+      "items": {
+        "type": "object",
+        "required": ["api", "version"],
+        "properties": {
+          "api": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$", "examples": ["bos.page", "bos.store", "bos.keystore", "bos.net", "bos.sidecar"] },
+          "version": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+){0,2}(-.+)?$" }
+        }
+      }
+    },
+    "engines": {
+      "type": "object",
+      "description": "APP-COMPAT-1: npm-style engine ranges. battalionos is read (a semver range such as \">=0.2.16 <0.4\"); other keys are ignored.",
+      "properties": { "battalionos": { "type": "string", "minLength": 1 } },
+      "additionalProperties": { "type": "string" }
+    },
     "onOsExit": { "enum": ["keep", "stop"] },
     "process": {
       "type": "object",
@@ -47,7 +65,8 @@
       "properties": { "dir": { "type": "object", "additionalProperties": { "type": "string" } }, "schema": { "type": "integer", "minimum": 1 } }
     },
     "cli": { "type": "array", "items": { "type": "object", "required": ["name", "exec"], "properties": { "name": { "type": "string" }, "exec": { "type": "string" } } } },
-    "permissions": { "type": "array", "items": { "anyOf": [{ "type": "string", "pattern": "^services[.](connect|credentials):[a-z0-9][a-z0-9-]{1,62}$" }, { "enum": ["process.spawn", "network", "files.user", "window", "login.window", "notifications", "scan.code", "files.read", "files.write", "armory.manage", "phone.call", "services.manage"] }] } },
+    "permissions": { "type": "array", "items": { "enum": ["process.spawn", "network", "files.user", "window", "login.window", "notifications", "scan.code", "files.read", "files.write", "armory.manage", "phone.call", "keystore", "ssh", "net.user-origins", "schedule"] } },
+    "optionalPermissions": { "type": "array", "description": "SVC-APP-2: permissions used when the OS offers them; an OS that does not know one ignores it.", "items": { "type": "string", "pattern": "^[a-z0-9._:-]{1,64}$" } },
     "fileTypes": {
       "type": "array",
       "items": {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! Catalog v2 (`catalog.json`, one per Armory source) and feed v1 (one per app and channel).
 
 use crate::manifest::{valid_id, ContractRange};
@@ -39,6 +39,15 @@ pub struct CatalogApp {
     /// Absent = not said; the feed decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<String>>,
+    /// CATALOG-FIELDS-1, optional: the shelf a store lists the app under ("Productivity", "Developer").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// CATALOG-FIELDS-1, optional: the longer text of a detail page (`summary` is the one line of a card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// CATALOG-FIELDS-1, optional: picture urls, https or a plain path relative to the catalog (resolved like its channels).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,6 +59,20 @@ pub struct Feed {
     #[serde(default = "one", rename = "stateSchema")]
     pub state_schema: u32,
     pub platforms: BTreeMap<String, FeedPlatform>,
+    /// APP-COMPAT-1: the offered version's `requires` and `engines`, copied from its app.json by the packer, so a device can
+    /// tell before any download whether it can run that version. Absent = not said (legacy); the manifest still decides at
+    /// install.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::compat::ApiRequire>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engines: BTreeMap<String, String>,
+}
+
+impl Feed {
+    /// APP-COMPAT-1: the offered version judged against an OS of version `os` publishing `apis`.
+    pub fn compat(&self, os: &crate::Version, apis: &[crate::compat::OsApi]) -> crate::compat::Compat {
+        crate::compat::check(&self.requires, &self.engines, os, apis)
+    }
 }
 fn one() -> u32 {
     1

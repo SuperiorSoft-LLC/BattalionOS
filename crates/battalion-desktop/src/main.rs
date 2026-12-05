@@ -20,7 +20,14 @@ fn main() {
     let _ = paths.ensure();
     // BOS-P0-1: the OS log first (<home>/logs/os.log; stderr too when this GUI program has none), so a start that fails leaves evidence.
     let _ = oslog::init(&paths);
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    // SVC-APP-2 (gap 1): a home other than the default one is its own instance (a sandbox beside the person's BattalionOS of the
+    // same build): the identifier the single-instance lock, the hand-off and the window data go by carries the home folder's hash.
+    let built_id = context.config().identifier.clone();
+    let instance_id = instance::instance_id(&built_id, paths.root(), Paths::default_home().as_ref().map(|p| p.root()));
+    if instance_id != built_id {
+        context.config_mut().identifier = instance_id;
+    }
     let (identifier, version) = (context.config().identifier.clone(), context.package_info().version.to_string());
     let exe = std::env::current_exe().unwrap_or_default();
     let full_argv: Vec<String> = std::env::args().collect();
@@ -64,7 +71,7 @@ fn main() {
     #[cfg(feature = "dev")]
     let dev_ids = battalion_desktop::devmode::register_from_args(&paths, &std::env::args().skip(1).collect::<Vec<_>>());
     let boot_paths = paths.clone();
-    let host = Host::new(paths);
+    let host = Host::new(paths, &version);
     if let Some(id) = &boot_plan.hold {
         host.sup.hold(id);
     }
@@ -169,13 +176,12 @@ fn main() {
             os_pc_repo_approvals,
             os_pc_approvals,
             os_pc_approval_answer,
-            os_pc_services,
-            os_pc_services_answer,
             os_pc_sources,
             os_pc_pair_check,
             os_pc_pair,
             os_pc_unpair,
             os_pc_auto_update,
+            os_developer_installs,
             os_personal_requests,
             os_personal_answer,
             os_action_requests,
@@ -186,6 +192,9 @@ fn main() {
             os_update_app,
             os_update_later,
             os_set_app_channel,
+            os_switch_app_source,
+            os_update_app_local,
+            os_app_back_to_release,
             os_rollback_app,
             os_remove_app,
             os_exit,
@@ -207,6 +216,10 @@ fn main() {
             os_frame_notify,
             os_frame_fs,
             os_frame_store,
+            os_frame_cap,
+            os_net_origin_answer,
+            os_net_grants,
+            os_net_grant_revoke,
             os_frame_open_with,
             os_open_with_pick,
             os_open_with_defaults,
@@ -243,10 +256,19 @@ fn main() {
             os_shell_win_main,
             os_shell_win,
             os_frame_armory,
-            os_frame_services,
             os_armory_repair
         ])
         .setup(move |app| {
+            // SVC-APP-2: the OS keystore: its lock state goes to the shell (the idle lock too) and to every app; the OS session
+            // locking and unlocking is told to every app, and locks the keystore when `keystore.lockOnOsLock` is on.
+            battalion_desktop::commands::set_app_handle(app.handle().clone());
+            battalion_desktop::commands::watch_keystore(app.handle().clone());
+            // SOURCES-LIVE-1: the OS notices by itself when where apps come from changes (file watch, timers, resume, network).
+            battalion_desktop::sources::start(app.handle().clone());
+            let h_session = app.handle().clone();
+            if !battalion_desktop::session_lock::watch(move |locked| battalion_desktop::commands::session_changed(&h_session, locked)) {
+                oslog::line("keystore: the OS session lock is not watched on this system");
+            }
             #[cfg(feature = "dev")]
             battalion_desktop::devmode::start(app.handle(), &dev_ids);
             // Apps belong to the run that started them; a leftover of an older run is stopped by its recorded pid. This runs only
@@ -329,13 +351,6 @@ fn main() {
                     eprintln!("pc repo: {e}");
                 }
             });
-            // CM-A7: the embedded Cloud Manager for This PC: its events go to the shell, and its watcher reconciles each time Docker
-            // Desktop answers (the first time at start) and follows Docker's events for its containers.
-            #[cfg(not(target_os = "android"))]
-            if let Some(s) = app.state::<Host>().services.clone() {
-                s.set_events(std::sync::Arc::new(battalion_desktop::commands::ServicesEvents(app.handle().clone())));
-                s.spawn_watcher();
-            }
             // First open: install what the installer asked for (its checkbox), in the background, with progress events.
             let h2 = app.handle().clone();
             std::thread::spawn(move || {
@@ -351,18 +366,6 @@ fn main() {
             });
             // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon); BOS-BG-1 builds it again from the tray.
             battalion_desktop::front::build_main(app.handle())?;
-            // CM-UI3: the vault's lock state goes to the shell (the idle lock too), and the OS session locking locks it when
-            // `services.lockOnOsLock` is on (Windows: WTS session notifications).
-            battalion_desktop::commands::watch_keystore(app.handle().clone());
-            let h6 = app.handle().clone();
-            if !battalion_desktop::session_lock::watch(move || {
-                let host = h6.state::<Host>();
-                if host.vault.locks_on_os_lock() {
-                    battalion_desktop::commands::lock_keystore(&h6, &host);
-                }
-            }) {
-                eprintln!("keystore: the OS session lock is not watched on this system");
-            }
             // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
             battalion_desktop::front::tray(app.handle())?;
             oslog::line("start: setup done, the desktop window is built");
@@ -394,7 +397,7 @@ fn main() {
         // Exit: every app is stopped cleanly (its stop, the timeout, then its job); then the OS goes.
         tauri::RunEvent::Exit => {
             if let Some(h) = handle.try_state::<Host>() {
-                // CM-K1: the vault's keys leave memory before the apps stop.
+                // SVC-APP-2: the keystore's keys leave memory before the apps stop.
                 h.vault.lock();
                 for (id, e) in h.armory.exit_os() {
                     eprintln!("stop {id} at exit: {e}");

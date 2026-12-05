@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! `app.json`: the manifest at the root of a `.bosapp` package.
 
 use crate::version::Version;
@@ -23,6 +23,13 @@ pub struct Manifest {
     pub contract: ContractRange,
     #[serde(default, rename = "minOs")]
     pub min_os: Option<String>,
+    /// APP-COMPAT-1: the OS APIs the app was built against (`[{"api": "bos.keystore", "version": "1.0.0"}]`, see
+    /// [`crate::compat`]). Empty = legacy: treated as compatible, shown with "no compatibility info".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::compat::ApiRequire>,
+    /// APP-COMPAT-1: npm-style engine ranges; `battalionos` is read (`">=0.2.16 <0.4"`), any other key is ignored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engines: BTreeMap<String, String>,
     /// Per platform key (`windows-x86_64`). Empty = no process part (UI-only app).
     #[serde(default)]
     pub process: BTreeMap<String, ProcessSpec>,
@@ -36,6 +43,11 @@ pub struct Manifest {
     pub cli: Vec<CliSpec>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// SVC-APP-2: permissions the app uses when the OS offers them and runs without otherwise. An OS grants the ones it knows
+    /// (asked for like `permissions`) and ignores the rest, so one package installs on an OS from before a permission existed:
+    /// an older OS never reads this field. A name here is never refused as unknown.
+    #[serde(default, rename = "optionalPermissions", skip_serializing_if = "Vec::is_empty")]
+    pub optional_permissions: Vec<String>,
     /// OPEN-WITH-1: the file types the app opens (`os_open_with` offers it for them). Empty = it opens none.
     #[serde(default, rename = "fileTypes")]
     pub file_types: Vec<FileType>,
@@ -275,6 +287,8 @@ pub enum ManifestError {
     /// The OS speaks a contract outside the app's range.
     ContractNotSupported { os: u32, min: u32, max: u32 },
     BadMinOs(String),
+    /// APP-COMPAT-1: a `requires` entry or `engines.battalionos` does not read; the reason says which.
+    BadCompat(String),
     /// `process.<target>.exec`: an app is a library; BattalionOS never starts a program for it.
     ExecRefused(String),
     /// The library's extension does not fit the target (`.dll` windows, `.dylib` macos, `.so` linux).
@@ -306,6 +320,7 @@ impl std::fmt::Display for ManifestError {
             BadContractRange { min, max } => write!(f, "contract range {min}..{max} is empty or starts at 0"),
             ContractNotSupported { os, min, max } => write!(f, "app needs contract {min}..{max}, this OS speaks {os}"),
             BadMinOs(v) => write!(f, "minOs '{v}' is not major.minor.patch"),
+            BadCompat(m) => write!(f, "{m}"),
             ExecRefused(t) => write!(f, "process.{t}.exec is not allowed: an app ships a library (process.{t}.library), not a program; BattalionOS runs it on its own worker"),
             WrongLibraryKind { target, library } => write!(f, "process.{target}.library '{library}' is not a library for that target (windows .dll, macos .dylib, linux .so)"),
             UnsafePath { field, path } => write!(f, "{field} path '{path}' leaves the package"),
@@ -328,13 +343,22 @@ impl std::error::Error for ManifestError {}
 /// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
 /// ([`PRIVILEGED_PERMISSIONS`]).
 /// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
-/// CM-A7 adds `services.manage` (install, run and remove services on This PC and the servers: the Services app); it is
-/// privileged ([`PRIVILEGED_PERMISSIONS`]).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_SERVICES_MANAGE];
+/// SVC-APP-2 adds `keystore` (the app's own keys and values in the OS keystore, `keystore.*`) and `ssh` (the OS's SSH transport
+/// with the app's own key, `ssh.*`), both for the app's process part (`crate::abi::Context::os_url`).
+/// OS-GAP-NET-1: `keystore` is served to the app's page too; `net.user-origins` (`net.*`: the OS makes HTTP(S) requests for the
+/// app, to origins the person approved at run time) and `schedule` (`schedule.*`: the OS wakes the app every N minutes), for the
+/// page and the process part.
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE];
+
+/// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
+/// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
+/// for one; nothing checks for it any more. `services.manage` was the Services app's while the OS carried its engine (CM-A7);
+/// the Services app now ships its engine as its own process part.
+pub const RETIRED_PERMISSIONS: &[&str] = &["services.manage"];
 
 /// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
 /// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
-pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE, PERM_SERVICES_MANAGE];
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
 
 // REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
 pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
@@ -348,33 +372,16 @@ pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
 pub const PERM_PHONE_CALL: &str = "phone.call";
-/// CM-A7 (CLOUD-MANAGER 8.1): the Services app's `os_services_*` calls (`os_frame_services`). Privileged.
-pub const PERM_SERVICES_MANAGE: &str = "services.manage";
+pub const PERM_KEYSTORE: &str = "keystore";
+pub const PERM_SSH: &str = "ssh";
+pub const PERM_NET_USER_ORIGINS: &str = "net.user-origins";
+pub const PERM_SCHEDULE: &str = "schedule";
 
-/// CM-A9 (CLOUD-MANAGER 8.3): a permission with a service name after the colon, `services.connect:<name>` (the page may reach
-/// service `<name>` through the OS proxy: `bos.services.resolve` and `bos.services.fetch`; it never holds the credential) and
-/// `services.credentials:<name>` (rare: the app's PROCESS part may read the service's credentials to open its own connection,
-/// shown at install as "can read the password of <name>"; never handed to a page). `<name>` follows the id rule ([`valid_id`]).
-pub const PERM_SERVICES_CONNECT: &str = "services.connect";
-pub const PERM_SERVICES_CREDENTIALS: &str = "services.credentials";
-/// The permission families that take a `:<name>` (CM-A9).
-pub const PARAMETRIC_PERMISSIONS: &[&str] = &[PERM_SERVICES_CONNECT, PERM_SERVICES_CREDENTIALS];
-
-/// CM-A9: `(family, name)` of a parametric permission such as `services.connect:starbase`, or `None`.
-pub fn parametric_permission(p: &str) -> Option<(&'static str, &str)> {
-    let (family, name) = p.split_once(':')?;
-    let family = PARAMETRIC_PERMISSIONS.iter().find(|f| **f == family)?;
-    valid_id(name).then_some((*family, name))
-}
-
-/// A permission the OS knows: one of [`PERMISSIONS`] or a well-formed parametric one ([`parametric_permission`]).
+/// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
+/// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no
+/// OS ever served) are gone with the Services engine; no app asked for them.
 pub fn known_permission(p: &str) -> bool {
-    PERMISSIONS.contains(&p) || parametric_permission(p).is_some()
-}
-
-/// CM-A9: does `permissions` hold `<family>:<name>` (e.g. [`PERM_SERVICES_CONNECT`], `starbase`)?
-pub fn has_service_permission(permissions: &[String], family: &str, name: &str) -> bool {
-    permissions.iter().any(|p| parametric_permission(p) == Some((family, name)))
+    PERMISSIONS.contains(&p) || RETIRED_PERMISSIONS.contains(&p)
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -399,6 +406,23 @@ impl Manifest {
         let m: Manifest = serde_json::from_str(json).map_err(|e| ManifestError::NotJson(e.to_string()))?;
         m.validate(platform, os_contract)?;
         Ok(m)
+    }
+
+    /// SVC-APP-2: what this OS grants the app: every one of `permissions`, then each of `optionalPermissions` this OS knows
+    /// (an unknown one is ignored, as an older OS ignores the whole field). The hosts check calls against this list.
+    /// APP-COMPAT-1: this manifest judged against an OS of version `os` publishing `apis`.
+    pub fn compat(&self, os: &Version, apis: &[crate::compat::OsApi]) -> crate::compat::Compat {
+        crate::compat::check(&self.requires, &self.engines, os, apis)
+    }
+
+    pub fn granted_permissions(&self) -> Vec<String> {
+        let mut out = self.permissions.clone();
+        for p in &self.optional_permissions {
+            if PERMISSIONS.contains(&p.as_str()) && !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
     }
 
     pub fn validate(&self, platform: &str, os_contract: u32) -> Result<(), ManifestError> {
@@ -427,6 +451,7 @@ impl Manifest {
                 return Err(BadMinOs(v.clone()));
             }
         }
+        crate::compat::validate(&self.requires, &self.engines).map_err(BadCompat)?;
         let check = |field: &'static str, p: &str| {
             if safe_rel_path(p) {
                 Ok(())
@@ -483,6 +508,12 @@ impl Manifest {
         }
         for p in &self.permissions {
             if !known_permission(p) {
+                return Err(UnknownPermission(p.clone()));
+            }
+        }
+        // SVC-APP-2: an optional permission may be one this OS does not know; it must still look like a permission name.
+        for p in &self.optional_permissions {
+            if p.is_empty() || p.len() > 64 || !p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_' | b':')) {
                 return Err(UnknownPermission(p.clone()));
             }
         }

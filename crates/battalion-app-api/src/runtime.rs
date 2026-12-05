@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! What the OS and a running app say to each other: env names, ready file, health.
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ pub mod env {
     pub const READY_FILE: &str = "BATTALION_READY_FILE";
     pub const TOKEN_FILE: &str = "BATTALION_TOKEN_FILE";
     pub const UI_ORIGIN: &str = "BATTALION_UI_ORIGIN";
+    /// SVC-APP-2: the OS capabilities url (`abi::Context::os_url`).
+    pub const OS_URL: &str = "BATTALION_OS_URL";
     /// Tests and installs only: the OS home. Not given to apps.
     pub const HOME: &str = "BATTALION_HOME";
 }

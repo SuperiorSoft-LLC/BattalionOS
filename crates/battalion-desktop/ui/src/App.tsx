@@ -10,6 +10,7 @@ import { closeAsks, closeNoticeSeen, CLOSE_NOTICE_TEXT } from "./closeNotice";
 import { firstRunInstalled, firstRunNoticeText } from "./firstRunNotice";
 import { Armory, type PairOfferIn } from "./Armory";
 import { pairChannel, PairBridge } from "./pairLink";
+import { packageChannel, PackageBridge } from "./packageIn";
 import { noticesChannel, NoticesBridge, type NoticeRoute, type NoticesState } from "./phoneNotices";
 import { AppFrames } from "./AppFrames";
 import { Desktop } from "./Desktop";
@@ -35,11 +36,12 @@ import type { ActionOffer, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 import { remoteAnswerText } from "./remoteApprove";
 import { PcApprovalSheet } from "./PcApprovalSheet";
-import { PcServicesSheet } from "./PcServicesSheet";
 import { useKeystore } from "./useKeystore";
 import { KeystoreSheet } from "./KeystoreSheet";
 import { KeystoreSheetPhone } from "./KeystoreSheet.phone";
 import { LockButton } from "./KeystoreSettings";
+import { NetOriginSheet } from "./NetOriginSheet";
+import { useNetOrigins } from "./useNetOrigins";
 import { allPcsOffline, findPcNotices, loadSeen, noticeTarget, pcNoticeText, saveSeen, startPcPoll, type PcNotice } from "./pcNotices";
 
 export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => Promise<string | null> }) {
@@ -54,9 +56,11 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const phone = layout === "phone";
   // CM-UI2: the platform views rule: the action prompt has a phone sibling.
   const ActionView = phone ? ActionPromptPhone : ActionPrompt;
-  // CM-UI3: the key vault: one owner of its state; a locked call from an app asks here and goes on after the unlock.
+  // SVC-APP-2: the OS keystore: one owner of its state; an app that needs it open asks (`os://keystore-request`) and this sheet shows.
   const ks = useKeystore(os.keystore);
   const KeystoreView = phone ? KeystoreSheetPhone : KeystoreSheet;
+  // OS-GAP-NET-1: an app asks to connect to a server the person chose (`os://net-origin-request`); the OS's own sheet answers.
+  const netAsk = useNetOrigins(os.net);
   // BOS-LAYOUT-1: maximized, the window's overflow past the work area (the shell pads itself by it so the taskbar stays on screen).
   const [inset, setInset] = useState(NO_INSET);
   useEffect(() => {
@@ -151,12 +155,16 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     // BOS-30: the OS's own update. A host without it (or a feed that is down) leaves the row hidden; nothing is shown as an error.
     void os.osUpdateState().then(setOsInfo, () => {});
     const offOs = os.onOsUpdate(setOsInfo);
+    // SOURCES-LIVE-1: the OS noticed a source change by itself (a repo, os.json, a catalog or a feed): the lists and the update
+    // marks are read again, with no restart and no page of ours polling.
+    const offSources = os.onSourcesChanged?.(() => void loadCatalog()) ?? (() => {});
     // BOS-DEFAULT-INF: the default apps the first open installed are named once (the host sends `done` on that run only).
     // The run may finish before this listens, so the host holds the ids until taken: ask now, and again on `done`.
     const takeNotice = () => void os.takeFirstRunNotice().then((ids) => { if (ids.length) { setFirstRunIds(ids); void loadInstalled(); } }, () => {});
     takeNotice();
     const offFirstRun = os.onFirstRun((e) => { if (firstRunInstalled(e).length) takeNotice(); });
     return () => {
+      offSources();
       offFirstRun();
       offOs();
       offChange();
@@ -386,6 +394,12 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       ),
     [os],
   );
+  // KEY-MISMATCH-UPDATE-1: another publisher's version, after the fingerprint confirm; shown like an update while it runs.
+  const switchSource = useCallback(
+    (id: string, source: string, fingerprint: string) =>
+      void runAppOp({ run: (i) => os.switchSource!(i, source, fingerprint), listApps: () => os.listApps() }, dispatch, id, "update", errText).then((ok) => ok && void loadCatalog()),
+    [os, loadCatalog],
+  );
   const exit = useCallback(() => void os.exit().catch((e) => setNotice(`Could not exit: ${errText(e)}`)), [os]);
   // BOS-EXIT-TASKBAR-1/2: End (the menu of an app's button) is the same Exit as closing the app's main window.
   const end = exitApp;
@@ -478,13 +492,26 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   useEffect(() => {
     if (pairOffer && phone) openArmoryRef.current();
   }, [pairOffer?.n, phone]);
+  // DEV-INSTALL-1: a .bosapp opened with BattalionOS, shared to it, or picked in Armory > Installed > Install from file (Android
+  // host, `bosPackage`): Armory opens and runs the host-checked install of that file.
+  const [pkgIn, setPkgIn] = useState<{ path: string; name: string; n: number } | { error: string; n: number } | null>(null);
+  const packageBridge = useMemo(() => {
+    const c = packageChannel();
+    return c
+      ? new PackageBridge(c, (e) => {
+          if (e.kind === "file") setPkgIn((o) => ({ path: e.path, name: e.name, n: (o?.n ?? 0) + 1 }));
+          else if (e.kind === "error") setPkgIn((o) => ({ error: e.error, n: (o?.n ?? 0) + 1 }));
+        })
+      : null;
+  }, []);
+  useEffect(() => {
+    if (pkgIn && phone) openArmoryRef.current();
+  }, [pkgIn?.n, phone]);
   // PUSH-1: notices from the paired PC while BattalionOS is closed (Android host, `bosNotices`). A tapped one opens Armory >
   // Your PC on the app it names, or the app it came from when that app is on this phone.
   const [noticesState, setNoticesState] = useState<NoticesState | null>(null);
   // REMOTE-APPROVE-1: the approval sheet a tapped "Approve install" notice opens.
   const [approval, setApproval] = useState<{ rid: string; n: number } | null>(null);
-  // CM-B8: the plan sheet a tapped "Approve on <server>" notice opens.
-  const [servicesAsk, setServicesAsk] = useState<{ rid: string; n: number } | null>(null);
   const openRouteRef = useRef<(r: NoticeRoute) => void>(() => {});
   openRouteRef.current = (r: NoticeRoute) => {
     if (r.kind === "pc") {
@@ -492,8 +519,6 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       openArmoryRef.current();
     } else if (r.kind === "approve") {
       setApproval({ rid: r.rid, n: Date.now() });
-    } else if (r.kind === "services") {
-      setServicesAsk({ rid: r.rid, n: Date.now() });
     } else if (r.kind === "app" && appView(m, r.id).kind === "installed") {
       void open(r.id);
     }
@@ -589,23 +614,21 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         {/* OS-WINDOWS-1: the fill area and the floats in ONE isolated stacking context: each is drawn at its window's z (the WM's), so
             the window raised last is in front, and no z here reaches the Loading cover or the taskbar. */}
         <div className="pointer-events-none absolute inset-0 isolate z-[5]" data-testid="window-stack">
-          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} askUnlock={ks.available ? ks.askUnlock : undefined} />
+          <AppFrames m={m} os={os} chooseOpenWith={chooseOpenWith} winChanged={loadWins} close={closeView} ended={endedView} onSlotLimit={setSlotLimit} minimize={minimize} retry={(id) => void retry(id)} notify={setNotice} mainSlots={mainSlots} />
           {!phone && <FloatWindows m={m} os={os} changed={loadWins} notify={setNotice} onSlot={onMainSlot} />}
         </div>
         {!ready && <div className="absolute inset-0 z-10 grid place-items-center bg-background/80 text-sm text-muted-foreground" role="status" aria-busy="true">Loading…</div>}
         {showFirstRun(m) && !armory && <FirstRun m={m} install={install} openArmory={openArmory} dismiss={() => dispatch({ type: "dismiss-first-run" })} />}
-        {phone && armory && <Armory m={m} pairOffer={pairOffer} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), changed: () => void loadCatalog(), notices: noticesBridge ? { state: noticesState, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }) } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
+        {phone && armory && <Armory m={m} pairOffer={pairOffer} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), developerInstalls: os.developerInstalls ? (on) => os.developerInstalls!(on) : undefined, changed: () => void loadCatalog(), notices: noticesBridge ? { state: noticesState, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }), pick: packageBridge ? () => packageBridge.pick() : undefined, incoming: pkgIn } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, switchSource: os.switchSource ? switchSource : undefined, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} onLock={ks.status?.unlocked ? () => void ks.lockNow().catch((e) => setNotice(`Could not lock the keystore: ${errText(e)}`)) : undefined} tray={<LockButton ks={ks} phone={phone} />} />
-      {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} />}
-      {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
+      {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} net={phone ? undefined : os.net} />}
       {ks.sheet && <KeystoreView key={ks.sheet.kind} ks={ks} />}
+      {!ks.sheet && netAsk.current && <NetOriginSheet key={netAsk.current.rid} req={netAsk.current} answer={netAsk.answer} />}
+      {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
       {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionView key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
       {approval && os.pcApprovals && os.pcApprovalAnswer && (
         <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />
-      )}
-      {servicesAsk && os.pcServices && os.pcServicesAnswer && (
-        <PcServicesSheet key={servicesAsk.n} api={{ pcServices: os.pcServices, pcServicesAnswer: os.pcServicesAnswer }} rid={servicesAsk.rid} onClose={() => setServicesAsk(null)} onDone={(t) => setNotice(t, "ok")} />
       )}
       {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>

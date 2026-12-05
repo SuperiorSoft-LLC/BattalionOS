@@ -3,9 +3,10 @@
 // open (create or unlock) with the callers waiting on it (`askUnlock`: every locked call queued behind one sheet; all go on once it
 // is unlocked, all get their error back on Cancel).
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeystoreApi, VaultStatus } from "./keystore";
+import { requestReason, type KeystoreApi, type VaultStatus } from "./keystore";
 
-export type Sheet = { kind: "create" | "unlock"; why: string | null } | null;
+/** `line`: SVC-APP-2, the sheet was opened for an app (`os://keystore-request`): what it says instead of the generic reason. */
+export type Sheet = { kind: "create" | "unlock"; why: string | null; line?: string } | null;
 
 export function useKeystore(api: KeystoreApi | undefined) {
   const [status, setStatus] = useState<VaultStatus | null>(null);
@@ -19,9 +20,22 @@ export function useKeystore(api: KeystoreApi | undefined) {
     let live = true;
     api.status().then((s) => live && setStatus(s), () => live && setStatus(null));
     const off = api.onChange((s) => live && setStatus(s));
+    // SVC-APP-2: an app's process part asked for the keystore: the same sheet, naming the app and its reason. The app hears the
+    // keystore event once it is open; Cancel only closes the sheet.
+    const offReq = api.onRequest?.((r) => {
+      if (!live) return;
+      void api.status().then(
+        (s) => {
+          setStatus(s);
+          if (!s.unlocked) setSheet((cur) => cur ?? { kind: s.exists ? "unlock" : "create", why: null, line: requestReason(r, s.exists) });
+        },
+        () => undefined,
+      );
+    });
     return () => {
       live = false;
       off();
+      offReq?.();
     };
   }, [api]);
 

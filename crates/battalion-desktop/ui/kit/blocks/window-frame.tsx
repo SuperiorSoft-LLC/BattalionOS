@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // OS-WINDOW-1 §3 (WM-4): the one window chrome. The OS shell draws `float` and `native` windows with it, and it ships as
 // `@battalion/app-sdk/chrome` for `inline` windows and the local backend. Its look comes only from the `--bos-win-*`

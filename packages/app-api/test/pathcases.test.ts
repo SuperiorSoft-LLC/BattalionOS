@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // REF-PATH-0/2: the shared path case table (fixtures/path-cases.json), the `dev` column: what the local backend answers.
 // Since REF-PATH-2 it follows the OS's rules (the `os` column, checked against check_rel in crates/battalion-host/tests/fs.rs).
 import { readFileSync } from "node:fs";

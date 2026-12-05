@@ -70,6 +70,23 @@ pub(crate) fn fetch_small(fetcher: &dyn Fetcher, url: &str, max: u64, what: &'st
     Ok(buf)
 }
 
+/// SOURCES-LIVE-1: [`fetch_small`] with the validators of the copy the OS holds: `None` = the server says that copy is still
+/// current. The validators to keep come back with a fresh body.
+pub(crate) fn fetch_small_if(fetcher: &dyn Fetcher, url: &str, max: u64, what: &'static str, known: &Validator) -> Result<Option<(Vec<u8>, Validator)>> {
+    let fetch_err = |e: io::Error| ArmoryError::Fetch { url: url.into(), reason: e.to_string() };
+    match fetcher.open_if(url, known).map_err(fetch_err)? {
+        Conditional::NotModified => Ok(None),
+        Conditional::Fresh(rd, v) => {
+            let mut buf = Vec::new();
+            rd.take(max + 1).read_to_end(&mut buf).map_err(fetch_err)?;
+            if buf.len() as u64 > max {
+                return Err(ArmoryError::TooLarge { what, limit: max });
+            }
+            Ok(Some((buf, v)))
+        }
+    }
+}
+
 /// Is the OS feed's `latest` newer than the running `current`? Both must be major.minor.patch.
 pub(crate) fn os_newer(latest: &str, current: &str) -> Result<bool> {
     match (Version::parse(latest), Version::parse(current)) {

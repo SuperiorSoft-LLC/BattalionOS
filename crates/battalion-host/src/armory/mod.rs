@@ -29,6 +29,7 @@ pub mod folder;
 pub mod info;
 pub mod install;
 pub mod localrepo;
+pub mod origin;
 pub(crate) mod net;
 pub mod osupdate;
 pub mod pack;
@@ -40,15 +41,19 @@ pub mod actions;
 pub mod progress;
 pub mod recover;
 pub mod remove;
-pub mod submit;
+pub mod sources;
+pub mod switch;
+// CORE-OUT-1: the catalog pull-request tooling is developer tooling: it lives in the bos-pack binary, not here.
 pub(crate) mod sig;
 pub mod trust;
 pub mod update;
 
 pub use bundled::{Bundled, BundledOutcome, BUNDLED_DIR};
 pub use catalog::{CatalogEntry, Listing};
+pub use sig::key_fingerprint;
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
+pub use origin::{LocalBuild, Origin, OriginKind, TrustedSource};
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
 pub use actions::{ActionCall, ActionOffer, ACTION_OP};
 pub use pcsource::{parse_pair, PairPayload, PAIR_CODE_EXPIRED, PAIR_UNREACHABLE, PAIR_WRONG_PC, PcListing, PcRepoSettings, PcSource, PcStatus};
@@ -57,6 +62,8 @@ pub use install::{Installed, InstalledApp};
 pub use progress::{Progress, ProgressSink};
 pub use recover::Recovered;
 pub use remove::RemoveOptions;
+pub use sources::{Sources, SourcesChange, UpdateSeen};
+pub use switch::{default_channel, SourceOffer};
 pub use update::{Available, UpdateOptions, Updated};
 
 use crate::paths::{BadAppId, Paths};
@@ -107,6 +114,29 @@ pub struct Settings {
     pub inbox_poll_ms: u64,
     /// A request file larger than this is refused unread.
     pub max_request_bytes: u64,
+    /// SOURCES-LIVE-1: how often the OS reads its remote catalogs and the feeds of installed apps by itself (conditional
+    /// requests: an unchanged file costs a `304`). Also read at start, after a resume and when the network comes back.
+    pub sources_poll_ms: u64,
+    /// A random part of up to this much is added to each wait, so many machines do not ask a catalog at the same moment.
+    pub sources_poll_jitter_ms: u64,
+    /// After a read that could not reach a source, the next try comes this soon, then twice as late each time, up to
+    /// `sourcesPollMs`.
+    pub sources_retry_ms: u64,
+    /// How often the local sources (os.json, the local repos and their linked folders) are read again even with no file
+    /// event (a phone has no file watch; on the desktop it is the safety net for a missed event).
+    pub sources_rescan_ms: u64,
+    /// File events closer together than this are one change.
+    pub sources_debounce_ms: u64,
+    /// A rescan tick this much later than planned means the machine slept: the remote sources are read at once.
+    pub sources_resume_gap_ms: u64,
+    /// CATALOG-FIELDS-1: a catalog entry's screenshots past this many are not listed.
+    pub max_screenshots: usize,
+    /// A local repo's screenshot file (inlined for the page) larger than this is left out.
+    pub max_screenshot_bytes: u64,
+    /// DEV-INSTALL-1, "Developer installs" (off by default, per device, revocable): this device also lists the test apps a
+    /// paired PC shares from its other local repos, which are signed by their own publisher keys, not the PC's. Each install
+    /// shows that key's fingerprint first and pins it like any install. Off: those entries are not listed (installed ones stay).
+    pub developer_installs: bool,
 }
 
 impl Default for Settings {
@@ -131,6 +161,15 @@ impl Default for Settings {
             local_repos: Vec::new(),
             inbox_poll_ms: 1_000,
             max_request_bytes: 64 << 10,
+            sources_poll_ms: 20 * 60_000,
+            sources_poll_jitter_ms: 2 * 60_000,
+            sources_retry_ms: 60_000,
+            sources_rescan_ms: 30_000,
+            sources_debounce_ms: 400,
+            sources_resume_gap_ms: 120_000,
+            max_screenshots: 8,
+            max_screenshot_bytes: 1 << 20,
+            developer_installs: false,
         }
     }
 }
@@ -155,6 +194,9 @@ pub enum ArmoryError {
     /// The app's contract range (or the feed's contract) does not include what this OS speaks.
     ContractNotSupported { id: String, os: u32, min: u32, max: u32 },
     OsTooOld { need: String, have: String },
+    /// APP-COMPAT-1: this OS lacks an API version (or the OS version) the app declares; `needs` is the plain text
+    /// ("Needs BattalionOS ≥ 0.3.0, bos.net 2.0.0"). Nothing was downloaded when the feed said so first.
+    Incompatible { id: String, needs: String },
     TooLarge { what: &'static str, limit: u64 },
     SizeMismatch { expected: u64, got: u64 },
     ShaMismatch,
@@ -216,6 +258,7 @@ impl std::fmt::Display for ArmoryError {
             Privileged { id, permission } => write!(f, "app '{id}' asks for the '{permission}' permission, which only an app signed by BattalionOS itself may have; refused"),
             ContractNotSupported { id, os, min, max } => write!(f, "app '{id}' needs contract {min}..{max}, this OS speaks {os}"),
             OsTooOld { need, have } => write!(f, "the app needs OS {need} or newer, this is {have}"),
+            Incompatible { id, needs } => write!(f, "'{id}' cannot run on this BattalionOS: {needs}"),
             TooLarge { what, limit } => write!(f, "{what} is larger than the limit of {limit} bytes"),
             SizeMismatch { expected, got } => write!(f, "package is {got} bytes, the feed says {expected}"),
             ShaMismatch => write!(f, "package sha256 does not match the feed"),
@@ -269,6 +312,37 @@ pub trait Fetcher: Send + Sync {
     fn open_sized(&self, url: &str) -> io::Result<(Box<dyn Read + Send>, u64)> {
         Ok((self.open(url)?, 0))
     }
+    /// SOURCES-LIVE-1: a read that may answer "not modified" when `known` (the validators of the copy the OS holds) still
+    /// matches. The default always reads the whole file and keeps no validators.
+    fn open_if(&self, url: &str, known: &Validator) -> io::Result<Conditional> {
+        let _ = known;
+        Ok(Conditional::Fresh(self.open(url)?, Validator::default()))
+    }
+}
+
+/// SOURCES-LIVE-1: the HTTP validators of a copy the OS keeps (`ETag`, `Last-Modified`), sent back as `If-None-Match` and
+/// `If-Modified-Since`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Validator {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+}
+
+impl Validator {
+    pub fn is_empty(&self) -> bool {
+        self.etag.is_none() && self.last_modified.is_none()
+    }
+}
+
+/// SOURCES-LIVE-1: what a conditional read answered.
+pub enum Conditional {
+    /// The copy the OS holds is still current (`304`).
+    NotModified,
+    /// The whole file, with the validators to send next time (empty when the server gave none).
+    Fresh(Box<dyn Read + Send>, Validator),
 }
 
 pub struct DefaultFetcher {
@@ -300,22 +374,65 @@ impl Fetcher for DefaultFetcher {
         self.open_sized(url).map(|(r, _)| r)
     }
 
+    fn open_if(&self, url: &str, known: &Validator) -> io::Result<Conditional> {
+        if file_url_path(url).is_some() || known.is_empty() {
+            return self.open_if_plain(url);
+        }
+        let (agent, url) = self.agent(url)?;
+        let mut req = agent.get(url);
+        if let Some(e) = &known.etag {
+            req = req.set("If-None-Match", e);
+        }
+        if let Some(m) = &known.last_modified {
+            req = req.set("If-Modified-Since", m);
+        }
+        let resp = req.call().map_err(|e| io::Error::other(e.to_string()))?;
+        if resp.status() == 304 {
+            return Ok(Conditional::NotModified);
+        }
+        let v = validator_of(&resp);
+        Ok(Conditional::Fresh(Box::new(resp.into_reader()), v))
+    }
+
     fn open_sized(&self, url: &str) -> io::Result<(Box<dyn Read + Send>, u64)> {
         if let Some(p) = file_url_path(url) {
             let f = std::fs::File::open(p)?;
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             return Ok((Box::new(f), len));
         }
+        let (agent, url) = self.agent(url)?;
+        let resp = agent.get(url).call().map_err(|e| io::Error::other(e.to_string()))?;
+        let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        Ok((Box::new(resp.into_reader()), len))
+    }
+}
+
+impl DefaultFetcher {
+    /// The agent for an http(s) url this fetcher may read (https; loopback http only with the developer setting).
+    fn agent<'u>(&self, url: &'u str) -> io::Result<(ureq::Agent, &'u str)> {
         let loopback = self.allow_loopback_http && is_loopback_http(url);
         if !url.starts_with("https://") && !loopback {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "only https and file urls are fetched (a loopback http url needs the developer setting armory.devAllowLoopbackHttp)"));
         }
         let t = std::time::Duration::from_millis(self.timeout_ms);
-        let agent = ureq::AgentBuilder::new().timeout_connect(t).timeout_read(t).build();
-        let resp = agent.get(url).call().map_err(|e| io::Error::other(e.to_string()))?;
-        let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
-        Ok((Box::new(resp.into_reader()), len))
+        Ok((ureq::AgentBuilder::new().timeout_connect(t).timeout_read(t).build(), url))
     }
+
+    /// A plain read that still keeps the validators the server sent (a file has none).
+    fn open_if_plain(&self, url: &str) -> io::Result<Conditional> {
+        if file_url_path(url).is_some() {
+            return Ok(Conditional::Fresh(self.open(url)?, Validator::default()));
+        }
+        let (agent, url) = self.agent(url)?;
+        let resp = agent.get(url).call().map_err(|e| io::Error::other(e.to_string()))?;
+        let v = validator_of(&resp);
+        Ok(Conditional::Fresh(Box::new(resp.into_reader()), v))
+    }
+}
+
+fn validator_of(resp: &ureq::Response) -> Validator {
+    let h = |n: &str| resp.header(n).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    Validator { etag: h("ETag"), last_modified: h("Last-Modified") }
 }
 
 pub struct Armory {
@@ -330,6 +447,21 @@ pub struct Armory {
     pub(crate) os_keys: std::sync::RwLock<Vec<String>>,
     /// PCREPO-4: what the `pc://` transport last saw of each paired PC (shared with the fetcher).
     pub(crate) pc_state: Arc<pcsource::PcState>,
+    /// SOURCES-LIVE-1: the source lists in use (`armory.sources`, `armory.localRepos`): read from os.json at start and again
+    /// whenever the sources service sees os.json change ([`Armory::reload_sources`]), so an edit needs no restart.
+    pub(crate) lists: std::sync::RwLock<SourceLists>,
+    /// SOURCES-LIVE-1: one writer of `<home>/catalog/validators.json` at a time.
+    pub(crate) validators_gate: std::sync::Mutex<()>,
+    /// SOURCES-LIVE-1: the lists os.json held at the last read (`None` until it was read: an Armory made with its own settings
+    /// keeps them until os.json changes).
+    pub(crate) lists_file: std::sync::Mutex<Option<SourceLists>>,
+}
+
+/// SOURCES-LIVE-1: the parts of [`Settings`] that name where apps come from; they follow os.json while the OS runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourceLists {
+    pub sources: Vec<String>,
+    pub local_repos: Vec<LocalRepoSetting>,
 }
 
 impl Armory {
@@ -338,7 +470,9 @@ impl Armory {
     pub fn new(paths: Paths, sup: Supervisor, os_version: &str) -> Armory {
         let settings = Settings::load(&paths);
         let fetcher = Arc::new(DefaultFetcher { timeout_ms: settings.http_timeout_ms, allow_loopback_http: settings.dev_allow_loopback_http });
-        Armory::with_parts(paths, sup, os_version, settings, fetcher)
+        let a = Armory::with_parts(paths, sup, os_version, settings, fetcher);
+        *a.lists_file.lock().unwrap_or_else(|p| p.into_inner()) = Some(a.lists.read().unwrap_or_else(|p| p.into_inner()).clone());
+        a
     }
 
     /// The supervisor that runs this Armory's apps (shared, not a copy).
@@ -350,7 +484,47 @@ impl Armory {
         // PCREPO-4: `pc://` urls (a paired PC) go through the pinned-TLS transport; every other url to `fetcher` as before.
         let pc_state = Arc::new(pcsource::PcState::default());
         let fetcher: Arc<dyn Fetcher> = Arc::new(pcsource::PcRouter { inner: fetcher, paths: paths.clone(), read_ms: settings.http_timeout_ms, state: pc_state.clone() });
-        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None), os_keys: Default::default(), pc_state }
+        let lists = std::sync::RwLock::new(SourceLists { sources: settings.sources.clone(), local_repos: settings.local_repos.clone() });
+        Armory { paths, sup, fetcher, settings, os_version, sink: std::sync::Mutex::new(None), os_keys: Default::default(), pc_state, lists, validators_gate: Default::default(), lists_file: Default::default() }
+    }
+
+    /// SOURCES-LIVE-1: the catalog urls in use (os.json `armory.sources`, as last read).
+    pub fn source_urls(&self) -> Vec<String> {
+        self.lists.read().unwrap_or_else(|p| p.into_inner()).sources.clone()
+    }
+
+    /// SOURCES-LIVE-1: read `armory.sources` and `armory.localRepos` from os.json again; when they differ from the last read
+    /// they replace the lists in use and the answer is `true`. The first read of an Armory made with its own settings only
+    /// remembers what os.json says. An os.json that is not valid json right now (an editor half way through a save) changes
+    /// nothing: the next read takes it.
+    pub fn reload_sources(&self) -> bool {
+        let text = match std::fs::read(self.paths.os_json()) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => b"{}".to_vec(),
+            Err(_) => return false,
+        };
+        let Ok(root) = serde_json::from_slice::<serde_json::Value>(&text) else { return false };
+        let section = root.get("armory").cloned().unwrap_or(serde_json::Value::Null);
+        let read: Settings = if section.is_null() { Settings::default() } else {
+            match serde_json::from_value(section) {
+                Ok(s) => s,
+                Err(_) => return false,
+            }
+        };
+        let next = SourceLists { sources: read.sources, local_repos: read.local_repos };
+        let mut last = self.lists_file.lock().unwrap_or_else(|p| p.into_inner());
+        match last.as_ref() {
+            None => {
+                *last = Some(next);
+                false
+            }
+            Some(prev) if *prev == next => false,
+            Some(_) => {
+                *last = Some(next.clone());
+                *self.lists.write().unwrap_or_else(|p| p.into_inner()) = next;
+                true
+            }
+        }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -411,12 +585,25 @@ pub struct Meta {
     /// UPDATE-LIVE-1: "Later" was chosen for this version; it is applied at the app's next start or next idle moment.
     #[serde(default, rename = "pendingUpdate", skip_serializing_if = "Option::is_none")]
     pub pending_update: Option<String>,
+    /// APP-COMPAT-1: where the installed version came from (source, version, sha256 integrity). Updates follow it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// APP-COMPAT-1: the remote origin the app had before a local build replaced it ("Back to release").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Origin>,
+    /// APP-COMPAT-1: the app was installed under the OS publisher key (an OS-owned app such as the Armory).
+    #[serde(default, rename = "osOwned", skip_serializing_if = "std::ops::Not::not")]
+    pub os_owned: bool,
+    /// APP-COMPAT-1: the privileged permissions an OS-owned app keeps after the person moved it to a source they trust
+    /// (a local repo): same app id, a confirmed key. Empty while the app runs under the OS key.
+    #[serde(default, rename = "keptPrivileges", skip_serializing_if = "Vec::is_empty")]
+    pub kept_privileges: Vec<String>,
 }
 
 impl Meta {
     /// REF-SMALL-1: the sidecar of an app that has none yet, on `channel`.
     pub fn default_for(channel: &str) -> Meta {
-        Meta { channel: channel.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None }
+        Meta { channel: channel.into(), state_schema: 1, previous_state_schema: None, custom_state_dir: false, pending_update: None, origin: None, release: None, os_owned: false, kept_privileges: Vec::new() }
     }
 }
 

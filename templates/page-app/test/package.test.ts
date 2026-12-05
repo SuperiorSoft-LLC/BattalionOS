@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // The pack-and-sign script: a throwaway-signed package verifies; a key from the environment (with and without a password)
 // signs; a wrong password is refused. No real key is ever read: every key here is made in the test.
 import { createHash, createPublicKey, randomBytes, scryptSync, verify } from "node:crypto";
@@ -73,6 +73,9 @@ describe("package.mjs", () => {
       check(p.signature, bytes, pub);
     }
     expect(r.entry).toMatchObject({ id: "my-app", publicKey: pub, platforms: ["windows-x86_64", "android-aarch64"] });
+    // APP-COMPAT-1: the feed carries the manifest's requires, so the OS judges the version before any download.
+    const m = JSON.parse(readFileSync("app.json", "utf8"));
+    expect((r.feed as unknown as { requires: unknown }).requires).toEqual(m.requires);
   });
   it("signs with the key from the environment, with or without a password", () => {
     for (const password of [undefined, "correct horse"]) {

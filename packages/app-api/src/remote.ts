@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // FS-REMOTE-4: the remote backend. A page in a plain browser (no OS frame) talks straight to a bos-fs-service
 // (tools/fs-service): POST /v1/call for each os_fs_* call and an SSE stream from POST /v1/watch per watch. The service

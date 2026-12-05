@@ -146,6 +146,10 @@ impl Armory {
                 return Err(ArmoryError::OsTooOld { need: need.clone(), have: format!("{}.{}.{}", p[0], p[1], p[2]) });
             }
         }
+        // APP-COMPAT-1: the manifest is the last word (a feed may not say, or say wrong).
+        if let Some(needs) = m.compat(&self.os_version, battalion_app_api::OS_APIS).text() {
+            return Err(ArmoryError::Incompatible { id: id.into(), needs });
+        }
         if let Some(spec) = m.process_for(&platform_key()) {
             if !dir.join(&spec.library).is_file() {
                 return Err(ArmoryError::Manifest(format!("process library '{}' is not in the package", spec.library)));
@@ -156,7 +160,9 @@ impl Armory {
 
     /// The whole check for one package: download, verify, unpack, manifest. Returns the unpacked
     /// folder inside staging and its manifest. Cleans its staging files on failure.
-    pub(crate) fn fetch_and_check(&self, app: &CatalogApp, feed: &Feed, plat: &FeedPlatform, key: &str, op: &str, steps: &mut dyn FnMut(&str) -> Result<()>) -> Result<(PathBuf, Manifest)> {
+    /// `carry`: privileged permissions the app keeps across this change ([`Armory::check_privileged`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_and_check(&self, app: &CatalogApp, feed: &Feed, plat: &FeedPlatform, key: &str, op: &str, carry: &[String], steps: &mut dyn FnMut(&str) -> Result<()>) -> Result<(PathBuf, Manifest)> {
         let tag = format!("{}-{}", app.id, feed.version);
         let part = self.paths.staging().join(format!("{tag}.zip.part"));
         let dir = self.paths.staging().join(format!("{tag}.dir"));
@@ -169,7 +175,7 @@ impl Armory {
             steps("unpack")?;
             self.unpack(&part, &dir)?;
             let m = self.check_manifest(&dir, &app.id, &feed.version)?;
-            self.check_privileged(&m, Some(key))?;
+            self.check_privileged(&m, Some(key), carry)?;
             if self.settings.pages_only {
                 pages_only_check(&dir, &m)?;
             }

@@ -24,8 +24,8 @@ pub struct SshTarget {
 pub enum SshAuth {
     /// The device key, listed in the server's `authorized_keys`.
     Key(Arc<dyn SshSigner>),
-    /// The device key plus an OpenSSH user certificate for it (an `ssh-ed25519-cert-v01` line), e.g. the 1-hour
-    /// certificate from WebServices `POST /hosting/v1/servers/{id}/ssh/certificate`.
+    /// The device key plus an OpenSSH user certificate for it (an `ssh-ed25519-cert-v01` line), e.g. a short-lived
+    /// certificate a host provider issues for the device key.
     Certificate { signer: Arc<dyn SshSigner>, certificate_openssh: String },
 }
 
@@ -75,7 +75,7 @@ impl Client {
                 match known_hosts.lookup(&self.host, self.port, key)? {
                     Lookup::Match => {}
                     Lookup::Unknown => known_hosts.learn(&self.host, self.port, key)?,
-                    // The caller's pin wins over an older line (a re-created droplet on the same address); the stale
+                    // The caller's pin wins over an older line (a re-created server on the same address); the stale
                     // line is replaced so the file and the pin agree.
                     Lookup::Changed { .. } => {
                         known_hosts.forget(&self.host, self.port)?;

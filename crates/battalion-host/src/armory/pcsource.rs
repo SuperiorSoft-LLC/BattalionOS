@@ -277,6 +277,17 @@ fn write_secret(paths: &Paths, id: &str, secret: &str) -> io::Result<()> {
 
 /// Read-modify-write `os.json` `armory.pcSources`. A corrupt os.json is the person's file: refused, never overwritten.
 fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<()> {
+    edit_os_json(paths, |armory| {
+        let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
+        if !list.is_array() {
+            *list = serde_json::json!([]);
+        }
+        f(list.as_array_mut().expect("array"));
+    })
+}
+
+/// Read-modify-write the `os.json` `armory` object. A corrupt os.json is the person's file: refused, never overwritten.
+fn edit_os_json(paths: &Paths, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Result<()> {
     let mut os: serde_json::Value = match store::read_json(&paths.os_json()) {
         Ok(v) => v.unwrap_or_else(|| serde_json::json!({})),
         Err(e) => return Err(bad(format!("os.json is unreadable, left as it was: {e}"))),
@@ -284,11 +295,7 @@ fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> R
     let obj = os.as_object_mut().ok_or_else(|| bad("os.json is not an object"))?;
     let armory = obj.entry("armory").or_insert_with(|| serde_json::json!({}));
     let armory = armory.as_object_mut().ok_or_else(|| bad("os.json armory is not an object"))?;
-    let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
-    if !list.is_array() {
-        *list = serde_json::json!([]);
-    }
-    f(list.as_array_mut().expect("array"));
+    f(armory);
     paths.ensure()?;
     store::write_json(&paths.os_json(), &os)?;
     Ok(())
@@ -449,6 +456,13 @@ impl Fetcher for PcRouter {
             Some(rest) => self.get(rest),
             None => self.inner.open_sized(url),
         }
+    }
+    /// SOURCES-LIVE-1: a paired PC is always read whole (its server keeps no validators); every other url keeps its own.
+    fn open_if(&self, url: &str, known: &super::Validator) -> io::Result<super::Conditional> {
+        if url.starts_with(PC_SCHEME) {
+            return Ok(super::Conditional::Fresh(self.open(url)?, super::Validator::default()));
+        }
+        self.inner.open_if(url, known)
     }
 }
 
@@ -659,94 +673,15 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
     Err(bad(offline_text(&src.name)))
 }
 
-// ---- CM-B8: approve the PC's server changes from this phone ------------------------------------------------------------------
-
-/// One server change a paired PC offers this phone, as the plan sheet shows it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PcServicesRequest {
-    pub pc: String,
-    pub pc_name: String,
-    #[serde(flatten)]
-    pub request: pcrepo::services::ServicesRequest,
-}
-
-/// What the paired PCs offer this phone.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct PcServices {
-    /// PCs where this phone manages at least one server.
-    pub enabled: Vec<String>,
-    pub requests: Vec<PcServicesRequest>,
-}
-
-/// The server changes every paired PC offers this phone (a PC that is offline, or where the phone manages nothing, gives
-/// none). Registers the phone's key with a PC that has none yet.
-pub fn fetch_pc_services(paths: &Paths) -> PcServices {
-    let mut out = PcServices::default();
-    for src in pc_sources(paths) {
-        let got = each_endpoint(paths, &src, |a, ep, bearer| {
-            let v: serde_json::Value = a.get(&format!("{ep}/v1/services")).set("Authorization", bearer).call()?.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            Ok(v)
-        });
-        let Some(v) = got else { continue };
-        if v.get("enabled").and_then(|e| e.as_bool()) != Some(true) {
-            continue;
-        }
-        if v.get("hasKey").and_then(|k| k.as_bool()) != Some(true) {
-            let _ = register_key(paths, &src);
-        }
-        out.enabled.push(src.id.clone());
-        let list: Vec<pcrepo::services::ServicesRequest> = v.get("requests").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
-        out.requests.extend(list.into_iter().map(|request| PcServicesRequest { pc: src.id.clone(), pc_name: src.name.clone(), request }));
-    }
-    out
-}
-
-/// The person's tap on the plan sheet. On approve the phone first re-hashes the plan it showed (a plan that does not match
-/// its `planSha256` is never signed), then signs the `battalionos-services-v1` message with its own OS device key, as its
-/// device id on that server. The PC checks it and relays it to the server's manager, which checks it again and records
-/// this phone as the signer. A decline is not signed. Answers the PC's words when it refused.
-pub fn answer_pc_services(paths: &Paths, pc: &str, request: &pcrepo::services::ServicesRequest, approve: bool) -> Result<bool> {
-    use pcrepo::services as sv;
-    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| bad(format!("no paired PC '{pc}' (it was unpaired)")))?;
-    let mut a = sv::ServicesAnswer { rid: request.offer.rid.clone(), decision: if approve { sv::APPROVE } else { sv::DECLINE }.into(), at: now_ms(), nonce: pcrepo::approvals::new_nonce(), signature: String::new() };
-    if approve {
-        if battalion_services_api::canonical::plan_sha256(&request.offer.plan) != request.offer.plan_sha256 {
-            return Err(bad("the plan the PC sent does not match its hash; nothing was signed"));
-        }
-        register_key(paths, &src)?;
-        let key = devicekey::DeviceKey::load_or_create(paths)?;
-        let msg = sv::signed_fields(request, a.at, &a.nonce).and_then(|f| f.message()).map_err(|e| bad(e.to_string()))?;
-        a.signature = key.sign(msg.as_bytes(), sv::SIGN_COMMENT);
-    }
-    let body = serde_json::to_string(&a).map_err(|e| bad(e.to_string()))?;
-    let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
-    let settings = PcRepoSettings::load(paths);
-    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000))?;
-    for ep in &src.endpoints {
-        match agent.post(&format!("{ep}/v1/services/answer")).set("Authorization", &format!("Bearer {}.{secret}", src.id)).set("Content-Type", "application/json").send_string(&body) {
-            Ok(_) => return Ok(approve),
-            Err(ureq::Error::Status(_, resp)) => {
-                let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
-                return Err(bad(why.unwrap_or_else(|| format!("{} refused the answer", src.name))));
-            }
-            Err(e) if is_pin_refusal(&e) => return Err(bad(PAIR_WRONG_PC)),
-            Err(_) => continue,
-        }
-    }
-    Err(bad(offline_text(&src.name)))
-}
-
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
-fn plain_relative(s: &str) -> bool {
+pub(crate) fn plain_relative(s: &str) -> bool {
     !s.is_empty() && !s.contains([':', '\\', '?', '#', '%']) && !s.starts_with('/') && !s.split('/').any(|p| p.is_empty() || p == "." || p == "..")
 }
 
 /// Every string at `at` (a json path; `*` = every element or value) that is a plain relative url becomes `base` + it.
-fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
+pub(crate) fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
     let Some((first, rest)) = at.split_first() else {
         if let Some(s) = v.as_str().filter(|s| plain_relative(s)) {
             *v = format!("{base}{s}").into();
@@ -945,23 +880,55 @@ impl Armory {
             };
             out.rejected.extend(bad_entries.into_iter().map(|(id, e)| (id, e.to_string())));
             let own = src.base();
+            // DEV-INSTALL-1: read now, so the switch takes effect on the next list without a restart.
+            let developer = Settings::load(&self.paths).developer_installs;
             for app in apps {
+                // DEV-INSTALL-1: a test app from one of the PC's other local repos carries its own publisher key. Listed only with
+                // Developer installs on (and only under the PC's own repos folder); the install pins that key like any other.
                 if app.public_key.trim() != src.key.trim() {
-                    out.rejected.push((app.id.clone(), format!("{source}: not signed by {}", src.name)));
-                    continue;
+                    let test_app = !app.channels.is_empty() && app.channels.values().all(|u| u.starts_with(&format!("{own}{}", pcrepo::repo::REPOS_PREFIX)));
+                    if !developer || !test_app {
+                        let why = if test_app { format!("{source}: a test app signed by another key than {}; turn on Developer installs to list it", src.name) } else { format!("{source}: not signed by {}", src.name) };
+                        out.rejected.push((app.id.clone(), why));
+                        continue;
+                    }
                 }
                 if let Some(u) = app.channels.values().find(|u| !u.starts_with(&own)) {
                     out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file on {}", src.name)));
                     continue;
                 }
+                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 if !seen.insert(app.id.clone()) {
                     out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
+                    out.others.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
                     continue;
                 }
-                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
             }
         }
+    }
+
+    /// DEV-INSTALL-1: for an entry a paired PC lists from one of its other local repos (a test app, signed by its own key), the
+    /// fingerprint of that key, which the person confirms before the first install. `None` for anything else (an app signed by
+    /// the PC itself, or from another source).
+    pub fn pc_test_key(&self, e: &CatalogEntry) -> Option<String> {
+        let id = e.source.strip_prefix(PC_SOURCE_PREFIX)?;
+        let src = self.pc_sources().into_iter().find(|s| s.id == id)?;
+        (e.app.public_key.trim() != src.key.trim()).then(|| key_fingerprint(&e.app.public_key)).flatten()
+    }
+
+    /// DEV-INSTALL-1: "Developer installs" on this device (os.json `armory.developerInstalls`, off by default).
+    pub fn developer_installs(&self) -> bool {
+        Settings::load(&self.paths).developer_installs
+    }
+
+    /// DEV-INSTALL-1: turns "Developer installs" on or off (os.json `armory.developerInstalls`). Off: the test apps of a paired
+    /// PC are no longer listed and get no updates; apps installed from it stay installed. A corrupt os.json is refused.
+    pub fn set_developer_installs(&self, on: bool) -> Result<bool> {
+        edit_os_json(&self.paths, |armory| {
+            armory.insert("developerInstalls".into(), on.into());
+        })?;
+        Ok(on)
     }
 
     fn pc_listing(&self, src: &PcSource, stale: bool) -> PcListing {

@@ -56,13 +56,13 @@ function StrengthHint({ pass }: { pass: string }) {
 }
 
 /** First use: a new passphrase twice, the rule, the strength hint and the warning. */
-export function CreateBody({ f, why }: { f: VaultForm; why: string | null }) {
+export function CreateBody({ f, why, line }: { f: VaultForm; why: string | null; line?: string }) {
   return (
     <div className="flex flex-col gap-4 text-sm" data-keystore-sheet="create">
       <form id={FORM_ID} onSubmit={f.submit} className="flex flex-col gap-4">
       <p className="flex items-start gap-2">
         <KeyRound className="mt-0.5 size-4 shrink-0" />
-        <span>{why ? unlockReason(why) : "BattalionOS keeps your server keys and SSH identity in a keystore on this device, sealed by a passphrase only you know."}</span>
+        <span>{line ?? (why ? unlockReason(why) : "BattalionOS keeps the keys and secrets of your apps in a keystore on this device, sealed by a passphrase only you know. Apps never see the passphrase.")}</span>
       </p>
       <Field id="ks-new" label="Passphrase" hint={`At least ${f.min} characters. A few unrelated words are easy to remember and hard to guess.`}>
         <Input id="ks-new" type="password" autoComplete="new-password" autoFocus value={f.pass} disabled={f.busy} onChange={(e) => { f.setPass(e.target.value); f.clearError(); }} aria-describedby="ks-strength" />
@@ -87,13 +87,13 @@ export function CreateBody({ f, why }: { f: VaultForm; why: string | null }) {
 }
 
 /** Unlock: the one passphrase field, and why it was asked. */
-export function UnlockBody({ f, why }: { f: VaultForm; why: string | null }) {
+export function UnlockBody({ f, why, line }: { f: VaultForm; why: string | null; line?: string }) {
   return (
     <div className="flex flex-col gap-4 text-sm" data-keystore-sheet="unlock">
       <form id={FORM_ID} onSubmit={f.submit} className="flex flex-col gap-4">
       <p className="flex items-start gap-2">
         <Lock className="mt-0.5 size-4 shrink-0" />
-        <span>{unlockReason(why)}</span>
+        <span>{line ?? unlockReason(why)}</span>
       </p>
       <Field id="ks-pass" label="Passphrase">
         <Input id="ks-pass" type="password" autoComplete="current-password" autoFocus value={f.pass} disabled={f.busy} onChange={(e) => { f.setPass(e.target.value); f.clearError(); }} />
@@ -126,7 +126,7 @@ export function KeystoreSheet({ ks }: KeystoreSheetProps) {
   if (!ks.sheet) return null;
   return (
     <AppDialog open onOpenChange={(open) => !open && !f.busy && ks.cancel()} title={sheetTitle(kind)} description={kind === "create" ? "First use: seal your keys" : "Your keys are locked"} footer={<SheetButtons f={f} cancel={ks.cancel} />}>
-      {kind === "create" ? <CreateBody f={f} why={ks.sheet.why} /> : <UnlockBody f={f} why={ks.sheet.why} />}
+      {kind === "create" ? <CreateBody f={f} why={ks.sheet.why} line={ks.sheet.line} /> : <UnlockBody f={f} why={ks.sheet.why} line={ks.sheet.line} />}
     </AppDialog>
   );
 }

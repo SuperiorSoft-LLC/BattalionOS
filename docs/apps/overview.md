@@ -44,7 +44,7 @@ starts them.
 
 BattalionOS manages an app with its own parts and nothing else:
 
-- `battalion-app-api` (Apache-2.0): the contract an app and the OS speak: `app.json`, the catalog and feed formats,
+- `battalion-app-api` (MPL-2.0): the contract an app and the OS speak: `app.json`, the catalog and feed formats,
   the ABI.
 - `battalion-host` (MPL-2.0): the app manager: store, supervisor, page runner, and the Armory engine (catalog,
   package check, install, update, rollback, remove).

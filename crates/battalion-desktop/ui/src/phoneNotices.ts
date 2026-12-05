@@ -22,7 +22,7 @@ export interface NoticesState {
 }
 
 /** Where a tapped notice goes. */
-export type NoticeRoute = { kind: "pc"; app: string | null } | { kind: "app"; id: string; route: string | null } | { kind: "approve"; rid: string } | { kind: "services"; rid: string } | { kind: "none" };
+export type NoticeRoute = { kind: "pc"; app: string | null } | { kind: "app"; id: string; route: string | null } | { kind: "approve"; rid: string } | { kind: "none" };
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
@@ -38,11 +38,6 @@ export function parseRoute(r: string | null | undefined): NoticeRoute {
   if (t.startsWith("approve:")) {
     const rid = t.slice(8);
     if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(rid)) return { kind: "approve", rid };
-  }
-  // CM-B8: a server change the PC asks this phone to approve: the plan sheet.
-  if (t.startsWith("services:")) {
-    const rid = t.slice(9);
-    if (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(rid)) return { kind: "services", rid };
   }
   if (t.startsWith("app:")) {
     const rest = t.slice(4);

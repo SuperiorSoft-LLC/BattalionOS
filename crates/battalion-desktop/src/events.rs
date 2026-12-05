@@ -10,6 +10,11 @@ pub const BADGE: &str = "os://badge";
 pub const LOGIN_CHANGED: &str = "os://login-changed";
 /// `{id, op, stage, bytes, total, percent}` while the Armory installs, updates, rolls back or removes an app.
 pub const ARMORY_PROGRESS: &str = "os://armory-progress";
+/// SOURCES-LIVE-1: where apps come from changed (`{what, sources, updates}`, battalion-host's `SourcesChange`), however it
+/// changed: os.json edited, a local repo or linked folder written, a remote catalog or an installed app's feed updated. The OS
+/// notices it by itself (`sources.rs`); the shell re-reads its list and tells every app frame `os_sources_changed`; every app's
+/// process part hears the `sources` event. (It replaces SVC-APP-2's `os://catalog-changed`, which only a local repo command sent.)
+pub const SOURCES_CHANGED: &str = "os://sources-changed";
 /// `{status, ids?, id?, error?}` while the first-run install of the apps the installer asked for runs. `status` is `start`
 /// (`ids`), `installed` (`id`), `done` (`ids`), `offline` or `failed` (`id`, `error`; Retry is `os_first_run_retry`), `already-done` or `nothing`.
 pub const FIRST_RUN: &str = "os://first-run";
@@ -36,9 +41,6 @@ pub const ACTION_REQUEST: &str = "os://action-request";
 pub const APP_ACTION: &str = "os://app-action";
 /// (BOS-30) `{current, available: {version, notes} | null}`: a check of the OS's own feed finished (the Armory shows it).
 pub const OS_UPDATE: &str = "os://os-update";
-/// (CM-UI3) The key vault's status (`os_keystore_status`'s answer) after it was created, unlocked, locked (Lock now, the idle
-/// lock, the OS session locking) or its settings changed. The shell's lock indicator follows it.
-pub const KEYSTORE: &str = "os://keystore";
 
 /// `{id, status, ms?, error?}` (BOS-31, developer builds only): a dev app started (`started`), restarted after its library changed
 /// (`restarted`, `ms` from the change seen to ready) or did not start (`failed`, `error`; the watching goes on).
@@ -49,3 +51,22 @@ pub const APP_UPDATED: &str = "os://app-updated";
 /// native `win-<id>-<n>`). `change` is `state` (`state`, `bounds`), `closed` or `focus` (`z`, `state`). The shell forwards it to that app's
 /// frames without `id`.
 pub const WIN: &str = "os://win";
+/// SVC-APP-2: the OS keystore's status (`os_keystore_status`'s answer) after it was created, unlocked, locked (Lock now, the idle
+/// lock, the OS session locking) or its settings changed. The shell's lock indicator follows it.
+pub const KEYSTORE: &str = "os://keystore";
+/// OS-GAP-NET-1: an app asks to connect to an origin (`net.request_origin`): `{rid, id, name, origin, local, insecure, reason}`.
+/// The shell shows its own sheet and answers with `os_net_origin_answer`.
+pub const NET_ORIGIN_REQUEST: &str = "os://net-origin-request";
+/// OS-GAP-NET-1: origin prompt `rid` ended without an answer from the sheet (it timed out): `{rid}`. The shell closes it.
+pub const NET_ORIGIN_ANSWERED: &str = "os://net-origin-answered";
+/// OS-GAP-NET-1: the OS's timer woke app `id` for its schedule `name` (`schedule.every`): `{id, name}`. The shell tells that app's
+/// frames `{bos: 1, event: "os_schedule", name}`.
+pub const APP_WAKE: &str = "os://app-wake";
+/// OS-GAP-NET-1: the network changed (an address came or went, SOURCES-LIVE-1's watch): `{changed: true}`. Every app frame hears
+/// `{bos: 1, event: "os_network", changed: true}`.
+pub const NETWORK: &str = "os://network";
+/// SVC-APP-2: an app asks the person to unlock (or create) the OS keystore (`keystore.unlock_prompt`): `{id, name, reason}`. The
+/// shell shows its own sheet.
+pub const KEYSTORE_REQUEST: &str = "os://keystore-request";
+/// SVC-APP-2: the OS session locked or unlocked: `{locked}`. Each app's page hears it as `os_session`.
+pub const SESSION: &str = "os://session";

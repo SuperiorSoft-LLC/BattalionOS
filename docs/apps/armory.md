@@ -58,10 +58,20 @@ A source that cannot be read is served from its last good copy in `<home>/catalo
 | `permissions` | no | What the app will ask for (its `app.json` `permissions` are what the OS enforces). |
 | `channels` | yes | At least one: channel name to feed url (`https:` or `file:`). `stable` is the default channel. |
 | `kind` | no | When set to anything but `app`, the entry is skipped and reported (the Armory lists apps only). |
+| `platforms` | no | The platforms the app's feeds carry a package for; a device not in the list shows the app as not available without reading the feed. |
+| `category` | no | The shelf a store lists the app under (`Productivity`, `Developer`). |
+| `description` | no | The longer text of the app's detail page (`summary` is the one line of a card). |
+| `screenshots` | no | Picture urls: `https:`, or a plain path relative to the catalog (resolved like its channels; a local repo's file is inlined as a `data:` image, up to `maxScreenshotBytes`). Shown only when it ends up an `https:` or `data:image/` url, at most `maxScreenshots`. |
+
+Unknown fields are ignored, so an older OS reads a catalog with these fields, and a catalog without them still reads.
 
 The catalog is read leniently: a bad entry (bad id, no key, no channel, insecure url, duplicate, another kind) is
 skipped and reported in the listing's `rejected` list; the other entries are still listed. The listing also shows each
 app's `version` from its stable feed.
+
+What the page gets for each app (`os_catalog`, `os_armory_catalog`; desktop and phone): every field above (`channels` as
+the channel names only, `null` for a local repo, which offers what is in it; `homepage` only when `https:`), and from the
+offered feed its `version`, `notes` and `size` (the bytes of this device's package).
 
 The feed each channel points at: [package-and-sign.md](package-and-sign.md#the-feed).
 
@@ -126,6 +136,8 @@ All under `armory` in `os.json`; a missing key takes the default.
 | `sources` | `[]` | Catalog urls, first wins on a duplicate id. |
 | `maxCatalogBytes` | 4 MiB | Largest catalog read. |
 | `maxFeedBytes` | 256 KiB | Largest feed read. |
+| `maxScreenshots` | 8 | A catalog entry's screenshots past this many are not listed. |
+| `maxScreenshotBytes` | 1 MiB | A local repo's screenshot file larger than this is left out (it is inlined for the page). |
 | `maxPackageBytes` | 2 GiB | Largest package; checked before it is stored. |
 | `maxUnpackedBytes` | 8 GiB | Total bytes after unzipping. |
 | `maxFileBytes` | 4 GiB | Largest single file in a package. |

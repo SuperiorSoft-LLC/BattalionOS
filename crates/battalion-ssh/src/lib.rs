@@ -8,7 +8,7 @@
 //!   (`battalion-keystore`, CM-A6) implements it as `VaultSshSigner` (feature `keystore`, CM-K1); tests may also use
 //!   `MemorySigner` (feature `test-signer`).
 //! - [`KnownHosts`] and [`HostKeyPolicy`]: `known_hosts` under the given folder, a TOFU confirm callback
-//!   ([`HostKeyConfirm`]) or a pin handed in by the caller (droplets). A changed key is a hard stop.
+//!   ([`HostKeyConfirm`]) or a pin handed in by the caller. A changed key is a hard stop.
 //! - [`SshConnection::connect`]: key login ([`SshAuth::Key`]) or OpenSSH user-certificate login
 //!   ([`SshAuth::Certificate`]).
 //! - [`SshConnection::open_direct_tcpip`]: a `direct-tcpip` channel as an `AsyncRead + AsyncWrite` stream; no local

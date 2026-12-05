@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // A bordered row card for list-style tabs (pods, profiles, triggers, notes...).
 import type { ReactNode } from "react";

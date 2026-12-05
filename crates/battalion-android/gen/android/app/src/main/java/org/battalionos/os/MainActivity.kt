@@ -70,6 +70,29 @@ class MainActivity : TauriActivity() {
       val send = pairToShell
       if (send != null) send(JSONObject().put("ev", "pairLink").put("text", link)) else pendingPair = link
     }
+    // DEV-INSTALL-1: a `.bosapp` opened with BattalionOS or shared to it: copied in, and the path goes to the shell (now, or on
+    // its "hello" on `bosPackage`). The shell has the host check it and the person confirm; nothing installs here.
+    if (pairLinkOf(i) == null && i?.action != PcNotices.ACTION_OPEN && i?.action != OsUpdate.ACTION_STATUS) {
+      PackageIn.uriOf(i)?.let { uri ->
+        val ctx = applicationContext
+        Thread {
+          val ev = PackageIn.take(ctx, uri)
+          val send = packageToShell
+          if (send != null) send(ev) else pendingPackage = ev
+        }.start()
+      }
+    }
+  }
+
+  // DEV-INSTALL-1: the shell's channel for app packages (`bosPackage`): op "hello" takes the package that opened BattalionOS,
+  // op "pick" opens Android's file picker (Armory > Install from file); each answers `{ev: "package", path, name}` or `{error}`.
+  @Volatile private var pendingPackage: JSONObject? = null
+  @Volatile private var packageToShell: ((JSONObject) -> Unit)? = null
+  private val pickPackage = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+    val send = packageToShell ?: return@registerForActivityResult
+    if (uri == null) { send(JSONObject().put("ev", "package").put("cancelled", true)); return@registerForActivityResult }
+    val ctx = applicationContext
+    Thread { send(PackageIn.take(ctx, uri)) }.start()
   }
 
   // PCREPO-5: a `battalion://pair` link (the PC's QR read by the camera app). Only the text goes on: it is untrusted, so the shell
@@ -117,6 +140,12 @@ class MainActivity : TauriActivity() {
     return super.dispatchTouchEvent(ev)
   }
 
+  /** PHONE-PICKER-BUG-1: one event `o` to the shell page's channel `channel`, delivered even while the shell is hidden or frozen. */
+  private fun toShellPage(channel: String, o: JSONObject) {
+    val script = ShellPage.deliverScript(channel, o.toString())
+    runOnUiThread { try { shellView?.evaluateJavascript(script, null) } catch (_: Exception) {} }
+  }
+
   // AND-3: the shell's channel to the app slots. Only the shell page (its own origin, the main frame) gets `bosSlots`; app pages
   // never load in this WebView on a phone (each runs in its own slot process).
   override fun onWebViewCreate(webView: WebView) {
@@ -160,6 +189,20 @@ class MainActivity : TauriActivity() {
         }
       }
     }
+    WebViewCompat.addWebMessageListener(webView, "bosPackage", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
+      if (!isMainFrame) return@addWebMessageListener
+      val send: (JSONObject) -> Unit = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
+      packageToShell = send
+      val m = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (_: Exception) { return@addWebMessageListener }
+      when (m.optString("op")) {
+        "hello" -> {
+          val ev = pendingPackage
+          pendingPackage = null
+          if (ev != null) send(ev)
+        }
+        "pick" -> runOnUiThread { pickPackage.launch(arrayOf("application/octet-stream", "application/zip", "application/x-bosapp")) }
+      }
+    }
     WebViewCompat.addWebMessageListener(webView, "bosNotices", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
       if (!isMainFrame) return@addWebMessageListener
       val send: (JSONObject) -> Unit = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
@@ -185,17 +228,19 @@ class MainActivity : TauriActivity() {
         }
       }
     }
-    WebViewCompat.addWebMessageListener(webView, "bosSlots", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
+    WebViewCompat.addWebMessageListener(webView, "bosSlots", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, _ ->
       if (!isMainFrame) return@addWebMessageListener
-      SlotHub.toShell = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
+      // PHONE-PICKER-BUG-1: what the slots say reaches the shell even while it is hidden and frozen (an app, a picker, a share
+      // sheet in front): through evaluateJavascript, not the listener's reply, which a frozen page does not take (ShellPage.kt).
+      SlotHub.toShell = { o -> toShellPage("bosSlots", o) }
       val m = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (_: Exception) { return@addWebMessageListener }
       val id = m.optString("id")
       when (m.optString("op")) {
-        "hello" -> reply.postMessage(SlotHub.state(this).toString())
+        "hello" -> toShellPage("bosSlots", SlotHub.state(this))
         // AND-6: Settings, "Apps open at once".
         "config" -> {
           SlotHub.setSlotsInUse(this, m.optInt("inUse", SlotHub.SLOT_CLASSES.size))
-          reply.postMessage(SlotHub.state(this).toString())
+          toShellPage("bosSlots", SlotHub.state(this))
         }
         "open" -> SlotHub.open(this, id, m.optString("url"), m.optString("origin"), m.optString("name", id), m.optJSONObject("files"))
         "close" -> SlotHub.close(id)

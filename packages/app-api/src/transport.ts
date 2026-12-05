@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: how a call reaches the OS. A page in an OS frame sends `{bos: 1, id, cmd, args}` to its parent and gets
 // `{bos: 1, id, ok, result | error}`; events (`os_fs_changed`, `os_win`, `os_notify_click`, ...) come as `{bos: 1, event, ...}`
@@ -34,6 +34,9 @@ export interface FrameTransportOptions {
 /** PHONE-1: calls that wait for the person's answer on an OS sheet, so `timeoutMs` does not apply to them (a person may
  *  take longer than any timeout to tap Call or Cancel). */
 export const WAITS_FOR_PERSON: ReadonlySet<string> = new Set(["os_phone_call"]);
+/** OS-GAP-NET-1: the OS capability calls (`os_cap_call` `{cmd}`) that wait for the person on an OS sheet. */
+export const CAPS_WAITING_FOR_PERSON: ReadonlySet<string> = new Set(["net.request_origin"]);
+const waitsForPerson = (cmd: string, args: Record<string, unknown>) => WAITS_FOR_PERSON.has(cmd) || (cmd === "os_cap_call" && typeof args.cmd === "string" && CAPS_WAITING_FOR_PERSON.has(args.cmd));
 
 export function frameTransport(parent: MessageTarget, self: MessageSource, opts: FrameTransportOptions = {}): Transport {
   let n = 0;
@@ -59,7 +62,7 @@ export function frameTransport(parent: MessageTarget, self: MessageSource, opts:
       const id = `${prefix}-${++n}`;
       return new Promise((ok, fail) => {
         pending.set(id, { ok, fail });
-        if (opts.timeoutMs && !WAITS_FOR_PERSON.has(cmd))
+        if (opts.timeoutMs && !waitsForPerson(cmd, args ?? {}))
           setTimeout(() => {
             if (pending.delete(id)) fail(new Error(`${cmd}: no answer from the OS [timeout]`));
           }, opts.timeoutMs);

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: the local backend. Runs the page in a plain browser (or a test) with no OS: an in-memory file tree under one
 // root and an in-memory store (optionally kept in a `Storage` such as localStorage). It answers the same calls with the

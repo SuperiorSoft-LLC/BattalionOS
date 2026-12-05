@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// CM-UI3: the Keystore section of Settings: its state, Lock now / Unlock / Create, the idle lock (`services.lockAfterMs`) and the lock
-// when Windows locks (`services.lockOnOsLock`). Values come from the host's status and are saved through `os_keystore_settings`.
+// CM-UI3: the Keystore section of Settings: its state, Lock now / Unlock / Create, the idle lock (`keystore.lockAfterMs`) and the lock
+// when Windows locks (`keystore.lockOnOsLock`). Values come from the host's status and are saved through `os_keystore_settings`.
 // Also the lock indicator of the taskbar (LockButton), which reads the same state.
 import { Lock, LockOpen, ShieldPlus } from "lucide-react";
 import { useState } from "react";

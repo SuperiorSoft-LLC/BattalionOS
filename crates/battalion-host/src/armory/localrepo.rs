@@ -94,7 +94,8 @@ impl Armory {
                 }
             }
         }
-        for r in &self.settings.local_repos {
+        let registered = self.lists.read().unwrap_or_else(|p| p.into_inner()).local_repos.clone();
+        for r in &registered {
             if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&r.name)) && !r.path.trim().is_empty() {
                 out.push(LocalRepo { name: r.name.clone(), dir: PathBuf::from(&r.path), registered: true, link: None });
             }
@@ -219,7 +220,15 @@ impl Armory {
                 }
             };
             out.rejected.extend(bad.into_iter().map(|(id, e)| (id, e.to_string())));
-            for app in apps {
+            for mut app in apps {
+                // CATALOG-FIELDS-1: a screenshot named by a path relative to catalog.json is a file in the repo; the page cannot
+                // load a file, so it is inlined (an image under the cap only). An absolute url stays for the page's own filter.
+                if let Some(shots) = app.screenshots.take() {
+                    let (max, bytes) = (self.settings.max_screenshots, self.settings.max_screenshot_bytes);
+                    let rel = |s: &str| !s.contains(':') && !s.starts_with('/') && !s.starts_with('\\');
+                    let kept: Vec<String> = shots.iter().take(max).filter_map(|s| if rel(s) { super::info::image_data_url(&r.dir, s, bytes) } else { Some(s.clone()) }).collect();
+                    app.screenshots = Some(kept);
+                }
                 // A linked repo's entries carry their publisher's key; the install pins it like any catalog's.
                 if r.link.is_none() && key.as_deref().map(str::trim) != Some(app.public_key.trim()) {
                     out.rejected.push((app.id.clone(), format!("{source}: not signed with this device's local key")));
@@ -229,11 +238,12 @@ impl Armory {
                     out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file in the repo")));
                     continue;
                 }
+                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 if !seen.insert(app.id.clone()) {
                     out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
+                    out.others.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: true });
                     continue;
                 }
-                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: true });
             }
         }

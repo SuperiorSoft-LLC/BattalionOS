@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { AppDialog, Button, ConfirmBlock, EmptyState, Field, ListRow, Switch } from "../kit";
-import { countdown, dateText, qrPath, statusLine, testSentText, type PcRepoApi, type PcRepoDevice, type PcRepoPairOffer, type PcRepoStatus } from "./pcRepo";
+import { countdown, dateText, LOCAL_REPOS_HINT, qrPath, statusLine, testSentText, type PcRepoApi, type PcRepoDevice, type PcRepoPairOffer, type PcRepoStatus } from "./pcRepo";
 import { approveHint, auditText, type ApprovalAudit } from "./remoteApprove";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -62,6 +62,15 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
       {status.enabled && (
         <Field id="pc-pair" label="Pair a phone" hint="Shows a code for your phone to scan in the Armory. The code works once, for 10 minutes.">
           <div><Button id="pc-pair" size="sm" onClick={pair} disabled={!status.listening}>Pair a phone</Button></div>
+        </Field>
+      )}
+
+      {status.enabled && api.localRepos && (
+        <Field id="pc-local-repos" label="Share my local repos with my phone" hint={LOCAL_REPOS_HINT}>
+          <div className="flex items-center gap-2">
+            <Switch id="pc-local-repos" checked={!!status.localRepos} onCheckedChange={(on) => run(api.localRepos!(on, status))} aria-label="Share my local repos with my phone" />
+            <span className="text-sm">{status.localRepos ? "On" : "Off"}</span>
+          </div>
         </Field>
       )}
 

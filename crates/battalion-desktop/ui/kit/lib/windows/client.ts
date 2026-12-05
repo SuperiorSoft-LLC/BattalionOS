@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // WM-5 (OS-WINDOW-1 §2.4): the `windows` client apps use. One interface, two backends picked at start:
 //   const windows = await pickWindows();

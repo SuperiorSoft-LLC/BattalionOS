@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! OS-WINDOW-1 §2.4 (WM-5): the SDK window types, `battalion-sdk::windows` (SDK-RS-1 re-exports this module; until it
 //! exists, this crate is the shared contract crate). The JSON schema `schemas/window.schema.json` describes the same
 //! shapes, and the TypeScript types (`crates/battalion-desktop/ui/kit/lib/windows/types.gen.ts`) are generated from it.

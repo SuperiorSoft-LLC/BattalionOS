@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Small value types the kit's blocks render. App data maps onto these.
 export type Tone = "neutral" | "red" | "green" | "blue" | "amber";

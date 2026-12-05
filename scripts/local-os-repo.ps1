@@ -7,7 +7,9 @@
 #   scripts/local-os-repo.ps1 build -Version 0.90.1 [-Ref <branch|commit>] [-NoPublish] [-Notes '...']
 #                                                                    build the OS MSI from a ref, sign it, write os\<v>\latest.json
 #   scripts/local-os-repo.ps1 publish -Version 0.90.1                os\latest.json now offers that build
-#   scripts/local-os-repo.ps1 catalog [-BuildApps]                   pack the apps of apps.json, sign them, write catalog.json
+#   scripts/local-os-repo.ps1 catalog [-BuildApps] [-Linkable]       pack the apps of apps.json, sign them, write catalog.json
+#                                                                    -Linkable: relative urls only, so a release BattalionOS can
+#                                                                    link this folder (Armory > Local repos > Add folder...)
 #   scripts/local-os-repo.ps1 serve [-Foreground] | stop             the loopback server on 127.0.0.1:18981
 #   scripts/local-os-repo.ps1 install -Version 0.90.0 [-Instance t]  install that build into a SANDBOXED test instance
 #   scripts/local-os-repo.ps1 start | check | update [-Instance t]   start it (it polls the feed every -PollSec s); print what it
@@ -37,6 +39,7 @@ param(
     [string]$Notes = 'local repo test build',
     [switch]$NoPublish,
     [switch]$BuildApps,
+    [switch]$Linkable,
     [switch]$Foreground,
     [string]$Instance = 'test',
     [string]$From = '0.90.0',
@@ -166,8 +169,26 @@ function Do-Catalog {
         $m = Get-Content (Join-Path $dist 'app.json') -Raw | ConvertFrom-Json
         $out = Join-Path $appsDir $m.id
         Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms windows-x86_64 --channel stable | Out-Null
+        # CAL-PHONE-1: an entry may name its platforms (e.g. ["windows-x86_64", "android-aarch64"] for a page app that also runs
+        # on the phone OS); left out, this PC's windows-x86_64 alone, as before.
+        $plats = if ($a.platforms) { @($a.platforms) -join ',' } else { 'windows-x86_64' }
+        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms $plats --channel stable | Out-Null
         $e = Get-Content (Join-Path $out 'catalog-entry.json') -Raw | ConvertFrom-Json
+        if ($Linkable) {
+            # SVC-APP-1: the shape a linked local repo reads (ARMORY-LOCAL-2, in every release since 0.2.13): each channel is a
+            # path relative to catalog.json, each package a path relative to its feed, so every url is a file inside this
+            # folder and nothing is fetched over the network. The feed is not signed itself (each package carries its own
+            # signature), so pointing its urls at the same files changes no trust.
+            foreach ($c in @($e.channels.PSObject.Properties)) { $c.Value = "apps/$($m.id)/" + ($c.Value -split '/')[-1] }
+            # CATALOG-FIELDS-1: a screenshot bos-pack copied beside the feed becomes a path relative to catalog.json too (the OS
+            # inlines it for the page); an https one stays.
+            $pre = "$base/apps/$($m.id)/"
+            if ($e.screenshots) { $e.screenshots = @($e.screenshots | ForEach-Object { if ($_.StartsWith($pre)) { "apps/$($m.id)/" + $_.Substring($pre.Length) } else { $_ } }) }
+            $feedPath = Join-Path $out 'feed.json'
+            $feed = Get-Content $feedPath -Raw | ConvertFrom-Json
+            foreach ($p in @($feed.platforms.PSObject.Properties)) { $p.Value.url = ($p.Value.url -split '/')[-1] }
+            Write-Json $feed $feedPath
+        }
         if ($m.permissions -and -not $e.permissions) { $e | Add-Member -NotePropertyName permissions -NotePropertyValue @($m.permissions) }
         if ($m.license -and -not $e.license) { $e | Add-Member -NotePropertyName license -NotePropertyValue $m.license }
         $entries += $e
@@ -178,7 +199,8 @@ function Do-Catalog {
     $cat = Join-Path $Root 'catalog.json'
     Write-Json ([ordered]@{ schema = 2; apps = $entries }) $cat
     Invoke-Native node (Join-Path $here 'sign-file.mjs') $cat $key | Out-Null
-    Say "catalog: $base/catalog.json ($($entries.Count) apps, signed with the local test key)"
+    if ($Linkable) { Say "catalog: $cat ($($entries.Count) apps, relative urls: link this folder in BattalionOS, Armory > Local repos > Add folder...)" }
+    else { Say "catalog: $base/catalog.json ($($entries.Count) apps, signed with the local test key)" }
 }
 
 $serveFile = Join-Path $Root 'serve.json'

@@ -38,6 +38,12 @@ impl Paths {
         if let Some(h) = std::env::var_os(battalion_app_api::env::HOME).filter(|v| !v.is_empty()) {
             return Some(Paths::new(h));
         }
+        Self::default_home()
+    }
+
+    /// SVC-APP-2: the home a start without `BATTALION_HOME` uses (`%LOCALAPPDATA%\SuperiorSoft\BattalionOS` on Windows, else
+    /// `~/.local/share/BattalionOS`). The single-instance guard keys any other home by its folder too.
+    pub fn default_home() -> Option<Paths> {
         #[cfg(windows)]
         {
             let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;

@@ -215,6 +215,8 @@ struct Inner {
     apps: Mutex<HashMap<String, Arc<Entry>>>,
     /// BOS-P0-1: apps safe mode turned off for this run: `start` refuses them (the next normal start forgets the list).
     held: Mutex<std::collections::HashSet<String>>,
+    /// SVC-APP-2: the OS capabilities url handed to each app started after it is set (`crate::caps`).
+    os_url: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -243,7 +245,7 @@ impl Supervisor {
     }
     /// `worker_exe` is the program that answers to the worker argument (the OS itself).
     pub fn with_worker_exe(paths: Paths, settings: Settings, worker_exe: PathBuf) -> Supervisor {
-        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()) }) }
+        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()), os_url: Mutex::new(None) }) }
     }
 
     /// BOS-P0-1: safe mode turns app `id` off for this run: every later `start` of it is refused with a plain reason.
@@ -255,6 +257,11 @@ impl Supervisor {
     }
     pub fn settings(&self) -> &Settings {
         &self.inner.settings
+    }
+    /// SVC-APP-2: the OS capabilities server's url (`crate::caps::CapsServer::url`): every app started from now on gets it as
+    /// `osUrl` / `BATTALION_OS_URL`.
+    pub fn set_os_url(&self, url: Option<String>) {
+        *self.inner.os_url.lock().unwrap_or_else(|p| p.into_inner()) = url;
     }
 
     fn entry(&self, id: &str) -> Arc<Entry> {
@@ -498,6 +505,10 @@ impl Supervisor {
         if let Some(o) = &ui_origin {
             envs.push((env::UI_ORIGIN.into(), o.clone()));
         }
+        let os_url = self.inner.os_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(u) = &os_url {
+            envs.push((env::OS_URL.into(), u.clone()));
+        }
         let context = battalion_app_api::abi::Context {
             contract: CONTRACT,
             abi: battalion_app_api::abi::ABI_VERSION,
@@ -509,6 +520,7 @@ impl Supervisor {
             token_file: run.join("token").display().to_string(),
             args: spec.args.clone(),
             ui_origin: ui_origin.clone(),
+            os_url,
         };
         let spawn = process::spawn_worker(&WorkerSpec {
             exe: self.inner.worker_exe.clone(),

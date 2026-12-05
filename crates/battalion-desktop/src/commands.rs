@@ -113,7 +113,9 @@ pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
     };
     Ok(json!(list
         .iter()
-        .map(|(a, p, m)| json!({"manager": m, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a)}))
+        .map(|(a, p, m)| json!({"manager": m, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
+            // APP-COMPAT-1: the installed version's compatibility, what a newer version needs, and where it came from.
+            "compat": a.compat, "needs": a.needs, "origin": a.origin}))
         .collect::<Vec<_>>()))
 }
 
@@ -927,25 +929,60 @@ pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 pub(crate) async fn catalog(host: &Host) -> R<Value> {
     let a = host.armory.clone();
     // The offered version needs each app's feed: read here, off the UI thread; a feed that cannot be read is just "no version".
-    let (l, offered) = blocking(move || {
+    let (l, offered, switches, extra) = blocking(move || {
         let l = a.catalog()?;
         // AND-2: and whether this device can install it (the catalog's `platforms`, else the feed's packages), with the reason.
         // LOCAL-REPO-1: an app a local repo publishes on another channel only is offered on that channel.
-        let offered: Vec<battalion_host::armory::Offer> = l.apps.iter().map(|e| a.offer(e, default_channel(&e.app))).collect();
-        Ok::<_, battalion_host::armory::ArmoryError>((l, offered))
+        // APP-COMPAT-1: and whether this OS can run the offered version.
+        let offered: Vec<(battalion_host::armory::Offer, Option<battalion_app_api::Compat>)> = l.apps.iter().map(|e| a.offer_full(e, default_channel(&e.app))).collect();
+        // DEV-INSTALL-1: a test app from a paired PC's local repo: the fingerprint of its own publisher key, for the confirm.
+        let test_keys: Vec<Option<String>> = l.apps.iter().map(|e| a.pc_test_key(e)).collect();
+        // KEY-MISMATCH-UPDATE-1: each installed app's sources. Reading them also caches the pinned publisher's feed when another
+        // source's entry is the listed one, so "Update" is that publisher's. The other keys' offers are "Test version" switches.
+        let switches: std::collections::BTreeMap<String, Vec<battalion_host::armory::SourceOffer>> =
+            a.installed_offers(&l).into_iter().map(|(id, o)| (id, o.into_iter().filter(|o| !o.same_key).collect::<Vec<_>>())).filter(|(_, o)| !o.is_empty()).collect();
+        // APP-COMPAT-1: each installed app's newer local builds ("Update x (local build: <repo>)") and its origin / release.
+        let local_builds = a.local_builds(&l);
+        let origins: std::collections::BTreeMap<String, battalion_host::armory::origin::OriginView> =
+            a.installed().unwrap_or_default().into_iter().filter_map(|x| a.origin_view(&x.id, &l).map(|v| (x.id, v))).collect();
+        let os = json!({"version": a.os_version_text(), "apis": battalion_app_api::OS_APIS.iter().map(|x| json!({"api": x.name, "version": x.version, "oldest": x.oldest})).collect::<Vec<_>>()});
+        Ok::<_, battalion_host::armory::ArmoryError>((l, offered.into_iter().zip(test_keys).collect::<Vec<_>>(), switches, json!({"localBuilds": local_builds, "origins": origins, "os": os})))
     })
     .await?
     .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "apps": l.apps.iter().zip(offered).map(|(e, v)| json!({
+    let mut out = catalog_json(&l, offered, host.armory.settings().max_screenshots);
+    // KEY-MISMATCH-UPDATE-1: {id: [{source, fromLocalRepo, channel, version, newer, sameKey: false, fingerprint, unavailable}]}
+    out["switches"] = json!(switches);
+    // APP-COMPAT-1: {id: [SourceOffer with compat, trusted]}, {id: {origin, release}}, {version, apis: [{api, version, oldest}]}
+    out["localBuilds"] = extra["localBuilds"].clone();
+    out["origins"] = extra["origins"].clone();
+    out["os"] = extra["os"].clone();
+    Ok(out)
+}
+
+/// The page's view of a listing: every catalog field and, from the offered feed, its version, notes and package size
+/// (CATALOG-FIELDS-1). Urls the page would load (icon, screenshots, homepage) pass only as an inline image or https.
+pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<((battalion_host::armory::Offer, Option<battalion_app_api::Compat>), Option<String>)>, max_screenshots: usize) -> Value {
+    use battalion_host::armory::info::{catalog_homepage, catalog_screenshots};
+    json!({
+        "apps": l.apps.iter().zip(offered).map(|(e, ((v, compat), test_key))| json!({
             "id": e.app.id, "name": e.app.name, "publisher": e.app.publisher, "summary": e.app.summary,
             "icon": catalog_icon(e.app.icon.as_deref()), "version": v.version, "unavailable": v.unavailable, "source": e.source, "compatible": e.compatible,
             "fromLocalRepo": e.from_local_repo, "label": e.from_local_repo.then_some(battalion_host::armory::LOCAL_LABEL),
             // PCREPO-4: from a paired PC ("Your PC").
-            "fromPc": e.source.starts_with(battalion_host::armory::pcsource::PC_SOURCE_PREFIX)
+            "fromPc": e.source.starts_with(battalion_host::armory::pcsource::PC_SOURCE_PREFIX),
+            "category": e.app.category, "description": e.app.description,
+            "screenshots": catalog_screenshots(e.app.screenshots.as_deref(), max_screenshots),
+            "permissions": e.app.permissions, "license": e.app.license, "homepage": catalog_homepage(e.app.homepage.as_deref()),
+            // A local repo offers what is in it (no channel to pick): `null`, as the Armory expects.
+            "channels": (!e.from_local_repo).then(|| e.app.channels.keys().collect::<Vec<_>>()), "platforms": e.app.platforms,
+            "notes": v.notes, "size": v.size,
+            "testKey": test_key,
+            // APP-COMPAT-1: {status: ok|legacy|needs, needs: [..]} of the offered version; null when its feed cannot be read.
+            "compat": compat
         })).collect::<Vec<_>>(),
         "rejected": l.rejected, "sourceErrors": l.source_errors, "fromCache": l.from_cache, "pc": l.pc
-    }))
+    })
 }
 
 #[tauri::command]
@@ -1071,6 +1108,92 @@ fn update_err(id2: String, e: ArmoryError) -> R<Value> {
     }
 }
 
+/// KEY-MISMATCH-UPDATE-1: install the version `source` offers for app `id` in place of the installed one and pin that source's
+/// publisher key ("Test version X from <source>", and the way back to the release). `fingerprint` is the key fingerprint the
+/// person confirmed; another one is refused with the real one and changes nothing. The app's data is kept.
+#[tauri::command]
+pub async fn os_switch_app_source(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: String) -> R<Value> {
+    authorize_shell(window.label(), "os_switch_app_source").map_err(|e| e.to_string())?;
+    switch_app_source(&app, &host, id, source, fingerprint).await
+}
+
+/// The body of `os_switch_app_source` (and `os_armory_switch_source`).
+pub(crate) async fn switch_app_source(app: &AppHandle, host: &Host, id: String, source: String, fingerprint: String) -> R<Value> {
+    let a = host.armory.clone();
+    let id2 = id.clone();
+    let r = blocking(move || a.switch_source(&id, &source, &fingerprint, &UpdateOptions::default())).await?;
+    match r {
+        Ok(u) => {
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(app, host, Change::Updated(u)).await;
+            Ok(out)
+        }
+        Err(e) => {
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
+/// APP-COMPAT-1: "Update x (local build: <repo>)": install the newer version local repo `source` offers for app `id`, in place,
+/// data and permissions kept. The first build from a repo signed by another key than the app's answers `{confirm: "trustsSource",
+/// source, fingerprint, keeps, message}` and changes nothing; called again with that `fingerprint`, the repo is trusted from then
+/// on and later builds apply with no confirm. An incompatible build is refused before any download.
+#[tauri::command]
+pub async fn os_update_app_local(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
+    authorize_shell(window.label(), "os_update_app_local").map_err(|e| e.to_string())?;
+    update_app_local(&app, &host, id, source, fingerprint).await
+}
+
+/// The body of `os_update_app_local` (and `os_armory_update_local`).
+pub(crate) async fn update_app_local(app: &AppHandle, host: &Host, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
+    use battalion_host::armory::Confirm;
+    let a = host.armory.clone();
+    let id2 = id.clone();
+    let r = blocking(move || a.update_from(&id, &source, fingerprint.as_deref(), &UpdateOptions::default())).await?;
+    match r {
+        Ok(u) => {
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(app, host, Change::Updated(u)).await;
+            Ok(out)
+        }
+        Err(ArmoryError::NeedsConfirm(c @ Confirm::TrustsSource { .. })) => {
+            let Confirm::TrustsSource { source, fingerprint, keeps, .. } = &c else { unreachable!() };
+            Ok(json!({"id": id2, "confirm": "trustsSource", "source": source, "fingerprint": fingerprint, "keeps": keeps, "message": c.to_string()}))
+        }
+        Err(e) => {
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
+/// APP-COMPAT-1: "Back to release": app `id` runs a local build; install the version its release source offers again (newer or
+/// older), under the release's key, data and permissions kept.
+#[tauri::command]
+pub async fn os_app_back_to_release(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
+    authorize_shell(window.label(), "os_app_back_to_release").map_err(|e| e.to_string())?;
+    app_back_to_release(&app, &host, id).await
+}
+
+/// The body of `os_app_back_to_release` (and `os_armory_back_to_release`).
+pub(crate) async fn app_back_to_release(app: &AppHandle, host: &Host, id: String) -> R<Value> {
+    let a = host.armory.clone();
+    let id2 = id.clone();
+    let r = blocking(move || a.back_to_release(&id, &UpdateOptions::default())).await?;
+    match r {
+        Ok(u) => {
+            let out = json!({"id": u.id, "from": u.from, "to": u.to});
+            after_change(app, host, Change::Updated(u)).await;
+            Ok(out)
+        }
+        Err(e) => {
+            after_change(app, host, Change::Failed { id: id2.clone() }).await;
+            update_err(id2, e)
+        }
+    }
+}
+
 /// ARMORY-CHANNEL-SWITCH: move app `id` to another channel its catalog entry lists. Nothing is installed: only the channel is
 /// saved, the channel's feed is read (so the list shows its version), and every window hears the change. An update from there
 /// still refuses a version that is not newer than the installed one (never a silent downgrade).
@@ -1087,7 +1210,7 @@ pub(crate) async fn set_app_channel(app: &AppHandle, host: &Host, id: String, ch
     blocking(move || -> battalion_host::armory::Result<()> {
         a.set_channel(&id, &channel)?;
         // A channel with no feed yet (404, offline, nothing cached) is no offer, not an error.
-        let entry = a.find(&id)?;
+        let entry = a.update_entry(&id)?;
         let _ = a.feed(&entry.app, &channel);
         Ok(())
     })
@@ -1854,7 +1977,7 @@ pub async fn os_shell_win(window: WebviewWindow, app: AppHandle, host: State<'_,
 
 /// `stable` when the app has it, else its first channel.
 fn default_channel(app: &battalion_app_api::CatalogApp) -> &str {
-    if app.channels.contains_key("stable") { "stable" } else { app.channels.keys().next().map(String::as_str).unwrap_or("stable") }
+    battalion_host::armory::default_channel(app)
 }
 
 // ---- LOCAL-REPO-1: local repos -----------------------------------------------------------------
@@ -1886,6 +2009,7 @@ pub async fn os_local_repo_add(window: WebviewWindow, host: State<'_, Host>, nam
 pub(crate) async fn local_repo_add(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.add_local_repo(&name)).await?.map_err(|e| e.to_string())?;
+    crate::sources::nudge(crate::sources::Nudge::Local);
     Ok(repo_json(&r))
 }
 
@@ -1899,6 +2023,7 @@ pub async fn os_local_repo_rename(window: WebviewWindow, host: State<'_, Host>, 
 pub(crate) async fn local_repo_rename(host: &Host, name: String, new_name: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.rename_local_repo(&name, &new_name)).await?.map_err(|e| e.to_string())?;
+    crate::sources::nudge(crate::sources::Nudge::Local);
     Ok(repo_json(&r))
 }
 
@@ -1912,6 +2037,7 @@ pub async fn os_local_repo_remove(window: WebviewWindow, host: State<'_, Host>, 
 pub(crate) async fn local_repo_remove(host: &Host, name: String) -> R<Value> {
     let a = host.armory.clone();
     blocking(move || a.remove_local_repo(&name)).await?.map_err(|e| e.to_string())?;
+    crate::sources::nudge(crate::sources::Nudge::Local);
     Ok(json!({"ok": true}))
 }
 
@@ -1925,12 +2051,20 @@ pub async fn os_pc_repo_status(window: WebviewWindow, host: State<'_, Host>) -> 
     Ok(json!(blocking(move || pc.status()).await?))
 }
 
-/// Turns sharing on or off; `lan` is the LAN opt-in (ignored while `enabled` is false).
+/// Turns sharing on or off; `lan` is the LAN opt-in (ignored while `enabled` is false). DEV-INSTALL-1: `localRepos`, when given,
+/// sets "Share my local repos with my phone" (the PC's other local repos are served too; off by default).
 #[tauri::command]
-pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool, lan: Option<bool>) -> R<Value> {
+pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool, lan: Option<bool>, local_repos: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_set").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
-    Ok(json!(blocking(move || pc.set_sharing(enabled, lan.unwrap_or(false))).await?.map_err(|e| e.to_string())?))
+    Ok(json!(blocking(move || {
+        if let Some(on) = local_repos {
+            pc.set_local_repos(on)?;
+        }
+        pc.set_sharing(enabled, lan.unwrap_or(false))
+    })
+    .await?
+    .map_err(|e| e.to_string())?))
 }
 
 /// A new one-time code and the short `battalion://pair?v=2` QR payload (PCREPO-8).
@@ -2036,29 +2170,6 @@ pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>,
     .await?
 }
 
-/// CM-B8 (phone): the server changes every paired PC asks this phone to approve (`{enabled: [pcId], requests: [..]}`).
-#[tauri::command]
-pub async fn os_pc_services(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_pc_services").map_err(|e| e.to_string())?;
-    let paths = host.paths.clone();
-    Ok(json!(blocking(move || battalion_host::armory::pcsource::fetch_pc_services(&paths)).await?))
-}
-
-/// CM-B8 (phone): the person's Approve / Decline on change `rid` of PC `pc`. The request is read again from the PC, the plan
-/// re-hashed, then the services message is signed with this phone's own device key and sent; the PC relays it to the server.
-#[tauri::command]
-pub async fn os_pc_services_answer(window: WebviewWindow, host: State<'_, Host>, pc: String, rid: String, approve: bool) -> R<Value> {
-    authorize_shell(window.label(), "os_pc_services_answer").map_err(|e| e.to_string())?;
-    let paths = host.paths.clone();
-    blocking(move || {
-        use battalion_host::armory::pcsource::{answer_pc_services, fetch_pc_services};
-        let req = fetch_pc_services(&paths).requests.into_iter().find(|r| r.pc == pc && r.request.offer.rid == rid).ok_or_else(|| "this change was already answered, on the PC or another phone".to_string())?;
-        answer_pc_services(&paths, &pc, &req.request, approve).map_err(|e| e.to_string())?;
-        Ok::<Value, String>(json!({"state": "sent", "approve": approve}))
-    })
-    .await?
-}
-
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------
 
 /// `os_list_apps` `local`: where an app installed from a folder came from, and how it was signed.
@@ -2093,6 +2204,14 @@ async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option
 #[tauri::command]
 pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
+    // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
+    #[cfg(target_os = "android")]
+    {
+        let a = host.armory.clone();
+        if !blocking(move || a.developer_installs()).await? {
+            return Err("turn on Developer installs (Armory > Your PC) to install an app from a file [developer_installs_off]".into());
+        }
+    }
     let path = match path {
         Some(p) => p,
         None => match shell_pick(&window, file.unwrap_or(false), "Install an app from a folder").await? {
@@ -2121,6 +2240,8 @@ pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: Stri
             let kind = match &c {
                 Confirm::Unsigned { .. } => "unsigned",
                 Confirm::ReplacesCatalog { .. } => "replacesCatalog",
+                Confirm::ReplacesPublisher { .. } => "replacesPublisher",
+                Confirm::TrustsSource { .. } => "trustsSource",
             };
             Ok(json!({"confirm": kind, "message": c.to_string(), "path": path}))
         }
@@ -2146,6 +2267,7 @@ pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, na
 pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> R<Value> {
     let a = host.armory.clone();
     let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
+    crate::sources::nudge(crate::sources::Nudge::Local);
     Ok(repo_json(&r))
 }
 
@@ -2160,8 +2282,28 @@ fn pc_json(l: &battalion_host::armory::PcListing) -> Value {
 pub async fn os_pc_sources(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_sources").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
-    let (list, s) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()))).await?;
-    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes}))
+    let (list, s, dev) = blocking(move || (a.pc_status(), battalion_host::armory::PcRepoSettings::load(a.paths()), a.developer_installs())).await?;
+    Ok(json!({"sources": list.iter().map(pc_json).collect::<Vec<_>>(), "autoUpdate": s.auto_update, "pollMinutes": s.poll_minutes, "developerInstalls": dev}))
+}
+
+/// DEV-INSTALL-1: "Developer installs" on this device (os.json `armory.developerInstalls`, off by default): with `on` given it is
+/// set, then read back. On: the test apps a paired PC shares from its local repos are listed (each install confirms its
+/// publisher key fingerprint first). Off: they are not listed and get no updates; installed ones stay. `{on}`.
+#[tauri::command]
+pub async fn os_developer_installs(window: WebviewWindow, host: State<'_, Host>, on: Option<bool>) -> R<Value> {
+    authorize_shell(window.label(), "os_developer_installs").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    let now = blocking(move || match on {
+        Some(v) => a.set_developer_installs(v),
+        None => Ok(a.developer_installs()),
+    })
+    .await?
+    .map_err(|e| e.to_string())?;
+    if on.is_some() {
+        // SOURCES-LIVE-1: the lists change with the switch; read them now.
+        crate::sources::nudge(crate::sources::Nudge::Resume);
+    }
+    Ok(json!({"on": now}))
 }
 
 /// PCREPO-5: check a `battalion://pair` text (v=2 short, v=1 long) (a deep link or a scanned QR: untrusted) with the same checks as `os_pc_pair`,
@@ -2234,6 +2376,9 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
         c::ROLLBACK => rollback_app(app, host, target()?).await,
         c::REMOVE => remove_app(app, host, target()?).await,
         c::SET_CHANNEL => set_app_channel(app, host, target()?, need(args, "channel", cmd)?).await.map(|()| Value::Null),
+        c::SWITCH_SOURCE => switch_app_source(app, host, target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?).await,
+        c::UPDATE_LOCAL => update_app_local(app, host, target()?, need(args, "source", cmd)?, text(args, "fingerprint")).await,
+        c::BACK_TO_RELEASE => app_back_to_release(app, host, target()?).await,
         c::INSTALL_FROM_FOLDER => install_from_folder(app, host, need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")).await,
         c::LOCAL_REPOS => local_repos(host).await,
         c::LOCAL_REPO_ADD => local_repo_add(host, need(args, "name", cmd)?).await,
@@ -2267,95 +2412,6 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
         }
         _ => Err(format!("'{cmd}' is not an Armory call")),
     }
-}
-
-// ---- CM-A7: the Services app's calls (the embedded Cloud Manager of This PC) -----------------------------------------------
-
-/// The embedded engine's events, as host events the shell passes to the Services app's frame (`os_services_*`).
-#[cfg(not(target_os = "android"))]
-pub struct ServicesEvents(pub AppHandle);
-
-#[cfg(not(target_os = "android"))]
-impl crate::services_host::Events for ServicesEvents {
-    fn emit(&self, host_event: &str, payload: Value) {
-        let _ = self.0.emit(host_event, payload);
-    }
-}
-
-/// A Services page call (`os_services_*`, `services_calls.rs`) of app `id` (the app of the calling frame: the shell names it,
-/// a native window speaks for its own app only). The app must hold `services.manage` and be installed signed by the OS key
-/// (the Armory rule); then the call runs on the embedded engine of This PC, or for a server's target over the SSH tunnel to
-/// its manager (CM-B4, `services_remote.rs`). An error is `"<code>: <sentence>"`.
-#[tauri::command]
-pub async fn os_frame_services(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    crate::access::authorize_frame(window.label(), "os_frame_services", &id).map_err(|e| e.to_string())?;
-    let (a, who) = (host.armory.clone(), id.clone());
-    let holds = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_SERVICES_MANAGE)).await?;
-    crate::services_calls::require(&id, holds, &cmd)?;
-    services_call(&host, cmd, args.unwrap_or(Value::Null)).await
-}
-
-#[cfg(target_os = "android")]
-async fn services_call(_host: &Host, _cmd: String, _args: Value) -> R<Value> {
-    Err("not_available: services run on a PC".into())
-}
-
-/// The dispatch of one checked Services call to the embedded engine (on a blocking thread: Docker calls block).
-#[cfg(not(target_os = "android"))]
-async fn services_call(host: &Host, cmd: String, args: Value) -> R<Value> {
-    use crate::services_calls::{self as c, count, need};
-    let svc = host.services.clone().ok_or("internal: the services state of this PC cannot be opened; see the OS log")?;
-    let remote = host.remote_services.clone();
-    blocking(move || {
-        let target = || need(&args, "target", &cmd);
-        let service = || need(&args, "service", &cmd);
-        // CM-B4: a server target goes over the tunnel; Add server is the remote side's.
-        if let Some(r) = &remote {
-            let on_server = args.get("target").and_then(Value::as_str).is_some_and(crate::services_remote::is_server);
-            match cmd.as_str() {
-                c::TARGETS => return Ok(r.targets()),
-                c::SERVER_PROBE => return r.server_probe(&args),
-                c::SERVER_TRUST => return r.server_trust(&args),
-                c::SERVER_INSTALL => return r.server_install(&args),
-                c::SERVER_PAIR => return r.server_pair(&args),
-                c::LIST if on_server => return r.list(&target()?),
-                c::LOGS if on_server => return r.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
-                c::PLAN if on_server => return r.plan(&args),
-                c::APPLY if on_server => return r.apply(&args),
-                c::SETTINGS_SET if on_server => return r.settings_set(&target()?, &need(&args, "key", &cmd)?, args.get("value").unwrap_or(&Value::Null)),
-                c::SERVER_REMOVE => return r.server_remove(&target()?),
-                c::MANAGER_PLAN => return r.manager_plan(&args),
-                c::MANAGER_UPDATE => return r.manager_update_signed(&args),
-                _ => {}
-            }
-        }
-        match cmd.as_str() {
-            c::TARGETS => Ok(svc.targets()),
-            c::LIST => svc.list(&target()?),
-            c::CATALOG => svc.catalog(&target()?),
-            c::CATALOG_ADD => svc.catalog_add(&need(&args, "url", &cmd)?, c::flag(&args, "allowUnsigned")),
-            c::CATALOG_PROBE => svc.catalog_probe(&need(&args, "url", &cmd)?),
-            c::CATALOG_TRUST => svc.catalog_trust(&need(&args, "keyId", &cmd)?, &need(&args, "publicKey", &cmd)?, &c::text(&args, "label").unwrap_or_default()),
-            c::SETTINGS_SET => svc.settings_set(&target()?, &need(&args, "key", &cmd)?, args.get("value").unwrap_or(&Value::Null)),
-            c::LOGS => svc.logs(&target()?, &service()?, args.get("tail").map(|_| count(&args, "tail", 0, u64::MAX))),
-            c::PLAN => svc.plan(&args),
-            c::APPLY => svc.apply(&args),
-            c::START => svc.power(&target()?, &service()?, "start"),
-            c::STOP => svc.power(&target()?, &service()?, "stop"),
-            c::RESTART => svc.power(&target()?, &service()?, "restart"),
-            c::ADOPTABLE => svc.adoptable(&target()?),
-            c::AUDIT => svc.audit(&target()?),
-            c::DOCKER_START => svc.docker_start(),
-            // This PC has no backups yet (slice A11): none to list.
-            c::BACKUPS => target().and_then(|t| if t == c::THIS_PC { Ok(json!([])) } else { Err("not_available: servers are connected in a later version of BattalionOS".into()) }),
-            c::BACKUP_RUN => Err("not_available: backups come in a later version of BattalionOS".into()),
-            c::DEVICES => Err("not-a-server: This PC has no device set; devices belong to a server".into()),
-            c::DEVICES_KNOWN => Ok(json!([])),
-            c::SERVER_PROBE | c::SERVER_TRUST | c::SERVER_INSTALL | c::SERVER_PAIR | c::SERVER_REMOVE | c::MANAGER_PLAN | c::MANAGER_UPDATE => Err("not_available: servers are connected in a later version of BattalionOS".into()),
-            other => Err(format!("bad_args: '{other}' is not a Services call")),
-        }
-    })
-    .await?
 }
 
 /// "Repair Armory" (Start menu, and the shell's notice when no Armory is installed): every app BattalionOS carries in its
@@ -2593,25 +2649,71 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
     Ok(json!(r))
 }
 
-/// CM-UI3: tell every window the vault's state changed (`os://keystore`, the status). The shell's lock indicator and unlock
-/// prompt follow it; the idle lock is seen by [`watch_keystore`].
+// ---------------------------------------------------------------------------------------------- SVC-APP-2: the OS keystore
+
+/// The running app, for the calls that arrive with no window (an app's process part asking the person to unlock the keystore).
+static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+/// Remember the app handle (setup, once).
+pub fn set_app_handle(app: AppHandle) {
+    let _ = APP_HANDLE.set(app);
+}
+
+/// What the shell's unlock sheet is asked to show: the app that asked and why (`os://keystore-request`).
+#[derive(Clone, serde::Serialize)]
+pub struct KeystoreRequest {
+    pub id: String,
+    pub name: String,
+    pub reason: Option<String>,
+}
+
+/// SVC-APP-2 `keystore.unlock_prompt`: app `id` needs the keystore open. The main window comes to the front and shows the OS's
+/// own sheet (create or unlock), naming the app; the app never sees the passphrase and hears the `keystore` event after.
+pub fn keystore_request(id: &str, reason: Option<String>) {
+    let Some(app) = APP_HANDLE.get() else { return };
+    let host = app.state::<Host>();
+    let name = crate::host::permissions_and_name(&host.paths, id).map(|(_, n)| n).unwrap_or_else(|_| id.to_string());
+    #[cfg(not(target_os = "android"))]
+    crate::front::bring_main_to_front(app);
+    let _ = app.emit(crate::events::KEYSTORE_REQUEST, KeystoreRequest { id: id.to_string(), name, reason });
+}
+
+/// Tell every window the vault's state changed (`os://keystore`, the status), and every app's process part (the `keystore`
+/// event). The shell's lock indicator and unlock sheet follow it; the idle lock is seen by [`watch_keystore`].
 pub fn keystore_changed(app: &AppHandle, host: &Host) {
-    let _ = app.emit(crate::events::KEYSTORE, host.vault.status());
+    let s = host.vault.status();
+    if let Some(d) = host.cap_dispatch() {
+        d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
+    }
+    let _ = app.emit(crate::events::KEYSTORE, s);
     // The tray's Lock item follows the state too.
     #[cfg(not(target_os = "android"))]
     crate::front::refresh_tray_apps(app);
 }
 
-/// CM-UI3: lock the vault now (the tray's "Lock now", the OS session locking) and say so.
+/// Lock the vault now (the tray's "Lock now", the OS session locking) and say so.
 pub fn lock_keystore(app: &AppHandle, host: &Host) {
     host.vault.lock();
     keystore_changed(app, host);
 }
 
-/// CM-UI3: how often the idle lock is looked for, so the lock indicator turns to Locked without a signature being asked for.
+/// The OS session locked or unlocked (`session_lock::watch`): the keystore locks when `keystore.lockOnOsLock` is on, every app's
+/// process part hears `session` and every page `os_session` (`os://session` `{locked}`).
+pub fn session_changed(app: &AppHandle, locked: bool) {
+    let host = app.state::<Host>();
+    if locked && host.vault.locks_on_os_lock() {
+        lock_keystore(app, &host);
+    }
+    if let Some(d) = host.cap_dispatch() {
+        d.set_session_locked(locked);
+    }
+    let _ = app.emit(crate::events::SESSION, json!({ "locked": locked }));
+}
+
+/// How often the idle lock is looked for, so the lock indicator turns to Locked without a signature being asked for.
 pub const KEYSTORE_WATCH_MS: u64 = 2000;
 
-/// CM-UI3: follow the vault's lock state (the idle lock happens inside the keystore with no call): `os://keystore` on each change.
+/// Follow the vault's lock state (the idle lock happens inside the keystore with no call): `os://keystore` on each change.
 pub fn watch_keystore(app: AppHandle) {
     std::thread::spawn(move || {
         let host = app.state::<Host>();
@@ -2627,8 +2729,7 @@ pub fn watch_keystore(app: AppHandle) {
     });
 }
 
-/// CM-K1: the key vault's state: `{exists, unlocked, lockAfterMs, servicesPublic?, sshPublic?, minPassphraseChars, lockOnOsLock}`.
-/// Public keys only. Main only.
+/// The OS keystore's state: `{exists, unlocked, lockAfterMs, minPassphraseChars, lockOnOsLock}`. Never a secret. Main only.
 #[tauri::command]
 pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_status").map_err(|e| e.to_string())?;
@@ -2636,8 +2737,8 @@ pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) ->
     blocking(move || vault.status()).await
 }
 
-/// CM-K1: first use: make the vault with fresh keys, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked.
-/// Refused when one exists (`already-exists`). Main only.
+/// First use: make the (empty) vault, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked. Refused when one exists
+/// (`already-exists`). Main only: the OS's own sheet.
 #[tauri::command]
 pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_create").map_err(|e| e.to_string())?;
@@ -2648,7 +2749,7 @@ pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: Sta
     Ok(s)
 }
 
-/// CM-K1: unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`). Main only.
+/// Unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`). Main only.
 #[tauri::command]
 pub async fn os_keystore_unlock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_unlock").map_err(|e| e.to_string())?;
@@ -2659,7 +2760,7 @@ pub async fn os_keystore_unlock(window: WebviewWindow, app: AppHandle, host: Sta
     Ok(s)
 }
 
-/// CM-K1: "Lock now": the keys are wiped from memory. Main only.
+/// "Lock now": the keys are wiped from memory. Main only.
 #[tauri::command]
 pub async fn os_keystore_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<()> {
     authorize_shell(window.label(), "os_keystore_lock").map_err(|e| e.to_string())?;
@@ -2667,8 +2768,8 @@ pub async fn os_keystore_lock(window: WebviewWindow, app: AppHandle, host: State
     Ok(())
 }
 
-/// CM-UI3: the Settings control: `lockAfterMs` (the idle lock, 1 minute to 1 day) and `lockOnOsLock`, each optional. Written to
-/// os.json `services` and applied at once. Returns the status. Main only.
+/// The Settings control: `lockAfterMs` (the idle lock, 1 minute to 1 day) and `lockOnOsLock`, each optional. Written to os.json
+/// `keystore` and applied at once. Returns the status. Main only.
 #[tauri::command]
 pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_settings").map_err(|e| e.to_string())?;
@@ -2676,4 +2777,182 @@ pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: S
     let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock)).await?.map_err(|e| e.to_string())?;
     keystore_changed(&app, &host);
     Ok(s)
+}
+
+// ---------------------------------------------------------------------------------------------- OS-GAP-NET-1: page capabilities
+
+/// OS-GAP-NET-1: an OS capability call of an app's page (`os_cap_call` `{cmd, args}`): `keystore.*`, `net.*`, `schedule.*`, the
+/// same capabilities and checks as an app's process part (battalion-host `caps::Dispatch::page_call`). The app is the frame's (the
+/// shell names it from the frame, a native window is its own app), its permissions are its installed manifest's. A refusal ends
+/// with its code (`... [permission]`). A `net.request_origin` waits for the person's answer on the OS's own prompt. Main, or a
+/// native window of app `id`.
+#[tauri::command]
+pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    crate::access::authorize_frame(window.label(), "os_frame_cap", &id).map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let dispatch = host.cap_dispatch().ok_or_else(|| "the OS capabilities are not running on this device [unavailable]".to_string())?;
+    let paths = host.paths.clone();
+    let args = args.unwrap_or(Value::Null);
+    blocking(move || -> R<Value> {
+        let permissions = crate::host::permissions_of(&paths, &id)?;
+        let caller = battalion_host::caps::Caller { id, permissions };
+        dispatch.page_call(&caller, &cmd, &args).map_err(|e| format!("{} [{}]", e.message, e.code))
+    })
+    .await?
+}
+
+/// The origin prompts waiting for the person: request id -> where the answer goes.
+static NET_PROMPTS: std::sync::Mutex<Vec<(String, std::sync::mpsc::Sender<bool>)>> = std::sync::Mutex::new(Vec::new());
+static NET_PROMPT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the shell's origin sheet shows (`os://net-origin-request`); `localNet`: a local network address.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetOriginRequest {
+    pub rid: String,
+    pub id: String,
+    pub name: String,
+    pub origin: String,
+    pub local_net: bool,
+    pub insecure: bool,
+    pub reason: Option<String>,
+}
+
+/// OS-GAP-NET-1 `net.request_origin`: the OS's own prompt ("<app> wants to connect to <origin>"). The main window comes to the
+/// front and shows the sheet; this waits (on the calling thread, never the UI's) for the person's answer, up to `wait`. No window,
+/// no answer, or a closed sheet is a refusal.
+pub fn net_origin_prompt(ask: &battalion_host::net::OriginAsk, wait: std::time::Duration) -> bool {
+    let Some(app) = APP_HANDLE.get() else { return false };
+    let host = app.state::<Host>();
+    let name = crate::host::permissions_and_name(&host.paths, &ask.app).map(|(_, n)| n).unwrap_or_else(|_| ask.app.clone());
+    let rid = format!("net-{}", NET_PROMPT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).push((rid.clone(), tx));
+    #[cfg(not(target_os = "android"))]
+    crate::front::bring_main_to_front(app);
+    let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
+    let _ = app.emit(crate::events::NET_ORIGIN_REQUEST, req);
+    let allowed = rx.recv_timeout(wait).unwrap_or(false);
+    NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);
+    if !allowed {
+        // A prompt that timed out is closed in the shell too.
+        let _ = app.emit(crate::events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
+    }
+    allowed
+}
+
+/// The person answered the origin sheet `rid` (Allow / Don't allow). The sheet only lets Allow through for a local or plain-http
+/// origin once its warning is ticked. Main only.
+#[tauri::command]
+pub async fn os_net_origin_answer(window: WebviewWindow, rid: String, allow: bool) -> R<bool> {
+    authorize_shell(window.label(), "os_net_origin_answer").map_err(|e| e.to_string())?;
+    let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == rid).map(|(_, t)| t.clone());
+    Ok(tx.is_some_and(|t| t.send(allow).is_ok()))
+}
+
+/// Settings: every app's allowed origins, `[{id, name, origins: [{origin, local, insecure, grantedAt}]}]`. Main only.
+#[tauri::command]
+pub async fn os_net_grants(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_net_grants").map_err(|e| e.to_string())?;
+    let (grants, paths) = (host.net_grants.clone(), host.paths.clone());
+    blocking(move || {
+        let list: Vec<Value> = grants
+            .all()
+            .into_iter()
+            .map(|(id, origins)| {
+                let name = crate::host::permissions_and_name(&paths, &id).map(|(_, n)| n).unwrap_or_else(|_| id.clone());
+                json!({"id": id, "name": name, "origins": origins})
+            })
+            .collect();
+        Value::Array(list)
+    })
+    .await
+}
+
+/// Settings: revoke origin `origin` of app `id`; the app's next `net.fetch` there is refused. Main only.
+#[tauri::command]
+pub async fn os_net_grant_revoke(window: WebviewWindow, host: State<'_, Host>, id: String, origin: String) -> R<bool> {
+    authorize_shell(window.label(), "os_net_grant_revoke").map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let grants = host.net_grants.clone();
+    let removed = blocking(move || grants.revoke(&id, &origin)).await?.map_err(|e| e.to_string())?;
+    Ok(removed)
+}
+
+/// OS-GAP-NET-1: the OS's timer woke app `id` for its schedule `name`: its page hears `os_schedule` (`os://app-wake` `{id, name}`,
+/// the shell tells that app's frames only) and its process part the `schedule` event (that app only).
+pub fn app_wake(id: &str, name: &str) {
+    let Some(app) = APP_HANDLE.get() else { return };
+    let host = app.state::<Host>();
+    if let Some(d) = host.cap_dispatch() {
+        d.events().publish_to(id, "schedule", json!({ "name": name }));
+    }
+    let _ = app.emit(crate::events::APP_WAKE, json!({ "id": id, "name": name }));
+}
+
+/// The quietest gap between two `network` events (an address change comes in bursts).
+pub const NETWORK_EVENT_GAP_MS: u64 = 5000;
+static NETWORK_LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// OS-GAP-NET-1: the network changed (SOURCES-LIVE-1's address watch): every page hears `os_network` `{changed: true}`
+/// (`os://network`) and every process part the `network` event. A sync app tries again now instead of polling. No permission: it
+/// says nothing about any app.
+pub fn network_changed() {
+    let Some(app) = APP_HANDLE.get() else { return };
+    {
+        let mut last = NETWORK_LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(NETWORK_EVENT_GAP_MS)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let host = app.state::<Host>();
+    if let Some(d) = host.cap_dispatch() {
+        d.events().publish("network", json!({ "changed": true }));
+    }
+    let _ = app.emit(crate::events::NETWORK, json!({ "changed": true }));
+}
+
+#[cfg(test)]
+mod catalog_json_tests {
+    use super::*;
+    use battalion_host::armory::{CatalogEntry, Listing, Offer};
+
+    fn entry(extra: Value, source: &str, local: bool) -> CatalogEntry {
+        let mut v = json!({"id": "demo-app", "name": "Demo", "publicKey": "RWQabc", "contract": {"min": 1, "max": 1}, "channels": {"stable": "https://x.example/f.json", "beta": "https://x.example/b.json"}});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        CatalogEntry { app: serde_json::from_value(v).unwrap(), source: source.into(), compatible: true, from_local_repo: local }
+    }
+
+    #[test]
+    fn the_catalog_command_passes_every_catalog_and_feed_field() {
+        // CATALOG-FIELDS-1: what the Armory's detail page and category rows read.
+        let full = entry(
+            json!({"summary": "One line", "publisher": "Pub", "license": "MPL-2.0", "homepage": "https://x.example", "permissions": ["window", "files.read"],
+                   "category": "Productivity", "description": "Longer.", "screenshots": ["data:image/png;base64,AA==", "file:///c:/x.png", "https://x.example/s.png"],
+                   "platforms": ["windows-x86_64"]}),
+            "https://x.example/catalog.json",
+            false,
+        );
+        let l = Listing { apps: vec![full, entry(json!({"homepage": "javascript:x"}), "local:Mine", true)], ..Default::default() };
+        let offers = vec![Offer { version: Some("1.2.0".into()), notes: Some("Faster.".into()), size: Some(2_400_000), ..Default::default() }, Offer::default()];
+        let out = catalog_json(&l, offers.into_iter().map(|o| ((o, None), None)).collect(), 8);
+        let a = &out["apps"][0];
+        assert_eq!(a["category"], "Productivity");
+        assert_eq!(a["description"], "Longer.");
+        assert_eq!(a["screenshots"], json!(["data:image/png;base64,AA==", "https://x.example/s.png"]), "only what the page may load");
+        assert_eq!(a["permissions"], json!(["window", "files.read"]));
+        assert_eq!(a["license"], "MPL-2.0");
+        assert_eq!(a["homepage"], "https://x.example");
+        assert_eq!(a["channels"], json!(["beta", "stable"]), "names only, never the feed urls");
+        assert_eq!(a["platforms"], json!(["windows-x86_64"]));
+        assert_eq!((a["version"].as_str(), a["notes"].as_str(), a["size"].as_u64()), (Some("1.2.0"), Some("Faster."), Some(2_400_000)));
+        assert_eq!((a["summary"].as_str(), a["publisher"].as_str()), (Some("One line"), Some("Pub")));
+        // An old entry (none of the new fields) and a local repo's: nulls and empties, never an error.
+        let b = &out["apps"][1];
+        assert!(b["category"].is_null() && b["description"].is_null() && b["notes"].is_null() && b["size"].is_null());
+        assert_eq!(b["screenshots"], json!([]));
+        assert!(b["homepage"].is_null(), "not https");
+        assert!(b["channels"].is_null(), "a local repo has no channel to pick");
+    }
 }

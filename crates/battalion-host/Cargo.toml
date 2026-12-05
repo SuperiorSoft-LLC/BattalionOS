@@ -8,7 +8,6 @@ description = "Host base: paths, atomic store, locks, journal, app state machine
 [dependencies]
 battalion-app-api.workspace = true
 battalion-fs.workspace = true
-battalion-services-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 minisign-verify = "0.3"
@@ -28,10 +27,12 @@ regex = "1"
 # rustls (TLS 1.3 only); `tls12` as PCREPO-4 had it.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
-# CM-K1: the OS key vault (CM-A6) opened at <home>/keystore/, and the services message format it signs.
+# SVC-APP-2: the OS keystore (keyvault.rs) and the loopback server of the OS capabilities an app's process part calls (caps.rs).
 battalion-keystore = { path = "../battalion-keystore" }
 zeroize = "1"
-
+tiny_http = "0.12"
+# OS-GAP-NET-1: the origin of a url an app asks for (net.rs); already in the tree through ureq.
+url = "2"
 [features]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.
 dev = []

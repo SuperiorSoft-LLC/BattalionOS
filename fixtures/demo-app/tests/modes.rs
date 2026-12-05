@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! Drives the fixture the way the OS will: BATTALION_* env, ready file, health, stop.
 
 use battalion_app_api::{Health, ReadyFile};

@@ -48,6 +48,21 @@ fn every_command_is_named_in_the_build_the_handler_and_the_docs() {
 }
 
 #[test]
+fn build_rs_commands_parse_as_the_phone_reads_them() {
+    // AND-BUILD-FIX-1: battalion-android's build.rs reads this list as text (comma split, `//` lines dropped). Every entry
+    // must then be one quoted name, or the phone's acl autogenerate fails on it.
+    let build = read("build.rs");
+    let list = build.split("const COMMANDS: &[&str] = &[").nth(1).and_then(|r| r.split("];").next()).expect("COMMANDS list");
+    let list: String = list.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let entries: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    assert!(!entries.is_empty());
+    for e in entries {
+        let name = e.strip_prefix('"').and_then(|e| e.strip_suffix('"')).unwrap_or_else(|| panic!("not one quoted name: {e:?}"));
+        assert!(name.starts_with("os_") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "bad command name: {name:?}");
+    }
+}
+
+#[test]
 fn every_command_checks_the_calling_window() {
     // The label comes from the runtime window. A command without a check would let any window act.
     let src = read("src/commands.rs");
@@ -362,16 +377,49 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
 }
 
 #[test]
-fn the_services_calls_need_services_manage() {
-    // CM-A7: the Services app's page reaches the embedded engine only through os_frame_services, which checks the calling window,
-    // then that the frame's app holds services.manage (installed signed by the OS key), before anything runs. Not for app windows.
-    let src = read("src/commands.rs");
-    let body = src.split("pub async fn os_frame_services(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
-    let gate = body.find("authorize_frame(").expect("checks the calling window");
-    let holds = body.find("holds_privileged(").expect("checks the permission and the key");
-    let run = body.find("services_call(").expect("then runs the call");
-    assert!(gate < holds && holds < run && body.contains("services_calls::require(") && body.contains("PERM_SERVICES_MANAGE"), "window, then holder, then the call");
-    let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
-    assert!(main.contains("allow-os-frame-services\"") && native.contains("allow-os-frame-services\""));
-    assert!(!app.contains("os-frame-services"), "not for app windows");
+fn the_os_carries_no_app_engine() {
+    // SVC-APP-1 (it replaces CM-A7's `os_frame_services` gate test): the OS core is abstract. The Services app and its engine are
+    // an app's own (its process part, in its own repository); the OS links no Services or Docker crate and serves no Services or
+    // phone-relay call. An app that needs native code ships it as its process part (docs/app-abi.md).
+    // SVC-APP-2: the generic tools stay in core (owner rule #1): the keystore and the SSH transport are OS capabilities any app may
+    // ask for (`keystore.*`, `ssh.*`), and the OS keystore's own sheet is the shell's (`os_keystore_*`, main only). They name no app.
+    let cargo = read("Cargo.toml");
+    for dep in ["battalion-services", "battalion-docker", "bos-cloud-manager", "bos-backup", "services-engine"] {
+        assert!(!cargo.contains(dep), "the OS links {dep}");
+    }
+    let ws = read("../../Cargo.toml");
+    for gone in ["services", "docker", "cloud-manager"] {
+        assert!(!ws.lines().filter(|l| l.contains("crates/")).any(|l| l.contains(gone)), "the workspace builds a {gone} crate again");
+    }
+    let (src, build, main) = (read("src/commands.rs"), read("build.rs"), read("src/main.rs"));
+    let caps = [read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json")].concat();
+    for gone in ["os_frame_services", "os_services_", "os_pc_services"] {
+        assert!(!src.contains(gone) && !build.contains(gone) && !main.contains(gone), "{gone} is back in the OS");
+        assert!(!caps.contains(&gone.replace('_', "-")), "{gone} is granted to a window");
+    }
+    for c in ["os-keystore-status", "os-keystore-create", "os-keystore-unlock", "os-keystore-lock", "os-keystore-settings"] {
+        assert!(read("capabilities/main.json").contains(&format!("allow-{c}\"")), "the shell is granted {c}");
+        assert!(!read("capabilities/app.json").contains(c) && !read("capabilities/native.json").contains(c), "{c} is never an app window's: the passphrase is the OS's");
+    }
+    // The generic tools name no app, engine or catalog.
+    let generic = [
+        "../battalion-keystore/src/lib.rs",
+        "../battalion-keystore/src/vault.rs",
+        "../battalion-keystore/src/latch.rs",
+        "../battalion-ssh/src/lib.rs",
+        "../battalion-ssh/src/client.rs",
+        "../battalion-ssh/src/pool.rs",
+        "../battalion-ssh/src/known_hosts.rs",
+        "../battalion-ssh/src/signer.rs",
+        "../battalion-host/src/keyvault.rs",
+        "../battalion-host/src/caps.rs",
+        "src/ssh_caps.rs",
+        "src/session_lock.rs",
+    ];
+    for f in generic {
+        let t = read(f).to_ascii_lowercase();
+        for word in ["services", "docker", "catalog", "droplet", "cloud manager"] {
+            assert!(!t.contains(word), "{f} names '{word}': a core tool must not know an app");
+        }
+    }
 }

@@ -55,6 +55,13 @@ pub struct InstalledApp {
     pub channels: Vec<String>,
     /// ARMORY-LOCAL-2: installed from a folder on this machine (marked "Local"; "Reinstall from folder" picks it again).
     pub local: Option<super::LocalInstall>,
+    /// APP-COMPAT-1: the installed version judged against this OS (legacy = it declares nothing); `None` when its manifest
+    /// does not read.
+    pub compat: Option<battalion_app_api::Compat>,
+    /// APP-COMPAT-1: a newer version is offered that this OS cannot run: "Needs ..." in place of an Update.
+    pub needs: Option<String>,
+    /// APP-COMPAT-1: where the installed version came from (`None` for an install from before it, until its next update).
+    pub origin: Option<super::Origin>,
 }
 
 impl Armory {
@@ -88,14 +95,17 @@ impl Armory {
             if let Ok(Some(cur)) = self.load_current(&id) {
                 let meta = self.load_meta(&id);
                 let pending_update = meta.as_ref().and_then(|m| m.pending_update.clone());
+                let origin = meta.as_ref().and_then(|m| m.origin.clone());
                 let channel = meta.map(|m| m.channel);
                 let (name, icon) = self.card_of(&id, &cur.version);
                 let previous = cur.previous.clone().filter(|v| self.paths.version_dir(&id, v).is_ok_and(|d| d.join("app.json").is_file()));
-                let available = self.cached_newer(&id, &cur.version, channel.as_deref());
-                let channel_version = self.cached_version(&id, channel.as_deref());
+                let available = self.cached_newer(&id, &cur.version, channel.as_deref(), &cur.public_key);
+                let channel_version = self.cached_version(&id, channel.as_deref(), &cur.public_key);
                 let channels = channels_of.remove(&id).unwrap_or_default();
                 let local = self.local_install(&id);
-                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local });
+                let compat = self.installed_manifest(&id, &cur.version).map(|m| m.compat(&self.os_version, battalion_app_api::OS_APIS));
+                let needs = self.cached_needs(&id, &cur.version, channel.as_deref(), &cur.public_key);
+                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local, compat, needs, origin });
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -108,10 +118,10 @@ impl Armory {
     pub fn set_channel(&self, id: &str, channel: &str) -> Result<()> {
         self.paths.app_dir(id)?;
         let _lock = self.lock_app(id)?;
-        if self.load_current(id)?.is_none() {
+        let Some(cur) = self.load_current(id)? else {
             return Err(ArmoryError::NotInstalled(id.into()));
-        }
-        let entry = self.find(id)?;
+        };
+        let entry = self.find_pinned(id, &cur.public_key)?;
         if !entry.app.channels.contains_key(channel) {
             return Err(ArmoryError::NoChannel { id: id.into(), channel: channel.into() });
         }
@@ -176,7 +186,7 @@ impl Armory {
             Place::Copy => super::folder::copy_tree(src, &vdir)?,
         }
         let custom = manifest.state.as_ref().and_then(|s| s.dir.get(std::env::consts::OS)).is_some_and(|d| !d.is_empty());
-        let meta = Meta { channel: channel.into(), state_schema: schema_of(manifest), previous_state_schema: None, custom_state_dir: custom, pending_update: None };
+        let meta = Meta { state_schema: schema_of(manifest), custom_state_dir: custom, ..Meta::default_for(channel) };
         store::write_json(&meta_path(&self.paths, id)?, &meta)?;
         cur.transition(&cur_path, AppState::Installed)?;
 
@@ -195,9 +205,19 @@ impl Armory {
         }
         let entry = self.find(id)?;
         let (feed, _stale) = self.feed(&entry.app, channel)?;
+        // APP-COMPAT-1: never a download this OS would refuse.
+        self.check_feed_compat(id, &feed)?;
         let plat = self.plan(&entry.app, &feed)?;
         let (j, tx) = self.begin_tx(id, "install", &feed.version)?;
-        let r = self.install_steps(&j, tx, &entry.app, &feed, &plat, channel);
+        let r = self.install_steps(&j, tx, &entry.app, &feed, &plat, channel).and_then(|done| {
+            // APP-COMPAT-1: where it came from, and whether it is an OS-owned app.
+            let path = meta_path(&self.paths, id)?;
+            let mut meta = self.load_meta(id).unwrap_or(Meta::default_for(channel));
+            meta.origin = Some(self.origin_of(&entry, &feed, &plat));
+            meta.os_owned = self.is_os_key(&entry.app.public_key);
+            store::write_json(&path, &meta)?;
+            Ok(done)
+        });
         self.end_new(&j, tx, id, &feed.version, r)
     }
 
@@ -206,7 +226,7 @@ impl Armory {
         let cur_path = self.paths.current_json(id)?;
         let key = app.public_key.trim().to_string();
         let mut cur = Current { version: feed.version.clone(), previous: None, state: AppState::Absent, public_key: key.clone() };
-        let (dir, manifest) = self.fetch_and_check(app, feed, plat, &key, "install", &mut |step| {
+        let (dir, manifest) = self.fetch_and_check(app, feed, plat, &key, "install", &[], &mut |step| {
             self.step(j, tx, step)?;
             match step {
                 "download" => cur.transition(&cur_path, AppState::Downloading)?,

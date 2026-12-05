@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // The shared UI kit: the shadcn primitives and the shared blocks every surface builds from.
 export * from "./components/avatar";

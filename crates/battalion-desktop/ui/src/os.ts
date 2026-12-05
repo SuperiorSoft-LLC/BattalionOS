@@ -55,21 +55,23 @@ export type FolderResult =
 export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean }
 /** UPDATE-LIVE-1: what `os_update_app` answers when the running app did not get ready in time (the new version stays staged). */
 export interface NotReady { notReady: true; version: string; reason: string; etaMs?: number | null }
-export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean }
+export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean; /** DEV-INSTALL-1: a test app from one of that PC's local repos: the fingerprint of its own publisher key. */ testKey?: string | null }
 /** LOCAL-REPO-1: a private local app repo (`os_local_repos`). `registered` = listed in os.json, managed there. */
 export interface LocalRepo { name: string; path: string; registered: boolean; /** ARMORY-LOCAL-2: a folder kept elsewhere; removing it removes only the link. */ linked?: boolean }
-export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[] }
+/** KEY-MISMATCH-UPDATE-1: a source that offers an installed app under ANOTHER publisher key than the one pinned at install. Never an
+ *  update: "Test version X from <source>" / "Switch to <source>", after a confirm that shows `fingerprint`. */
+export interface SourceSwitch { source: string; fromLocalRepo: boolean; channel: string; version?: string | null; newer: boolean; sameKey: boolean; fingerprint?: string | null; unavailable?: string | null }
+export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[]; /** KEY-MISMATCH-UPDATE-1: per installed app id. */ switches?: Record<string, SourceSwitch[]> }
 /** AND-3b: where the page's files are, when the host serves them itself by request interception (Android; absent on the desktop). */
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
 import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
-import type { ArmoryEvent, ServicesEvent } from "./frames";
+import type { ArmoryEvent } from "./frames";
 import type { PcRepoApi, PcRepoDevice, PcRepoPairOffer, PcRepoStatus } from "./pcRepo";
 import type { ApprovalAudit, PcApprovals, RemoteAnswered } from "./remoteApprove";
-import type { PcServices } from "./remoteServices";
-import type { KeystoreApi, VaultStatus } from "./keystore";
+import type { KeystoreApi, KeystoreRequest, VaultStatus } from "./keystore";
 import type { PcListing, PcSourcesInfo } from "./yourPc";
 export type ArmoryOp= "install" | "update" | "rollback" | "remove";
 /** `os://armory-progress`: bytes, total and percent only while the stage is `download`. */
@@ -115,6 +117,8 @@ export interface Os {
   pcPair?(payload: string, deviceName: string): Promise<void>;
   pcUnpair?(id: string): Promise<void>;
   pcAutoUpdate?(): Promise<void>;
+  /** DEV-INSTALL-1: "Developer installs" on this device: `on` given sets it; answers the switch. Optional: an older host has none. */
+  developerInstalls?(on?: boolean): Promise<boolean>;
   /** PERSONAL-APPS-1: the personal apps waiting for the person's Install / Decline. Optional: a host without them shows no prompt. */
   personalRequests?(): Promise<PersonalOffer[]>;
   /** PERSONAL-APPS-1: the person's click. Only this installs a personal app. */
@@ -126,9 +130,6 @@ export interface Os {
   /** REMOTE-APPROVE-1 (phone): the install requests of the paired PCs, and the signed Approve / Decline. */
   pcApprovals?(): Promise<PcApprovals>;
   pcApprovalAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean; name: string; pcName: string }>;
-  /** CM-B8 (phone): the server changes the paired PCs ask this phone to approve, and the signed Approve / Decline. */
-  pcServices?(): Promise<PcServices>;
-  pcServicesAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean }>;
   /** CAL-AGENT-1: the write actions waiting for the person's Allow / Decline, and the click. Optional: no host, no prompt. */
   actionRequests?(): Promise<ActionOffer[]>;
   actionAnswer?(rid: string, approve: boolean): Promise<ActionAnswer>;
@@ -141,6 +142,8 @@ export interface Os {
   updateLater(id: string): Promise<void>;
   /** ARMORY-CHANNEL-SWITCH: move an installed app to another listed channel. Installs nothing; an update still never downgrades. */
   setChannel(id: string, channel: string): Promise<void>;
+  /** KEY-MISMATCH-UPDATE-1: install the version `source` offers and pin its publisher key (`fingerprint` = the one the person confirmed). Data is kept. */
+  switchSource?(id: string, source: string, fingerprint: string): Promise<void>;
   /** An app was updated (`os://app-updated`); returns the unsubscribe. */
   onAppUpdated(cb: (id: string) => void): () => void;
   remove(id: string): Promise<void>;
@@ -175,6 +178,14 @@ export interface Os {
   frameFsClose?(id: string): Promise<void>;
   /** APP-API-1: a store call of app `id`'s page (`os_frame_store`): its own key/value store. */
   frameStore?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** OS-GAP-NET-1: an OS capability call of app `id`'s page (`os_frame_cap`: `keystore.*`, `net.*`, `schedule.*`). */
+  frameCap?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
+  /** OS-GAP-NET-1: app `id`'s schedule is due (`os://app-wake` `{id, name}`); returns the unsubscribe. */
+  onAppWake?(cb: (e: { id: string; name: string }) => void): () => void;
+  /** OS-GAP-NET-1: the network changed (`os://network`); returns the unsubscribe. */
+  onNetwork?(cb: () => void): () => void;
+  /** OS-GAP-NET-1: the origins the person allows apps (`net.*`): the prompt, its answer, and Settings' list and revoke. */
+  net?: NetApi;
   /** FS-API-1: a watched path of app `id` changed (`os://frame-fs-changed`); returns the unsubscribe. */
   onFrameFsChanged(cb: (e: { id: string; watch: string; path: string; change: string }) => void): () => void;
   /** OPEN-WITH-1: app `id`'s page asks to open a file (`os_frame_open_with`): `{opened, path}`, or `{choose, path, ext}` for the chooser. */
@@ -241,14 +252,29 @@ export interface Os {
   frameArmory?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
   /** BOS-ARMORY-APP-1: the host events the Armory app hears (progress, an app changed, the OS update); returns the unsubscribe. */
   onArmoryEvent?(cb: (event: ArmoryEvent, payload: unknown) => void): () => void;
-  /** CM-A7: a Services call of app `id`'s page (`os_frame_services`); the host checks `services.manage`. */
-  frameServices?(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
-  /** CM-A7: the host events the Services app hears (progress, done, changed); returns the unsubscribe. */
-  onServicesEvent?(cb: (event: ServicesEvent, payload: unknown) => void): () => void;
   /** BOS-ARMORY-APP-1: "Repair Armory": the apps the OS carries are put back from its own copy (`os_armory_repair`). */
   armoryRepair?(): Promise<unknown>;
-  /** CM-UI3: the OS key vault (`os_keystore_*`, `os://keystore`). Optional: a host without one shows no lock indicator. */
+  /** SVC-APP-2: the OS keystore (`os_keystore_*`, `os://keystore`, `os://keystore-request`). Optional: a host without one shows no lock
+   *  indicator. */
   keystore?: KeystoreApi;
+  /** SVC-APP-2: the OS session locked or unlocked (`os://session`); every app page hears it as `os_session`. Returns the unsubscribe. */
+  onSession?(cb: (locked: boolean) => void): () => void;
+  /** SOURCES-LIVE-1: where apps come from changed (`os://sources-changed`, `{what, sources, updates}`): the OS noticed it by itself.
+   *  The shell reads its lists again and tells every app page `os_sources_changed`. Returns the unsubscribe. */
+  onSourcesChanged?(cb: (change: unknown) => void): () => void;
+}
+
+/** OS-GAP-NET-1: one origin an app was allowed. */
+export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
+/** OS-GAP-NET-1: an app asks to connect to `origin` (`os://net-origin-request`). */
+export interface NetOriginRequest { rid: string; id: string; name: string; origin: string; localNet: boolean; insecure: boolean; reason?: string | null }
+export interface NetApi {
+  onRequest(cb: (r: NetOriginRequest) => void): () => void;
+  /** A prompt timed out on the host side (`os://net-origin-answered` `{rid}`): close it. */
+  onAnswered(cb: (rid: string) => void): () => void;
+  answer(rid: string, allow: boolean): Promise<boolean>;
+  grants(): Promise<{ id: string; name: string; origins: NetGrant[] }[]>;
+  revoke(id: string, origin: string): Promise<boolean>;
 }
 
 interface Tauri {
@@ -315,6 +341,7 @@ export const hostOs: Os = {
   pcPair: async (payload, deviceName) => void (await call("os_pc_pair", { payload, deviceName })),
   pcUnpair: async (id) => void (await call("os_pc_unpair", { id })),
   pcAutoUpdate: async () => void (await call("os_pc_auto_update")),
+  developerInstalls: async (on) => (await call<{ on: boolean }>("os_developer_installs", on === undefined ? {} : { on })).on,
   personalRequests: () => call<PersonalOffer[]>("os_personal_requests"),
   personalAnswer: (rid, approve) => call<PersonalAnswer>("os_personal_answer", { rid, approve }),
   onPersonalRequest(cb) {
@@ -334,6 +361,7 @@ export const hostOs: Os = {
   },
   updateLater: async (id) => void (await call("os_update_later", { id })),
   setChannel: async (id, channel) => void (await call("os_set_app_channel", { id, channel })),
+  switchSource: async (id, source, fingerprint) => void (await call("os_switch_app_source", { id, source, fingerprint })),
   onAppUpdated(cb) {
     const sub = tauri().event.listen("os://app-updated", (e) => cb((e.payload as { id: string }).id));
     return () => void sub.then((off) => off());
@@ -364,6 +392,28 @@ export const hostOs: Os = {
   frameFs: (id, cmd, args) => call("os_frame_fs", { id, cmd, args }),
   frameFsClose: async (id) => void (await call("os_frame_fs_close", { id })),
   frameStore: (id, cmd, args) => call("os_frame_store", { id, cmd, args }),
+  frameCap: (id, cmd, args) => call("os_frame_cap", { id, cmd, args }),
+  onAppWake(cb) {
+    const sub = tauri().event.listen("os://app-wake", (e) => cb(e.payload as { id: string; name: string }));
+    return () => void sub.then((off) => off());
+  },
+  onNetwork(cb) {
+    const sub = tauri().event.listen("os://network", () => cb());
+    return () => void sub.then((off) => off());
+  },
+  net: {
+    onRequest(cb) {
+      const sub = tauri().event.listen("os://net-origin-request", (e) => cb(e.payload as NetOriginRequest));
+      return () => void sub.then((off) => off());
+    },
+    onAnswered(cb) {
+      const sub = tauri().event.listen("os://net-origin-answered", (e) => cb(String((e.payload as { rid?: unknown } | null)?.rid ?? "")));
+      return () => void sub.then((off) => off());
+    },
+    answer: (rid, allow) => call<boolean>("os_net_origin_answer", { rid, allow }),
+    grants: () => call<{ id: string; name: string; origins: NetGrant[] }[]>("os_net_grants"),
+    revoke: (id, origin) => call<boolean>("os_net_grant_revoke", { id, origin }),
+  },
   onFrameFsChanged(cb) {
     const sub = tauri().event.listen("os://frame-fs-changed", (e) => cb(e.payload as { id: string; watch: string; path: string; change: string }));
     return () => void sub.then((off) => off());
@@ -384,10 +434,11 @@ export const hostOs: Os = {
     testNotice: async () => (await call<{ phones: number }>("os_pc_repo_test_notice")).phones,
     deviceApprove: async (deviceId, enabled) => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_device_approve", { deviceId, enabled })).devices,
     approvals: () => call<{ pending: unknown[]; audit: ApprovalAudit[] }>("os_pc_repo_approvals"),
+    // destructured: scripts/scan reads a dotted "lan" as a host name
+    localRepos: (on, { enabled, lan }) => call<PcRepoStatus>("os_pc_repo_set", { enabled, lan, localRepos: on }),
   },
   pcApprovals: () => call<PcApprovals>("os_pc_approvals"),
   pcApprovalAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean; name: string; pcName: string }>("os_pc_approval_answer", { pc, rid, approve }),
-  pcServices: () => call<PcServices>("os_pc_services"),
   keystore: {
     status: () => call<VaultStatus>("os_keystore_status"),
     create: (passphrase) => call<VaultStatus>("os_keystore_create", { passphrase }),
@@ -398,8 +449,19 @@ export const hostOs: Os = {
       const sub = tauri().event.listen("os://keystore", (e) => cb(e.payload as VaultStatus));
       return () => void sub.then((off) => off());
     },
+    onRequest(cb) {
+      const sub = tauri().event.listen("os://keystore-request", (e) => cb(e.payload as KeystoreRequest));
+      return () => void sub.then((off) => off());
+    },
   },
-  pcServicesAnswer: (pc, rid, approve) => call<{ state: string; approve: boolean }>("os_pc_services_answer", { pc, rid, approve }),
+  onSession(cb) {
+    const sub = tauri().event.listen("os://session", (e) => cb(!!(e.payload as { locked?: boolean } | null)?.locked));
+    return () => void sub.then((off) => off());
+  },
+  onSourcesChanged(cb) {
+    const sub = tauri().event.listen("os://sources-changed", (e) => cb(e.payload));
+    return () => void sub.then((off) => off());
+  },
   onPersonalAnswered(cb) {
     const sub = tauri().event.listen("os://personal-answered", (e) => cb(e.payload as RemoteAnswered));
     return () => void sub.then((off) => off());
@@ -466,12 +528,6 @@ export const hostOs: Os = {
   },
   onArmoryEvent(cb) {
     const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];
-    const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
-    return () => subs.forEach((s) => void s.then((off) => off()));
-  },
-  frameServices: (id, cmd, args) => call<unknown>("os_frame_services", { id, cmd, args }),
-  onServicesEvent(cb) {
-    const map: [string, ServicesEvent][] = [["os://services-progress", "os_services_progress"], ["os://services-done", "os_services_done"], ["os://services-changed", "os_services_changed"]];
     const subs = map.map(([name, ev]) => tauri().event.listen(name, (e) => cb(ev, e.payload)));
     return () => subs.forEach((s) => void s.then((off) => off()));
   },

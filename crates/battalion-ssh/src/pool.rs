@@ -15,7 +15,7 @@ use crate::{ConnectOptions, HostKeyPolicy, HttpRequest, HttpResponse, SshAuth, S
 /// The pool's numbers. Each is a setting of the caller; the defaults are the design's.
 #[derive(Debug, Clone)]
 pub struct PoolSettings {
-    /// `services.tunnelIdleMs`: close a connection nobody used for this long (10 minutes).
+    /// Close a connection nobody used for this long (default 10 minutes; the caller's setting).
     pub idle: Duration,
     /// Connect attempts before giving up on a transient failure (network, timeout).
     pub connect_attempts: u32,
@@ -37,8 +37,8 @@ impl Default for PoolSettings {
     }
 }
 
-/// Gives the login for each NEW connection. A droplet's source fetches a fresh 1-hour certificate here; an existing
-/// server's source returns the device key. [`SshAuth`] itself is a source that always returns itself.
+/// Gives the login for each NEW connection. A source may fetch a fresh short-lived certificate here; another
+/// source returns the device key. [`SshAuth`] itself is a source that always returns itself.
 pub trait AuthSource: Send + Sync {
     fn auth(&self) -> Pin<Box<dyn Future<Output = Result<SshAuth, SshError>> + Send + '_>>;
 }

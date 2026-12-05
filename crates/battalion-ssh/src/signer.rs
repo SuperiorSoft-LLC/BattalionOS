@@ -99,21 +99,25 @@ impl SshSigner for MemorySigner {
     }
 }
 
-/// CM-K1: the device's SSH identity in the BattalionOS vault (`KeyRef::SshDevice`). It signs inside the vault; this
-/// type never sees key bytes. While the vault is locked a login fails with [`crate::SshError::Locked`].
+/// An SSH identity kept in a BattalionOS keystore (`battalion-keystore`): the `ssh` key `key` of `vault`. It signs inside the
+/// vault; this type never sees key bytes. While the vault is locked a login fails with [`crate::SshError::Locked`].
 #[cfg(feature = "keystore")]
 pub struct VaultSshSigner {
     vault: std::sync::Arc<battalion_keystore::Keystore>,
+    key: String,
     public: String,
 }
 
 #[cfg(feature = "keystore")]
 impl VaultSshSigner {
-    /// The signer of `vault`. Works while the vault is locked (the public key is not secret); fails when there is no
-    /// vault yet.
-    pub fn new(vault: std::sync::Arc<battalion_keystore::Keystore>) -> Result<Self, SignError> {
-        let public = vault.public(battalion_keystore::KeyRef::SshDevice).map_err(|e| SignError::Failed(e.to_string()))?;
-        Ok(VaultSshSigner { vault, public })
+    /// The signer of the `ssh` key `key` in `vault`, made there if there is none (which needs the vault unlocked). An
+    /// existing key works while the vault is locked (the public key is not secret).
+    pub fn new(vault: std::sync::Arc<battalion_keystore::Keystore>, key: &str) -> Result<Self, SignError> {
+        let public = vault.ensure_key(key, battalion_keystore::KeyUse::Ssh).map_err(|e| match e {
+            battalion_keystore::Error::Locked => SignError::Locked,
+            e => SignError::Failed(e.to_string()),
+        })?;
+        Ok(VaultSshSigner { vault, key: key.to_string(), public })
     }
 }
 
@@ -124,7 +128,7 @@ impl SshSigner for VaultSshSigner {
     }
 
     fn ssh_sign(&self, data: &[u8]) -> Result<Vec<u8>, SignError> {
-        self.vault.ssh_sign(battalion_keystore::KeyRef::SshDevice, data).map_err(|e| match e {
+        self.vault.ssh_sign(&self.key, data).map_err(|e| match e {
             battalion_keystore::Error::Locked => SignError::Locked,
             e => SignError::Failed(e.to_string()),
         })

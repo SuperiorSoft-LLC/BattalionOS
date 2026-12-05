@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // @battalionos/app-api: the typed client a BattalionOS app's page uses. `connect()` talks to the OS when the page runs in an
 // OS frame, and to the local backend (an in-memory tree and store) in a plain browser, so an app is built without the OS.
@@ -19,6 +19,7 @@ export type * from "./store.gen";
 export type * from "./open.gen";
 export type * from "./window.gen";
 export type * from "./actions.gen";
+export type * from "./catalog.gen";
 
 export interface ConnectOptions {
   /** `auto` (default): the OS when the page is in a frame, else `remote` when `remote` is given, else local. */

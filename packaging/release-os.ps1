@@ -24,7 +24,7 @@
 # other). They are laid down as bundled\ beside the executable (Tauri bundle resources); the OS installs each one at its
 # first start, puts it back when missing or broken, and offers Start > Repair Armory from it.
 # BOS-PREINSTALL-1: a release (not -TestBuild) must pass -Bundled, holding every app of packaging/bundled-apps.json (the
-# Armory, Files and Services); packaging/fetch-bundled.ps1 gathers them, verified with the OS key. Without them the script fails.
+# Armory and Files); packaging/fetch-bundled.ps1 gathers them, verified with the OS key. Without them the script fails.
 #
 # BOS-LOCALREPO-1: -Overlay <json file> (a -TestBuild only) is laid over packaging/tauri.msi.conf.json for this build: a test
 # IDENTITY (productName, identifier, bundle.windows.wix.upgradeCode), so the test MSI installs beside an installed BattalionOS
@@ -96,7 +96,7 @@ try {
         if ($Bundled) {
             $pkgs = @(Get-ChildItem -LiteralPath $Bundled -Filter '*-windows-x86_64.bosapp' -File)
             if (-not $pkgs) { throw "-Bundled: no *-windows-x86_64.bosapp in $Bundled" }
-            # BOS-PREINSTALL-1: a release carries every app of packaging/bundled-apps.json (the Armory, Files, Services), or none is built.
+            # BOS-PREINSTALL-1: a release carries every app of packaging/bundled-apps.json (the Armory and Files), or none is built.
             foreach ($want in (Get-Content (Join-Path $repo 'packaging\bundled-apps.json') -Raw | ConvertFrom-Json).apps.id) {
                 if (-not ($pkgs | Where-Object { $_.Name -match "^$([regex]::Escape($want))-\d+\.\d+\.\d+[^-]*-windows-x86_64\.bosapp$" })) {
                     if ($TestBuild) { Write-Warning "-Bundled: $Bundled has no $want package (allowed for a -TestBuild only)" } else { throw "-Bundled: $Bundled has no $want package; a release carries every app of packaging/bundled-apps.json" }
@@ -112,7 +112,7 @@ try {
             Write-Warning 'no -Bundled: this test MSI carries no Armory (the OS opens with no app store; Repair Armory has nothing to repair from)'
         } else {
             # BOS-PREINSTALL-1: a release never ships without its preinstalled apps (packaging/fetch-bundled.ps1 gathers them).
-            throw 'no -Bundled: a release carries the Armory, Files and Services; gather them with packaging/fetch-bundled.ps1 -OutDir <folder> and pass -Bundled <folder>'
+            throw 'no -Bundled: a release carries the Armory and Files; gather them with packaging/fetch-bundled.ps1 -OutDir <folder> and pass -Bundled <folder>'
         }
         # Relative paths in the committed config are relative to crates\battalion-desktop; keep them so by writing it into packaging\.
         $conf = Join-Path $repo "packaging\.build-config-$Version.json"
@@ -121,10 +121,6 @@ try {
         Push-Location (Join-Path $repo 'crates\battalion-desktop')
         try {
             pnpm --dir ui install --frozen-lockfile; if ($LASTEXITCODE) { throw 'ui install failed' }
-            # BOS-P0-2: the UI's typecheck (tsc --noEmit in `ui build`) reads the Services app's sources (ui/test imports
-            # apps/services/src, which imports @battalionos/app-api and React from apps/services/node_modules). Without this a clean
-            # build fails with TS2307 (since CM-UI2).
-            pnpm --dir ../../apps/services install --frozen-lockfile; if ($LASTEXITCODE) { throw 'apps/services install failed' }
             pnpm --dir ui build; if ($LASTEXITCODE) { throw 'ui build failed' }
             $tauriArgs = @('dlx', '@tauri-apps/cli@2', 'build', '--config', "../../packaging/.build-config-$Version.json", '--bundles', 'msi')
             if ($TestBuild) { $tauriArgs += @('--features', 'test-update') }

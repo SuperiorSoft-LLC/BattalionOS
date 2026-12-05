@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: turns a battalion-app-api schema (crates/battalion-app-api/schemas/*.schema.json) into TS types, the WM-5 pattern.
 // It reads only the subset the schemas use: $defs of objects, arrays, enums, consts, oneOf, $ref, null, and `{}` (any JSON).
@@ -50,7 +50,7 @@ function ts(n: Node): string {
 export function generateTypes(name: string, schemaText: string): string {
   const defs = (JSON.parse(schemaText) as { $defs: Record<string, Node> }).$defs;
   const lines = [
-    "// SPDX-License-Identifier: Apache-2.0",
+    "// SPDX-License-Identifier: MPL-2.0",
     `// GENERATED from crates/battalion-app-api/schemas/${name}.schema.json by src/gen.ts. Do not edit: change the schema,`,
     "// then run UPDATE_GEN=1 pnpm vitest run test/gen.test.ts.",
     "",

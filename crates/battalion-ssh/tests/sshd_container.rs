@@ -369,7 +369,7 @@ async fn k1_vault_signer_logs_in_and_a_locked_vault_says_locked() {
     opt_in!();
     let sshd = Sshd::start_named("bos-test-k1");
     let (home, vault) = temp_vault();
-    let signer = Arc::new(VaultSshSigner::new(vault.clone()).expect("vault signer"));
+    let signer = Arc::new(VaultSshSigner::new(vault.clone(), "app/test/ssh").expect("vault signer"));
     let public = signer.public_key_openssh();
     assert!(public.starts_with("ssh-ed25519 "), "{public}");
     sshd.authorize(&public);

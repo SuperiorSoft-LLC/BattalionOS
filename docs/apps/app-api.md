@@ -1,6 +1,6 @@
 # @battalionos/app-api
 
-The typed client a BattalionOS app's page uses (`packages/app-api`, Apache-2.0). One promise per OS call, typed errors, and a
+The typed client a BattalionOS app's page uses (`packages/app-api`, MPL-2.0). One promise per OS call, typed errors, and a
 local backend so a page runs in a plain browser without the OS. No framework dependency. Not on npm yet: use it from this
 repository (the template links it). A walkthrough: [Make your own app](make-your-own-app.md).
 
@@ -41,6 +41,11 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.openExternal(url)` | `os_open_external` | `network` |
 | `bos.openWith(path, appId?)` | `os_open_with` (OPEN-WITH-1): another app opens the file; the person chooses unless `appId` or a default decides | none |
 | `bos.onOpenFile(fn)` -> `off()` | `os_open_file_take` at start and on each `os_open_file` event: every file handed to this app, once | none (a one-file read grant when the app lacks `files.read`) |
+| `bos.keystore.getText/putText/get/put/remove/list/status`, `unlockPrompt(reason?)`, `ensureUnlocked(reason?)`, `onChange(fn)` | `os_cap_call` `keystore.*` (OS-GAP-NET-1): the app's own records in the OS keystore, the same its process part reaches; unlock only in the OS sheet; `os_keystore` events | `keystore` |
+| `bos.net.requestOrigin(url, reason?)`, `origins()`, `forgetOrigin(origin)` | `os_cap_call` `net.request_origin` / `net.origins` / `net.forget_origin`: the OS asks the person to allow one origin for this app (waits for the answer) | `net.user-origins` |
+| `bos.net.fetch({url, method?, headers?, body?, bodyBase64?, timeoutMs?, as?})`, `bos.net.fetcher()` | `os_cap_call` `net.fetch`: the OS makes the request to an allowed origin (no CORS needed); `fetcher()` is a `fetch`-shaped function over it | `net.user-origins` |
+| `bos.net.onNetworkChange(fn)` | `os_network` events: the network changed (try a sync now) | none |
+| `bos.schedule.every(minutes, name?)`, `cancel(name?)`, `list()`, `onWake(fn)` | `os_cap_call` `schedule.*` and `os_schedule` events: the OS's one timer wakes the app | `schedule` |
 | `bos.call(cmd, args)`, `bos.onEvent(fn)` | any call / every event (a newer call this client does not wrap) | |
 
 Paths are relative to the OS root folder, `/`-separated; `..`, absolute paths and links out are refused.
@@ -59,6 +64,11 @@ The full argument and result tables: [commands.md](../commands.md#file-calls-of-
 On an Android phone (FS-API-AND-1) the file calls, `os_store_*` and open-with work the same; the root is the OS app's own
 storage (`<app data>/BattalionOS`), `os_fs_trash` is refused (use `os_fs_delete`), and a remote root must be reachable from the
 phone. See the Android table in [commands.md](../commands.md).
+
+OS-GAP-NET-1: declare `keystore`, `net.user-origins` and `schedule` in `optionalPermissions` to keep installing on an older OS
+(it ignores them); the calls then answer `not_available` (or `permission`) and the app falls back to its own way. In a plain
+browser (the local backend) they answer `not_available` too. Arguments, limits and codes: [app-abi.md](../app-abi.md) "OS
+capabilities".
 
 ## Errors
 

@@ -1,7 +1,13 @@
 # App ABI v1
 
 An app is a library, not a program. This page is the whole contract between the OS's worker and the library.
-The Rust form is `battalion_app_api::abi` (Apache-2.0); a library in any language that exports these C symbols works.
+The Rust form is `battalion_app_api::abi` (MPL-2.0); a library in any language that exports these C symbols works.
+
+This `process` part is the OS's one generic sidecar capability (SVC-APP-1). The OS core is abstract and every tool is an
+app, so an app that needs native code (an engine, Docker, SSH) ships it here, inside its own signed package. The OS links
+none of it. The page reaches its sidecar at the url from `os_app_status`; the OS adds that url to the page's
+`connect-src`, and the sidecar lets in only `uiOrigin`. The Services app and its engine (`services_engine.dll`,
+[battalionos-services](https://github.com/SuperiorSoft-LLC/battalionos-services)) are the worked example.
 
 ```c
 uint32_t battalion_abi_version(void);                 /* returns 1 */
@@ -24,5 +30,95 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
   `battalion_app_stop`; the app makes `run` return; the worker exits with `run`'s code. After `stopTimeoutMs` the OS ends the
   worker's job (the worker and everything the app started).
 - **run returns by itself** = the app ended; the existing restart rules apply. A panic must not cross the ABI.
+- **OS capabilities** (SVC-APP-2). The OS core is abstract, but it hands every app the same generic tools, each behind a
+  manifest permission. A process part reaches them at `osUrl` (context) / `BATTALION_OS_URL` (loopback http):
+  - every request carries `X-Battalion-App: <appId>` and `Authorization: Bearer <contents of tokenFile>` (the per-start token,
+    from the OS's random source). A request with an `Origin` header or another `Host` is refused: pages use their frame calls.
+  - `POST /v1/call` `{cmd, args}` answers `{ok: true, value}` or `{ok: false, code, error}` (codes: `auth`, `permission`,
+    `bad-args`, `bad-name`, `unknown`, `locked`, `no-vault`, `not-found`, `wrong-kind`, `too-large`, `host-key-unknown`,
+    `host-key-changed`, `auth-rejected`, `timeout`, `failed`; OS-GAP-NET-1: `origin`, `local-address`, `unreachable`, `busy`,
+    `too-many`, `unavailable`).
+  - `GET /v1/events?after=<seq>&waitMs=<ms>` long-polls `{seq, events: [{seq, kind, data}]}`: `session` `{locked}` (the OS
+    session locked or unlocked), `keystore` `{exists, unlocked}`, `sources` (SOURCES-LIVE-1), `network` `{changed: true}` (an
+    address came or went; try a sync now) and, for this app only, `schedule` `{name}`. `session.state` (no permission) answers
+    `{locked, seq}`.
+  - **The page reaches them too** (OS-GAP-NET-1): `keystore.*`, `net.*` and `schedule.*` (not `ssh.*`) through the frame call
+    `os_cap_call {cmd, args}` (docs/commands.md), with the same permission and the same per-app records: what the page puts in
+    the keystore, the process part reads, and the reverse. The page hears `os_schedule` `{name}` and `os_network` as page
+    events. In `@battalionos/app-api`: `bos.keystore`, `bos.net`, `bos.schedule`.
+  - **`keystore.*`** (permission `keystore`): the app's own records in the OS keystore; it never sees the passphrase or a private
+    key. `keystore.status`; `keystore.key {name, use: "sign"|"ssh"}` -> `{public}` (made on first use; one use per key);
+    `keystore.public {name}`; `keystore.sign {name, data (base64), comment}` -> `{signature}` (minisign, prehashed `ED`);
+    `keystore.ssh_sign {name, data}` -> `{signature}` (base64 SSH blob); `keystore.value_put {name, value}` /
+    `value_get {name}` / `remove {name}`; `keystore.list`; `keystore.unlock_prompt {reason?}` (the OS shows its own sheet; hear
+    the `keystore` event). Names: 1 to 128 of `A-Z a-z 0-9 . _ - /`; the OS scopes them to the app.
+  - **`ssh.*`** (permission `ssh`): the OS's SSH transport with the app's own key (kept in the keystore, signing there).
+    `ssh.key {key?}` -> `{public}`; `ssh.exec {host, port?, user, command, hostKey?, key?, stdin?, timeoutMs?}` ->
+    `{status, stdout, stderr, truncated}` (base64); `ssh.tunnel_open {host, port?, user, hostKey?, key?, remoteHost, remotePort}`
+    -> `{id, localPort}`; `ssh.tunnel_close {id}`; `ssh.tunnels`. Without `hostKey`, an unknown host key is refused with
+    `host-key-unknown` and its fingerprint (show it, then call again with `hostKey`); the app's `known_hosts` is
+    `<root>/ssh/<appId>/known_hosts`.
+  - **`net.*`** (permission `net.user-origins`): HTTP(S) requests the OS makes for the app, to origins the PERSON allowed at run
+    time, so a server address someone types while using the app works without the server sending CORS headers and without the
+    page's `connect-src` naming it. `net.request_origin {url, reason?}` -> `{origin, granted, localNet, insecure, asked}`: the OS
+    shows its own prompt ("<app> wants to connect to <origin>"); a local network address (loopback, a private range, `localhost`,
+    `*.local`, a one-label name) or a plain `http` origin carries a warning the person must tick before Allow works; the answer is
+    kept per app until the person revokes it in Settings (or the app calls `net.forget_origin {origin}`); `net.origins` lists the
+    app's own. `net.fetch {url, method?, headers?, body? | bodyBase64?, timeoutMs?, as?: "text"|"base64"}` -> `{status,
+    statusText, headers (lowercase names), body | bodyBase64, url}`: only to a granted origin (else `origin`); any status is an
+    answer (a 412 too); redirects are not followed; no cookies are kept; `host`, `content-length` and hop-by-hop headers are
+    refused; the OS resolves the name itself and refuses a local address for an origin granted as public (`local-address`, so a
+    DNS answer cannot open the person's network). Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS.
+  - **`schedule.*`** (permission `schedule`): the OS's one timer wakes the app. `schedule.every {minutes, name?}` (default name
+    `default`; setting a name again replaces it) -> `{name, minutes}`; `schedule.cancel {name?}` -> `{cancelled}`;
+    `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
+    starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
+  - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows
+    and ignores the rest (an OS from before SVC-APP-2 ignores the field and gives no `osUrl`), so one package installs on both;
+    the app checks `osUrl` and falls back to its own way when it is absent.
+  Numbers are os.json settings: `caps` (`maxBodyBytes`, `maxWaitMs`, `maxEvents`, `maxInflight`), `keystore`, `ssh`, `net`
+  (`maxRequestBytes` 1 MiB, `maxResponseBytes` 4 MiB, `timeoutMs` 30000, `maxTimeoutMs` 120000, `promptTimeoutMs` 120000,
+  `maxOriginsPerApp` 32, `denyCooldownMs` 60000, `maxInflightPerApp` 8), `schedule` (`minMinutes` 5, `maxMinutes` 1440,
+  `maxPerApp` 8).
 - **Ownership.** The worker is the OS's child. On Windows it is in a Job Object with KILL_ON_JOB_CLOSE: if the OS is killed,
   the worker and its grandchildren end with it. Elsewhere its stdin closes and its process group is ended on stop.
+
+## Compatibility (APP-COMPAT-1)
+
+The OS publishes a version for each API it offers, and the oldest version of it it still serves
+(`battalion_app_api::compat::OS_APIS`; the desktop answers it in `os_catalog` as `os.apis`). An app names what it was built
+against; the same rule judges a page app and an app with a Rust process part.
+
+```json
+"requires": [{ "api": "bos.page", "version": "1.0.0" }, { "api": "bos.keystore", "version": "1.0.0" }],
+"engines": { "battalionos": ">=0.2.16 <0.4" }
+```
+
+| API | Covers | Permissions |
+|---|---|---|
+| `bos.page` | the page bridge: frame calls every page may make | none |
+| `bos.store` | the app's key/value store (`os_store_*`) | none |
+| `bos.actions` | actions offered to agents (`os_app_action_*`) | none |
+| `bos.sidecar` | the process part: worker, ready file, health, prepare, capability server, events | none |
+| `bos.process` | run a program | `process.spawn` |
+| `bos.window` | the app's own windows | `window` |
+| `bos.files` | pickers and file calls | `files.user`, `files.read`, `files.write` |
+| `bos.net` | network, links, sign-in windows; 1.1: allowed origins, OS fetch, network changes | `network`, `login.window`, `net.user-origins` |
+| `bos.notify` | notices | `notifications` |
+| `bos.scan` | QR scan | `scan.code` |
+| `bos.phone` | phone calls | `phone.call` |
+| `bos.keystore` | `keystore.*`; 1.1: also from the page | `keystore` |
+| `bos.schedule` | `schedule.*`, `os_schedule` events: the OS timer wakes the app | `schedule` |
+| `bos.ssh` | `ssh.*` | `ssh` |
+| `bos.armory` | `os_armory_*` (BattalionOS-signed apps only) | `armory.manage` |
+| `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
+
+- **Compatible** = every required version lies in `[oldest, current]` of an API this OS has, and `engines.battalionos` (a
+  semver range, npm spacing accepted, `||` for alternatives) holds. A prerelease OS build is judged as its release.
+- **Needs**: a version above the current one, or an API the OS lacks, shows "Needs bos.net 2.0.0"; an engines range the OS is
+  below shows "Needs BattalionOS ≥ x". A version below `oldest` needs a newer build of the app. Install and update are not
+  offered; the Armory never starts a download it would refuse.
+- **Legacy**: no `requires` and no `engines` = treated as compatible, shown with a muted "no compatibility info".
+- The packer copies `requires` and `engines` into each feed, so an offered version is judged before any download; the
+  installed manifest is checked again at install.
+- An API version moves like semver: a minor adds, a major breaks; `oldest` moves up only when an old major is no longer served.

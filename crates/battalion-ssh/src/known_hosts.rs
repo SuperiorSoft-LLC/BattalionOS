@@ -32,7 +32,7 @@ pub enum HostKeyPolicy {
     /// An existing server: a key in `known_hosts` must match (a mismatch is a hard stop); an unknown key goes to the
     /// confirm callback and is written to `known_hosts` when accepted.
     Tofu { known_hosts: KnownHosts, confirm: Arc<dyn HostKeyConfirm> },
-    /// A droplet: the fingerprint comes from the WebServices certificate route. It must match exactly; on a match the
+    /// A pin handed in by the caller (e.g. from a host provider). It must match exactly; on a match the
     /// key is recorded in `known_hosts` so later connections see the same pin.
     Pinned { known_hosts: KnownHosts, fingerprint: String },
 }

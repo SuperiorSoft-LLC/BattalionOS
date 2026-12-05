@@ -1,5 +1,5 @@
 {
-  "_comment": "BOS-LOCALREPO-1: the apps the local catalog packs. Copy to <local-repo>/apps.json to change it. repo: the app's checkout (~ = your profile folder); dist: its built app folder (app.json at its root), read only. With -BuildApps the repo's HEAD is exported into <local-repo>/work/apps and built there (pnpm install, pnpm build), never in the checkout.",
+  "_comment": "BOS-LOCALREPO-1: the apps the local catalog packs. Copy to <local-repo>/apps.json to change it. repo: the app's checkout (~ = your profile folder); dist: its built app folder (app.json at its root), read only. platforms (optional): the packages bos-pack writes, default [\"windows-x86_64\"]; a page app for the phone OS adds \"android-aarch64\". With -BuildApps the repo's HEAD is exported into <local-repo>/work/apps and built there (pnpm install, pnpm build), never in the checkout.",
   "apps": [
     { "repo": "~/battalion-blog", "dist": "dist-app" },
     { "repo": "~/battalion-calendar", "dist": "dist-app" },
