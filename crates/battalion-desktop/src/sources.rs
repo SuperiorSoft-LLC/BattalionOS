@@ -133,7 +133,7 @@ pub fn start(app: AppHandle) {
 fn tell(app: &AppHandle, c: &SourcesChange, started: Instant) {
     let v = serde_json::to_value(c).unwrap_or_default();
     let _ = tauri::Emitter::emit(app, crate::events::SOURCES_CHANGED, &v);
-    if let Some(d) = app.state::<Host>().caps.as_ref().map(|c| c.dispatch()) {
+    if let Some(d) = app.state::<Host>().cap_dispatch() {
         d.events().publish("sources", v);
     }
     let ups: Vec<String> = c.updates.iter().map(|u| format!("{} {}->{}", u.id, u.installed, u.available)).collect();

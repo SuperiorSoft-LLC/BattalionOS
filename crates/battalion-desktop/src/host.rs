@@ -41,47 +41,63 @@ pub struct Host {
     /// SVC-APP-2: the OS capabilities an app's process part calls (`osUrl`). `None` when it could not start (apps then run without
     /// it) and on a phone (no process parts there).
     pub caps: Option<battalion_host::caps::CapsServer>,
+    /// PHONE-PICKER-BUG-1 add-on (Android page capabilities): the one capability dispatch the frame calls (`os_frame_cap`) and the OS's
+    /// events use: the server's on the desktop, a page-only one on a phone (no process parts there, so no server and no `ssh.*`).
+    /// `None` when the desktop's server could not start. Read it through [`Host::cap_dispatch`].
+    cap_dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
     /// OS-GAP-NET-1: the origins the person allowed each app (`net.*`); Settings lists and revokes them.
     pub net_grants: std::sync::Arc<battalion_host::net::Grants>,
 }
 
-/// SVC-APP-2: start the OS capabilities (`keystore.*`, `ssh.*`, the session events) and hand their url to every app started
-/// from now on. OS-GAP-NET-1: also `net.*` (origins the person allows, asked on the OS's own sheet) and `schedule.*` (the OS's one
-/// timer wakes the app); an app's page reaches `keystore.*`, `net.*` and `schedule.*` through the same dispatch (`os_frame_cap`).
-/// Desktop only.
-#[cfg(not(target_os = "android"))]
-fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Option<battalion_host::caps::CapsServer> {
-    use battalion_host::caps::{Capability, CapsServer, CapsSettings, Dispatch, Events, KeystoreCap, UnlockPrompter};
+/// OS-GAP-NET-1: the capabilities an app's page reaches (`keystore.*`, `net.*`, `schedule.*`), the same on every device: the keystore
+/// unlocks only on the OS's own sheet, an origin is allowed only on the OS's own sheet, and the OS's one timer wakes the app.
+fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
+    use battalion_host::caps::{KeystoreCap, UnlockPrompter};
     use battalion_host::net::{NetCap, NetSettings, OriginPrompter};
     use battalion_host::schedule::{ScheduleCap, ScheduleSettings, Schedules, Waker};
     use std::sync::Arc;
-    let settings = CapsSettings::load(paths);
     let prompter: Arc<UnlockPrompter> = Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason));
     let origin_prompter: Arc<OriginPrompter> = Arc::new(crate::commands::net_origin_prompt);
     let schedules = Schedules::new(ScheduleSettings::load(paths));
     let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
     schedules.start(waker);
-    let caps: Vec<Arc<dyn Capability>> = vec![
+    vec![
         Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
-        Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths))),
         Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter))),
         Arc::new(ScheduleCap::new(schedules)),
-    ];
+    ]
+}
+
+/// SVC-APP-2: start the OS capabilities (`keystore.*`, `ssh.*`, the session events) and hand their url to every app started
+/// from now on. OS-GAP-NET-1: also `net.*` (origins the person allows, asked on the OS's own sheet) and `schedule.*` (the OS's one
+/// timer wakes the app); an app's page reaches `keystore.*`, `net.*` and `schedule.*` through the same dispatch (`os_frame_cap`).
+#[cfg(not(target_os = "android"))]
+fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
+    use battalion_host::caps::{CapsServer, CapsSettings, Dispatch, Events};
+    use std::sync::Arc;
+    let settings = CapsSettings::load(paths);
+    let mut caps = page_caps(paths, vault, grants);
+    caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths))));
     match CapsServer::start(paths.clone(), Dispatch::new(caps, Events::new(settings.max_events)), settings) {
         Ok(s) => {
             sup.set_os_url(Some(s.url().to_string()));
-            Some(s)
+            let d = s.dispatch();
+            (Some(s), Some(d))
         }
         Err(e) => {
             eprintln!("capabilities: the OS capability server did not start ({e}); apps run without keystore.* and ssh.*");
-            None
+            (None, None)
         }
     }
 }
 
+/// PHONE-PICKER-BUG-1 add-on: a phone's apps are pages only (no process parts), so no capability server: the pages' capabilities
+/// (`page_caps`) behind a dispatch of their own, reached through `os_frame_cap` like on the desktop.
 #[cfg(target_os = "android")]
-fn start_caps(_paths: &Paths, _sup: &Supervisor, _vault: &battalion_host::keyvault::KeyVault, _grants: &std::sync::Arc<battalion_host::net::Grants>) -> Option<battalion_host::caps::CapsServer> {
-    None
+fn start_caps(paths: &Paths, _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
+    use battalion_host::caps::{CapsSettings, Dispatch, Events};
+    let settings = CapsSettings::load(paths);
+    (None, Some(std::sync::Arc::new(Dispatch::new(page_caps(paths, vault, grants), Events::new(settings.max_events)))))
 }
 
 impl Host {
@@ -98,9 +114,14 @@ impl Host {
         let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
-        let caps = start_caps(&paths, &sup, &vault, &net_grants);
+        let (caps, cap_dispatch) = start_caps(&paths, &sup, &vault, &net_grants);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, net_grants }
+            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants }
+    }
+
+    /// The OS capability dispatch (see `cap_dispatch`): the frame calls and the OS's events go through it on every device.
+    pub fn cap_dispatch(&self) -> Option<std::sync::Arc<battalion_host::caps::Dispatch>> {
+        self.cap_dispatch.clone()
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).

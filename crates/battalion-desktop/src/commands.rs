@@ -2531,7 +2531,7 @@ pub fn keystore_request(id: &str, reason: Option<String>) {
 /// event). The shell's lock indicator and unlock sheet follow it; the idle lock is seen by [`watch_keystore`].
 pub fn keystore_changed(app: &AppHandle, host: &Host) {
     let s = host.vault.status();
-    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+    if let Some(d) = host.cap_dispatch() {
         d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
     }
     let _ = app.emit(crate::events::KEYSTORE, s);
@@ -2553,7 +2553,7 @@ pub fn session_changed(app: &AppHandle, locked: bool) {
     if locked && host.vault.locks_on_os_lock() {
         lock_keystore(app, &host);
     }
-    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+    if let Some(d) = host.cap_dispatch() {
         d.set_session_locked(locked);
     }
     let _ = app.emit(crate::events::SESSION, json!({ "locked": locked }));
@@ -2639,7 +2639,7 @@ pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: S
 pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
     crate::access::authorize_frame(window.label(), "os_frame_cap", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let dispatch = host.caps.as_ref().map(|c| c.dispatch()).ok_or_else(|| "the OS capabilities are not running on this device [unavailable]".to_string())?;
+    let dispatch = host.cap_dispatch().ok_or_else(|| "the OS capabilities are not running on this device [unavailable]".to_string())?;
     let paths = host.paths.clone();
     let args = args.unwrap_or(Value::Null);
     blocking(move || -> R<Value> {
@@ -2733,7 +2733,7 @@ pub async fn os_net_grant_revoke(window: WebviewWindow, host: State<'_, Host>, i
 pub fn app_wake(id: &str, name: &str) {
     let Some(app) = APP_HANDLE.get() else { return };
     let host = app.state::<Host>();
-    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+    if let Some(d) = host.cap_dispatch() {
         d.events().publish_to(id, "schedule", json!({ "name": name }));
     }
     let _ = app.emit(crate::events::APP_WAKE, json!({ "id": id, "name": name }));
@@ -2756,7 +2756,7 @@ pub fn network_changed() {
         *last = Some(std::time::Instant::now());
     }
     let host = app.state::<Host>();
-    if let Some(d) = host.caps.as_ref().map(|c| c.dispatch()) {
+    if let Some(d) = host.cap_dispatch() {
         d.events().publish("network", json!({ "changed": true }));
     }
     let _ = app.emit(crate::events::NETWORK, json!({ "changed": true }));

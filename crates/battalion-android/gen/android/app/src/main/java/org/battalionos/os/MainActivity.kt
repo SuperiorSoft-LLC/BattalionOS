@@ -117,6 +117,12 @@ class MainActivity : TauriActivity() {
     return super.dispatchTouchEvent(ev)
   }
 
+  /** PHONE-PICKER-BUG-1: one event `o` to the shell page's channel `channel`, delivered even while the shell is hidden or frozen. */
+  private fun toShellPage(channel: String, o: JSONObject) {
+    val script = ShellPage.deliverScript(channel, o.toString())
+    runOnUiThread { try { shellView?.evaluateJavascript(script, null) } catch (_: Exception) {} }
+  }
+
   // AND-3: the shell's channel to the app slots. Only the shell page (its own origin, the main frame) gets `bosSlots`; app pages
   // never load in this WebView on a phone (each runs in its own slot process).
   override fun onWebViewCreate(webView: WebView) {
@@ -185,17 +191,19 @@ class MainActivity : TauriActivity() {
         }
       }
     }
-    WebViewCompat.addWebMessageListener(webView, "bosSlots", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, reply ->
+    WebViewCompat.addWebMessageListener(webView, "bosSlots", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, _, isMainFrame, _ ->
       if (!isMainFrame) return@addWebMessageListener
-      SlotHub.toShell = { o -> runOnUiThread { try { reply.postMessage(o.toString()) } catch (_: Exception) {} } }
+      // PHONE-PICKER-BUG-1: what the slots say reaches the shell even while it is hidden and frozen (an app, a picker, a share
+      // sheet in front): through evaluateJavascript, not the listener's reply, which a frozen page does not take (ShellPage.kt).
+      SlotHub.toShell = { o -> toShellPage("bosSlots", o) }
       val m = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (_: Exception) { return@addWebMessageListener }
       val id = m.optString("id")
       when (m.optString("op")) {
-        "hello" -> reply.postMessage(SlotHub.state(this).toString())
+        "hello" -> toShellPage("bosSlots", SlotHub.state(this))
         // AND-6: Settings, "Apps open at once".
         "config" -> {
           SlotHub.setSlotsInUse(this, m.optInt("inUse", SlotHub.SLOT_CLASSES.size))
-          reply.postMessage(SlotHub.state(this).toString())
+          toShellPage("bosSlots", SlotHub.state(this))
         }
         "open" -> SlotHub.open(this, id, m.optString("url"), m.optString("origin"), m.optString("name", id), m.optJSONObject("files"))
         "close" -> SlotHub.close(id)
