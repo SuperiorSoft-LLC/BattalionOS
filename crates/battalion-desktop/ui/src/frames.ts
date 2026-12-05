@@ -94,6 +94,8 @@ export interface FrameBackend {
   refusal?(id: string, cmd: string): Promise<string | undefined>;
   /** BOS-ARMORY-APP-1: an Armory call of app `id` (`os_frame_armory`; the host checks `armory.manage`). Absent = not on this device. */
   armory?(id: string, cmd: ArmoryCommand, args: Record<string, unknown>): Promise<unknown>;
+  /** PHONE-UPDATE-SAFE-1: a call of app `id`'s page was answered with `error` (told after the reply is made; never changes it). */
+  failed?(id: string, cmd: string, error: string): void;
 }
 
 export interface FrameEvent { source: unknown; origin: string; data: unknown }
@@ -106,7 +108,19 @@ const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const text = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
 
 /** The answer to one message, or null when the message gets nothing (a window the shell did not make, a frame that left its origin, not a request). */
+/** PHONE-UPDATE-SAFE-1: answer a page's request, and tell `be.failed` (when given) which call of which app was answered with an error,
+ *  so the shell can see an app that cannot do its work here (the Armory app whose calls are refused). */
 export async function answer(frames: readonly FrameEntry[], ev: FrameEvent, be: FrameBackend): Promise<FrameReply | null> {
+  const r = await answerOnce(frames, ev, be);
+  if (r && !r.message.ok && be.failed) {
+    const frame = frames.find((f) => f.window != null && f.window === r.to);
+    const cmd = (ev.data as { cmd?: unknown } | null)?.cmd;
+    if (frame && typeof cmd === "string") be.failed(frame.id, cmd, r.message.error);
+  }
+  return r;
+}
+
+async function answerOnce(frames: readonly FrameEntry[], ev: FrameEvent, be: FrameBackend): Promise<FrameReply | null> {
   const frame = ev.source == null ? undefined : frames.find((f) => f.window != null && f.window === ev.source);
   if (!frame || ev.origin !== frame.origin) return null;
   const d = ev.data as { bos?: unknown; id?: unknown; cmd?: unknown; args?: unknown } | null;
