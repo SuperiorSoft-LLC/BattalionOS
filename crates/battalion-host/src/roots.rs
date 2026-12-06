@@ -161,7 +161,7 @@ impl Remote {
 
     fn post(&self, route: &str, body: &Value, read_timeout: Option<Duration>) -> Result<(ureq::Response, String), RootError> {
         let token = self.token()?;
-        let mut agent = ureq::AgentBuilder::new().timeout_connect(self.timeout).redirects(0);
+        let mut agent = crate::tls::agent_builder().timeout_connect(self.timeout).redirects(0);
         if let Some(t) = read_timeout {
             agent = agent.timeout_read(t);
         }

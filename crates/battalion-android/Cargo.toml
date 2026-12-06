@@ -12,8 +12,8 @@ name = "battalion_android_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-battalion-desktop = { path = "../battalion-desktop" }
-battalion-host = { path = "../battalion-host" }
+battalion-desktop = { path = "../battalion-desktop", default-features = false, features = ["gui"] }
+battalion-host = { path = "../battalion-host", default-features = false }
 tauri = { version = "2.12.6", features = [] }
 serde_json.workspace = true
 
@@ -22,6 +22,9 @@ serde_json.workspace = true
 jni = "0.21"
 
 [features]
+default = ["pq-tls"]
+# PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
+pq-tls = ["battalion-host/pq-tls", "battalion-desktop/pq-tls"]
 # BOS-AND-SELFUPDATE-1 proof builds only: read the OS feed named at build time by BOS_ANDROID_TEST_FEED (loopback http).
 test-update = []
 # BOS-AND-SAFE-1 proof builds only: BOS_CRASH_TEST=rust at build time panics in the setup on every start (the crash guard's test).

@@ -258,7 +258,7 @@ fn dir_of(paths: &Paths) -> PathBuf {
 fn placeholder_tls() -> Arc<rustls::ServerConfig> {
     // Replaced by the real identity before anything listens; never served.
     Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        rustls::ServerConfig::builder_with_provider(crate::tls::provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .expect("TLS 1.3")
             .with_no_client_auth()
