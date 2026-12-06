@@ -120,7 +120,7 @@ these repos is CNSA 2.0 aligned yet; that is expected for a consumer OS and is t
 | R4 | fs-service token | >= 32 chars | - | constant time | `tools/fs-service/src/lib.rs:28,61-63,159` | none |
 | R5 | `bosg_` deploy grants | 256 bits getrandom, hex | SHA-256 in `agent/grants.json` | **`==` on hashes** (low risk) | Services `services-engine/src/agent.rs:28-46,96-123` | prefix `bosg_`; hash untagged |
 | R6 | Services session tokens | 256 bits | SHA-256 map key | hash lookup | Services `battalion-services-auth/src/lib.rs:393,427-438` | none |
-| R7 | Services page key | 256 bits | **plaintext** `store.json` | constant time | Services `services-engine/src/server.rs:33-55` | none |
+| R7 | Services page key | 256 bits | BattalionOS keystore, app record `engine/page-key` (SECRET-HANDOFF-1, Services `2960ad1` on `secret-handoff-1`); the old `store.json` `services.engineKey` is removed after an equal read-back. Plaintext `store.json` only on an OS whose keystore does not serve the app | constant time | Services `services-engine/src/page_key.rs`, `server.rs:33-55` | none |
 | R8 | Services manager client nonce | getrandom, **error ignored** (`let _ = getrandom(..)` -> zeros on failure) | - | - | Services `bos-cloud-manager/src/client.rs:22` | - |
 | R9 | Starbase `sbt_` | **not on these branches** (Services `docs/web-site-service.md:54`: Starbase has no service token yet) | - | - | - | - |
 | R10 | Infantry daemon token | >= 32 chars | SHA-256 | constant-time XOR fold | Infantry `infantry-daemon/src/auth.rs:18-20,61,84-90,175` | none |
