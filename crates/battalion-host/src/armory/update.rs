@@ -43,6 +43,10 @@ pub(crate) enum KeyPolicy {
     Pinned,
     /// The new version's key replaces it (the folder path asks its own confirm first).
     Replace,
+    /// SIG-ROT-ED-1: the new key is the end of a recorded Ed25519 rotation chain from the installed key
+    /// ([`Armory::key_rotates_to`]); it replaces the installed key once the package verified under it (the package check
+    /// follows the chain again, [`sig::verify_rotated`]).
+    Rotated,
 }
 
 /// REF-UPD-1: how [Armory::apply_version] treats one source. The catalog and a folder differ only here.
@@ -95,8 +99,9 @@ impl Armory {
     pub fn check_update(&self, id: &str, channel: Option<&str>) -> Result<Available> {
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
         let entry = self.update_entry_of(id, &cur, &self.load_meta(id).unwrap_or(Meta::default_for("stable")))?;
-        // KEY-MISMATCH-UPDATE-1: a version under another key than the pinned one is no update (the update would refuse it).
-        if !cur.public_key.trim().is_empty() && entry.app.public_key.trim() != cur.public_key.trim() {
+        // KEY-MISMATCH-UPDATE-1: a version under another key than the pinned one is no update (the update would refuse it),
+        // unless (SIG-ROT-ED-1) a recorded rotation chain leads from the pinned key to it.
+        if !cur.public_key.trim().is_empty() && entry.app.public_key.trim() != cur.public_key.trim() && !self.key_rotates_to(&cur.public_key, &entry.app) {
             return Ok(Available { id: id.into(), installed: cur.version.clone(), available: cur.version, newer: false, stale: false, needs: None });
         }
         let channel = channel.map(str::to_string).or_else(|| self.load_meta(id).map(|m| m.channel)).unwrap_or_else(|| "stable".into());
@@ -115,7 +120,7 @@ impl Armory {
     pub(crate) fn update_entry_of(&self, id: &str, cur: &Current, meta: &Meta) -> Result<CatalogEntry> {
         if let Some(o) = &meta.origin {
             let pinned = cur.public_key.trim();
-            if let Some(e) = self.entries_of(id)?.into_iter().find(|e| e.source == o.source && (pinned.is_empty() || e.app.public_key.trim() == pinned)) {
+            if let Some(e) = self.entries_of(id)?.into_iter().find(|e| e.source == o.source && (pinned.is_empty() || e.app.public_key.trim() == pinned || self.key_rotates_to(pinned, &e.app))) {
                 return Ok(e);
             }
         }
@@ -131,7 +136,13 @@ impl Armory {
         // KEY-MISMATCH-UPDATE-1: the entry signed by the pinned key, wherever it is listed; APP-COMPAT-1: its origin's first.
         let entry = self.update_entry_of(id, &cur, &meta)?;
         let key = entry.app.public_key.trim().to_string();
-        let aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
+        let mut aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
+        // SIG-ROT-ED-1: another key than the pinned one only through a recorded rotation; anything else stays `KeyChanged`.
+        let rotated = !cur.public_key.trim().is_empty() && cur.public_key.trim() != key && self.key_rotates_to(&cur.public_key, &entry.app);
+        if rotated {
+            aopts.key_policy = KeyPolicy::Rotated;
+        }
+        let ed_from = rotated.then(|| cur.public_key.clone());
         // The state and key are refused before anything is downloaded.
         self.check_apply(id, &cur, &key, None, &aopts)?;
         let (feed, _stale) = self.feed(&entry.app, &channel)?;
@@ -148,7 +159,7 @@ impl Armory {
             if let Some(m) = self.staged_manifest(id, &new) {
                 return Ok(m);
             }
-            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, "update", &carry, &mut |s| self.step(j, tx, s))?;
+            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, ed_from.as_deref(), "update", &carry, &mut |s| self.step(j, tx, s))?;
             let placed = (|| -> Result<()> {
                 self.step(j, tx, "place")?;
                 remove_tree(vdir)?;
@@ -208,7 +219,7 @@ impl Armory {
                 return Err(e);
             }
         }
-        if o.key_policy == KeyPolicy::Replace {
+        if matches!(o.key_policy, KeyPolicy::Replace | KeyPolicy::Rotated) {
             cur.public_key = key;
         }
         match self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema) {

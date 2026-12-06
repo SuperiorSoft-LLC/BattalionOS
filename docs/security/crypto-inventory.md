@@ -278,9 +278,34 @@ localStorage over `http://`.
     device that missed several rotations follows them all in one package.
   - The package must verify under the key at the chain's end; the pin moves to it only after that (written once, at the
     end). The retired key verifies nothing any more; Ed25519-only and non-hybrid packages stay refused as downgrades.
-  - Pluggable: both keys carry an alg tag and the message a format tag; `pq_verify` is the one place a scheme is
-    dispatched, so another scheme is one more arm (an unknown scheme is refused).
-  - Not a cure for a lost Ed25519 key, or for both keys compromised at once: Ed25519 key rotation is its own record (not
-    built). Signer side (making these records) is PQ-SIG-2's, owner-gated.
+  - Pluggable: both keys carry an alg tag and the message a format tag; `scheme` in `sig.rs` is the one place a
+    signature scheme is dispatched (Ed25519 and ML-DSA, for package signatures, introductions and rotations), so another
+    scheme is one more arm (an unknown scheme is refused).
+  - Not a cure for both keys compromised at once. Signer side (making these records) is PQ-SIG-2's, owner-gated.
+- **Ed25519 key rotation (SIG-ROT-ED-1):** the publisher's Ed25519 key, pinned per app at install (`current.json`
+  `publicKey`), was trusted forever: KEY-MISMATCH-UPDATE-1 refuses an update under any other key (`KeyChanged`). It now
+  rotates with the same `KeyRotation` record, `alg` = `prevAlg` = `minisign-ed25519` and both keys as minisign base64
+  lines, offered as `publicKeyRotations` (a list, any order) on the catalog entry that lists the app under the new key.
+  The signed bytes are `KeyRotation::message` with `by:` = the **old** Ed25519 key line (the two `alg` lines tell it from a
+  post-quantum rotation). Policy (`check_ed_rotation`, `ed_chain_end`, `verify_rotated` in `sig.rs`; `key_rotates_to` and
+  `KeyPolicy::Rotated` in the armory):
+  - Signed by BOTH the old Ed25519 key (`signature`) AND the ML-DSA key the device pins for it (`signaturePq`, context
+    `battalionos-key-rotate:1`) when one is pinned. Without a PQ pin, the old Ed25519 key's signature alone is required.
+    A record signed by one of two pinned keys, by the new key vouching for itself, edited after signing, or turning the
+    key into another family (or an unknown scheme) is refused.
+  - Versions: `<home>/ed-pins.json` holds, per Ed25519 key line, the highest version it was reached at (a key with no
+    entry is version 1, the install pin). A record must be above it; a replay (a lower or equal version, even of a
+    validly signed record after the publisher rotated back) moves nothing. Never lowered or removed.
+  - The same `follow_rotations` walks the chain from the pinned key (forks refused, a device that missed several
+    rotations follows them all). The update is allowed only when the chain ends at the entry's `publicKey`; anything
+    else stays `KeyChanged` (check_update offers nothing, update refuses).
+  - The package must verify under the new key (and the carried PQ key) before anything moves; then `current.json`'s key
+    is replaced, the new key's version is written to `ed-pins.json`, and the ML-DSA pin of the old key is copied to the
+    new key (unless the new key already pins one), so a rotation can never shed the PQ requirement (Ed25519-only under
+    the new key is still a downgrade).
+  - Not covered: the OS update key (`plugins.updater.pubkey`, configured, not feed-pinned; its rotation is a config
+    change), the shell's cached Update badge (`cached_newer` reads the feed cache of the pinned key, so a rotated update
+    shows after a check_update rather than from the list cache), a lost old Ed25519 key (no record can be made: the
+    explicit fingerprint-confirmed source switch remains the way), both keys compromised at once.
 - **Not covered:** the Android OS feed (sha256 only, ANDROID-FEED-SIG-1), Infantry plugin signatures (PQ-SIG-3), the
-  signer side and keys (PQ-SIG-2, owner).
+  signer side and keys (PQ-SIG-2, owner), including the signer of Ed25519 rotation records.

@@ -226,7 +226,7 @@ impl Armory {
         let cur_path = self.paths.current_json(id)?;
         let key = app.public_key.trim().to_string();
         let mut cur = Current { version: feed.version.clone(), previous: None, state: AppState::Absent, public_key: key.clone() };
-        let (dir, manifest) = self.fetch_and_check(app, feed, plat, &key, "install", &[], &mut |step| {
+        let (dir, manifest) = self.fetch_and_check(app, feed, plat, &key, None, "install", &[], &mut |step| {
             self.step(j, tx, step)?;
             match step {
                 "download" => cur.transition(&cur_path, AppState::Downloading)?,
