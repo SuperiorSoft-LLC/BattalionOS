@@ -44,7 +44,7 @@ pub mod remove;
 pub mod sources;
 pub mod switch;
 // CORE-OUT-1: the catalog pull-request tooling is developer tooling: it lives in the bos-pack binary, not here.
-pub(crate) mod sig;
+pub mod sig;
 pub mod trust;
 pub mod update;
 

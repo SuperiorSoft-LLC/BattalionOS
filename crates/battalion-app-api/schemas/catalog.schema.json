@@ -29,8 +29,15 @@
         "platforms": { "type": "array", "items": { "type": "string" } },
         "category": { "type": "string" },
         "description": { "type": "string" },
-        "screenshots": { "type": "array", "items": { "type": "string" } }
+        "screenshots": { "type": "array", "items": { "type": "string" } },
+        "publicKeyPq": { "$ref": "#/$defs/KeyIntro" }
       }
+    },
+    "KeyIntro": {
+      "description": "PQ-SIG-1: a post-quantum key introduced by (minisign-signed with) the entry's publicKey.",
+      "type": "object",
+      "required": ["alg", "key", "version", "signature"],
+      "properties": { "alg": { "const": "ml-dsa-65" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "signature": { "type": "string" } }
     },
     "CatalogContract": {
       "type": "object",

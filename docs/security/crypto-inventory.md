@@ -239,3 +239,29 @@ localStorage over `http://`.
   verifier does not branch on it yet: it is the seam PQ-SIG-1 dispatches on. Feeds stay byte-identical.
 - `crates/battalion-app-api/schemas/feed.schema.json`: the optional `sigAlg` property.
 - Test: `crates/battalion-app-api/tests/contract.rs` `feed_sig_alg_defaults_to_minisign_and_is_not_written_when_absent`.
+
+## 6. PQ-SIG-1: dual-signature verification (verify only; nothing signs with ML-DSA yet)
+
+- **Crate:** RustCrypto `ml-dsa` 0.1.2 (FIPS 204 final, pure Rust, Apache-2.0/MIT), `default-features = false` in
+  `battalion-host` (no RNG, no pkcs8: verification needs neither). Chosen over aws-lc-rs ML-DSA because the host stays
+  on ring (no cmake/NASM build dependency); revisit if PQ-TLS-1 brings aws-lc-rs in anyway.
+- **Wire contract** (what PQ-SIG-2's signer must emit):
+  - feed platform (app `feed.json` and OS `latest.json`): `sigAlg` = `minisign-ed25519+ml-dsa-65` and `signaturePq` =
+    base64 of the encoded ML-DSA-65 signature over the package file's **BLAKE2b-512** (64 bytes, the hash minisign's
+    prehashed mode signs), FIPS 204 context string `battalionos-package:1`.
+  - key-introduction record `{alg: "ml-dsa-65", key: <base64 encoded verifying key>, version: 1, signature: <.minisig
+    text>}`: the catalog entry's `publicKeyPq`, and `publicKeyPq` at the top of the OS `latest.json`. The minisign
+    signature by the current Ed25519 key covers exactly
+    `battalionos-key-intro:1\nalg:ml-dsa-65\nversion:1\nkey:<key>\nby:<Ed25519 key base64 line>\n`
+    (`KeyIntro::message`), so a record cannot be replayed under another publisher.
+- **Policy** (`crates/battalion-host/src/armory/sig.rs` `verify_dual`, used by app install/update/switch, folder
+  installs and the desktop OS update): Ed25519 always verified. PQ key = the one pinned for that Ed25519 key, else the
+  one a valid record introduces. With a PQ key, the package must say the hybrid `sigAlg` and carry a `signaturePq` that
+  verifies, else refused (`downgrade refused`). Without one, Ed25519 alone is accepted (today's feeds), and a
+  `signaturePq` the device has no key for is ignored. An unknown `sigAlg` is refused. A record not signed by the pinned
+  key is refused. A pinned PQ key wins over any later record (rotation needs its own record, signed by the pinned PQ key
+  too: not built).
+- **Pins:** `<home>/pq-pins.json`, keyed by the Ed25519 key's base64 line, written only after a package verified with both
+  signatures. One store for the OS key and every publisher key; never removed by an app removal.
+- **Not covered:** the Android OS feed (sha256 only, ANDROID-FEED-SIG-1), Infantry plugin signatures (PQ-SIG-3), the
+  signer side and keys (PQ-SIG-2, owner).

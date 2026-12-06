@@ -292,3 +292,78 @@ fn the_os_channel_is_stable_by_default_and_kept() {
     assert_eq!(a.os_channel(), "stable");
     a.exit_os();
 }
+
+// ---- PQ-SIG-1: the OS feed's dual signature. Keys are throwaways made here (the Ed25519 test key 7, a random ML-DSA key). --
+
+impl World {
+    /// `latest.json` for `ver` with the OS key's PQ key introduced (`publicKeyPq`, signed by key 7) and, when `pq` is set,
+    /// the installer's `sigAlg` + `signaturePq` too.
+    fn publish_pq(&self, ver: &str, pq_key: &ml_dsa::SigningKey<ml_dsa::MlDsa65>, pq: bool, intro: bool) -> OsFeed {
+        use battalion_app_api::catalog::{KeyIntro, PQ_ALG, PQ_CONTEXT, SIG_ALG_HYBRID};
+        let feed = self.publish(ver, 7, false);
+        let msi = std::fs::read(self.root.join("BattalionOS.msi")).unwrap();
+        let mut latest: serde_json::Value = serde_json::from_slice(&std::fs::read(self.root.join("latest.json")).unwrap()).unwrap();
+        if pq {
+            let digest = Blake2b512::digest(&msi);
+            let sig = pq_key.expanded_key().sign_deterministic(&digest, PQ_CONTEXT).unwrap().encode();
+            latest["platforms"]["windows-x86_64"]["sigAlg"] = SIG_ALG_HYBRID.into();
+            latest["platforms"]["windows-x86_64"]["signaturePq"] = b64(sig.as_slice()).into();
+        }
+        if intro {
+            // The record names the OS key by its base64 line and carries a minisign signature (text) by that key.
+            let pk_pub = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, pubkey(&key(7))).unwrap()).unwrap();
+            let line = pk_pub.lines().nth(1).unwrap().to_string();
+            let pq_pub = b64(pq_key.expanded_key().verifying_key().encode().as_slice());
+            let msg = KeyIntro::message(PQ_ALG, &pq_pub, 1, &line);
+            let sig_text = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, sign(&key(7), &msg)).unwrap()).unwrap();
+            latest["publicKeyPq"] = serde_json::to_value(KeyIntro { alg: PQ_ALG.into(), key: pq_pub, version: 1, signature: sig_text }).unwrap();
+        }
+        std::fs::write(self.root.join("latest.json"), latest.to_string()).unwrap();
+        feed
+    }
+}
+
+#[test]
+fn an_os_update_signed_with_both_keys_pins_the_pq_key_and_a_later_ed25519_only_update_is_refused() {
+    use battalion_host::armory::sig::pq_pin;
+    let w = World::new("pq");
+    let a = w.armory();
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).unwrap();
+    let pq = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&seed.into());
+    let os_key = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, pubkey(&key(7))).unwrap()).unwrap();
+
+    // Today's feed (Ed25519 only) still installs, and pins nothing.
+    let feed = w.publish("0.2.0", 7, false);
+    let upd = a.os_check(&feed, "0.1.0").unwrap().unwrap();
+    a.os_stage(&feed, &upd, &mut |_, _| {}).unwrap();
+    assert_eq!(pq_pin(&w.paths, &os_key).unwrap(), None);
+
+    // Both signatures and the record: staged, and the OS key's PQ key is pinned.
+    let feed = w.publish_pq("0.3.0", &pq, true, true);
+    let upd = a.os_check(&feed, "0.1.0").unwrap().unwrap();
+    assert!(upd.intro.is_some() && upd.signature_pq.is_some());
+    a.os_stage(&feed, &upd, &mut |_, _| {}).unwrap();
+    assert!(pq_pin(&w.paths, &os_key).unwrap().is_some(), "pinned");
+
+    // From now on an update without the PQ signature (record or not) is refused before anything is stopped.
+    for (ver, intro) in [("0.4.0", false), ("0.4.1", true)] {
+        let feed = w.publish_pq(ver, &pq, false, intro);
+        let upd = a.os_check(&feed, "0.1.0").unwrap().unwrap();
+        match a.os_stage(&feed, &upd, &mut |_, _| {}) {
+            Err(ArmoryError::BadSignature(m)) => assert!(m.contains("downgrade refused"), "{m}"),
+            other => panic!("{ver}: expected a downgrade refusal, got {other:?}"),
+        }
+    }
+    // A PQ signature by another ML-DSA key fails too; the pinned one still passes.
+    getrandom::getrandom(&mut seed).unwrap();
+    let stranger = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&seed.into());
+    let feed = w.publish_pq("0.5.0", &stranger, true, false);
+    let upd = a.os_check(&feed, "0.1.0").unwrap().unwrap();
+    assert!(a.os_stage(&feed, &upd, &mut |_, _| {}).is_err());
+    let feed = w.publish_pq("0.5.1", &pq, true, false);
+    let upd = a.os_check(&feed, "0.1.0").unwrap().unwrap();
+    a.os_stage(&feed, &upd, &mut |_, _| {}).unwrap();
+    a.exit_os();
+    let _ = std::fs::remove_dir_all(&w.root);
+}
