@@ -17,6 +17,16 @@ const THIRD_PARTY: &[(&str, &str)] = &[
 /// Files that write the SPDX header of a user's NEW app (the app author's own code), not BattalionOS's.
 const USER_APP_GENERATORS: &[&str] = &["crates/battalion-host/src/bin/bake/mod.rs"];
 
+/// LICENSE-FIX-1 (owner 2026-12-06): "The land is MPL, everything on it is Apache-2". The templates a new app is copied
+/// from are Apache-2.0, so the app made from them is too.
+fn licence_of(rel: &str) -> &'static str {
+    if rel.starts_with("templates/") {
+        "Apache-2.0"
+    } else {
+        "MPL-2.0"
+    }
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
@@ -58,7 +68,7 @@ fn every_crate_and_package_is_mpl() {
             let value = line.strip_prefix("license = ").or_else(|| line.strip_prefix("\"license\": "));
             if let Some(v) = value {
                 let v = v.trim_end_matches(',').trim_matches('"');
-                if v != "MPL-2.0" {
+                if v != licence_of(&rel(f)) {
                     bad.push(format!("{}: licence `{v}`", rel(f)));
                 }
             }
@@ -81,7 +91,7 @@ fn every_spdx_header_is_mpl() {
         let id = text.lines().take(6).find_map(|l| l.split("SPDX-License-Identifier:").nth(1));
         if let Some(id) = id {
             let id = id.trim().trim_end_matches("-->").trim().trim_end_matches("*/").trim();
-            if id != "MPL-2.0" {
+            if id != licence_of(&r) {
                 bad.push(format!("{r}: SPDX `{id}`"));
             }
         }

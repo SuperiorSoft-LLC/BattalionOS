@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // The demo: list a folder of the OS root, open a text file, edit and save it. The last folder is kept in the app's own
 // store (bos.store), so the app opens where it was left. Every OS call goes through `bos` (src/bos.ts).
 // OPEN-WITH-1: app.json declares `fileTypes` (text files), so another app (Files) can hand this one a file: bos.onOpenFile

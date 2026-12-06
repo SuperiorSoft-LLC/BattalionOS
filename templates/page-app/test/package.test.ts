@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // The pack-and-sign script: a throwaway-signed package verifies; a key from the environment (with and without a password)
 // signs; a wrong password is refused. No real key is ever read: every key here is made in the test.
 import { createHash, createPublicKey, randomBytes, scryptSync, verify } from "node:crypto";

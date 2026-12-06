@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Minisign in plain Node (no minisign binary, no Python): read a secret key from TEXT (never a file path here), sign a file
 // the way `minisign -S` does (prehashed "ED": Ed25519 over BLAKE2b-512 of the bytes), make a throwaway key for a local test.
 // The OS checks the result with minisign-verify (docs/apps/package-and-sign.md).
