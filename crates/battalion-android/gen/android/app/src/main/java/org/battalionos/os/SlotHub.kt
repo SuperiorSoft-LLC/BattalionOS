@@ -218,6 +218,11 @@ object SlotHub {
     if (i >= 0) end(i, "closed", null)
   }
 
+  /** PHONE-CLOSE-X-1: the shell is gone (its task swiped away): every open slot is ended, with no "ended" event (no one to tell). */
+  fun closeAll() {
+    slots.forEachIndexed { i, s -> if (s.app != null && s.ending == null) end(i, "closed", null) }
+  }
+
   /** The shell's answer for the app's frame. */
   fun reply(id: String, json: String) {
     val s = slots.firstOrNull { it.app == id && it.ending == null } ?: return

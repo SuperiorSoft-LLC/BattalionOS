@@ -13,6 +13,8 @@ pub mod carried {
 }
 #[cfg(target_os = "android")]
 mod notices_jni;
+#[cfg(target_os = "android")]
+mod shell_jni;
 
 use battalion_desktop::{commands::*, host::Host};
 use battalion_host::{boot, oslog, Paths};

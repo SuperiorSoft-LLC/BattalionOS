@@ -50,6 +50,13 @@ class MainActivity : TauriActivity() {
     if (!isChangingConfigurations) CrashGuard.left(applicationContext)
   }
 
+  // PHONE-CLOSE-X-1: the shell's own task was swiped away in Recents (the activity finishes; a rotation does not): its apps go too,
+  // their slots ended and their workers stopped (ShellTask.kt). Android may kill the process first: the next start cleans up then.
+  override fun onDestroy() {
+    if (isFinishing && !isChangingConfigurations) ShellTask.closed(applicationContext)
+    super.onDestroy()
+  }
+
   // BOS-AND-SELFUPDATE-1: Android's installer answers here (OsUpdate.kt): its confirm, a failure, or, after the update, success,
   // which is also what opens BattalionOS again.
   override fun onNewIntent(intent: android.content.Intent) {

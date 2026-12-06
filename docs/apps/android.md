@@ -72,6 +72,14 @@ Truth: `crates/battalion-android/gen/android/app/src/main/java/org/battalionos/o
 - How many slots may be in use at once is the setting `inUse` (shared preferences `bos_slots`), 1 to 4; default 4. The person sets
   it in Start > Settings, "Apps open at once" (AND-6); apps already open keep their slots.
 - A slot that Android ends (crash, memory) or that is reused stays on the taskbar, marked "ended"; a tap opens the app fresh (AND-6).
+- Closing an app is Exit, the same on the phone as on the desktop (PHONE-CLOSE-X-1): the shell's X on the app, End on its
+  taskbar button, or swiping the app's own entry away in Recents (PHONE-TASKS-1) closes the view, ends its slot, stops the app
+  (`os_stop_app`, so its worker ends too) and drops it from the taskbar. Back, Start or another app only switches: the app keeps
+  running and keeps its button.
+- Swiping the BattalionOS entry itself away in Recents closes every app: the shell's activity finishes, so `ShellTask.kt` ends
+  every open slot and stops every running app (`nativeShellClosed`, the supervisor's `stop_all`, as on the OS's Exit). When
+  Android kills the OS process instead, its workers die with it, a slot ends by itself once the hub's process is gone, and the
+  next start stops any leftover worker by its recorded pid (`recover_all`). A rotation is not a close.
 - The sign-in window (`os_login_window_open`, permission `login.window`) is a sign-in view over the app's own slot: every web
   address it reaches is sent to the app's page (`os_login_url`), and back or `os_login_window_close` ends it (`os_login_closed`).
   It runs in the app's slot process, so it shares that app's web storage (the desktop gives it a separate data folder).
