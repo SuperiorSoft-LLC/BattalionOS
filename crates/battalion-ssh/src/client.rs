@@ -19,7 +19,29 @@ pub struct SshTarget {
     pub user: String,
 }
 
-/// How to log in. Both sign through the [`SshSigner`]; neither touches key bytes.
+/// A login password held only for one connect: its bytes are wiped when it is dropped, and neither `Debug` nor
+/// `Display` shows it. For a one-time setup step (put the device key in `authorized_keys`), never a saved login.
+#[derive(Clone)]
+pub struct SshPassword(zeroize::Zeroizing<String>);
+
+impl SshPassword {
+    pub fn new(password: String) -> SshPassword {
+        SshPassword(zeroize::Zeroizing::new(password))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for SshPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SshPassword(..)")
+    }
+}
+
+/// How to log in. `Key` and `Certificate` sign through the [`SshSigner`] and never touch key bytes; `Password` is for a
+/// one-time setup login only.
 #[derive(Clone)]
 pub enum SshAuth {
     /// The device key, listed in the server's `authorized_keys`.
@@ -27,6 +49,9 @@ pub enum SshAuth {
     /// The device key plus an OpenSSH user certificate for it (an `ssh-ed25519-cert-v01` line), e.g. a short-lived
     /// certificate a host provider issues for the device key.
     Certificate { signer: Arc<dyn SshSigner>, certificate_openssh: String },
+    /// SIM-SERVER-2: a password, once, to add the device key to the server (Add server "Password once"). Callers drop
+    /// it right after the connect; it is never stored or logged.
+    Password(SshPassword),
 }
 
 /// Timers and keepalive for one connection. The defaults are the design's numbers; callers pass their settings.
@@ -170,6 +195,13 @@ impl SshConnection {
                 let mut s = RusshSigner(signer.as_ref());
                 (handle.authenticate_certificate_with(target.user.clone(), cert, None, &mut s).await?, "certificate")
             }
+            SshAuth::Password(password) => {
+                if password.is_empty() {
+                    return Err(SshError::AuthRejected { user: target.user.clone(), method: "password" });
+                }
+                // russh takes its own String; the copy is passed straight through and dropped by russh after the request.
+                (handle.authenticate_password(target.user.clone(), password.0.as_str()).await?, "password")
+            }
         };
         if !result.success() {
             return Err(SshError::AuthRejected { user: target.user.clone(), method });
@@ -210,5 +242,19 @@ impl SshConnection {
     /// Close the connection politely.
     pub async fn disconnect(&self) {
         let _ = self.handle.disconnect(russh::Disconnect::ByApplication, "bye", "en").await;
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+
+    #[test]
+    fn a_password_never_prints() {
+        let p = SshPassword::new("hunter2-secret".into());
+        let auth = SshAuth::Password(p.clone());
+        assert_eq!(format!("{p:?}"), "SshPassword(..)");
+        assert!(!format!("{:?}", match &auth { SshAuth::Password(p) => p, _ => unreachable!() }).contains("hunter2"));
+        assert!(!p.is_empty() && SshPassword::new(String::new()).is_empty());
     }
 }

@@ -436,6 +436,7 @@ dependencies = [
  "hyper-util",
  "russh",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

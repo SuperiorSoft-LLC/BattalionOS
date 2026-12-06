@@ -19,6 +19,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 getrandom = "0.4"
+zeroize = "1"
 battalion-keystore = { path = "../battalion-keystore", optional = true }
 
 [dev-dependencies]

@@ -10,7 +10,8 @@
 //! - [`KnownHosts`] and [`HostKeyPolicy`]: `known_hosts` under the given folder, a TOFU confirm callback
 //!   ([`HostKeyConfirm`]) or a pin handed in by the caller. A changed key is a hard stop.
 //! - [`SshConnection::connect`]: key login ([`SshAuth::Key`]) or OpenSSH user-certificate login
-//!   ([`SshAuth::Certificate`]).
+//!   ([`SshAuth::Certificate`]), or a one-time password login ([`SshAuth::Password`], SIM-SERVER-2: only to put the
+//!   device key on a new server; the password is wiped on drop and never printed).
 //! - [`SshConnection::open_direct_tcpip`]: a `direct-tcpip` channel as an `AsyncRead + AsyncWrite` stream; no local
 //!   listening port is opened.
 //! - [`SshConnection::http`]: one HTTP/1.1 request spoken over a fresh channel ([`HttpRequest`], [`HttpResponse`]).
@@ -26,7 +27,7 @@ mod known_hosts;
 mod pool;
 mod signer;
 
-pub use client::{ConnectOptions, SshAuth, SshConnection, SshTarget};
+pub use client::{ConnectOptions, SshAuth, SshConnection, SshPassword, SshTarget};
 pub use error::SshError;
 pub use exec::{ExecLimits, ExecOutput};
 pub use http::{HttpRequest, HttpResponse};
