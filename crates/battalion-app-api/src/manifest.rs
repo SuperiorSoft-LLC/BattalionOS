@@ -363,7 +363,7 @@ pub enum ManifestError {
     BadAction(String),
     /// WINDOW-MODEL-1: `ui.window` asks for something the OS cannot do; the reason says which field.
     BadWindow(String),
-    /// No process part for this platform and no UI part either: nothing to run or show.
+    /// No process part for this platform, no UI part and no `cli` tool for this platform: nothing to run or show.
     NothingToRun,
 }
 
@@ -390,7 +390,7 @@ impl std::fmt::Display for ManifestError {
             BadFileType(r) => write!(f, "fileTypes: {r}"),
             BadAction(r) => write!(f, "actions: {r}"),
             BadWindow(r) => write!(f, "ui.window: {r}"),
-            NothingToRun => write!(f, "app has neither a process part for this platform nor a UI part"),
+            NothingToRun => write!(f, "app has no UI part, and no process part or command-line tool for this platform"),
         }
     }
 }
@@ -643,10 +643,16 @@ impl Manifest {
         if !self.actions.is_empty() && self.ui.is_none() {
             return Err(BadAction("an app with actions needs a page (`ui`): its page runs them".into()));
         }
-        if !self.process.contains_key(platform) && self.ui.is_none() {
+        // OS-CLI-ONLY-1: a tool for this platform is something to run (a tool-only package).
+        if !self.process.contains_key(platform) && self.ui.is_none() && !self.cli.iter().any(|c| c.file_for(platform).is_some()) {
             return Err(NothingToRun);
         }
         Ok(())
+    }
+
+    /// OS-CLI-ONLY-1: a package with only tools on `platform`: no window and no process, so the shell offers nothing to open.
+    pub fn tool_only(&self, platform: &str) -> bool {
+        self.ui.is_none() && !self.process.contains_key(platform)
     }
 
     /// The process part for a platform, if the app has one.

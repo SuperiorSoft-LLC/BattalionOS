@@ -74,6 +74,22 @@ A platform with no file has no such tool (the app still installs). Paths are rel
 makes the copied file executable, so a package need not keep the mode bits. A tool is one file: one that needs files beside it
 should find them itself (a script naming its app's folder, say).
 
+## Tool-only packages
+
+A package may hold tools and nothing else: no `ui`, no `process`. A stand-alone CLI or an MCP server is shipped this way.
+
+```json
+{ "manifest": 1, "id": "starbase-cli", "name": "Starbase CLI", "version": "1.0.0", "contract": { "min": 1, "max": 1 },
+  "cli": [ { "name": "starbase", "exec": "bin/starbase", "files": { "windows": "bin/starbase.exe" } } ] }
+```
+
+- It installs, updates, rolls back and is removed like any app, and is listed in the Armory and in Settings > Path.
+- It has no window and no process: no desktop icon and no Start entry (`toolOnly` in `os_list_apps`).
+- It needs a file for the platform it is installed on (`exec`, or a matching `files` entry). With none, and no `ui` or
+  `process`, there is nothing to run and the manifest is refused. A package with none of the three is refused everywhere.
+- `bos-pack` packs for Windows and Android by default. A package with Windows files only (no `exec`) is packed with
+  `--platforms windows-x86_64`.
+
 **What the Armory does**
 
 | Armory action | `lib/<app>/` and `bin/` |

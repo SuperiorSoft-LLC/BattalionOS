@@ -311,6 +311,34 @@ fn os_bin_1_windows_launchers_work_in_cmd_powershell_and_os_processes() {
     assert!(!w.paths.lib_dir("win-tools").unwrap().exists());
 }
 
+/// OS-CLI-ONLY-1: a package with only `cli` entries (no `ui`, no `process`) installs, is listed as tool-only, resolves through
+/// `tools.find` and Settings > Path, runs by its bare name, and uninstall removes it.
+#[test]
+fn os_cli_only_1_a_tool_only_package_installs_resolves_and_uninstalls() {
+    let w = World::new("cli-only");
+    let a = w.armory();
+    let dir = w.root.join("only-tools");
+    let (file, body) = script("lone-tool", "echo lone", "echo lone");
+    write_exec(&dir.join("tools").join(&file), &body);
+    let m = json!({"manifest":1,"id":"only-tools","name":"Only tools","version":"1.0.0","contract":{"min":1,"max":1},
+        "cli":[{"name":"lone-tool","files":{ platform_key(): format!("tools/{file}") }}]});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    a.install_from_path(&dir, &yes()).unwrap();
+
+    let listed = a.installed().unwrap();
+    assert!(listed.len() == 1 && listed[0].id == "only-tools" && listed[0].tool_only, "{listed:?}");
+    let d = Dispatch::new(vec![Arc::new(ToolsCap::new(w.paths.clone()))], Events::new(8));
+    let caller = Caller { id: "any-app".into(), permissions: vec![] };
+    assert_eq!(d.call(&caller, "tools.find", &json!({"name": "lone-tool"})).unwrap()["app"], "only-tools");
+    assert!(tools::view(&w.paths).folders[0].tools.iter().any(|t| t.name == "lone-tool" && t.app.as_deref() == Some("only-tools")));
+    assert!(run_like_the_os(&w, "lone-tool").contains("lone"));
+
+    a.remove("only-tools", &RemoveOptions::default()).unwrap();
+    assert!(a.installed().unwrap().is_empty());
+    assert!(tools::find(&w.paths, "lone-tool").is_none());
+    assert!(!w.paths.lib_dir("only-tools").unwrap().exists());
+}
+
 /// The owner's MCP note: a `cli` entry of `kind: "mcp"` (transport stdio, its args) is placed like any tool; `tools.find` and
 /// `tools.list` say its kind; `tools.list {kind: "mcp"}` answers `command`, `args` and `env`, and a host that starts exactly that
 /// gets a working stdio server (it answers a JSON-RPC line on stdin), started with its args and the BattalionOS Path. On Windows a

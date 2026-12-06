@@ -39,7 +39,8 @@ Both are declared in the app's manifest, `app.json` ([Building apps](building-ap
 - **A process part** (`process.<platform>`): a native **library** per platform (`.dll`, `.so`, `.dylib`). This is the
   app's **sidecar**.
 
-An app needs at least one of the two for the platform it runs on. A **page-only** app runs everywhere, including on a
+An app needs at least one of the two for the platform it runs on, or command-line tools (`cli`): a
+[tool-only package](../apps/path.md#tool-only-packages) has no window and no process. A **page-only** app runs everywhere, including on a
 phone.
 
 ## Sidecars: the one generic process capability

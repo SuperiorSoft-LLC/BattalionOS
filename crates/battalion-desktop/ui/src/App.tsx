@@ -23,7 +23,7 @@ import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } fr
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
 import { armoryHasUpdate, confirmText, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { armoryCallBreaks, armoryLoadFailed, armoryOpenTarget, checkOsNow, pcRouteTarget, type NoticeStep } from "./osUpdateSafe";
-import { appView, barItems, mainOf, needsStart, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, homeIcons, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
+import { appView, barItems, mainOf, needsStart, openableIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, homeIcons, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
 import { frameOwner, watchFrameFocus } from "./frameFocus";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
@@ -425,7 +425,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     else if (step === "to-desktop" && m.active) minimize(m.active);
   });
 
-  const ids = useMemo(() => desktopIds(m), [m]);
+  const ids = useMemo(() => openableIds(m), [m]);
   // BOS-ARMORY-APP-1: on the desktop the Armory is an app (the one holding armory.manage): its icon is an app icon like any other,
   // and "Open Armory" opens it in the standard app window. PHONE-ARMORY-1: the phone too, once the Armory app is installed (the
   // OS carries it); without it the phone falls back to its built-in Armory panel (and its own icon), which also keeps the

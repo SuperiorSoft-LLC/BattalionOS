@@ -66,7 +66,7 @@ else is refused ("<field> path '...' leaves the package").
 
 | `fileTypes` | list | no | OPEN-WITH-1: the files the app opens, offered in the OS's "Open with" chooser: `[{ "label", "extensions"?, "mime"? }]`. `label` is what a person reads ("Markdown document", 1 to 80 characters); `extensions` are lower case without the dot (`"md"`; `a-z`, `0-9`, `-`, `_`, `+`, up to 16); `mime` are `type/subtype` or `type/*` (`"text/plain"`, `"image/*"`), matched through the MIME type the OS looks up from the file's extension. Each entry names at least one extension or MIME type. A malformed entry refuses the manifest; an unknown field inside an entry is ignored, and an OS older than OPEN-WITH-1 ignores `fileTypes` entirely. Needs a `ui`: the file reaches the app's page. See [commands.md](../commands.md#open-with-open-with-1). |
 
-At least one of a process part for the running platform or a `ui` is required.
+At least one of these is required for the running platform: a `ui`, a process part, or a `cli` tool (a [tool-only package](path.md#tool-only-packages)).
 
 ### process.&lt;platform&gt;
 

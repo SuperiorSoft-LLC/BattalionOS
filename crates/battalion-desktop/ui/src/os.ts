@@ -6,6 +6,8 @@ export interface InstalledApp {
   version: string;
   state: AppStateName;
   channel: string;
+  /** OS-CLI-ONLY-1: tools only (no window, no process): listed in the Armory and Settings > Path, with nothing to open. */
+  toolOnly?: boolean;
   /** From the installed manifest; the shell falls back to a label made of the id. */
   name?: string | null;
   /** A data URL of the manifest icon. */
