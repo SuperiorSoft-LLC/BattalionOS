@@ -480,7 +480,7 @@ impl Supervisor {
             None => None,
         };
         let library = crate::dev::library_to_load(paths, id, &vdir.join(&spec.library)).map_err(SupError::Io)?;
-        let token = process::random_token();
+        let token = process::random_token().map_err(io_err)?;
         store::write_atomic(&run.join("token"), token.as_bytes()).map_err(io_err)?;
         let log = paths.logs().join(format!("{id}.log"));
         cur.transition(&cur_path, AppState::Starting).map_err(io_err)?;
