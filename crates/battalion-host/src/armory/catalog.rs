@@ -208,11 +208,47 @@ impl Armory {
     }
 
     /// KEY-MISMATCH-UPDATE-1: the entry an installed app updates from: the one signed by its pinned key, wherever it is listed.
-    /// None under that key: the listed entry (the update then refuses it with `KeyChanged`, as before).
+    /// SIG-ROT-ED-1: None under that key: the entry whose recorded Ed25519 rotation chain leads from the pinned key to its key.
+    /// None of either: the listed entry (the update then refuses it with `KeyChanged`, as before).
     pub(crate) fn find_pinned(&self, id: &str, pinned: &str) -> Result<CatalogEntry> {
         let mut all = self.entries_of(id)?;
-        let i = if pinned.trim().is_empty() { 0 } else { all.iter().position(|e| e.app.public_key.trim() == pinned.trim()).unwrap_or(0) };
+        let i = if pinned.trim().is_empty() {
+            0
+        } else {
+            all.iter().position(|e| e.app.public_key.trim() == pinned.trim()).or_else(|| all.iter().position(|e| self.key_rotates_to(pinned, &e.app))).unwrap_or(0)
+        };
         Ok(all.swap_remove(i))
+    }
+
+    /// SIG-ROT-ED-1: does the entry's `publicKeyRotations` chain lead from the `pinned` Ed25519 key to the entry's key, every
+    /// record signed by the key it replaces and by the post-quantum key pinned for `pinned` (when one is)? Checks the records
+    /// only (no package, no pin moves); the package check follows the chain again before anything is replaced.
+    pub(crate) fn key_rotates_to(&self, pinned: &str, app: &CatalogApp) -> bool {
+        if pinned.trim().is_empty() || app.public_key_rotations.is_empty() {
+            return false;
+        }
+        sig::ed_chain_end(&self.paths, pinned, &app.public_key_rotations).is_ok_and(|end| sig::key_index(&end.key) == sig::key_index(&app.public_key))
+    }
+
+    /// SIG-ROT-OS-1: the publisher key whose cached feed is an installed app's offer, read from the cached catalogs (no
+    /// network): the `pinned` key when a cached entry is still signed by it, else the key of a cached entry whose recorded
+    /// rotation chain leads from `pinned` to it ([`Armory::key_rotates_to`]), else `pinned`. So after a publisher rotated its
+    /// key the list still shows the Update the update would apply, and a stranger's entry never stands for the offer.
+    pub(crate) fn offer_key(&self, id: &str, pinned: &str) -> String {
+        if pinned.trim().is_empty() {
+            return pinned.to_string();
+        }
+        let apps: Vec<CatalogApp> = self
+            .source_urls()
+            .iter()
+            .filter_map(|src| std::fs::read_to_string(self.catalog_cache_path(src)).ok().and_then(|t| Catalog::parse_lenient(&t).ok()))
+            .flat_map(|(apps, _)| apps)
+            .filter(|a| a.id == id)
+            .collect();
+        if apps.iter().any(|a| a.public_key.trim() == pinned.trim()) {
+            return pinned.to_string();
+        }
+        apps.iter().find(|a| self.key_rotates_to(pinned, a)).map(|a| a.public_key.clone()).unwrap_or_else(|| pinned.to_string())
     }
 
     /// The feed of one app and channel; `true` = served from the cache.

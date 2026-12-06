@@ -56,6 +56,11 @@ pub struct CatalogApp {
     /// key it pins; a record moves the pin only when both the pinned ML-DSA key and `publicKey` signed it.
     #[serde(default, rename = "publicKeyPqRotations", skip_serializing_if = "Vec::is_empty")]
     pub public_key_pq_rotations: Vec<KeyRotation>,
+    /// SIG-ROT-ED-1, optional: the chain of rotations of the Ed25519 key itself, ending at `publicKey`, oldest first. An
+    /// installed app pinned to an older key follows it to `publicKey`; a record moves the pin only when the key it replaces
+    /// signed it AND, when the device pins an ML-DSA key for that key, the ML-DSA key signed it too.
+    #[serde(default, rename = "publicKeyRotations", skip_serializing_if = "Vec::is_empty")]
+    pub public_key_rotations: Vec<KeyRotation>,
 }
 
 /// PQ-SIG-1: a key-introduction record. The current Ed25519 (minisign) key vouches for a new post-quantum key by signing
@@ -81,10 +86,15 @@ impl KeyIntro {
     }
 }
 
-/// PQ-SIG-1b: a post-quantum key rotation record. It replaces the pinned ML-DSA key `prevKey` (version below `version`)
-/// with `key`. Accepted only when BOTH signatures over [`KeyRotation::message`] hold: `signaturePq` by the pinned (old)
-/// post-quantum key, context [`PQ_ROTATE_CONTEXT`], and `signature` (minisign) by the current Ed25519 key. Losing either key
-/// alone, or a compromise of either alone, can never move a pin. Versions only go up, so a replayed record does nothing.
+/// PQ-SIG-1b: a key rotation record. It replaces the pinned key `prevKey` (version below `version`) with `key`.
+/// - A post-quantum rotation (`alg` [`PQ_ALG`]) is accepted only when BOTH signatures over [`KeyRotation::message`] hold:
+///   `signaturePq` by the pinned (old) post-quantum key, context [`PQ_ROTATE_CONTEXT`], and `signature` (minisign) by the
+///   current Ed25519 key.
+/// - SIG-ROT-ED-1: an Ed25519 rotation (`alg` [`DEFAULT_SIG_ALG`], keys are minisign base64 lines) needs `signature` by the
+///   old Ed25519 key and, when the device pins an ML-DSA key for that key, `signaturePq` by that ML-DSA key too.
+///
+/// Losing either key alone, or a compromise of either alone, can never move a pin (while both are pinned). Versions only go
+/// up, so a replayed record does nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KeyRotation {
     /// The scheme of the new `key` ([`PQ_ALG`] today).
@@ -99,10 +109,13 @@ pub struct KeyRotation {
     /// The key being replaced (base64), the one a device pins.
     #[serde(rename = "prevKey")]
     pub prev_key: String,
-    /// minisign signature (the `.minisig` text) of [`KeyRotation::message`] by the current Ed25519 key.
+    /// minisign signature (the `.minisig` text) of [`KeyRotation::message`] by the current (for an Ed25519 rotation: the old)
+    /// Ed25519 key.
     pub signature: String,
-    /// The old post-quantum key's signature (base64) of [`KeyRotation::message`], context [`PQ_ROTATE_CONTEXT`].
-    #[serde(rename = "signaturePq")]
+    /// The pinned post-quantum key's signature (base64) of [`KeyRotation::message`], context [`PQ_ROTATE_CONTEXT`]. For a
+    /// post-quantum rotation, the old post-quantum key's. SIG-ROT-ED-1: may be absent on an Ed25519 rotation of a key that has
+    /// no post-quantum key yet (a device that pins one refuses the record without it).
+    #[serde(default, rename = "signaturePq", skip_serializing_if = "String::is_empty")]
     pub signature_pq: String,
 }
 

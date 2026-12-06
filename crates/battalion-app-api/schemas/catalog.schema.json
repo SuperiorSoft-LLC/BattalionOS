@@ -31,7 +31,8 @@
         "description": { "type": "string" },
         "screenshots": { "type": "array", "items": { "type": "string" } },
         "publicKeyPq": { "$ref": "#/$defs/KeyIntro" },
-        "publicKeyPqRotations": { "type": "array", "items": { "$ref": "#/$defs/KeyRotation" } }
+        "publicKeyPqRotations": { "type": "array", "items": { "$ref": "#/$defs/KeyRotation" } },
+        "publicKeyRotations": { "type": "array", "items": { "$ref": "#/$defs/EdKeyRotation" } }
       }
     },
     "KeyIntro": {
@@ -45,6 +46,12 @@
       "type": "object",
       "required": ["alg", "key", "version", "prevAlg", "prevKey", "signature", "signaturePq"],
       "properties": { "alg": { "const": "ml-dsa-65" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 2 }, "prevAlg": { "type": "string" }, "prevKey": { "type": "string" }, "signature": { "type": "string" }, "signaturePq": { "type": "string" } }
+    },
+    "EdKeyRotation": {
+      "description": "SIG-ROT-ED-1: replaces the pinned Ed25519 key prevKey (minisign base64 line) with key (the entry's publicKey at the chain's end). Signed by prevKey (signature, minisign) and, when the device pins an ML-DSA key for prevKey, by that key too (signaturePq, context battalionos-key-rotate:1); version above the pinned one.",
+      "type": "object",
+      "required": ["alg", "key", "version", "prevAlg", "prevKey", "signature"],
+      "properties": { "alg": { "const": "minisign-ed25519" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 2 }, "prevAlg": { "const": "minisign-ed25519" }, "prevKey": { "type": "string" }, "signature": { "type": "string" }, "signaturePq": { "type": "string" } }
     },
     "CatalogContract": {
       "type": "object",

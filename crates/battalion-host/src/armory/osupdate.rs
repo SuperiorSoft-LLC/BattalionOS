@@ -5,6 +5,12 @@
 //! Order that keeps a bad update from touching anything running: fetch the feed -> download -> signature (pinned key) ->
 //! only then stop the apps -> write the resume list -> the desktop starts the installer and exits. The resume list is read at
 //! the next start (the new version, or the old one when the installer was cancelled) and the apps that ran are started again.
+//!
+//! SIG-ROT-OS-1: the OS key rotates like a publisher key. `latest.json` may carry `publicKeyRotations` (Ed25519 records, each
+//! signed by the key it replaces and by the pinned post-quantum key when one is pinned) next to `publicKeyPqRotations`. The
+//! device's OS key is the one in `<home>/os-key.json` once a rotation moved it, else the build's (`tauri.conf.json`); the
+//! installer must verify under the end of the chain from it, and the pin moves only after it did. A rolled-back or older OS
+//! build still carries the old key in its config: the device pin wins, so the key never moves backward.
 
 use super::*;
 
@@ -40,6 +46,9 @@ pub struct OsUpdate {
     /// PQ-SIG-1b: the feed's `publicKeyPqRotations`, the rotation chain of the OS key's post-quantum key.
     #[serde(skip)]
     pub rotations: Vec<battalion_app_api::KeyRotation>,
+    /// SIG-ROT-OS-1: the feed's `publicKeyRotations`, the rotation chain of the OS's Ed25519 key.
+    #[serde(skip)]
+    pub ed_rotations: Vec<battalion_app_api::KeyRotation>,
 }
 
 /// BOS-AND-SELFUPDATE-1: where BattalionOS on Android looks for itself: `bos-android.json` (written by
@@ -97,6 +106,10 @@ struct Latest {
     /// PQ-SIG-1b: the rotation records of that post-quantum key, each signed by the old PQ key and the OS key.
     #[serde(default, rename = "publicKeyPqRotations")]
     public_key_pq_rotations: Vec<battalion_app_api::KeyRotation>,
+    /// SIG-ROT-OS-1: the rotation records of the OS's Ed25519 key, each signed by the key it replaces (and by the pinned
+    /// post-quantum key, when one is pinned).
+    #[serde(default, rename = "publicKeyRotations")]
+    public_key_rotations: Vec<battalion_app_api::KeyRotation>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -152,6 +165,29 @@ pub fn os_skip_version(paths: &Paths, version: &str) -> std::io::Result<()> {
     store::write_json(&os_skip_path(paths), &OsSkip { versions: list })
 }
 
+/// SIG-ROT-OS-1: `<home>/os-key.json`: the OS's Ed25519 key (its base64 line) once a rotation moved it away from the key the
+/// build carries. Written only after an installer verified under it; never removed, never moved back by a rollback.
+pub const OS_KEY_PIN_FILE: &str = "os-key.json";
+
+#[derive(Serialize, Deserialize)]
+struct OsKeyPin {
+    key: String,
+}
+
+/// SIG-ROT-OS-1: the OS key this device trusts: the rotated key it pinned, else the build's (`feed.pubkey`, base64 of a
+/// minisign `.pub` file). An unreadable pin file is an error (an update is refused, never checked against a guess).
+pub fn os_key(paths: &Paths, feed: &OsFeed) -> Result<String> {
+    match store::read_json::<OsKeyPin>(&paths.root().join(OS_KEY_PIN_FILE))? {
+        Some(p) if !p.key.trim().is_empty() => Ok(p.key.trim().to_string()),
+        _ => decode_text(&feed.pubkey, "the OS key"),
+    }
+}
+
+fn pin_os_key(paths: &Paths, key: &str) -> Result<()> {
+    store::write_json(&paths.root().join(OS_KEY_PIN_FILE), &OsKeyPin { key: sig::key_index(key) })?;
+    Ok(())
+}
+
 fn decode_text(b64: &str, what: &str) -> Result<String> {
     use base64::Engine;
     let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| ArmoryError::BadSignature(format!("{what} is not base64: {e}")))?;
@@ -191,6 +227,7 @@ impl Armory {
             signature_pq: plat.signature_pq.clone(),
             intro: latest.public_key_pq,
             rotations: latest.public_key_pq_rotations,
+            ed_rotations: latest.public_key_rotations,
         }))
     }
 
@@ -294,11 +331,19 @@ impl Armory {
 
     fn os_download(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
         self.os_fetch_to(&*self.fetcher, &upd.url, dest, "installer", on_bytes)?;
-        let pk_text = decode_text(&feed.pubkey, "the OS key")?;
         let sig_text = decode_text(&upd.signature, "the installer signature")?;
+        // SIG-ROT-OS-1: the installer is checked under the end of the Ed25519 rotation chain from the OS key this device trusts
+        // (that key itself when no record continues it). Any other key fails the signature check.
+        let from = os_key(&self.paths, feed)?;
+        let key = sig::ed_chain_end(&self.paths, &from, &upd.ed_rotations)?.key;
         // PQ-SIG-1: both signatures once the OS key has a post-quantum key (pinned, or introduced by this feed).
         let sigs = sig::PackageSigs { sig_alg: upd.sig_alg.as_deref(), signature: &sig_text, signature_pq: upd.signature_pq.as_deref(), intro: upd.intro.as_ref(), rotations: &upd.rotations };
-        sig::verify_dual(&self.paths, dest, &sigs, &pk_text)
+        sig::verify_rotated(&self.paths, dest, &sigs, &key, Some(sig::EdRotation { from: &from, rotations: &upd.ed_rotations }))?;
+        // The pin moves only now, after the installer verified under the new key.
+        if sig::key_index(&key) != sig::key_index(&from) {
+            pin_os_key(&self.paths, &key)?;
+        }
+        Ok(())
     }
 
     fn apk_fetcher(&self, feed: &ApkFeed) -> Arc<dyn Fetcher> {
@@ -327,7 +372,7 @@ impl Armory {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
         }
-        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new() }))
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new() }))
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a

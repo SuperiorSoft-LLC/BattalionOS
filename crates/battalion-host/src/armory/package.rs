@@ -162,8 +162,10 @@ impl Armory {
     /// The whole check for one package: download, verify, unpack, manifest. Returns the unpacked
     /// folder inside staging and its manifest. Cleans its staging files on failure.
     /// `carry`: privileged permissions the app keeps across this change ([`Armory::check_privileged`]).
+    /// SIG-ROT-ED-1: `ed_from`, the Ed25519 key the device pins when `key` is another one: `key` must then be the end of the
+    /// entry's `publicKeyRotations` chain from it ([`sig::verify_rotated`]).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_and_check(&self, app: &CatalogApp, feed: &Feed, plat: &FeedPlatform, key: &str, op: &str, carry: &[String], steps: &mut dyn FnMut(&str) -> Result<()>) -> Result<(PathBuf, Manifest)> {
+    pub(crate) fn fetch_and_check(&self, app: &CatalogApp, feed: &Feed, plat: &FeedPlatform, key: &str, ed_from: Option<&str>, op: &str, carry: &[String], steps: &mut dyn FnMut(&str) -> Result<()>) -> Result<(PathBuf, Manifest)> {
         let tag = format!("{}-{}", app.id, feed.version);
         let part = self.paths.staging().join(format!("{tag}.zip.part"));
         let dir = self.paths.staging().join(format!("{tag}.dir"));
@@ -173,7 +175,8 @@ impl Armory {
             self.download(plat, &part, (&app.id, op))?;
             steps("verify")?;
             let sigs = sig::PackageSigs { sig_alg: plat.sig_alg.as_deref(), signature: &plat.signature, signature_pq: plat.signature_pq.as_deref(), intro: app.public_key_pq.as_ref(), rotations: &app.public_key_pq_rotations };
-            self.verify_signature(&part, &sigs, key)?;
+            let ed = ed_from.map(|from| sig::EdRotation { from, rotations: &app.public_key_rotations });
+            sig::verify_rotated(&self.paths, &part, &sigs, key, ed)?;
             steps("unpack")?;
             self.unpack(&part, &dir)?;
             let m = self.check_manifest(&dir, &app.id, &feed.version)?;

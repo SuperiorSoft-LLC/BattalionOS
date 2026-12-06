@@ -166,7 +166,7 @@ impl Armory {
         let op = if why == Move::LocalUpdate { "update" } else { "switch" };
         let r = self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
             // Always fetched afresh: a folder of that version on disk may hold the other publisher's build.
-            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, op, &carry, &mut |s| self.step(j, tx, s))?;
+            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, None, op, &carry, &mut |s| self.step(j, tx, s))?;
             let schema = schema_of(&manifest);
             if schema < have_schema {
                 let _ = remove_tree(&dir);
