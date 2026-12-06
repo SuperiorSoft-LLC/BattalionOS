@@ -194,8 +194,39 @@ fn tools_json(paths: &Paths) -> PathBuf {
 }
 
 /// The tools `manifest` ships on `platform`: (name, file in the package).
+/// On Windows only a file Windows can start is a tool (`.exe`, `.com`, `.cmd`, `.bat`, `.ps1`): a Linux-first package whose primary
+/// file is an ELF binary or a shebang script, with no Windows override, has no such tool on Windows (the app still installs).
 pub fn planned(manifest: &Manifest, platform: &str) -> Vec<(String, String)> {
-    manifest.cli.iter().filter_map(|c| c.file_for(platform).map(|f| (c.name.clone(), f.replace('\\', "/")))).collect()
+    let windows = platform.starts_with("windows");
+    manifest
+        .cli
+        .iter()
+        .filter_map(|c| c.file_for(platform).map(|f| (c.name.clone(), f.replace('\\', "/"))))
+        .filter(|(_, f)| !windows || launcher(f).is_some())
+        .collect()
+}
+
+/// How Windows starts a tool file, by its extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launcher {
+    /// `.exe`, `.com`: a hard link `bin/<name>.exe` to the real file, so `CreateProcess` (and every program that starts a bare name
+    /// through it: Rust's `Command`, .NET, Node) finds it, as do cmd and PowerShell.
+    Exe,
+    /// `.cmd`, `.bat`: a `bin/<name>.cmd` shim that `call`s it.
+    Batch,
+    /// `.ps1`: a `bin/<name>.cmd` shim that runs it with Windows PowerShell (no profile, the script's own execution policy bypassed).
+    PowerShell,
+}
+
+/// The launcher of package file `file` on Windows; `None` when Windows cannot start it.
+pub fn launcher(file: &str) -> Option<Launcher> {
+    let ext = Path::new(file).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "exe" | "com" => Some(Launcher::Exe),
+        "cmd" | "bat" => Some(Launcher::Batch),
+        "ps1" => Some(Launcher::PowerShell),
+        _ => None,
+    }
 }
 
 /// Refuse `manifest` when one of its tools has a name another installed app already ships. Asked before anything is placed.
@@ -275,7 +306,7 @@ pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolE
             std::fs::create_dir_all(parent).map_err(fail)?;
         }
         place_tool(&src, &real).map_err(fail)?;
-        let file = entry_name(name);
+        let file = entry_name(name, f);
         link_tool(&bin.join(&file), id, f).map_err(fail)?;
         recs.insert(name.clone(), ToolRecord { app: id.into(), version: version.clone(), file, target: f.clone() });
         report.placed.push(name.clone());
@@ -296,9 +327,16 @@ pub fn sync_all(paths: &Paths, platform: &str) -> Vec<(String, String)> {
     ids.into_iter().filter_map(|id| sync(paths, &id, platform).err().map(|e| (id, e.to_string()))).collect()
 }
 
-/// The entry of tool `name` in the OS tools folder: `<name>` (a symbolic link) on Unix, `<name>.cmd` (a shim) on Windows.
-fn entry_name(name: &str) -> String {
-    if cfg!(windows) { format!("{name}.cmd") } else { name.to_string() }
+/// The entry of tool `name` (package file `target`) in the OS tools folder: `<name>` (a symbolic link) on Unix; on Windows
+/// `<name>.exe` (a hard link) for a program, else `<name>.cmd` (a shim).
+fn entry_name(name: &str, target: &str) -> String {
+    if !cfg!(windows) {
+        return name.to_string();
+    }
+    match launcher(target) {
+        Some(Launcher::Exe) => format!("{name}.exe"),
+        _ => format!("{name}.cmd"),
+    }
 }
 
 /// The entry exists (a link counts even when its target is gone: it is replaced the same way).
@@ -307,7 +345,8 @@ fn entry_present(p: &Path) -> bool {
 }
 
 /// Make `entry` run `lib/<id>/<target>`. Unix: a relative symbolic link `../lib/<id>/<target>` (a copy where the file system has
-/// no links). Windows: a `.cmd` shim that runs the real file with every argument and hands back its exit code.
+/// no links). Windows: a program gets a hard link (both live under the OS home, so on one volume; a copy otherwise); a script a
+/// `.cmd` shim that runs it with every argument and hands back its exit code.
 fn link_tool(entry: &Path, id: &str, target: &str) -> std::io::Result<()> {
     if entry_present(entry) {
         remove_tool(entry)?;
@@ -322,6 +361,13 @@ fn link_tool(entry: &Path, id: &str, target: &str) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     {
+        if launcher(target) == Some(Launcher::Exe) {
+            let real = entry.parent().unwrap_or(Path::new(".")).join("..").join("lib").join(id).join(target);
+            return match std::fs::hard_link(&real, entry) {
+                Ok(()) => Ok(()),
+                Err(_) => std::fs::copy(&real, entry).map(|_| ()),
+            };
+        }
         crate::store::write_atomic(entry, shim(id, target).as_bytes())
     }
     #[cfg(not(any(unix, windows)))]
@@ -331,13 +377,18 @@ fn link_tool(entry: &Path, id: &str, target: &str) -> std::io::Result<()> {
     }
 }
 
-/// The Windows shim of `lib/<id>/<target>`: a batch target is `call`ed (so the shim's caller gets control back), anything else run
-/// directly. `%~dp0` is the OS tools folder, so the shim keeps working when the OS home moves.
+/// The Windows `.cmd` shim of `lib/<id>/<target>`, quoted so a home with spaces (`BattalionOS Files`) works: a batch target is
+/// `call`ed (so the shim's caller gets control back), a `.ps1` runs in Windows PowerShell, anything else directly. `%~dp0` is the
+/// OS tools folder, so the shim keeps working when the OS home moves. `%*` passes every argument as typed; the exit code is the
+/// tool's.
 pub fn shim(id: &str, target: &str) -> String {
     let t = target.replace('/', "\\");
-    let lower = t.to_ascii_lowercase();
-    let call = if lower.ends_with(".cmd") || lower.ends_with(".bat") { "call " } else { "" };
-    format!("@{call}\"%~dp0..\\lib\\{id}\\{t}\" %*\r\n")
+    let real = format!("\"%~dp0..\\lib\\{id}\\{t}\"");
+    match launcher(target) {
+        Some(Launcher::Batch) => format!("@call {real} %*\r\n"),
+        Some(Launcher::PowerShell) => format!("@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File {real} %*\r\n"),
+        _ => format!("@{real} %*\r\n"),
+    }
 }
 
 /// Copy `src` to `dst` through a temporary file, executable on Unix. A tool that is running cannot be replaced on Windows, but it can
@@ -451,9 +502,14 @@ fn tool_name(file: &Path, exts: &[String]) -> Option<String> {
 /// The app and the real file of a tool of the OS tools folder.
 fn owner(paths: &Paths, rec: Option<&ToolRecord>) -> (Option<String>, Option<String>) {
     match rec {
-        Some(r) => (Some(r.app.clone()), paths.lib_dir(&r.app).ok().map(|l| l.join(&r.target).display().to_string())),
+        Some(r) => (Some(r.app.clone()), paths.lib_dir(&r.app).ok().map(|l| l.join(native(&r.target)).display().to_string())),
         None => (None, None),
     }
+}
+
+/// A `/`-separated package path with this platform's separators (`tools\x.exe` on Windows).
+fn native(rel: &str) -> PathBuf {
+    rel.split('/').filter(|s| !s.is_empty()).collect()
 }
 
 /// Every tool on the BattalionOS Path, folder by folder in Path order.
@@ -678,6 +734,17 @@ mod tests {
     fn the_windows_shim_runs_the_real_file_with_every_argument() {
         assert_eq!(shim("maker", "bin/tool.exe"), "@\"%~dp0..\\lib\\maker\\bin\\tool.exe\" %*\r\n");
         assert!(shim("maker", "tools/run.CMD").starts_with("@call "));
+        assert_eq!(shim("maker", "x.ps1"), "@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%~dp0..\\lib\\maker\\x.ps1\" %*\r\n");
+        assert_eq!((launcher("a/b.EXE"), launcher("b.bat"), launcher("b"), launcher("b.sh")), (Some(Launcher::Exe), Some(Launcher::Batch), None, None));
+    }
+
+    #[test]
+    fn a_linux_only_tool_is_left_out_on_windows_and_kept_everywhere_else() {
+        let m: Manifest = serde_json::from_value(json!({"manifest":1,"id":"a","name":"A","version":"1.0.0","contract":{"min":1,"max":1},
+            "cli":[{"name":"elf","exec":"bin/elf"},{"name":"sh","exec":"bin/run.sh"},{"name":"both","exec":"bin/both","files":{"windows":"bin/both.exe"}}]})).unwrap();
+        let names = |p: &str| planned(&m, p).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names("linux-x86_64"), vec!["elf", "sh", "both"]);
+        assert_eq!(names("windows-x86_64"), vec!["both"]);
     }
 
     #[test]

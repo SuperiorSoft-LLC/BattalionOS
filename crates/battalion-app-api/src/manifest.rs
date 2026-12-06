@@ -272,7 +272,7 @@ fn default_schema() -> u32 {
 /// OS-BIN-1: one command-line tool the app ships. Linux first: `exec` is the primary file (an ELF binary or a shebang script,
 /// executable), used on every platform that has no override; `files` holds the optional overrides, keyed by platform key
 /// (`windows-x86_64`) or by OS alone (`windows`, `macos`). The Armory puts the file under `<home>/lib/<app id>/` and links it as
-/// `<home>/bin/<name>` (a `.cmd` shim on Windows) on install, update and rollback, and takes it out on remove; the OS never starts
+/// `<home>/bin/<name>` (on Windows `<name>.exe`, a hard link, or `<name>.cmd`, a shim) on install, update and rollback, and takes it out on remove; the OS never starts
 /// it on its own. `name` follows the `id` rule and is the command people type. A platform with neither carries no such tool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CliSpec {

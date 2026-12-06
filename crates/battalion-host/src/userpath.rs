@@ -195,7 +195,7 @@ fn is_root() -> bool {
 pub fn system() -> Option<Box<dyn UserPath>> {
     #[cfg(windows)]
     {
-        Some(Box::new(PathList { value: registry::UserEnvironment }))
+        Some(Box::new(PathList { value: registry::RegValue::user_path() }))
     }
     #[cfg(all(unix, not(target_os = "android")))]
     {
@@ -258,28 +258,35 @@ pub fn reconcile(paths: &Paths, store: &dyn UserPath) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-mod registry {
-    //! HKCU\Environment `Path`. Read as REG_SZ or REG_EXPAND_SZ, written as REG_EXPAND_SZ (Windows' own type for it, so `%VAR%`
-    //! entries the person has keep working).
+pub mod registry {
+    //! The user PATH: HKCU\Environment `Path`. Read as REG_SZ or REG_EXPAND_SZ, written as REG_EXPAND_SZ (Windows' own type for
+    //! it, so `%VAR%` entries the person has keep working), then WM_SETTINGCHANGE "Environment" so Explorer and new terminals read
+    //! it again. The same code runs in tests against a private application hive ([`AppHive`], `RegLoadAppKey`: a hive file of the
+    //! test's own, never part of the person's registry) and announces to the test's own window, so no test touches the real PATH.
     use std::ffi::c_void;
     use std::io;
+    use std::path::Path;
 
     type Hkey = *mut c_void;
     const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as usize as Hkey;
     const KEY_READ: u32 = 0x20019;
+    const KEY_ALL_ACCESS: u32 = 0xF003F;
     const KEY_WRITE: u32 = 0x20006;
     const REG_SZ: u32 = 1;
     const REG_EXPAND_SZ: u32 = 2;
     const ERROR_FILE_NOT_FOUND: i32 = 2;
-    const HWND_BROADCAST: isize = 0xffff;
-    const WM_SETTINGCHANGE: u32 = 0x001A;
+    /// Every top-level window: what the OS announces to.
+    pub const HWND_BROADCAST: isize = 0xffff;
+    pub const WM_SETTINGCHANGE: u32 = 0x001A;
     const SMTO_ABORTIFHUNG: u32 = 0x0002;
 
     #[link(name = "advapi32")]
     extern "system" {
         fn RegOpenKeyExW(key: Hkey, sub: *const u16, opts: u32, sam: u32, out: *mut Hkey) -> i32;
+        fn RegCreateKeyExW(key: Hkey, sub: *const u16, reserved: u32, class: *const u16, opts: u32, sam: u32, sec: *const c_void, out: *mut Hkey, disp: *mut u32) -> i32;
         fn RegQueryValueExW(key: Hkey, name: *const u16, reserved: *mut u32, ty: *mut u32, data: *mut u8, len: *mut u32) -> i32;
         fn RegSetValueExW(key: Hkey, name: *const u16, reserved: u32, ty: u32, data: *const u8, len: u32) -> i32;
+        fn RegLoadAppKeyW(file: *const u16, out: *mut Hkey, sam: u32, opts: u32, reserved: u32) -> i32;
         fn RegCloseKey(key: Hkey) -> i32;
     }
     #[link(name = "user32")]
@@ -290,6 +297,9 @@ mod registry {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
+    fn os_err(r: i32) -> io::Error {
+        io::Error::from_raw_os_error(r)
+    }
 
     struct Key(Hkey);
     impl Drop for Key {
@@ -297,28 +307,75 @@ mod registry {
             unsafe { RegCloseKey(self.0) };
         }
     }
-    fn open(sam: u32) -> io::Result<Key> {
-        let mut h: Hkey = std::ptr::null_mut();
-        let r = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide("Environment").as_ptr(), 0, sam, &mut h) };
-        if r != 0 {
-            return Err(io::Error::from_raw_os_error(r));
+
+    /// A private registry hive loaded from a file of its own (`RegLoadAppKey`). Not part of the person's registry; unloaded when
+    /// dropped. Tests write the user PATH layout into one.
+    pub struct AppHive(Key);
+    unsafe impl Send for AppHive {}
+    unsafe impl Sync for AppHive {}
+
+    impl AppHive {
+        /// Load (creating it when missing) the hive file `file`.
+        pub fn load(file: &Path) -> io::Result<AppHive> {
+            let mut h: Hkey = std::ptr::null_mut();
+            let r = unsafe { RegLoadAppKeyW(wide(&file.display().to_string()).as_ptr(), &mut h, KEY_ALL_ACCESS, 0, 0) };
+            if r != 0 {
+                return Err(os_err(r));
+            }
+            Ok(AppHive(Key(h)))
         }
-        Ok(Key(h))
     }
 
-    pub struct UserEnvironment;
+    /// One registry text value: `<root>\<subkey>` `<name>`, and the window that hears WM_SETTINGCHANGE when it changes.
+    pub struct RegValue {
+        root: Hkey,
+        root_name: &'static str,
+        subkey: String,
+        name: String,
+        announce_to: isize,
+    }
+    unsafe impl Send for RegValue {}
+    unsafe impl Sync for RegValue {}
 
-    impl super::EnvValue for UserEnvironment {
+    impl RegValue {
+        /// The person's user PATH: HKCU\Environment `Path`, announced to every top-level window.
+        pub fn user_path() -> RegValue {
+            RegValue { root: HKEY_CURRENT_USER, root_name: "HKCU", subkey: "Environment".into(), name: "Path".into(), announce_to: HWND_BROADCAST }
+        }
+        /// The same layout inside `hive` (which must outlive this value), announced to window `hwnd` only.
+        pub fn in_hive(hive: &AppHive, subkey: &str, name: &str, hwnd: isize) -> RegValue {
+            RegValue { root: hive.0 .0, root_name: "app hive", subkey: subkey.into(), name: name.into(), announce_to: hwnd }
+        }
+        fn open(&self, sam: u32) -> io::Result<Option<Key>> {
+            let mut h: Hkey = std::ptr::null_mut();
+            let r = unsafe { RegOpenKeyExW(self.root, wide(&self.subkey).as_ptr(), 0, sam, &mut h) };
+            match r {
+                0 => Ok(Some(Key(h))),
+                ERROR_FILE_NOT_FOUND => Ok(None),
+                _ => Err(os_err(r)),
+            }
+        }
+        fn create(&self) -> io::Result<Key> {
+            let mut h: Hkey = std::ptr::null_mut();
+            let r = unsafe { RegCreateKeyExW(self.root, wide(&self.subkey).as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE | KEY_READ, std::ptr::null(), &mut h, std::ptr::null_mut()) };
+            if r != 0 {
+                return Err(os_err(r));
+            }
+            Ok(Key(h))
+        }
+    }
+
+    impl super::EnvValue for RegValue {
         fn read(&self) -> io::Result<Option<String>> {
-            let k = open(KEY_READ)?;
-            let name = wide("Path");
+            let Some(k) = self.open(KEY_READ)? else { return Ok(None) };
+            let name = wide(&self.name);
             let (mut ty, mut len) = (0u32, 0u32);
             let r = unsafe { RegQueryValueExW(k.0, name.as_ptr(), std::ptr::null_mut(), &mut ty, std::ptr::null_mut(), &mut len) };
             if r == ERROR_FILE_NOT_FOUND {
                 return Ok(None);
             }
             if r != 0 {
-                return Err(io::Error::from_raw_os_error(r));
+                return Err(os_err(r));
             }
             if ty != REG_SZ && ty != REG_EXPAND_SZ {
                 return Err(io::Error::other("the user Path is not a text value; left as it is"));
@@ -327,28 +384,96 @@ mod registry {
             let mut blen = (buf.len() * 2) as u32;
             let r = unsafe { RegQueryValueExW(k.0, name.as_ptr(), std::ptr::null_mut(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut blen) };
             if r != 0 {
-                return Err(io::Error::from_raw_os_error(r));
+                return Err(os_err(r));
             }
             let n = (blen as usize / 2).min(buf.len());
-            let s = String::from_utf16_lossy(&buf[..n]);
-            Ok(Some(s.trim_end_matches('\0').to_string()))
+            Ok(Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string()))
         }
         fn write(&self, value: &str) -> io::Result<()> {
-            let k = open(KEY_WRITE)?;
+            let k = self.create()?;
             let data = wide(value);
-            let r = unsafe { RegSetValueExW(k.0, wide("Path").as_ptr(), 0, REG_EXPAND_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32) };
+            let r = unsafe { RegSetValueExW(k.0, wide(&self.name).as_ptr(), 0, REG_EXPAND_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32) };
             if r != 0 {
-                return Err(io::Error::from_raw_os_error(r));
+                return Err(os_err(r));
             }
             Ok(())
         }
         fn announce(&self) {
             let env = wide("Environment");
             let mut out = 0usize;
-            unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, env.as_ptr() as isize, SMTO_ABORTIFHUNG, 5000, &mut out) };
+            unsafe { SendMessageTimeoutW(self.announce_to, WM_SETTINGCHANGE, 0, env.as_ptr() as isize, SMTO_ABORTIFHUNG, 5000, &mut out) };
         }
         fn describe(&self) -> String {
-            r"HKCU\Environment\Path".into()
+            format!(r"{}\{}\{}", self.root_name, self.subkey, self.name)
+        }
+    }
+
+    /// What a test window heard: every WM_SETTINGCHANGE with its text (`"Environment"`).
+    #[cfg(test)]
+    pub mod testwin {
+        use super::wide;
+        use std::ffi::c_void;
+        use std::sync::Mutex;
+
+        pub static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        #[repr(C)]
+        struct WndClassW {
+            style: u32,
+            proc_: unsafe extern "system" fn(isize, u32, usize, isize) -> isize,
+            cls: i32,
+            wnd: i32,
+            inst: *mut c_void,
+            icon: *mut c_void,
+            cursor: *mut c_void,
+            brush: *mut c_void,
+            menu: *const u16,
+            name: *const u16,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn RegisterClassW(c: *const WndClassW) -> u16;
+            fn CreateWindowExW(ex: u32, cls: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: *mut c_void, param: *mut c_void) -> isize;
+            fn DestroyWindow(h: isize) -> i32;
+            fn DefWindowProcW(h: isize, m: u32, w: usize, l: isize) -> isize;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        }
+
+        unsafe extern "system" fn proc_(h: isize, m: u32, w: usize, l: isize) -> isize {
+            if m == super::WM_SETTINGCHANGE && l != 0 {
+                let p = l as *const u16;
+                let mut n = 0;
+                while *p.add(n) != 0 && n < 256 {
+                    n += 1;
+                }
+                HEARD.lock().unwrap().push(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                return 0;
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+
+        /// A hidden window of this thread (never shown, never focused), destroyed when dropped.
+        pub struct Window(pub isize);
+        impl Window {
+            pub fn new() -> Window {
+                let name = wide("BosPathTestWindow");
+                unsafe {
+                    let inst = GetModuleHandleW(std::ptr::null());
+                    let c = WndClassW { style: 0, proc_, cls: 0, wnd: 0, inst, icon: std::ptr::null_mut(), cursor: std::ptr::null_mut(), brush: std::ptr::null_mut(), menu: std::ptr::null(), name: name.as_ptr() };
+                    RegisterClassW(&c); // a second registration fails harmlessly
+                    let h = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), 0, 0, 0, 0, 0, 0, 0, inst, std::ptr::null_mut());
+                    assert!(h != 0, "test window");
+                    Window(h)
+                }
+            }
+        }
+        impl Drop for Window {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
         }
     }
 }
@@ -463,5 +588,37 @@ mod tests {
         s.add(&p.bin()).unwrap();
         reconcile(&p, &s).unwrap();
         assert!(s.has(&p.bin()).unwrap(), "off never takes away an entry at start");
+    }
+
+    /// Windows, for real: the registry code that writes the user PATH (REG_EXPAND_SZ under `Environment\Path`) runs against a
+    /// private application hive (never the person's registry), the OS home has a space in it ("BattalionOS Files"), the person's
+    /// own entries and `%VAR%`s survive, and WM_SETTINGCHANGE "Environment" goes out on each change (to this test's own hidden
+    /// window, so no other program is told anything).
+    #[cfg(windows)]
+    #[test]
+    fn windows_the_toggle_writes_the_registry_value_and_announces_wm_settingchange() {
+        use super::registry::{testwin, AppHive, RegValue};
+        let d = tempfile::tempdir().unwrap();
+        let hive = AppHive::load(&d.path().join("user.hive")).unwrap();
+        let win = testwin::Window::new();
+        testwin::HEARD.lock().unwrap().clear();
+        let value = RegValue::in_hive(&hive, "Environment", "Path", win.0);
+        assert_eq!(value.read().unwrap(), None, "a fresh hive has no Path");
+        value.write(r"%USERPROFILE%\bin;C:\Tools").unwrap();
+        let store = PathList { value };
+        let p = Paths::new(d.path().join("BattalionOS Files").join("home"));
+        set_outside_terminals(&p, &store, true).unwrap();
+        let after = store.value.read().unwrap().unwrap();
+        assert_eq!(after, format!(r"%USERPROFILE%\bin;C:\Tools;{}", p.bin().display()));
+        assert!(after.contains("BattalionOS Files"));
+        assert!(PathSettings::load(&p).outside_terminals);
+        set_outside_terminals(&p, &store, true).unwrap(); // again: no second entry, no second announcement
+        assert_eq!(store.value.read().unwrap().unwrap().matches("BattalionOS Files").count(), 1);
+        set_outside_terminals(&p, &store, false).unwrap();
+        assert_eq!(store.value.read().unwrap().unwrap(), r"%USERPROFILE%\bin;C:\Tools");
+        assert_eq!(*testwin::HEARD.lock().unwrap(), vec!["Environment".to_string(), "Environment".to_string()], "one WM_SETTINGCHANGE per change");
+        assert!(store.describe().ends_with(r"Environment\Path"));
+        drop(store);
+        drop(hive);
     }
 }

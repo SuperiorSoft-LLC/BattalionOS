@@ -5,7 +5,7 @@
 // starts, with no restart. Desktop only: a phone has no user PATH and reaches tools through `bos.tools` alone.
 import { ArrowDown, ArrowUp, FolderPlus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Button, Chip, Field, IconButton, Input, Switch } from "../kit";
+import { Button, Chip, Field, Input, Switch } from "../kit";
 import { addFolder, moveFolder, removeFolder, toolSource, userFolders, type PathApi, type PathView } from "./path";
 
 export function PathSettings({ api }: { api: PathApi }) {
@@ -37,9 +37,9 @@ export function PathSettings({ api }: { api: PathApi }) {
                   {!f.exists && <Chip tone="amber">Missing</Chip>}
                   {!f.os && (
                     <>
-                      <IconButton label="Move up" disabled={at === 0} onClick={() => save(moveFolder(mine, at, -1))}><ArrowUp /></IconButton>
-                      <IconButton label="Move down" disabled={at === mine.length - 1} onClick={() => save(moveFolder(mine, at, 1))}><ArrowDown /></IconButton>
-                      <IconButton label="Remove from the Path" onClick={() => save(removeFolder(mine, at))} data-path-remove><Trash2 /></IconButton>
+                      <Button variant="ghost" size="icon-sm" aria-label="Move up" title="Move up" disabled={at === 0} onClick={() => save(moveFolder(mine, at, -1))}><ArrowUp /></Button>
+                      <Button variant="ghost" size="icon-sm" aria-label="Move down" title="Move down" disabled={at === mine.length - 1} onClick={() => save(moveFolder(mine, at, 1))}><ArrowDown /></Button>
+                      <Button variant="ghost" size="icon-sm" aria-label="Remove from the Path" title="Remove from the Path" onClick={() => save(removeFolder(mine, at))} data-path-remove><Trash2 /></Button>
                     </>
                   )}
                 </div>

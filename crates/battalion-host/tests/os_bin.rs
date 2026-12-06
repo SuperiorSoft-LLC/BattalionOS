@@ -23,7 +23,8 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-osbin-{name}-{}", std::process::id()));
+        // A space in the OS home, as in the owner's own ("BattalionOS Files"): every launcher must cope with it.
+        let root = std::env::temp_dir().join("BattalionOS Files").join(format!("bos-osbin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
@@ -228,4 +229,84 @@ fn os_bin_1_a_persons_folder_follows_the_os_tools_folder_and_applies_to_the_next
     let bos = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("bos-path.txt")).unwrap();
     assert_eq!(std::env::split_paths(bos.trim()).collect::<Vec<_>>(), vec![w.paths.bin(), mine.clone()], "BOS_PATH reaches the process, in PATH syntax");
     assert_eq!(tools::view(&w.paths).folders.len(), 2);
+}
+
+/// Windows is a first-class platform: a `.cmd`, a `.ps1` and an `.exe` tool, installed under a home with a space in it, run by their
+/// bare names from cmd (batch), from PowerShell (exit codes in `$LASTEXITCODE`), and from a program that starts a bare name through
+/// `CreateProcess` (Rust's `Command`, as an app's process part would): that one finds `.exe` entries only, so a program gets a hard
+/// link in bin/, not a shim. Arguments with spaces and exit codes pass through the shims.
+#[cfg(windows)]
+#[test]
+fn os_bin_1_windows_launchers_work_in_cmd_powershell_and_os_processes() {
+    let w = World::new("win");
+    let dir = w.root.join("win-tools");
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::create_dir_all(dir.join("tools")).unwrap();
+    std::fs::write(dir.join("ui/index.html"), "<h1>win</h1>").unwrap();
+    std::fs::write(dir.join("tools/greet.cmd"), "@echo off\r\necho greet [%~1]\r\nexit /b 7\r\n").unwrap();
+    std::fs::write(dir.join("tools/psgreet.ps1"), "Write-Output \"ps [$($args[0])]\"\r\nexit 5\r\n").unwrap();
+    let sys = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32");
+    std::fs::copy(sys.join("hostname.exe"), dir.join("tools/host-name.exe")).unwrap();
+    let m = json!({"manifest":1,"id":"win-tools","name":"Win tools","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1},
+        "cli":[
+            {"name":"greet","exec":"tools/greet.sh","files":{"windows":"tools/greet.cmd"}},
+            {"name":"psgreet","exec":"tools/psgreet.sh","files":{"windows":"tools/psgreet.ps1"}},
+            {"name":"host-name","exec":"tools/host-name","files":{"windows":"tools/host-name.exe"}}]});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    w.armory().install_from_path(&dir, &yes()).unwrap();
+    assert!(w.paths.root().display().to_string().contains("BattalionOS Files"));
+    assert!(w.paths.bin().join("greet.cmd").is_file() && w.paths.bin().join("psgreet.cmd").is_file() && w.paths.bin().join("host-name.exe").is_file());
+    let host = std::env::var("COMPUTERNAME").unwrap_or_default().to_ascii_lowercase();
+
+    let mut env: Vec<(String, String)> = Vec::new();
+    tools::apply_to_env(&w.paths, &mut env);
+    let run = |exe: &Path, args: &[&str]| -> String {
+        let log = w.root.join("launch.log");
+        let _ = std::fs::remove_file(&log);
+        let mut sp = battalion_host::process::spawn(&battalion_host::process::Spec { exe, args: args.iter().map(Into::into).collect(), cwd: &w.root, env: &env, env_remove: &[], log: &log, rotate: None, stdin_piped: false }).unwrap();
+        sp.child.wait().unwrap();
+        std::fs::read_to_string(&log).unwrap_or_default()
+    };
+
+    // cmd (a batch file the OS starts): `call` each shim, as batch files do
+    let bat = w.root.join("from-cmd.cmd");
+    std::fs::write(&bat, "@echo off\r\ncall greet \"a b\"\r\necho code=%errorlevel%\r\ncall psgreet \"c d\"\r\necho code=%errorlevel%\r\nhost-name\r\n").unwrap();
+    let out = run(&bat, &[]);
+    assert!(out.contains("greet [a b]") && out.contains("code=7"), "cmd, .cmd tool: {out}");
+    assert!(out.contains("ps [c d]") && out.contains("code=5"), "cmd, .ps1 tool: {out}");
+    assert!(out.to_ascii_lowercase().contains(&host), "cmd, .exe tool: {out}");
+
+    // Windows PowerShell (and PowerShell 7 when it is installed)
+    let script = "greet 'a b'; Write-Output ('code=' + $LASTEXITCODE); psgreet 'c d'; Write-Output ('code=' + $LASTEXITCODE); host-name";
+    let mut shells = vec![sys.join(r"WindowsPowerShell\v1.0\powershell.exe")];
+    if let Ok(o) = std::process::Command::new("where.exe").arg("pwsh").output() {
+        if let Some(p) = String::from_utf8_lossy(&o.stdout).lines().next().filter(|l| !l.trim().is_empty()) {
+            shells.push(PathBuf::from(p.trim()));
+        }
+    }
+    for sh in &shells {
+        let out = run(sh, &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+        assert!(out.contains("greet [a b]") && out.contains("code=7"), "{}, .cmd tool: {out}", sh.display());
+        assert!(out.contains("ps [c d]") && out.contains("code=5"), "{}, .ps1 tool: {out}", sh.display());
+        assert!(out.to_ascii_lowercase().contains(&host), "{}, .exe tool: {out}", sh.display());
+    }
+
+    // a program starting a bare name through CreateProcess (Rust's Command searches the PATH it is given, for `<name>.exe`)
+    let mut c = std::process::Command::new("host-name");
+    for (k, v) in &env {
+        c.env(k, v);
+    }
+    let o = c.output().expect("host-name.exe is found by its bare name through the BattalionOS Path");
+    assert!(String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&host));
+    // tools.find answers the entry and the real file for each
+    for (name, entry) in [("greet", "greet.cmd"), ("psgreet", "psgreet.cmd"), ("host-name", "host-name.exe")] {
+        let t = tools::find(&w.paths, name).unwrap();
+        assert!(t.path.ends_with(entry), "{t:?}");
+        assert!(t.target.as_deref().is_some_and(|p| Path::new(p).is_file()), "{t:?}");
+    }
+
+    // remove: the hard link and the shims go, and lib/<app> with them
+    w.armory().remove("win-tools", &RemoveOptions::default()).unwrap();
+    assert!(!w.paths.bin().join("host-name.exe").exists() && !w.paths.bin().join("greet.cmd").exists());
+    assert!(!w.paths.lib_dir("win-tools").unwrap().exists());
 }

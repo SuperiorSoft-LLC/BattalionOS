@@ -13,7 +13,7 @@ on Windows, or `BATTALION_HOME`), so it moves with it. Names are lower case, wit
 
 ```text
 <home>/bin/<name>          the OS tools folder, first on the BattalionOS Path: a relative symbolic link ../lib/<app>/<file>
-                           (Windows: <name>.cmd, a shim that runs the real file with every argument and returns its exit code)
+                           (Windows: see "On Windows" below)
 <home>/lib/<app>/<file>    each package's real tool files, copied from the package as laid out there, mode 755
 <home>/etc/tools.json      the OS's own record of who placed each tool: {name: {app, version, file, target}}
 <home>/share/              data the OS shares between apps
@@ -22,6 +22,22 @@ on Windows, or `BATTALION_HOME`), so it moves with it. Names are lower case, wit
 ```text
 BOS_PATH = <home>/bin : your folders (Settings > Path, os.json path.folders, in order)      (';' on Windows)
 ```
+
+## On Windows
+
+Windows is a full platform, mapped onto the same tree. A tool is a file Windows can start: `.exe`, `.com`, `.cmd`, `.bat` or
+`.ps1`, given in `files.windows` (or `files.windows-x86_64`), or as `exec` when that already is one. A tool whose only file is an
+ELF binary or a shebang script is left out on Windows (the app still installs).
+
+| Tool file | Entry in `<home>\bin` | Runs from |
+|---|---|---|
+| `.exe`, `.com` | `<name>.exe`, a hard link to the real file in `lib\<app>\` | cmd, PowerShell, and any program that starts a bare name through `CreateProcess` (Rust's `Command`, .NET, Node) |
+| `.cmd`, `.bat` | `<name>.cmd`, a shim that `call`s the real file | cmd and PowerShell (by `PATHEXT`); a batch file uses `call <name>`, as for any `.cmd` |
+| `.ps1` | `<name>.cmd`, a shim that runs it with Windows PowerShell (no profile, its execution policy bypassed) | cmd and PowerShell |
+
+Shims quote the real file's path, so a home with spaces works (`...\BattalionOS Files\...`). They pass every argument as typed
+(`%*`) and hand back the tool's exit code (`%errorlevel%`, `$LASTEXITCODE`). A program that starts a script tool itself through
+`CreateProcess` (which looks for `.exe` only) should start `cmd /c <name>`, or `tools.find`'s `target`.
 
 ## Where it applies
 
@@ -84,8 +100,8 @@ No permission is needed. From the process part (the capability server, [app-abi.
 In `@battalionos/app-api`: `await bos.tools.find("starbase")` (a `Tool` or `null`) and `await bos.tools.list()`. Declare it like
 any API: `"requires": [{"api": "bos.tools", "version": "1.0.0"}]`.
 
-A bare name matches a file with an execute bit (Unix), or a name plus an extension in `PATHEXT` (Windows: the `.cmd` shims). On
-Windows a program that starts a tool itself with `CreateProcess` (which looks for `.exe` only) should start `target`.
+A bare name matches a file with an execute bit (Unix), or a name plus an extension in `PATHEXT` (Windows: the `.exe` links and
+the `.cmd` shims).
 
 ## Settings > Path
 
