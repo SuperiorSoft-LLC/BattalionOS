@@ -74,8 +74,9 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
     starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
   - **`tools.*`** (no permission; OS-BIN-1, `bos.tools`): the BattalionOS Path ([apps/path.md](apps/path.md)).
-    `tools.find {name}` -> `{name, path, dir, app?, target?, shadowed}` (`target`: the real file under `<home>/lib/<app>/`), the tool a process the OS starts runs for that bare name (the
-    first match on the Path), or `not_found`; `tools.list` -> `{path: [folder...], tools: [...]}`. From the page too
+    `tools.find {name}` -> `{name, path, dir, app?, target?, shadowed, kind}` (`target`: the real file under `<home>/lib/<app>/`;
+    `kind`: `cli` or `mcp`, an MCP server with `transport`, `command`, `args`, `env`), the tool a process the OS starts runs for that bare name (the
+    first match on the Path), or `not_found`; `tools.list {kind?}` -> `{path: [folder...], tools: [...]}` (`kind: "mcp"`: every MCP server with what starts it). From the page too
     (`bos.tools` in `@battalionos/app-api`). Every process the OS starts (the worker, an install's `init`, and what they start)
     gets `BOS_PATH` (the Path, in PATH syntax) and has it in front of its `PATH`, so a tool runs by its bare name without asking.
   - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows

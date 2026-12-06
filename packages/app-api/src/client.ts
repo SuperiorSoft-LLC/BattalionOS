@@ -135,12 +135,21 @@ export interface Tool {
   /** The real file a tool of the OS tools folder runs (`<home>/lib/<app>/...`); its entry is a link (a `.cmd` shim on Windows). */
   target?: string;
   shadowed: boolean;
+  /** `cli` (a command) or `mcp` (an MCP server an app ships). */
+  kind: "cli" | "mcp";
+  /** `mcp` only: the transport (`stdio`). */
+  transport?: string;
+  /** `mcp` only: what starts the server: the resolved program, its arguments, and the variables to set on top of the host's
+   *  (`BOS_PATH`, and the BattalionOS Path in front of `PATH`). */
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
 }
 export interface ToolsApi {
   /** The tool a process the OS starts runs for `name` (the first match on the BattalionOS Path); `null` when there is none. */
   find(name: string): Promise<Tool | null>;
-  /** The BattalionOS Path (folders in order) and every tool on it. */
-  list(): Promise<{ path: string[]; tools: Tool[] }>;
+  /** The BattalionOS Path (folders in order) and every tool on it; `{kind: "mcp"}` lists the MCP servers with what starts each. */
+  list(opts?: { kind?: "cli" | "mcp" }): Promise<{ path: string[]; tools: Tool[] }>;
 }
 
 /** PHONE-1: the answer of `os_phone_call`. */
@@ -461,7 +470,7 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
         throw e;
       }
     },
-    list: () => cap<{ path: string[]; tools: Tool[] }>("tools.list"),
+    list: (opts) => cap<{ path: string[]; tools: Tool[] }>("tools.list", opts?.kind ? { kind: opts.kind } : {}),
   };
 
   return {

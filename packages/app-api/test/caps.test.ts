@@ -154,5 +154,7 @@ describe("bos.tools (OS-BIN-1)", () => {
     expect(s.seen[0]!.args).toEqual({ cmd: "tools.find", args: { name: "starbase" } });
     expect(await s.bos.tools.find("nope")).toBeNull();
     expect((await s.bos.tools.list()).path).toEqual(["C:/h/bin"]);
+    await s.bos.tools.list({ kind: "mcp" });
+    expect(s.seen.at(-1)!.args).toEqual({ cmd: "tools.list", args: { kind: "mcp" } });
   });
 });

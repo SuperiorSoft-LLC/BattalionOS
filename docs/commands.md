@@ -633,7 +633,7 @@ through `os_cap_call`). Settings > Path shows each folder with its tools and the
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, target?, shadowed}]}], outsideTerminals, userPath}` (`userPath`: where the outside-terminals entry lives (the profile.d snippet, the registry value), `null` where there is none) |
+| `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, target?, shadowed, kind, ...}]}], outsideTerminals, userPath}` (`userPath`: where the outside-terminals entry lives (the profile.d snippet, the registry value), `null` where there is none) |
 | `os_path_set_folders` | `folders` (the person's folders in order; never the OS tools folder) | main | the page as `os_path_get`; a folder that is not absolute or does not exist is refused |
 | `os_path_outside_terminals` | `on` | main | the page as `os_path_get`, after adding (on) or taking out (off) the ONE entry `<home>/bin`: a profile.d snippet on Linux and macOS, the user PATH on Windows |
 

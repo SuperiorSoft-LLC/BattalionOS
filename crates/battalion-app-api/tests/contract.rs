@@ -303,3 +303,20 @@ fn os_bin_1_cli_files_per_platform() {
     let back: Value = serde_json::to_value(&m.cli[1]).unwrap();
     assert!(back.get("exec").is_none() && back["files"]["linux-x86_64"] == "bin/other");
 }
+
+/// OS-BIN-1 (owner's MCP note): a `cli` entry is `kind: cli` (default) or `mcp`; an mcp entry has a transport (stdio, the default)
+/// and args; a cli entry may not carry either; an unknown transport or kind is refused.
+#[test]
+fn os_bin_1_cli_kind_mcp_with_transport_and_args() {
+    use battalion_app_api::manifest::CliKind;
+    let mut v = good();
+    v["cli"] = json!([{"name": "srv", "kind": "mcp", "args": ["--stdio"], "exec": "bin/srv"}, {"name": "tool", "exec": "bin/tool"}]);
+    let m = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!((m.cli[0].kind, m.cli[0].mcp_transport(), m.cli[0].args.clone()), (CliKind::Mcp, Some("stdio"), vec!["--stdio".to_string()]));
+    assert_eq!((m.cli[1].kind, m.cli[1].mcp_transport()), (CliKind::Cli, None));
+    let back = serde_json::to_value(&m.cli[1]).unwrap();
+    assert!(back.get("kind").is_none() && back.get("args").is_none(), "a cli entry writes no mcp fields");
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "srv", "kind": "mcp", "transport": "http", "exec": "bin/srv"}])), ManifestError::BadCli(_)));
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "args": ["x"], "exec": "bin/tool"}])), ManifestError::BadCli(_)));
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "kind": "daemon", "exec": "bin/tool"}])), ManifestError::NotJson(_)));
+}

@@ -66,6 +66,9 @@ Add a `cli` list to `app.json` ([create.md](create.md)). The Linux file is the p
 | `name` | yes | The command people type. Follows the app `id` rule (lower case, digits, `-`), once per manifest. |
 | `exec` | one of `exec`, `files` | The primary file, the Linux one: an ELF binary or a shebang script (`#!/bin/sh`). Used on every platform without an override (macOS runs a shebang script as is). |
 | `files` | one of `exec`, `files` | Overrides: a platform key (`windows-x86_64`, `macos-aarch64`) or an OS alone (`windows`, `macos`) to a file in the package. The platform key wins over the OS. |
+| `kind` | no | `cli` (the default): a command people and programs run. `mcp`: an MCP server that hosts and agents start (see [MCP servers](#mcp-servers)). |
+| `transport` | no, `mcp` only | How a host talks to the server. `stdio` (the default and the only one today): the host starts the program and speaks MCP over its stdin and stdout. |
+| `args` | no, `mcp` only | The arguments the server is started with. A `cli` entry with `transport` or `args` is refused. |
 
 A platform with no file has no such tool (the app still installs). Paths are relative to the package root, with no `..`. The OS
 makes the copied file executable, so a package need not keep the mode bits. A tool is one file: one that needs files beside it
@@ -88,16 +91,45 @@ should find them itself (a script naming its app's folder, say).
   current version.
 - A tool that is running while it is replaced (Windows keeps a running program's file) is renamed aside and deleted later.
 
+## MCP servers
+
+Our own MCP servers ship the same way as our CLIs: a `cli` entry with `"kind": "mcp"`. The Armory places it like any tool (in
+`lib/<app>/`, linked from `bin/`), so it also runs by its bare name, and the OS records its kind, transport and args.
+
+```json
+{ "cli": [ { "name": "example-mcp", "kind": "mcp", "transport": "stdio", "args": ["--stdio"],
+             "exec": "bin/example-mcp", "files": { "windows": "bin/example-mcp.exe" } } ] }
+```
+
+A host or an agent asks `tools.list {kind: "mcp"}` and gets, for each server, everything it needs to start it:
+
+```json
+{ "name": "example-mcp", "kind": "mcp", "transport": "stdio", "app": "example",
+  "command": "<home>/lib/example/bin/example-mcp", "args": ["--stdio"],
+  "env": { "BOS_PATH": "<home>/bin:...", "PATH": "<home>/bin:...:<the PATH it would have had>" },
+  "path": "<home>/bin/example-mcp", "target": "<home>/lib/example/bin/example-mcp", "dir": "<home>/bin", "shadowed": false }
+```
+
+- `command` is the resolved program: the real file under `lib/<app>/`. On Windows an `.exe` or a `.cmd`/`.bat` is started itself
+  (as Rust's `Command` and cross-spawn do), and a `.ps1` through Windows PowerShell (`powershell.exe ... -File <file>`, its args
+  after it).
+- `args` are the manifest's (after the PowerShell ones for a `.ps1`).
+- `env` is set on top of the host's own environment: `BOS_PATH`, and the BattalionOS Path in front of `PATH` (named `Path` on
+  Windows), so the server finds our other tools by name.
+
+Start `command` with `args` and `env`, and speak MCP over its stdin and stdout.
+
 ## Find a tool from an app (`bos.tools` 1.0.0)
 
 No permission is needed. From the process part (the capability server, [app-abi.md](../app-abi.md)) or the page:
 
 | Call | Answer |
 |---|---|
-| `tools.find {name}` | `{name, path, dir, app?, target?, shadowed}`: the tool a process the OS starts runs for that bare name (the first match on the Path); `target` is the real file under `lib/<app>/`; `not_found` when there is none |
-| `tools.list` | `{path: [folder...], tools: [...]}`: every tool, folder by folder; `shadowed` = an earlier folder has the same name |
+| `tools.find {name}` | `{name, path, dir, app?, target?, shadowed, kind}` (and, for an MCP server, `transport`, `command`, `args`, `env`): the tool a process the OS starts runs for that bare name (the first match on the Path); `target` is the real file under `lib/<app>/`; `not_found` when there is none |
+| `tools.list {kind?}` | `{path: [folder...], tools: [...]}`: every tool, folder by folder (`kind`: only `cli` or only `mcp`); `shadowed` = an earlier folder has the same name. A tool in one of your own folders is `cli`. |
 
-In `@battalionos/app-api`: `await bos.tools.find("starbase")` (a `Tool` or `null`) and `await bos.tools.list()`. Declare it like
+In `@battalionos/app-api`: `await bos.tools.find("starbase")` (a `Tool` or `null`), `await bos.tools.list()` and
+`await bos.tools.list({ kind: "mcp" })`. Declare it like
 any API: `"requires": [{"api": "bos.tools", "version": "1.0.0"}]`.
 
 A bare name matches a file with an execute bit (Unix), or a name plus an extension in `PATHEXT` (Windows: the `.exe` links and

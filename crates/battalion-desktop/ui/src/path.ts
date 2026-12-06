@@ -11,6 +11,8 @@ export interface PathTool {
   /** The real file under `<home>/lib/<app>/` (the entry is a link, or a `.cmd` shim on Windows). */
   target?: string;
   shadowed: boolean;
+  /** `cli` (a command) or `mcp` (an MCP server an app ships). */
+  kind?: "cli" | "mcp";
 }
 export interface PathFolder {
   path: string;
@@ -54,4 +56,9 @@ export function moveFolder(list: string[], at: number, by: -1 | 1): string[] {
 }
 
 /** What a tool's line says about where it came from. */
-export const toolSource = (t: PathTool): string => (t.shadowed ? "hidden by an earlier folder" : t.app ? `from ${t.app}` : "");
+export const toolSource = (t: PathTool): string => {
+  if (t.shadowed) return "hidden by an earlier folder";
+  const what = t.kind === "mcp" ? "MCP server" : "";
+  const from = t.app ? `from ${t.app}` : "";
+  return [what, from].filter(Boolean).join(" ");
+};

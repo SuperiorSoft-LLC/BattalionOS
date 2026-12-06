@@ -36,6 +36,7 @@ describe("Settings > Path", () => {
   it("says which app placed a tool, and when an earlier folder hides it", () => {
     expect(toolSource(view.folders[0]!.tools[0]!)).toBe("from services");
     expect(toolSource(view.folders[1]!.tools[0]!)).toBe("hidden by an earlier folder");
+    expect(toolSource({ name: "srv", path: "p", dir: "d", app: "maker", shadowed: false, kind: "mcp" })).toBe("MCP server from maker");
   });
   it("is allowed to the main window", () => {
     for (const c of ["allow-os-path-get", "allow-os-path-set-folders", "allow-os-path-outside-terminals"]) expect(mainJson).toContain(c);

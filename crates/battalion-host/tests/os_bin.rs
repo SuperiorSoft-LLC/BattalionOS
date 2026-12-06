@@ -310,3 +310,69 @@ fn os_bin_1_windows_launchers_work_in_cmd_powershell_and_os_processes() {
     assert!(!w.paths.bin().join("host-name.exe").exists() && !w.paths.bin().join("greet.cmd").exists());
     assert!(!w.paths.lib_dir("win-tools").unwrap().exists());
 }
+
+/// The owner's MCP note: a `cli` entry of `kind: "mcp"` (transport stdio, its args) is placed like any tool; `tools.find` and
+/// `tools.list` say its kind; `tools.list {kind: "mcp"}` answers `command`, `args` and `env`, and a host that starts exactly that
+/// gets a working stdio server (it answers a JSON-RPC line on stdin), started with its args and the BattalionOS Path. On Windows a
+/// `.ps1` and a `.cmd` server, under a home with a space in it.
+#[test]
+fn os_bin_1_an_mcp_entry_is_listed_with_what_starts_it_and_starts() {
+    let w = World::new("mcp");
+    let dir = w.root.join("mcp-app");
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::create_dir_all(dir.join("srv")).unwrap();
+    std::fs::write(dir.join("ui/index.html"), "<h1>mcp</h1>").unwrap();
+    // A minimal stdio server: reads one request line, answers one JSON-RPC result naming its args and whether BOS_PATH is set.
+    write_exec(&dir.join("srv/echo-mcp"), "#!/bin/sh\nread line\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"args\":\"%s\",\"bos\":\"%s\"}}\n' \"$*\" \"${BOS_PATH:+set}\"\n");
+    std::fs::write(dir.join("srv/echo-mcp.ps1"), "$null = [Console]::In.ReadLine()\r\n$b = if ($env:BOS_PATH) { 'set' } else { '' }\r\nWrite-Output ('{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"args\":\"' + ($args -join ' ') + '\",\"bos\":\"' + $b + '\"}}')\r\n").unwrap();
+    std::fs::write(dir.join("srv/echo-cmd.cmd"), "@echo off\r\nset /p line=\r\nif defined BOS_PATH (set b=set) else (set b=)\r\necho {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"args\":\"%*\",\"bos\":\"%b%\"}}\r\n").unwrap();
+    write_exec(&dir.join("srv/echo-cmd"), "#!/bin/sh\nread line\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"args\":\"%s\",\"bos\":\"%s\"}}\n' \"$*\" \"${BOS_PATH:+set}\"\n");
+    write_exec(&dir.join("srv/plain"), "#!/bin/sh\necho plain\n");
+    std::fs::write(dir.join("srv/plain.cmd"), "@echo plain\r\n").unwrap();
+    let m = json!({"manifest":1,"id":"mcp-app","name":"MCP app","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1},
+        "cli":[
+            {"name":"echo-mcp","kind":"mcp","transport":"stdio","args":["--mode","fast"],"exec":"srv/echo-mcp","files":{"windows":"srv/echo-mcp.ps1"}},
+            {"name":"echo-cmd","kind":"mcp","args":["one"],"exec":"srv/echo-cmd","files":{"windows":"srv/echo-cmd.cmd"}},
+            {"name":"plain","exec":"srv/plain","files":{"windows":"srv/plain.cmd"}}]});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    w.armory().install_from_path(&dir, &yes()).unwrap();
+
+    // find and list say the kind
+    let d = Dispatch::new(vec![Arc::new(ToolsCap::new(w.paths.clone()))], Events::new(8));
+    let caller = Caller { id: "any-app".into(), permissions: vec![] };
+    let f = d.call(&caller, "tools.find", &json!({"name": "echo-mcp"})).unwrap();
+    assert_eq!((f["kind"].as_str(), f["transport"].as_str()), (Some("mcp"), Some("stdio")));
+    assert_eq!(d.call(&caller, "tools.find", &json!({"name": "plain"})).unwrap()["kind"], "cli");
+    assert_eq!(d.call(&caller, "tools.list", &json!({"kind": "cli"})).unwrap()["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(d.call(&caller, "tools.list", &json!({"kind": "nope"})).unwrap_err().code, "bad-args");
+    let servers = d.call(&caller, "tools.list", &json!({"kind": "mcp"})).unwrap()["tools"].as_array().unwrap().clone();
+    assert_eq!(servers.len(), 2);
+
+    // a host starts exactly what the list says
+    for s in &servers {
+        let name = s["name"].as_str().unwrap();
+        let command = s["command"].as_str().unwrap();
+        let args: Vec<String> = s["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+        let env = s["env"].as_object().unwrap();
+        assert!(env.contains_key("BOS_PATH") && env.keys().any(|k| k.eq_ignore_ascii_case("PATH")), "{s}");
+        let mut c = std::process::Command::new(command);
+        c.args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        for (k, v) in env {
+            c.env(k, v.as_str().unwrap());
+        }
+        let mut child = c.spawn().unwrap_or_else(|e| panic!("{name}: {command} {args:?}: {e}"));
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(stdin, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().find(|l| l.trim_start().starts_with('{')).unwrap_or_else(|| panic!("{name} answered nothing: {text} / {}", String::from_utf8_lossy(&out.stderr)));
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("{name}: {line}: {e}"));
+        let want = if name == "echo-mcp" { "--mode fast" } else { "one" };
+        assert_eq!(v["result"]["args"].as_str().map(str::trim), Some(want), "{name}: {line}");
+        assert_eq!(v["result"]["bos"], "set", "{name}: BOS_PATH reaches the server");
+    }
+    assert!(w.paths.root().display().to_string().contains("BattalionOS Files"));
+}

@@ -17,7 +17,8 @@
 //! every process the OS starts (process::spawn: app workers, an install's init, and what they start)
 //!   BOS_PATH = the BattalionOS Path (PATH syntax: ':' on Unix, ';' on Windows)
 //!   PATH     = BOS_PATH + the PATH it would have had
-//! apps: tools.find {name} -> {name, path, dir, app, target} | not_found;  tools.list -> {path, tools}   (bos.tools 1.0.0)
+//! app.json cli kind: cli (default) | mcp {transport: stdio, args}: an MCP server a host starts
+//! apps: tools.find {name} -> {name, path, dir, app, target, kind, ...} | not_found;  tools.list -> {path, tools}   (bos.tools 1.0.0)
 //! ```
 //!
 //! The Path is read from os.json at each start, so a change in Settings applies to the next process the OS starts, with no
@@ -26,7 +27,7 @@
 use crate::caps::{Caller, CapError, Capability};
 use crate::state::{AppState, Current};
 use crate::{store, Paths};
-use battalion_app_api::manifest::{valid_id, Manifest};
+use battalion_app_api::manifest::{valid_id, CliKind, CliSpec, Manifest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -182,6 +183,15 @@ pub struct ToolRecord {
     pub version: String,
     pub file: String,
     pub target: String,
+    /// `cli` or `mcp` (the manifest entry's `kind`).
+    #[serde(default, skip_serializing_if = "CliKind::is_cli")]
+    pub kind: CliKind,
+    /// `mcp` only: the transport (`stdio`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// `mcp` only: the arguments the server is started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 /// `<home>/etc/tools.json`: tool name -> who placed it.
@@ -267,13 +277,14 @@ pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolE
     let lib = paths.lib_dir(id).map_err(|e| ToolError::Io(e.to_string()))?;
     let mut recs = records(paths);
     let current = Current::load(&paths.current_json(id).map_err(|e| ToolError::Io(e.to_string()))?).map_err(io)?.filter(|c| !matches!(c.state, AppState::Absent | AppState::Removing));
-    let (version, dir, wanted) = match &current {
+    let (version, dir, wanted, specs) = match &current {
         Some(c) => {
             let dir = paths.content_dir(id, &c.version).map_err(|e| ToolError::Io(e.to_string()))?;
             let m = std::fs::read_to_string(dir.join("app.json")).ok().and_then(|t| serde_json::from_str::<Manifest>(&t).ok());
-            (c.version.clone(), dir, m.map(|m| planned(&m, platform)).unwrap_or_default())
+            let specs: BTreeMap<String, CliSpec> = m.as_ref().map(|m| m.cli.iter().map(|c| (c.name.clone(), c.clone())).collect()).unwrap_or_default();
+            (c.version.clone(), dir, m.map(|m| planned(&m, platform)).unwrap_or_default(), specs)
         }
-        None => (String::new(), PathBuf::new(), Vec::new()),
+        None => (String::new(), PathBuf::new(), Vec::new(), BTreeMap::new()),
     };
     let bin = paths.bin();
     std::fs::create_dir_all(&bin).map_err(io)?;
@@ -308,7 +319,9 @@ pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolE
         place_tool(&src, &real).map_err(fail)?;
         let file = entry_name(name, f);
         link_tool(&bin.join(&file), id, f).map_err(fail)?;
-        recs.insert(name.clone(), ToolRecord { app: id.into(), version: version.clone(), file, target: f.clone() });
+        let spec = specs.get(name);
+        let kind = spec.map(|c| c.kind).unwrap_or_default();
+        recs.insert(name.clone(), ToolRecord { app: id.into(), version: version.clone(), file, target: f.clone(), kind, transport: spec.and_then(|c| c.mcp_transport()).map(str::to_string), args: spec.filter(|_| kind == CliKind::Mcp).map(|c| c.args.clone()).unwrap_or_default() });
         report.placed.push(name.clone());
     }
     prune_empty(&lib);
@@ -461,6 +474,57 @@ pub struct Tool {
     pub target: Option<String>,
     /// An earlier folder has a tool of the same name: this one is never found by its bare name.
     pub shadowed: bool,
+    /// `cli` (a command; every tool of the person's own folders) or `mcp` (an MCP server an app ships).
+    pub kind: CliKind,
+    /// `mcp` only: the transport (`stdio`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// `mcp` only: how a host starts the server: `command` (the resolved program), `args` (with the manifest's own) and `env` (to
+    /// set on top of the host's: `BOS_PATH`, and the BattalionOS Path in front of `PATH`). See [`launch`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+}
+
+impl Tool {
+    /// A tool at `path` in folder `dir`; `rec`: what the OS recorded when it placed it (tools of the OS tools folder only).
+    fn new(paths: &Paths, name: String, path: &Path, dir: &Path, rec: Option<&ToolRecord>, shadowed: bool) -> Tool {
+        let (app, target) = owner(paths, rec);
+        let mut t = Tool { name, path: path.display().to_string(), dir: dir.display().to_string(), app, target, shadowed, kind: CliKind::Cli, transport: None, command: None, args: Vec::new(), env: None };
+        if let (Some(r), Some(real)) = (rec.filter(|r| r.kind == CliKind::Mcp), t.target.clone()) {
+            let (command, args) = launch(&real, &r.args);
+            t.kind = CliKind::Mcp;
+            t.transport = Some(r.transport.clone().unwrap_or_else(|| "stdio".into()));
+            t.command = Some(command);
+            t.args = args;
+            t.env = Some(launch_env(paths));
+        }
+        t
+    }
+}
+
+/// How a host starts the MCP server whose real file is `real` with the manifest's `args`: `(command, args)`. Unix: the file itself
+/// (executable; ELF or shebang). Windows, by its extension: an `.exe`/`.com` or a `.cmd`/`.bat` itself (hosts that start batch files
+/// directly do: Rust's `Command`, cross-spawn), a `.ps1` through Windows PowerShell (`-File`, so its arguments arrive as given).
+pub fn launch(real: &str, args: &[String]) -> (String, Vec<String>) {
+    if cfg!(windows) && launcher(real) == Some(Launcher::PowerShell) {
+        let ps = std::env::var("SystemRoot").map(|r| format!(r"{r}\System32\WindowsPowerShell\v1.0\powershell.exe")).unwrap_or_else(|_| "powershell.exe".into());
+        let mut a: Vec<String> = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", real].iter().map(|s| s.to_string()).collect();
+        a.extend(args.iter().cloned());
+        return (ps, a);
+    }
+    (real.to_string(), args.to_vec())
+}
+
+/// The variables a host sets for a server it starts: `BOS_PATH`, and the BattalionOS Path in front of the host's `PATH` (under the
+/// name this OS uses for it: `Path` on Windows).
+pub fn launch_env(paths: &Paths) -> BTreeMap<String, String> {
+    let mut env = Vec::new();
+    apply_to_env(paths, &mut env);
+    env.into_iter().collect()
 }
 
 /// The extensions Windows runs by bare name (`PATHEXT`, lower case); one empty entry elsewhere.
@@ -530,11 +594,15 @@ pub fn list(paths: &Paths) -> Vec<Tool> {
                 seen.push(key);
             }
             let rec = if same_dir(&dir, &bin) { recs.get(&name).filter(|r| p.file_name().is_some_and(|f| f.to_string_lossy() == r.file)) } else { None };
-            let (app, target) = owner(paths, rec);
-            out.push(Tool { name, path: p.display().to_string(), dir: dir.display().to_string(), app, target, shadowed });
+            out.push(Tool::new(paths, name, &p, &dir, rec, shadowed));
         }
     }
     out
+}
+
+/// The tools of one kind ([`list`] filtered): `Some(CliKind::Mcp)` answers every MCP server with what starts it.
+pub fn list_kind(paths: &Paths, kind: Option<CliKind>) -> Vec<Tool> {
+    list(paths).into_iter().filter(|t| kind.is_none_or(|k| t.kind == k)).collect()
 }
 
 /// The tool a process the OS starts runs when it types `name`: the first match on the BattalionOS Path.
@@ -558,8 +626,8 @@ pub fn find(paths: &Paths, name: &str) -> Option<Tool> {
         }
         for p in cands {
             if let Some(n) = tool_name(&p, &exts) {
-                let (app, target) = owner(paths, if same_dir(&dir, &bin) { recs.get(&n) } else { None });
-                return Some(Tool { name: n, path: p.display().to_string(), dir: dir.display().to_string(), app, target, shadowed: false });
+                let rec = if same_dir(&dir, &bin) { recs.get(&n) } else { None };
+                return Some(Tool::new(paths, n, &p, &dir, rec, false));
             }
         }
     }
@@ -635,7 +703,8 @@ pub fn set_folders(paths: &Paths, folders: &[String]) -> Result<PathView, ToolEr
 // ---- the capability ----------------------------------------------------------------------------------------------------------
 
 /// `tools.*` (bos.tools 1.0.0), for every app, from its process part and its page: `tools.find {name}` answers the tool a process
-/// the OS starts would run for that bare name (`not_found` otherwise); `tools.list` answers the Path and every tool on it.
+/// the OS starts would run for that bare name (`not_found` otherwise); `tools.list {kind?}` answers the Path and every tool on it
+/// (`kind`: `cli` or `mcp`; each MCP server with `command`, `args` and `env` to start it).
 pub struct ToolsCap {
     paths: Paths,
 }
@@ -662,7 +731,15 @@ impl Capability for ToolsCap {
                     None => Err(CapError::new("not_found", format!("no command '{name}' on the BattalionOS Path"))),
                 }
             }
-            "tools.list" => Ok(json!({"path": os_path(&self.paths).iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "tools": list(&self.paths)})),
+            "tools.list" => {
+                let kind = match args.get("kind").and_then(Value::as_str) {
+                    None => None,
+                    Some("cli") => Some(CliKind::Cli),
+                    Some("mcp") => Some(CliKind::Mcp),
+                    Some(k) => return Err(CapError::bad_args(format!("kind '{k}' is not cli or mcp"))),
+                };
+                Ok(json!({"path": os_path(&self.paths).iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "tools": list_kind(&self.paths, kind)}))
+            }
             _ => Err(CapError::new("unknown", format!("'{cmd}' is not a tools call"))),
         }
     }
@@ -736,6 +813,22 @@ mod tests {
         assert!(shim("maker", "tools/run.CMD").starts_with("@call "));
         assert_eq!(shim("maker", "x.ps1"), "@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%~dp0..\\lib\\maker\\x.ps1\" %*\r\n");
         assert_eq!((launcher("a/b.EXE"), launcher("b.bat"), launcher("b"), launcher("b.sh")), (Some(Launcher::Exe), Some(Launcher::Batch), None, None));
+    }
+
+    #[test]
+    fn launch_starts_the_file_itself_and_a_powershell_server_through_powershell() {
+        let args = vec!["--x".to_string(), "a b".to_string()];
+        assert_eq!(launch("/h/lib/app/srv", &args), ("/h/lib/app/srv".to_string(), args.clone()));
+        let (cmd, a) = launch("C:/h/lib/app/srv.ps1", &args);
+        if cfg!(windows) {
+            assert!(cmd.to_ascii_lowercase().ends_with("powershell.exe"));
+            assert_eq!(&a[a.len() - 3..], &["C:/h/lib/app/srv.ps1".to_string(), "--x".to_string(), "a b".to_string()]);
+        } else {
+            assert_eq!(cmd, "C:/h/lib/app/srv.ps1");
+        }
+        let (_d, p) = home();
+        let env = launch_env(&p);
+        assert!(env.contains_key("BOS_PATH") && env.keys().any(|k| k.eq_ignore_ascii_case("PATH")));
     }
 
     #[test]
