@@ -303,9 +303,27 @@ localStorage over `http://`.
     is replaced, the new key's version is written to `ed-pins.json`, and the ML-DSA pin of the old key is copied to the
     new key (unless the new key already pins one), so a rotation can never shed the PQ requirement (Ed25519-only under
     the new key is still a downgrade).
-  - Not covered: the OS update key (`plugins.updater.pubkey`, configured, not feed-pinned; its rotation is a config
-    change), the shell's cached Update badge (`cached_newer` reads the feed cache of the pinned key, so a rotated update
-    shows after a check_update rather than from the list cache), a lost old Ed25519 key (no record can be made: the
-    explicit fingerprint-confirmed source switch remains the way), both keys compromised at once.
+  - Not covered: a lost old Ed25519 key (no record can be made: the explicit fingerprint-confirmed source switch remains
+    the way), both keys compromised at once. (The OS update key and the list's Update badge: SIG-ROT-OS-1, below.)
+  - Rollback (SIG-ROT-OS-1): a rollback to the version before a rotated update keeps `current.json`'s NEW key and its
+    `ed-pins.json` version; the pin never moves backward, so the old key cannot sign an update in again (`KeyChanged`).
+  - Update badge (SIG-ROT-OS-1): the installed list reads the cached feed of `offer_key` (the pinned key, else the key a
+    cached catalog entry's recorded chain leads to from it, `key_rotates_to`), and the sources refresh reads the rotated
+    entry's feed, so a rotated publisher's new version shows as Update from the list cache, not as nothing or a key
+    mismatch. A stranger's entry, or a record the pinned key did not sign, still offers nothing.
+- **OS update key rotation (SIG-ROT-OS-1):** the OS's Ed25519 key (`plugins.updater.pubkey` in `tauri.conf.json`) rotates
+  with the same record, offered as `publicKeyRotations` at the top of the OS `latest.json` (next to `publicKeyPqRotations`).
+  Policy (`os_download` in `armory/osupdate.rs`, through the same `ed_chain_end` / `follow_rotations` / `verify_rotated`
+  and the one `scheme` dispatch):
+  - The device's OS key is `<home>/os-key.json` (`{key: <base64 line>}`) once a rotation moved it, else the build's
+    configured key. An unreadable pin file refuses the update (never a guess).
+  - The installer must verify under the end of the chain from that key (each step signed by the key it replaces and by
+    the OS key's pinned ML-DSA key when one is pinned; versions above `ed-pins.json`'s; forks refused; several missed
+    rotations followed in one update). A key in the middle of the chain, the old key, or an Ed25519-only installer while
+    a PQ key is pinned (carried over to the new key) is refused.
+  - `os-key.json` and the new key's version move only after the installer verified, before any app is stopped. Never
+    removed: an OS rollback (BOS-P0-2 helper) or an older build whose config still names the old key keeps trusting the
+    new key, so the OS key never moves backward.
+  - The Android OS feed is untouched (sha256 + the APK signing certificate, ANDROID-FEED-SIG-1).
 - **Not covered:** the Android OS feed (sha256 only, ANDROID-FEED-SIG-1), Infantry plugin signatures (PQ-SIG-3), the
   signer side and keys (PQ-SIG-2, owner), including the signer of Ed25519 rotation records.

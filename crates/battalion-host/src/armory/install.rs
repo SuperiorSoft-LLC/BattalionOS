@@ -99,12 +99,14 @@ impl Armory {
                 let channel = meta.map(|m| m.channel);
                 let (name, icon) = self.card_of(&id, &cur.version);
                 let previous = cur.previous.clone().filter(|v| self.paths.version_dir(&id, v).is_ok_and(|d| d.join("app.json").is_file()));
-                let available = self.cached_newer(&id, &cur.version, channel.as_deref(), &cur.public_key);
-                let channel_version = self.cached_version(&id, channel.as_deref(), &cur.public_key);
+                // SIG-ROT-OS-1: the pinned key's offer, or (after a recorded publisher rotation) the new key's.
+                let offer_key = self.offer_key(&id, &cur.public_key);
+                let available = self.cached_newer(&id, &cur.version, channel.as_deref(), &offer_key);
+                let channel_version = self.cached_version(&id, channel.as_deref(), &offer_key);
                 let channels = channels_of.remove(&id).unwrap_or_default();
                 let local = self.local_install(&id);
                 let compat = self.installed_manifest(&id, &cur.version).map(|m| m.compat(&self.os_version, battalion_app_api::OS_APIS));
-                let needs = self.cached_needs(&id, &cur.version, channel.as_deref(), &cur.public_key);
+                let needs = self.cached_needs(&id, &cur.version, channel.as_deref(), &offer_key);
                 out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local, compat, needs, origin });
             }
         }

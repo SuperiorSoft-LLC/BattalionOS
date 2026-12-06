@@ -367,3 +367,212 @@ fn an_os_update_signed_with_both_keys_pins_the_pq_key_and_a_later_ed25519_only_u
     a.exit_os();
     let _ = std::fs::remove_dir_all(&w.root);
 }
+
+// ---- SIG-ROT-OS-1: the OS key rotates (`publicKeyRotations` in latest.json). Throwaway keys only: Ed25519 test keys 7..=12 (the
+// build pins 7), random ML-DSA keys. Nothing here signs with a real key. ------------------------------------------------------
+
+use battalion_app_api::catalog::{KeyRotation, DEFAULT_SIG_ALG, PQ_ALG, PQ_CONTEXT, PQ_ROTATE_CONTEXT, SIG_ALG_HYBRID};
+use battalion_host::armory::osupdate::{os_key, OS_KEY_PIN_FILE};
+use battalion_host::armory::sig::{ed_pin, pq_pin};
+
+type PqKey = ml_dsa::SigningKey<ml_dsa::MlDsa65>;
+
+fn pq_new() -> PqKey {
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).unwrap();
+    PqKey::from_seed(&seed.into())
+}
+fn pq_pub(k: &PqKey) -> String {
+    b64(k.expanded_key().verifying_key().encode().as_slice())
+}
+/// The Ed25519 key's base64 line (what a record and the device pin name).
+fn line(seed: u8) -> String {
+    let mut b = b"Ed".to_vec();
+    b.extend_from_slice(&KEY_ID);
+    b.extend_from_slice(key(seed).verifying_key().as_bytes());
+    b64(&b)
+}
+/// A minisign signature as a record carries it: the `.minisig` text itself.
+fn sign_text(seed: u8, msg: &[u8]) -> String {
+    use base64::Engine;
+    String::from_utf8(base64::engine::general_purpose::STANDARD.decode(sign(&key(seed), msg)).unwrap()).unwrap()
+}
+/// An Ed25519 rotation `old` -> `new` at `version`, signed by `ed_by` (minisign) and, when given, by the pinned ML-DSA key.
+fn os_rotation(old: u8, new: u8, version: u32, ed_by: Option<u8>, pq_by: Option<&PqKey>) -> KeyRotation {
+    let (prev_key, k) = (line(old), line(new));
+    let msg = KeyRotation::message(DEFAULT_SIG_ALG, &prev_key, DEFAULT_SIG_ALG, &k, version, &prev_key);
+    let signature = ed_by.map(|s| sign_text(s, &msg)).unwrap_or_default();
+    let signature_pq = pq_by.map(|p| b64(p.expanded_key().sign_deterministic(&msg, PQ_ROTATE_CONTEXT).unwrap().encode().as_slice())).unwrap_or_default();
+    KeyRotation { alg: DEFAULT_SIG_ALG.into(), key: k, version, prev_alg: DEFAULT_SIG_ALG.into(), prev_key, signature, signature_pq }
+}
+
+impl World {
+    /// `latest.json` for `ver`, the installer signed by Ed25519 key `signer` (and by `pq` when given, `sigAlg` hybrid), with
+    /// these `publicKeyRotations`. The build's key stays key 7.
+    fn publish_rot(&self, ver: &str, signer: u8, pq: Option<&PqKey>, rots: &[KeyRotation]) -> OsFeed {
+        let feed = self.publish(ver, signer, false);
+        let msi = std::fs::read(self.root.join("BattalionOS.msi")).unwrap();
+        let mut latest: serde_json::Value = serde_json::from_slice(&std::fs::read(self.root.join("latest.json")).unwrap()).unwrap();
+        if let Some(pq) = pq {
+            let sig = pq.expanded_key().sign_deterministic(&Blake2b512::digest(&msi), PQ_CONTEXT).unwrap().encode();
+            latest["platforms"]["windows-x86_64"]["sigAlg"] = SIG_ALG_HYBRID.into();
+            latest["platforms"]["windows-x86_64"]["signaturePq"] = b64(sig.as_slice()).into();
+        }
+        if !rots.is_empty() {
+            latest["publicKeyRotations"] = serde_json::to_value(rots).unwrap();
+        }
+        std::fs::write(self.root.join("latest.json"), latest.to_string()).unwrap();
+        feed
+    }
+    fn stage(&self, a: &Armory, feed: &OsFeed) -> Result<PathBuf, ArmoryError> {
+        let upd = a.os_check(feed, "0.1.0").unwrap().expect("newer is offered");
+        a.os_stage(feed, &upd, &mut |_, _| {})
+    }
+    fn os_pinned(&self) -> Option<String> {
+        store::read_json::<serde_json::Value>(&self.paths.root().join(OS_KEY_PIN_FILE)).unwrap().map(|v| v["key"].as_str().unwrap().to_string())
+    }
+}
+
+fn refused_sig(r: Result<PathBuf, ArmoryError>, needle: &str) {
+    match r {
+        Err(ArmoryError::BadSignature(m)) => assert!(m.contains(needle), "expected '{needle}' in: {m}"),
+        other => panic!("expected a signature refusal naming '{needle}', got {other:?}"),
+    }
+}
+
+#[test]
+fn os_key_rotation_signed_by_the_old_key_moves_the_pin_only_after_the_installer_verifies() {
+    let w = World::new("rot-ok");
+    let a = w.armory();
+    let rec = os_rotation(7, 8, 2, Some(7), None);
+    let upd = a.os_check(&w.publish_rot("0.2.0", 8, None, std::slice::from_ref(&rec)), "0.1.0").unwrap().unwrap();
+    assert_eq!(upd.ed_rotations, vec![rec.clone()], "the feed's records are read");
+
+    // The record is good but the installer was tampered with: refused, and the pin did not move.
+    let feed = w.publish_rot("0.2.0", 8, None, std::slice::from_ref(&rec));
+    std::fs::write(w.root.join("BattalionOS.msi"), b"tampered").unwrap();
+    assert!(matches!(w.stage(&a, &feed), Err(ArmoryError::BadSignature(_))));
+    assert_eq!(w.os_pinned(), None, "no pin before an installer verified");
+    // Without the record, an installer under key 8 is just a wrong signer.
+    assert!(matches!(w.stage(&a, &w.publish("0.2.0", 8, false)), Err(ArmoryError::BadSignature(_))));
+
+    // With it: staged, and the device trusts key 8 (version 2) from now on.
+    w.stage(&a, &w.publish_rot("0.2.0", 8, None, std::slice::from_ref(&rec))).unwrap();
+    assert_eq!(w.os_pinned().as_deref(), Some(line(8).as_str()));
+    let feed = w.publish("0.3.0", 8, false);
+    assert_eq!(os_key(&w.paths, &feed).unwrap(), line(8), "the device pin wins over the build's key");
+    assert_eq!(ed_pin(&w.paths, &line(8)).unwrap().version, 2);
+    // The next installer under key 8 needs no record; one under the old key is refused.
+    w.stage(&a, &feed).unwrap();
+    assert!(matches!(w.stage(&a, &w.publish("0.3.1", 7, false)), Err(ArmoryError::BadSignature(_))));
+    a.exit_os();
+}
+
+#[test]
+fn os_key_rotation_signed_by_one_key_only_is_refused_when_a_pq_key_is_pinned() {
+    let w = World::new("rot-one");
+    let a = w.armory();
+    let pq = pq_new();
+    w.stage(&a, &w.publish_pq("0.2.0", &pq, true, true)).unwrap();
+    let os7 = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, pubkey(&key(7))).unwrap()).unwrap();
+    assert!(pq_pin(&w.paths, &os7).unwrap().is_some(), "the OS key's PQ key is pinned");
+
+    let stranger = pq_new();
+    for (why, rec) in [
+        ("old Ed25519 key alone", os_rotation(7, 8, 2, Some(7), None)),
+        ("pinned PQ key alone", os_rotation(7, 8, 2, None, Some(&pq))),
+        ("new key vouching for itself", os_rotation(7, 8, 2, Some(8), Some(&pq))),
+        ("a stranger's PQ key", os_rotation(7, 8, 2, Some(7), Some(&stranger))),
+    ] {
+        refused_sig(w.stage(&a, &w.publish_rot("0.3.0", 8, Some(&pq), &[rec])), "key-rotation record");
+        assert_eq!(w.os_pinned(), None, "{why}: the pin did not move");
+    }
+    // Both: staged, the OS key moves to 8 and the PQ pin carries over to it.
+    w.stage(&a, &w.publish_rot("0.3.0", 8, Some(&pq), &[os_rotation(7, 8, 2, Some(7), Some(&pq))])).unwrap();
+    assert_eq!(w.os_pinned().as_deref(), Some(line(8).as_str()));
+    assert_eq!(pq_pin(&w.paths, &line(8)).unwrap().map(|p| (p.alg, p.key)), Some((PQ_ALG.to_string(), pq_pub(&pq))));
+    a.exit_os();
+}
+
+#[test]
+fn a_replayed_os_key_rotation_is_refused_and_moves_nothing() {
+    let w = World::new("rot-replay");
+    let a = w.armory();
+    let rec = os_rotation(7, 8, 2, Some(7), None);
+    w.stage(&a, &w.publish_rot("0.2.0", 8, None, std::slice::from_ref(&rec))).unwrap();
+
+    // An old feed replayed (installer under key 7, the same record): the chain ends at the pinned key 8, so key 7's
+    // signature is refused.
+    assert!(matches!(w.stage(&a, &w.publish_rot("0.2.1", 7, None, std::slice::from_ref(&rec))), Err(ArmoryError::BadSignature(_))));
+    // A rotation back to key 7 at a version not above the pinned 2 (replayed or older), even signed by key 8: history, it
+    // moves nothing, so key 7's installer is refused.
+    for v in [1, 2] {
+        assert!(matches!(w.stage(&a, &w.publish_rot("0.2.2", 7, None, &[rec.clone(), os_rotation(8, 7, v, Some(8), None)])), Err(ArmoryError::BadSignature(_))), "v{v}");
+    }
+    // Two records competing for the same step are a fork, never guessed.
+    refused_sig(w.stage(&a, &w.publish_rot("0.2.3", 9, None, &[os_rotation(8, 9, 3, Some(8), None), os_rotation(8, 10, 3, Some(8), None)])), "more than one record");
+    assert_eq!(w.os_pinned().as_deref(), Some(line(8).as_str()));
+    assert_eq!(ed_pin(&w.paths, &line(8)).unwrap().version, 2);
+    a.exit_os();
+}
+
+#[test]
+fn a_device_that_missed_several_os_key_rotations_follows_the_chain() {
+    let w = World::new("rot-chain");
+    let a = w.armory();
+    // 7 -> 8 (v2) -> 9 (v3) -> 10 (v6), out of order, plus a dead branch from a key the chain never reaches.
+    let rots = [os_rotation(9, 10, 6, Some(9), None), os_rotation(7, 8, 2, Some(7), None), os_rotation(11, 12, 9, Some(11), None), os_rotation(8, 9, 3, Some(8), None)];
+    // The installer under a key in the middle of the chain is refused: only its end verifies.
+    assert!(matches!(w.stage(&a, &w.publish_rot("0.4.0", 9, None, &rots)), Err(ArmoryError::BadSignature(_))));
+    assert_eq!(w.os_pinned(), None);
+    w.stage(&a, &w.publish_rot("0.4.0", 10, None, &rots)).unwrap();
+    assert_eq!(w.os_pinned().as_deref(), Some(line(10).as_str()));
+    assert_eq!(ed_pin(&w.paths, &line(10)).unwrap().version, 6);
+    // A broken link (a step signed by the wrong key) stops the walk: refused, nothing moves.
+    let w2 = World::new("rot-chain-broken");
+    let a2 = w2.armory();
+    let broken = [os_rotation(7, 8, 2, Some(7), None), os_rotation(8, 9, 3, Some(7), None)];
+    refused_sig(w2.stage(&a2, &w2.publish_rot("0.4.0", 9, None, &broken)), "not signed by the pinned Ed25519 key");
+    assert_eq!(w2.os_pinned(), None);
+    a.exit_os();
+    a2.exit_os();
+}
+
+#[test]
+fn a_downgrade_after_an_os_key_rotation_is_refused() {
+    let w = World::new("rot-down");
+    let a = w.armory();
+    let pq = pq_new();
+    w.stage(&a, &w.publish_pq("0.2.0", &pq, true, true)).unwrap();
+    let rec = os_rotation(7, 8, 2, Some(7), Some(&pq));
+    w.stage(&a, &w.publish_rot("0.3.0", 8, Some(&pq), std::slice::from_ref(&rec))).unwrap();
+    // Under the new key, Ed25519 only (with or without the record): a downgrade, refused.
+    refused_sig(w.stage(&a, &w.publish_rot("0.4.0", 8, None, &[])), "downgrade refused");
+    refused_sig(w.stage(&a, &w.publish_rot("0.4.0", 8, None, std::slice::from_ref(&rec))), "downgrade refused");
+    // Back under the old key, even with both signatures: refused (the device trusts key 8 now).
+    assert!(matches!(w.stage(&a, &w.publish_rot("0.4.0", 7, Some(&pq), &[])), Err(ArmoryError::BadSignature(_))));
+    // An older version is never offered at all.
+    assert_eq!(a.os_check(&w.publish_rot("0.2.5", 8, Some(&pq), &[]), "0.3.0").unwrap(), None);
+    // Both signatures under key 8 still pass.
+    w.stage(&a, &w.publish_rot("0.4.0", 8, Some(&pq), &[])).unwrap();
+    a.exit_os();
+}
+
+#[test]
+fn an_os_rollback_after_a_rotated_update_keeps_the_new_key() {
+    let w = World::new("rot-rollback");
+    let a = w.armory();
+    w.stage(&a, &w.publish_rot("0.3.0", 8, None, &[os_rotation(7, 8, 2, Some(7), None)])).unwrap();
+    a.exit_os();
+    // The update helper rolls 0.3.0 back: the old build (its config still names key 7) starts on the same home.
+    battalion_host::armory::osupdate::os_skip_version(&w.paths, "0.3.0").unwrap();
+    let old_build = w.armory();
+    let feed = w.publish("0.3.1", 7, false);
+    assert_eq!(feed.pubkey, pubkey(&key(7)), "the rolled-back build carries the old key");
+    assert_eq!(os_key(&w.paths, &feed).unwrap(), line(8), "the pin never moves backward");
+    assert!(matches!(w.stage(&old_build, &feed), Err(ArmoryError::BadSignature(_))), "the old key signs nothing now");
+    w.stage(&old_build, &w.publish("0.3.1", 8, false)).unwrap();
+    assert_eq!(w.os_pinned().as_deref(), Some(line(8).as_str()));
+    assert_eq!(ed_pin(&w.paths, &line(8)).unwrap().version, 2);
+    old_build.exit_os();
+}

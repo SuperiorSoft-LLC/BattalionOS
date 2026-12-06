@@ -128,3 +128,62 @@ fn an_unrecorded_key_change_is_still_refused_and_a_recorded_rotation_updates_and
     assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
     assert_eq!(current(&w.paths, "notes").public_key.trim(), pub_b64(&new));
 }
+
+/// SIG-ROT-OS-1: after the publisher rotated its key (recorded), the installed list still shows the Update the update would
+/// apply: the offer is read from the new key's feed, not missed (the cache is per key) and not a key mismatch. A stranger's
+/// entry, or a record the pinned key did not sign, shows no Update.
+#[test]
+fn the_list_shows_update_after_a_recorded_publisher_rotation() {
+    let w = World::new("badge");
+    let (old, new, stranger) = (SigningKey::from_bytes(&[3; 32]), SigningKey::from_bytes(&[9; 32]), SigningKey::from_bytes(&[5; 32]));
+    release(&w.rel, "notes", "1.0.0", &old, &[]);
+    let a = w.armory();
+    a.install("notes", "stable").unwrap();
+    let listed = |a: &Armory| a.installed().unwrap().into_iter().find(|x| x.id == "notes").unwrap();
+
+    // Another key vouching for itself: its feed is read (and cached under its key), yet the list offers nothing.
+    release(&w.rel, "notes", "1.1.0", &stranger, &[rotation(&old, &stranger, 2, &stranger)]);
+    assert!(!a.check_update("notes", None).unwrap().newer);
+    a.feed(&a.find("notes").unwrap().app, "stable").unwrap();
+    assert_eq!(listed(&a).available, None, "a stranger's key is no update");
+
+    // A recorded rotation: the list shows the Update, the same one check_update offers, and the update applies it.
+    release(&w.rel, "notes", "1.1.0", &new, &[rotation(&old, &new, 2, &old)]);
+    assert!(a.check_update("notes", None).unwrap().newer);
+    let row = listed(&a);
+    assert_eq!((row.available.as_deref(), row.channel_version.as_deref(), row.needs.as_deref()), (Some("1.1.0"), Some("1.1.0"), None));
+    a.update("notes", &UpdateOptions::default()).unwrap();
+    let row = listed(&a);
+    assert_eq!((row.version.as_str(), row.available.as_deref()), ("1.1.0", None));
+}
+
+/// SIG-ROT-OS-1: rolling back after a rotated update goes back to the old version but keeps the NEW pinned key (and its
+/// rotation version): the pin never moves backward, so the old key cannot sign an update in again.
+#[test]
+fn a_rollback_after_a_rotated_update_keeps_the_new_key() {
+    use battalion_host::armory::sig::ed_pin;
+    let w = World::new("rollback");
+    let (old, new) = (SigningKey::from_bytes(&[3; 32]), SigningKey::from_bytes(&[9; 32]));
+    release(&w.rel, "notes", "1.0.0", &old, &[]);
+    let a = w.armory();
+    a.install("notes", "stable").unwrap();
+    release(&w.rel, "notes", "1.1.0", &new, &[rotation(&old, &new, 2, &old)]);
+    a.update("notes", &UpdateOptions::default()).unwrap();
+    assert_eq!(ed_pin(&w.paths, &pub_b64(&new)).unwrap().version, 2);
+
+    let back = a.rollback("notes").unwrap();
+    assert_eq!((back.from.as_str(), back.to.as_str()), ("1.1.0", "1.0.0"));
+    let cur = current(&w.paths, "notes");
+    assert_eq!((cur.version.as_str(), cur.public_key.trim()), ("1.0.0", pub_b64(&new).as_str()), "the old version under the new key");
+    assert_eq!(ed_pin(&w.paths, &pub_b64(&new)).unwrap().version, 2, "the rotation version is not lowered");
+
+    // The old key cannot sign an update in, record or not; the new key's version is offered and applies.
+    release(&w.rel, "notes", "1.2.0", &old, &[rotation(&old, &new, 2, &old)]);
+    assert!(!a.check_update("notes", None).unwrap().newer);
+    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
+    release(&w.rel, "notes", "1.1.0", &new, &[rotation(&old, &new, 2, &old)]);
+    assert!(a.check_update("notes", None).unwrap().newer);
+    a.update("notes", &UpdateOptions::default()).unwrap();
+    let cur = current(&w.paths, "notes");
+    assert_eq!((cur.version.as_str(), cur.public_key.trim()), ("1.1.0", pub_b64(&new).as_str()));
+}
