@@ -104,5 +104,5 @@ Windows a program that starts a tool itself with `CreateProcess` (which looks fo
 The settings are os.json `path` (the OS settings file):
 
 ```json
-{ "path": { "folders": ["/home/me/tools"], "outsideTerminals": false } }
+{ "path": { "folders": ["/srv/tools"], "outsideTerminals": false } }
 ```

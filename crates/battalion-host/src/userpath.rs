@@ -407,12 +407,12 @@ mod tests {
         let profile = d.path().join(".profile");
         std::fs::write(&profile, "alias ll='ls -l'\n").unwrap();
         let s = ProfileD { dir: d.path().join(".profile.d"), loader: Some(profile.clone()) };
-        let bin = Path::new("/home/me/.local/share/BattalionOS/bin");
+        let bin = Path::new("/opt/bos-home/bin");
         s.add(bin).unwrap();
         s.add(bin).unwrap();
         assert!(s.has(bin).unwrap());
         let snip = std::fs::read_to_string(d.path().join(".profile.d").join(SNIPPET)).unwrap();
-        assert!(snip.contains("BOS_PATH='/home/me/.local/share/BattalionOS/bin'") && snip.contains("export BOS_PATH PATH"));
+        assert!(snip.contains("BOS_PATH='/opt/bos-home/bin'") && snip.contains("export BOS_PATH PATH"));
         let t = std::fs::read_to_string(&profile).unwrap();
         assert_eq!(t.matches(BEGIN).count(), 1);
         assert!(t.starts_with("alias ll"));
