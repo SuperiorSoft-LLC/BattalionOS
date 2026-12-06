@@ -7,8 +7,10 @@
 //!          -> TLS (leaf sha256 == cert, else nothing is sent) -> POST /v1/pair {code, deviceName} -> {deviceId, secret}
 //!          -> v=2: GET /v1/hello over the same pinned TLS -> {name, pub}: the pub is pinned from here (the cert authenticates the PC)
 //!          os.json armory.pcSources += {id, name, endpoints, cert, pub}; the secret -> <home>/keys/pc-sources/<id>.secret
-//! fetch    pc://<id>/v1/<path> -> each endpoint in turn (the last one that answered first), pinned TLS 1.3,
-//!          Authorization: Bearer <id>.<secret>
+//! fetch    pc://<id>/v1/<path> -> each endpoint in turn (the last one that answered first, kept in os.json `lastOk`),
+//!          pinned TLS 1.3, Authorization: Bearer <id>.<secret>
+//! refresh  PC-TAILNET-1: after a fresh list, GET /v1/hello -> {endpoints}: the PC's addresses as they are now (LAN, overlay
+//!          such as Tailscale, IPv6 unique-local) replace the stored ones, so a phone paired at home reaches the PC away
 //! list     /v1/catalog.json, channel urls relative to /v1/; an entry is listed only when its publicKey is the pinned pub
 //! install  the usual path: feed (package urls relative to the feed, never another host), size, sha256, minisign
 //!          against the pinned key, manifest, pages_only
@@ -41,11 +43,13 @@ pub struct PcRepoSettings {
     pub connect_timeout_ms: u64,
     /// PCREPO-6: how often (minutes) the shell asks each paired PC for its list while BattalionOS is open.
     pub poll_minutes: u64,
+    /// PC-TAILNET-1: the most addresses kept for one PC when it names its current ones (`/v1/hello` `endpoints`).
+    pub max_endpoints: usize,
 }
 
 impl Default for PcRepoSettings {
     fn default() -> Self {
-        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15 }
+        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15, max_endpoints: 16 }
     }
 }
 
@@ -83,6 +87,66 @@ pub struct PcSource {
     pub key: String,
     #[serde(default)]
     pub paired_at: u64,
+    /// PC-TAILNET-1: the endpoint that answered last; tried first next time (also after a restart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok: Option<String>,
+}
+
+/// PC-TAILNET-1: the order the phone dials a PC's endpoints in: the one that answered last first, then the rest in the PC's
+/// order (home network, overlay, IPv6 unique-local). A remembered endpoint the PC no longer names is not dialled.
+pub fn dial_order(endpoints: &[String], last_ok: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(l) = last_ok.filter(|l| endpoints.iter().any(|e| e == l)) {
+        out.push(l.to_string());
+    }
+    for e in endpoints {
+        if !out.contains(e) {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
+/// PC-TAILNET-1: the endpoints to keep after the PC named its current ones (`/v1/hello` `endpoints`): the PC's list in its
+/// order (each checked as at pairing; a bad one is skipped), then the endpoint that just answered when the PC left it out,
+/// at most `max`. `None` when the PC named none that reads (an older PC): the stored list stays as it is.
+pub fn merge_endpoints(named: &[String], answered: &str, max: usize) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for e in named.iter().filter_map(|e| check_endpoint(e).ok()) {
+        if !out.contains(&e) && out.len() < max.max(1) {
+            out.push(e);
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if !out.iter().any(|e| e == answered) {
+        if out.len() >= max.max(1) {
+            out.pop();
+        }
+        out.push(answered.to_string());
+    }
+    Some(out)
+}
+
+/// PC-TAILNET-1: saves which endpoint of PC `id` answered and, when given, the PC's current endpoints. Writes os.json only when
+/// something changed (a request that answers at the same endpoint as before writes nothing).
+fn remember(paths: &Paths, id: &str, answered: &str, endpoints: Option<Vec<String>>) {
+    let Some(src) = pc_sources(paths).into_iter().find(|s| s.id == id) else { return };
+    let endpoints = endpoints.filter(|e| *e != src.endpoints);
+    if src.last_ok.as_deref() == Some(answered) && endpoints.is_none() {
+        return;
+    }
+    let _ = edit_sources(paths, |list| {
+        for x in list.iter_mut().filter(|x| x.get("id").and_then(|i| i.as_str()) == Some(id)) {
+            if let Some(o) = x.as_object_mut() {
+                o.insert("lastOk".into(), serde_json::Value::String(answered.to_string()));
+                if let Some(e) = &endpoints {
+                    o.insert("endpoints".into(), serde_json::json!(e));
+                }
+            }
+        }
+    });
 }
 
 impl PcSource {
@@ -420,7 +484,6 @@ fn pair_hello(agent: &ureq::Agent, ep: &str, id: &str, secret: &str) -> Result<(
 /// What the transport remembers between requests (shared with the [`Armory`] that shows it).
 #[derive(Default)]
 pub(crate) struct PcState {
-    last_ok: Mutex<HashMap<String, usize>>,
     status: Mutex<HashMap<String, PcStatus>>,
 }
 
@@ -479,15 +542,12 @@ impl PcRouter {
         let secret = read_secret(&self.paths, id).ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, unpaired_text(&src.name)))?;
         let settings = PcRepoSettings::load(&self.paths);
         let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, self.read_ms)?;
-        let n = src.endpoints.len();
-        let first = self.state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied().filter(|i| *i < n).unwrap_or(0);
         let mut pin_refused = false;
         let mut last = String::new();
-        for i in (0..n).map(|k| (first + k) % n) {
-            let ep = &src.endpoints[i];
+        for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
             match agent.get(&format!("{ep}/{path}")).set("Authorization", &format!("Bearer {id}.{secret}")).call() {
                 Ok(resp) => {
-                    self.state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), i);
+                    remember(&self.paths, id, ep, None);
                     self.state.set(id, |s| *s = PcStatus { online: true, unpaired: false, last_seen_ms: Some(now_ms()), error: None });
                     let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
                     return Ok((Box::new(resp.into_reader()), len));
@@ -553,15 +613,36 @@ fn each_endpoint<T>(paths: &Paths, src: &PcSource, call: impl Fn(&ureq::Agent, &
     let settings = PcRepoSettings::load(paths);
     let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000)).ok()?;
     let bearer = format!("Bearer {}.{secret}", src.id);
-    for ep in &src.endpoints {
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
         match call(&agent, ep, &bearer) {
-            Ok(v) => return Some(v),
+            Ok(v) => {
+                remember(paths, &src.id, ep, None);
+                return Some(v);
+            }
             Err(ureq::Error::Status(_, _)) => return None,
             Err(e) if is_pin_refusal(&e) => return None,
             Err(_) => continue,
         }
     }
     None
+}
+
+/// PC-TAILNET-1: asks the PC where it is reachable now (`/v1/hello` `endpoints`, over the pinned TLS and the device bearer)
+/// and keeps that list, so an address the PC gained after pairing (an overlay such as Tailscale, a new LAN address) is
+/// known before the phone leaves the network it reached the PC on. An older PC that names none leaves the list as it is.
+pub(crate) fn refresh_endpoints(paths: &Paths, src: &PcSource) {
+    let max = PcRepoSettings::load(paths).max_endpoints;
+    let got = each_endpoint(paths, src, |a, ep, bearer| {
+        let r = a.get(&format!("{ep}/v1/hello")).set("Authorization", bearer).call()?;
+        let v: serde_json::Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let named: Vec<String> = v.get("endpoints").and_then(|e| e.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        Ok((ep.to_string(), named))
+    });
+    if let Some((answered, named)) = got {
+        if let Some(list) = merge_endpoints(&named, &answered, max) {
+            remember(paths, &src.id, &answered, Some(list));
+        }
+    }
 }
 
 /// PUSH-1: the notices every paired PC holds for this phone (a PC that is offline or refuses is skipped). Not acked: the
@@ -661,9 +742,12 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
     let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
     let settings = PcRepoSettings::load(paths);
     let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000))?;
-    for ep in &src.endpoints {
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
         match agent.post(&format!("{ep}/v1/approvals/answer")).set("Authorization", &format!("Bearer {}.{secret}", src.id)).set("Content-Type", "application/json").send_string(&body) {
-            Ok(_) => return Ok(approve),
+            Ok(_) => {
+                remember(paths, &src.id, ep, None);
+                return Ok(approve);
+            }
             Err(ureq::Error::Status(_, resp)) => {
                 let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
                 return Err(bad(why.unwrap_or_else(|| format!("{} refused the answer", src.name))));
@@ -785,7 +869,7 @@ impl Armory {
                         Some(k) => (p.name.clone(), k.clone()),
                         None => pair_hello(&agent, ep, &id, &secret)?,
                     };
-                    let src = PcSource { id: id.clone(), name, endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: key.clone(), paired_at: now_ms() };
+                    let src = PcSource { id: id.clone(), name, endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: key.clone(), paired_at: now_ms(), last_ok: Some(ep.clone()) };
                     write_secret(&self.paths, &id, &secret)?;
                     let old: Vec<String> = self.pc_sources().into_iter().filter(|s| s.key.trim() == key.trim() && s.id != id).map(|s| s.id).collect();
                     let entry = serde_json::to_value(&src).map_err(|e| bad(e.to_string()))?;
@@ -826,7 +910,6 @@ impl Armory {
             let _ = std::fs::remove_file(self.catalog_cache_path(&format!("{PC_SOURCE_PREFIX}{id}")));
         }
         self.pc_state.status.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-        self.pc_state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     }
 
     /// The entries of every paired PC, checked (module doc). Offline: the last good list, the PC marked offline and stale.
@@ -844,6 +927,7 @@ impl Armory {
             let (text, stale) = match fresh {
                 Ok(t) => {
                     let _ = store::write_atomic(&cache, t.as_bytes());
+                    refresh_endpoints(&self.paths, &src);
                     (t, false)
                 }
                 Err(e) if offline(&e) => match std::fs::read_to_string(&cache) {
@@ -1093,5 +1177,57 @@ mod tests {
         for u in ["https://evil.example/x.bosapp", "pc://dev2/v1/apps/hello/x.bosapp", "../../x.bosapp", "/v1/x.bosapp", "file:///c:/x.bosapp"] {
             assert!(resolve_feed(&feed(u), url).is_err(), "{u} accepted");
         }
+    }
+
+    /// PC-TAILNET-1: the endpoint that answered last is dialled first; the rest keep the PC's order; a remembered endpoint
+    /// the PC no longer names is dropped.
+    #[test]
+    fn dial_order_puts_the_last_good_endpoint_first() {
+        let eps: Vec<String> = ["https://pc-lan.example:18994", "https://100.67.51.8:18994", "https://[fd7a:115c:a1e0::8]:18994"].map(String::from).to_vec();
+        assert_eq!(dial_order(&eps, None), eps);
+        assert_eq!(dial_order(&eps, Some("https://100.67.51.8:18994")), vec![eps[1].clone(), eps[0].clone(), eps[2].clone()]);
+        assert_eq!(dial_order(&eps, Some("https://gone.example:18994")), eps);
+        assert!(dial_order(&[], Some("https://x.example:1")).is_empty());
+    }
+
+    /// PC-TAILNET-1: the PC's current list replaces the stored one, in its order; junk is skipped; the endpoint that answered
+    /// is kept; an older PC naming none leaves the list alone; the cap holds.
+    #[test]
+    fn named_endpoints_replace_the_stored_ones() {
+        let named: Vec<String> = ["https://pc-lan.example:18994", "http://plain.example:1", "https://100.67.51.8:18994", "https://pc-lan.example:18994", "ftp://x"].map(String::from).to_vec();
+        assert_eq!(merge_endpoints(&named, "https://100.67.51.8:18994", 16), Some(vec!["https://pc-lan.example:18994".to_string(), "https://100.67.51.8:18994".into()]));
+        assert_eq!(merge_endpoints(&named, "https://pc.tail.ts.net:18994", 16).unwrap().last().unwrap(), "https://pc.tail.ts.net:18994");
+        assert_eq!(merge_endpoints(&[], "https://a.example:1", 16), None);
+        assert_eq!(merge_endpoints(&["junk".into()], "https://a.example:1", 16), None);
+        let many: Vec<String> = (0..40).map(|i| format!("https://h{i}.example:18994")).collect();
+        let kept = merge_endpoints(&many, "https://answered.example:18994", 4).unwrap();
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept.last().unwrap(), "https://answered.example:18994");
+        assert_eq!(PcRepoSettings::default().max_endpoints, 16);
+    }
+
+    /// PC-TAILNET-1: what answered, and the PC's new list, are saved in os.json (and read back after a restart); the same
+    /// answer again writes nothing new.
+    #[test]
+    fn the_last_good_endpoint_and_new_list_are_kept_in_os_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let src = PcSource { id: "dev1".into(), name: "PC".into(), endpoints: vec!["https://pc-lan.example:18994".into()], cert: "ab".repeat(32), key: "k".into(), paired_at: 1, last_ok: None };
+        edit_sources(&paths, |l| l.push(serde_json::to_value(&src).unwrap())).unwrap();
+        assert!(!std::fs::read_to_string(paths.os_json()).unwrap().contains("lastOk"), "no lastOk until something answered");
+        remember(&paths, "dev1", "https://pc-lan.example:18994", Some(vec!["https://pc-lan.example:18994".into(), "https://100.67.51.8:18994".into()]));
+        let got = pc_sources(&paths).pop().unwrap();
+        assert_eq!(got.last_ok.as_deref(), Some("https://pc-lan.example:18994"));
+        assert_eq!(got.endpoints, vec!["https://pc-lan.example:18994", "https://100.67.51.8:18994"]);
+        // Away from home: the overlay answers; it is dialled first from now on.
+        remember(&paths, "dev1", "https://100.67.51.8:18994", None);
+        let got = pc_sources(&paths).pop().unwrap();
+        assert_eq!(dial_order(&got.endpoints, got.last_ok.as_deref())[0], "https://100.67.51.8:18994");
+        let before = std::fs::metadata(paths.os_json()).unwrap().modified().unwrap();
+        remember(&paths, "dev1", "https://100.67.51.8:18994", None);
+        assert_eq!(std::fs::metadata(paths.os_json()).unwrap().modified().unwrap(), before);
+        // An unknown PC id changes nothing.
+        remember(&paths, "nope", "https://x.example:1", None);
+        assert_eq!(pc_sources(&paths).len(), 1);
     }
 }

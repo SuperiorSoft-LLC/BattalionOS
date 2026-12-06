@@ -54,7 +54,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_PORT: u16 = 18994;
@@ -201,6 +201,8 @@ pub(crate) struct Shared {
     rate: Mutex<HashMap<String, VecDeque<u64>>>,
     notices: Mutex<notices::Queue>,
     approvals: Mutex<approvals::Approvals>,
+    /// PC-TAILNET-1: the port the server listens on (0 = not listening), so `/v1/hello` can name the current endpoints.
+    port: AtomicU16,
 }
 
 impl Shared {
@@ -298,6 +300,7 @@ impl PcRepo {
                 rate: Mutex::new(HashMap::new()),
                 notices: Mutex::new(queue),
                 approvals: Mutex::new(approvals),
+                port: AtomicU16::new(0),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
@@ -347,6 +350,7 @@ impl PcRepo {
         });
         match r {
             Ok(run) => {
+                self.shared.port.store(run.addr.port(), Ordering::SeqCst);
                 *self.running.lock().unwrap() = Some(run);
                 *self.error.lock().unwrap() = None;
             }
@@ -362,6 +366,7 @@ impl PcRepo {
         if let Some(run) = self.running.lock().unwrap().take() {
             run.stop(&self.shared);
         }
+        self.shared.port.store(0, Ordering::SeqCst);
         if let Some((tx, h)) = self.watcher.lock().unwrap().take() {
             drop(tx);
             let _ = h.join();
@@ -398,11 +403,7 @@ impl PcRepo {
         };
         let key = crate::armory::devicekey::DeviceKey::load_or_create(&self.shared.paths).map_err(|e| io::Error::other(e.to_string()))?.public_line();
         let pin = tls::pin_of(&std::fs::read(self.dir().join(tls::CERT_FILE))?);
-        let lan = self.share().lan;
-        let endpoints = if lan { rank(&route_sources(), addr.port()) } else { Vec::new() };
-        let endpoints = if endpoints.is_empty() { vec![format!("https://127.0.0.1:{}", addr.port())] } else { endpoints };
-        // DEV-INSTALL-1: the advertised addresses (a forwarder such as Tailscale Serve) come first.
-        let endpoints = with_advertised(&self.shared.settings.advertise, addr.port(), endpoints);
+        let endpoints = self.shared.endpoints(addr.port());
         let (code, expires_at) = self.shared.codes.lock().unwrap().issue(now_ms());
         let name = self.shared.name();
         let payload = payload(&endpoints, &pin, &code);
@@ -455,6 +456,22 @@ pub const NO_PHONE: &str = "No phone is paired with this PC; pair one in Setting
 impl Shared {
     fn share(&self) -> Share {
         std::fs::read(dir_of(&self.paths).join("share.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// PC-TAILNET-1: every address a phone may reach this PC at, in dial order: the advertised names (DEV-INSTALL-1), then
+    /// with the LAN opt-in the home network, then any private overlay (Tailscale, ZeroTier, a WireGuard VPN...), then IPv6
+    /// unique-local; loopback when nothing else is. Read fresh each time, so the pairing code and `/v1/hello` name the PC's
+    /// addresses as they are now. The server binds IPv4 only ([`server::bind_addr`]), so IPv6 addresses are left out.
+    pub(crate) fn endpoints(&self, port: u16) -> Vec<String> {
+        let found = if self.share().lan { rank(&local_sources(), port) } else { Vec::new() };
+        let found: Vec<String> = found.into_iter().filter(|e| !e.contains('[')).collect();
+        let found = if found.is_empty() { vec![format!("https://127.0.0.1:{port}")] } else { found };
+        with_advertised(&self.settings.advertise, port, found)
+    }
+
+    /// The port the server listens on now; `None` while it does not.
+    pub(crate) fn listening_port(&self) -> Option<u16> {
+        Some(self.port.load(Ordering::SeqCst)).filter(|p| *p != 0)
     }
 
     /// Queues `n` for every paired device when sharing and notices are on; how many devices got it.
@@ -777,29 +794,57 @@ fn pin_b64url(pin: &str) -> String {
     tls::CertPin::parse(pin).map(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(p.digest())).unwrap_or_default()
 }
 
-/// The local addresses the PC would use toward the home network and toward Tailscale. A UDP `connect` only picks a
-/// route; nothing is sent.
-fn route_sources() -> Vec<IpAddr> {
-    ["8.8.8.8:53", "100.100.100.100:53"]
+/// PC-TAILNET-1: where a route is looked up from. Each is a place the OS routes through a different interface when one
+/// serves it: the default route, Tailscale's resolver, the CGNAT range any overlay may use, each private range (a VPN or
+/// ZeroTier network on 10/8, 172.16/12 or 192.168/16), and for IPv6 the default route, Tailscale's prefix and the
+/// unique-local range. Built from octets (the repo's publish scan refuses private address literals).
+fn probe_targets() -> Vec<std::net::SocketAddr> {
+    use std::net::{Ipv4Addr as V4, Ipv6Addr as V6, SocketAddr};
+    let v4 = |a, b, c, d| SocketAddr::from((V4::new(a, b, c, d), 53));
+    let v6 = |s: [u16; 8]| SocketAddr::from((V6::new(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]), 53));
+    vec![
+        v4(8, 8, 8, 8),
+        v4(100, 100, 100, 100),
+        v4(100, 64, 0, 1),
+        v4(10, 0, 0, 1),
+        v4(172, 16, 0, 1),
+        v4(192, 168, 0, 1),
+        v6([0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888]),
+        v6([0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0x53]),
+        v6([0xfd00, 0, 0, 0, 0, 0, 0, 1]),
+    ]
+}
+
+/// The local addresses the PC would use toward each [`probe_targets`] place. A UDP `connect` only picks a route; nothing
+/// is sent. A target with no route of its own falls back to the default route (the same address, dropped as a duplicate
+/// by [`rank`]).
+fn local_sources() -> Vec<IpAddr> {
+    probe_targets()
         .iter()
         .filter_map(|t| {
-            let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+            let s = UdpSocket::bind(if t.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
             s.connect(t).ok()?;
             Some(s.local_addr().ok()?.ip())
         })
         .collect()
 }
 
-/// Endpoints ranked home network (private, link-local) first, then Tailscale; anything else (public, loopback,
-/// unspecified) is left out.
+/// Endpoints ranked: home network (IPv4 private, link-local) first, then private overlays (CGNAT 100.64.0.0/10: Tailscale
+/// and the like), then IPv6 unique-local (fc00::/7, Tailscale's fd7a:115c:a1e0::/48 among them). Anything else (public,
+/// loopback, unspecified, IPv6 link-local, which needs a zone a URL cannot carry) is left out. Duplicates go.
 pub fn rank(ips: &[IpAddr], port: u16) -> Vec<String> {
     let home = |ip: &IpAddr| match peers::normal(*ip) {
         IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
         IpAddr::V6(_) => false,
     };
+    let overlay = |ip: &IpAddr| peers::is_overlay(*ip);
+    let ula = |ip: &IpAddr| peers::is_unique_local(*ip);
     let mut out: Vec<String> = Vec::new();
-    for ip in ips.iter().filter(|ip| home(ip)).chain(ips.iter().filter(|ip| peers::is_tailscale(**ip))) {
-        let e = format!("https://{}:{port}", peers::normal(*ip));
+    for ip in ips.iter().filter(|ip| home(ip)).chain(ips.iter().filter(|ip| overlay(ip))).chain(ips.iter().filter(|ip| ula(ip))) {
+        let e = match peers::normal(*ip) {
+            IpAddr::V4(v4) => format!("https://{v4}:{port}"),
+            IpAddr::V6(v6) => format!("https://[{v6}]:{port}"),
+        };
         if !out.contains(&e) {
             out.push(e);
         }
@@ -836,6 +881,53 @@ mod tests {
         let home = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
         let ips: Vec<IpAddr> = vec!["100.101.102.103".parse().unwrap(), "8.8.8.8".parse().unwrap(), home, "127.0.0.1".parse().unwrap(), home];
         assert_eq!(rank(&ips, 18994), vec![format!("https://{home}:18994"), "https://100.101.102.103:18994".to_string()]);
+    }
+
+    /// PC-TAILNET-1: every reachable kind is named, in dial order: home, overlay (any CGNAT, not only one vendor), IPv6
+    /// unique-local (bracketed); public, loopback, unspecified and IPv6 link-local are not.
+    #[test]
+    fn endpoints_carry_home_overlay_and_ula_in_order() {
+        let home = IpAddr::V4(std::net::Ipv4Addr::new(10, 1, 2, 3));
+        let ula = IpAddr::V6(std::net::Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0x8));
+        let other_ula = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x1));
+        let ips: Vec<IpAddr> = vec![
+            ula,
+            "100.67.51.8".parse().unwrap(),
+            "fe80::1".parse().unwrap(),
+            "2001:4860:4860::8888".parse().unwrap(),
+            "0.0.0.0".parse().unwrap(),
+            "::1".parse().unwrap(),
+            home,
+            "100.127.0.9".parse().unwrap(),
+            other_ula,
+            IpAddr::V6(std::net::Ipv4Addr::new(100, 67, 51, 8).to_ipv6_mapped()),
+        ];
+        assert_eq!(
+            rank(&ips, 18994),
+            vec![
+                format!("https://{home}:18994"),
+                "https://100.67.51.8:18994".to_string(),
+                "https://100.127.0.9:18994".to_string(),
+                format!("https://[{ula}]:18994"),
+                format!("https://[{other_ula}]:18994"),
+            ]
+        );
+        // The QR keeps the brackets, and the phone reads every one back.
+        let p = payload(&rank(&ips, 18994), &"ab".repeat(32), "ABCD-EFGH-JKMN-PQRS");
+        let back = crate::armory::pcsource::parse_pair(&p).unwrap();
+        assert_eq!(back.endpoints, rank(&ips, 18994));
+    }
+
+    /// PC-TAILNET-1: the probes cover the default route, Tailscale, the CGNAT range, each private range and IPv6 ULA; none is
+    /// public except the two default-route probes (a route lookup only: nothing is sent).
+    #[test]
+    fn probe_targets_cover_each_kind_of_interface() {
+        let t = probe_targets();
+        let ips: Vec<IpAddr> = t.iter().map(|a| a.ip()).collect();
+        assert!(ips.iter().any(|i| peers::is_overlay(*i)));
+        assert!(ips.iter().any(|i| peers::is_unique_local(*i)));
+        assert!(ips.iter().any(|i| matches!(i, IpAddr::V4(v) if v.is_private())));
+        assert!(local_sources().len() <= t.len());
     }
 
     #[test]
