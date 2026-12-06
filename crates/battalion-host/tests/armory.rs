@@ -152,7 +152,7 @@ impl World {
         w.write_all(manifest.to_string().as_bytes()).unwrap();
         w.start_file(lib, opts).unwrap();
         w.write_all(&std::fs::read(common::demo_lib()).unwrap()).unwrap();
-        w.start_file(exec, opts).unwrap();
+        w.start_file(exec, opts.unix_permissions(0o755)).unwrap(); // as a Unix packer records a program
         w.write_all(&std::fs::read(common::demo_helper()).unwrap()).unwrap();
         for (name, data) in &p.extra {
             w.start_file(name.as_str(), opts).unwrap();

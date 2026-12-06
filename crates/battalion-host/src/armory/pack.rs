@@ -192,6 +192,18 @@ fn zip_time(ms: u64) -> zip::DateTime {
     zip::DateTime::from_date_and_time(year, month, day, (rem / 3600) as u8, (rem % 3600 / 60) as u8, (rem % 60) as u8).unwrap_or_default()
 }
 
+/// BOS-LINUX-EXEC-1: whether the zip records `src` as a program: any execute bit. Windows has none, so never there.
+#[cfg(unix)]
+fn is_program(src: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::metadata(src)?.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(_: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 /// Write `files` (package name, source) into the zip `dest`: deflate, one fixed time, in the order given.
 pub fn write_zip(files: &[(String, PathBuf)], dest: &Path, now_ms: u64) -> Result<()> {
     if let Some(p) = dest.parent() {
@@ -200,7 +212,7 @@ pub fn write_zip(files: &[(String, PathBuf)], dest: &Path, now_ms: u64) -> Resul
     let mut w = zip::ZipWriter::new(std::fs::File::create(dest)?);
     let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).last_modified_time(zip_time(now_ms));
     for (name, src) in files {
-        w.start_file(name.as_str(), o).map_err(|e| ArmoryError::Zip(e.to_string()))?;
+        w.start_file(name.as_str(), o.unix_permissions(if is_program(src)? { 0o755 } else { 0o644 })).map_err(|e| ArmoryError::Zip(e.to_string()))?;
         w.write_all(&std::fs::read(src)?)?;
     }
     w.finish().map_err(|e| ArmoryError::Zip(e.to_string()))?.sync_all()?;

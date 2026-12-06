@@ -158,14 +158,12 @@ fn os_bin_1_a_cli_tool_installs_resolves_runs_by_bare_name_swaps_and_goes() {
     assert_eq!(listed["path"][0], w.paths.bin().display().to_string());
     assert!(listed["tools"].as_array().unwrap().iter().any(|t| t["name"] == "hello-tool"));
 
-    // a process the OS starts runs it by its bare name: started the OS's own way (process::spawn + the OS environment) on every
-    // platform, and as another app's init where an unpacked package keeps its init runnable (Windows; see BOS-LINUX-EXEC-1)
+    // a process the OS starts runs it by its bare name: started the OS's own way (process::spawn + the OS environment), and as
+    // another app's init (BOS-LINUX-EXEC-1: an unpacked package keeps its init runnable)
     assert!(run_like_the_os(&w, "hello-tool").contains("hello-v1"));
-    if cfg!(windows) {
-        a.install_from_path(&runner_app(&w, "runner", "hello-tool"), &yes()).unwrap();
-        let ran = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("ran.txt")).unwrap();
-        assert!(ran.contains("hello-v1"), "the init ran the tool by bare name: {ran:?}");
-    }
+    a.install_from_path(&runner_app(&w, "runner", "hello-tool"), &yes()).unwrap();
+    let ran = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("ran.txt")).unwrap();
+    assert!(ran.contains("hello-v1"), "the init ran the tool by bare name: {ran:?}");
 
     // update swaps it
     a.install_from_path(&tool_app(&w, "maker", "tool-maker", "1.1.0", "hello-tool", "hello-v2"), &yes()).unwrap();
@@ -375,4 +373,21 @@ fn os_bin_1_an_mcp_entry_is_listed_with_what_starts_it_and_starts() {
         assert_eq!(v["result"]["bos"], "set", "{name}: BOS_PATH reaches the server");
     }
     assert!(w.paths.root().display().to_string().contains("BattalionOS Files"));
+}
+
+/// BOS-LINUX-EXEC-1: folder -> zip -> unpack keeps which files are programs, and nothing more of the mode (no setuid, no
+/// group or world write).
+#[cfg(unix)]
+#[test]
+fn bos_linux_exec_1_an_installed_package_keeps_its_execute_bits_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("modes");
+    let app = runner_app(&w, "modes", "true");
+    std::fs::set_permissions(app.join("bin/run"), std::fs::Permissions::from_mode(0o4777)).unwrap();
+    w.armory().install_from_path(&app, &yes()).unwrap();
+    let dir = w.paths.app_dir("modes").unwrap().join("1.0.0");
+    let mode = |rel: &str| std::fs::metadata(dir.join(rel)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode("bin/run") & !0o755, 0, "{:o}", mode("bin/run"));
+    assert_eq!(mode("bin/run") & 0o100, 0o100, "executable");
+    assert_eq!(mode("ui/index.html") & 0o111, 0, "a page is not a program");
 }
