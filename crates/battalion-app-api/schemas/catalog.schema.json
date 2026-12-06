@@ -30,7 +30,8 @@
         "category": { "type": "string" },
         "description": { "type": "string" },
         "screenshots": { "type": "array", "items": { "type": "string" } },
-        "publicKeyPq": { "$ref": "#/$defs/KeyIntro" }
+        "publicKeyPq": { "$ref": "#/$defs/KeyIntro" },
+        "publicKeyPqRotations": { "type": "array", "items": { "$ref": "#/$defs/KeyRotation" } }
       }
     },
     "KeyIntro": {
@@ -38,6 +39,12 @@
       "type": "object",
       "required": ["alg", "key", "version", "signature"],
       "properties": { "alg": { "const": "ml-dsa-65" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "signature": { "type": "string" } }
+    },
+    "KeyRotation": {
+      "description": "PQ-SIG-1b: replaces the pinned post-quantum key prevKey with key. Signed by BOTH prevKey (signaturePq, context battalionos-key-rotate:1) and the entry's publicKey (signature, minisign); version above the pinned one.",
+      "type": "object",
+      "required": ["alg", "key", "version", "prevAlg", "prevKey", "signature", "signaturePq"],
+      "properties": { "alg": { "const": "ml-dsa-65" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 2 }, "prevAlg": { "type": "string" }, "prevKey": { "type": "string" }, "signature": { "type": "string" }, "signaturePq": { "type": "string" } }
     },
     "CatalogContract": {
       "type": "object",

@@ -52,6 +52,10 @@ pub struct CatalogApp {
     /// pins it beside the Ed25519 key; from then on every package of that key must carry a valid `signaturePq`.
     #[serde(default, rename = "publicKeyPq", skip_serializing_if = "Option::is_none")]
     pub public_key_pq: Option<KeyIntro>,
+    /// PQ-SIG-1b, optional: the chain of post-quantum key rotations of `publicKey`, oldest first. A device follows it from the
+    /// key it pins; a record moves the pin only when both the pinned ML-DSA key and `publicKey` signed it.
+    #[serde(default, rename = "publicKeyPqRotations", skip_serializing_if = "Vec::is_empty")]
+    pub public_key_pq_rotations: Vec<KeyRotation>,
 }
 
 /// PQ-SIG-1: a key-introduction record. The current Ed25519 (minisign) key vouches for a new post-quantum key by signing
@@ -74,6 +78,46 @@ impl KeyIntro {
     /// the introducing minisign key's base64 line, so a record cannot be replayed under another publisher.
     pub fn message(alg: &str, key: &str, version: u32, ed_key: &str) -> Vec<u8> {
         format!("battalionos-key-intro:1\nalg:{alg}\nversion:{version}\nkey:{}\nby:{}\n", key.trim(), ed_key.trim()).into_bytes()
+    }
+}
+
+/// PQ-SIG-1b: a post-quantum key rotation record. It replaces the pinned ML-DSA key `prevKey` (version below `version`)
+/// with `key`. Accepted only when BOTH signatures over [`KeyRotation::message`] hold: `signaturePq` by the pinned (old)
+/// post-quantum key, context [`PQ_ROTATE_CONTEXT`], and `signature` (minisign) by the current Ed25519 key. Losing either key
+/// alone, or a compromise of either alone, can never move a pin. Versions only go up, so a replayed record does nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyRotation {
+    /// The scheme of the new `key` ([`PQ_ALG`] today).
+    pub alg: String,
+    /// The new encoded post-quantum verifying key, base64.
+    pub key: String,
+    /// The new key's version; higher than the version of the key it replaces.
+    pub version: u32,
+    /// The scheme of the key being replaced.
+    #[serde(rename = "prevAlg")]
+    pub prev_alg: String,
+    /// The key being replaced (base64), the one a device pins.
+    #[serde(rename = "prevKey")]
+    pub prev_key: String,
+    /// minisign signature (the `.minisig` text) of [`KeyRotation::message`] by the current Ed25519 key.
+    pub signature: String,
+    /// The old post-quantum key's signature (base64) of [`KeyRotation::message`], context [`PQ_ROTATE_CONTEXT`].
+    #[serde(rename = "signaturePq")]
+    pub signature_pq: String,
+}
+
+impl KeyRotation {
+    /// The exact bytes both keys sign: one `name:value` line each, `\n`-terminated, in this order. It binds the old key,
+    /// the new key, the new version and the Ed25519 key (`ed_key`, its base64 line), under its own format tag, so a record
+    /// cannot be replayed under another publisher or read as an introduction.
+    pub fn message(prev_alg: &str, prev_key: &str, alg: &str, key: &str, version: u32, ed_key: &str) -> Vec<u8> {
+        format!(
+            "battalionos-key-rotate:1\nprev-alg:{prev_alg}\nprev-key:{}\nalg:{alg}\nversion:{version}\nkey:{}\nby:{}\n",
+            prev_key.trim(),
+            key.trim(),
+            ed_key.trim()
+        )
+        .into_bytes()
     }
 }
 
@@ -130,6 +174,8 @@ pub const SIG_ALG_HYBRID: &str = "minisign-ed25519+ml-dsa-65";
 pub const PQ_ALG: &str = "ml-dsa-65";
 /// PQ-SIG-1: the FIPS 204 context string of a package's ML-DSA signature (domain separation from any other ML-DSA use).
 pub const PQ_CONTEXT: &[u8] = b"battalionos-package:1";
+/// PQ-SIG-1b: the FIPS 204 context string of the old key's signature on a [`KeyRotation`] (never valid as a package one).
+pub const PQ_ROTATE_CONTEXT: &[u8] = b"battalionos-key-rotate:1";
 
 impl FeedPlatform {
     /// The signature scheme of this platform's package: `sigAlg`, or [`DEFAULT_SIG_ALG`] when the feed does not say.

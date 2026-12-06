@@ -259,9 +259,28 @@ localStorage over `http://`.
   one a valid record introduces. With a PQ key, the package must say the hybrid `sigAlg` and carry a `signaturePq` that
   verifies, else refused (`downgrade refused`). Without one, Ed25519 alone is accepted (today's feeds), and a
   `signaturePq` the device has no key for is ignored. An unknown `sigAlg` is refused. A record not signed by the pinned
-  key is refused. A pinned PQ key wins over any later record (rotation needs its own record, signed by the pinned PQ key
-  too: not built).
+  key is refused. A pinned PQ key wins over any later introduction record; only a rotation record (PQ-SIG-1b, below)
+  replaces it.
 - **Pins:** `<home>/pq-pins.json`, keyed by the Ed25519 key's base64 line, written only after a package verified with both
   signatures. One store for the OS key and every publisher key; never removed by an app removal.
+- **Rotation (PQ-SIG-1b):** a lost or compromised ML-DSA key is replaced by a rotation record
+  `{alg, key, version, prevAlg, prevKey, signature, signaturePq}` (`KeyRotation`), offered as `publicKeyPqRotations`
+  (a list, any order) on the catalog entry and at the top of the OS `latest.json`. Both keys sign exactly
+  `battalionos-key-rotate:1\nprev-alg:<alg>\nprev-key:<old key>\nalg:<alg>\nversion:<n>\nkey:<new key>\nby:<Ed25519 key base64 line>\n`
+  (`KeyRotation::message`): `signaturePq` is the **pinned (old) ML-DSA key's** signature, FIPS 204 context
+  `battalionos-key-rotate:1` (so it can never pass as a package signature, context `battalionos-package:1`), and
+  `signature` is the **current Ed25519 key's** minisign signature. A record missing either, or edited after signing, is
+  refused. Policy (`check_rotation`, `follow_rotations` in `sig.rs`):
+  - The version must be above the pinned version (not necessarily by one). A record at or below it is history or a replay
+    and moves nothing; a package signed by its target key is refused.
+  - The device follows the chain from its pin (or a freshly introduced v1 key): at each step the one record that replaces
+    the current key with a higher version. Two records competing for one step are refused (a fork is never guessed). A
+    device that missed several rotations follows them all in one package.
+  - The package must verify under the key at the chain's end; the pin moves to it only after that (written once, at the
+    end). The retired key verifies nothing any more; Ed25519-only and non-hybrid packages stay refused as downgrades.
+  - Pluggable: both keys carry an alg tag and the message a format tag; `pq_verify` is the one place a scheme is
+    dispatched, so another scheme is one more arm (an unknown scheme is refused).
+  - Not a cure for a lost Ed25519 key, or for both keys compromised at once: Ed25519 key rotation is its own record (not
+    built). Signer side (making these records) is PQ-SIG-2's, owner-gated.
 - **Not covered:** the Android OS feed (sha256 only, ANDROID-FEED-SIG-1), Infantry plugin signatures (PQ-SIG-3), the
   signer side and keys (PQ-SIG-2, owner).

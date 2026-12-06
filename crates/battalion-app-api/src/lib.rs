@@ -15,7 +15,7 @@ pub mod settings;
 pub mod version;
 pub mod windows;
 
-pub use catalog::{Catalog, CatalogApp, Feed, FeedPlatform, KeyIntro};
+pub use catalog::{Catalog, CatalogApp, Feed, FeedPlatform, KeyIntro, KeyRotation};
 pub use compat::{ApiRequire, Compat, CompatStatus, OsApi, OS_APIS};
 pub use manifest::{Manifest, ManifestError};
 pub use runtime::{env, Health, PrepareAnswer, PrepareRequest, ReadyError, ReadyFile};

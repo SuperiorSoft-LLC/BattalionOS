@@ -37,6 +37,9 @@ pub struct OsUpdate {
     pub signature_pq: Option<String>,
     #[serde(skip)]
     pub intro: Option<battalion_app_api::KeyIntro>,
+    /// PQ-SIG-1b: the feed's `publicKeyPqRotations`, the rotation chain of the OS key's post-quantum key.
+    #[serde(skip)]
+    pub rotations: Vec<battalion_app_api::KeyRotation>,
 }
 
 /// BOS-AND-SELFUPDATE-1: where BattalionOS on Android looks for itself: `bos-android.json` (written by
@@ -91,6 +94,9 @@ struct Latest {
     /// PQ-SIG-1: the OS key's post-quantum key, introduced by (minisign-signed with) the OS key.
     #[serde(default, rename = "publicKeyPq")]
     public_key_pq: Option<battalion_app_api::KeyIntro>,
+    /// PQ-SIG-1b: the rotation records of that post-quantum key, each signed by the old PQ key and the OS key.
+    #[serde(default, rename = "publicKeyPqRotations")]
+    public_key_pq_rotations: Vec<battalion_app_api::KeyRotation>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -184,6 +190,7 @@ impl Armory {
             sig_alg: plat.sig_alg.clone(),
             signature_pq: plat.signature_pq.clone(),
             intro: latest.public_key_pq,
+            rotations: latest.public_key_pq_rotations,
         }))
     }
 
@@ -290,7 +297,7 @@ impl Armory {
         let pk_text = decode_text(&feed.pubkey, "the OS key")?;
         let sig_text = decode_text(&upd.signature, "the installer signature")?;
         // PQ-SIG-1: both signatures once the OS key has a post-quantum key (pinned, or introduced by this feed).
-        let sigs = sig::PackageSigs { sig_alg: upd.sig_alg.as_deref(), signature: &sig_text, signature_pq: upd.signature_pq.as_deref(), intro: upd.intro.as_ref() };
+        let sigs = sig::PackageSigs { sig_alg: upd.sig_alg.as_deref(), signature: &sig_text, signature_pq: upd.signature_pq.as_deref(), intro: upd.intro.as_ref(), rotations: &upd.rotations };
         sig::verify_dual(&self.paths, dest, &sigs, &pk_text)
     }
 
@@ -320,7 +327,7 @@ impl Armory {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
         }
-        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None }))
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new() }))
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a

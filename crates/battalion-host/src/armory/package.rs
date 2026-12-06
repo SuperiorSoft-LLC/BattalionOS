@@ -172,7 +172,7 @@ impl Armory {
             steps("download")?;
             self.download(plat, &part, (&app.id, op))?;
             steps("verify")?;
-            let sigs = sig::PackageSigs { sig_alg: plat.sig_alg.as_deref(), signature: &plat.signature, signature_pq: plat.signature_pq.as_deref(), intro: app.public_key_pq.as_ref() };
+            let sigs = sig::PackageSigs { sig_alg: plat.sig_alg.as_deref(), signature: &plat.signature, signature_pq: plat.signature_pq.as_deref(), intro: app.public_key_pq.as_ref(), rotations: &app.public_key_pq_rotations };
             self.verify_signature(&part, &sigs, key)?;
             steps("unpack")?;
             self.unpack(&part, &dir)?;
