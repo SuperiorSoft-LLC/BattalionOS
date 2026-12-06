@@ -384,7 +384,7 @@ impl Keystore {
         let vmk = Zeroizing::new(vault::random::<VMK_LEN>()?);
         let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let kdf = vault::KdfJson::new(&lock(&self.inner.opts).kdf)?;
-        let empty = vault::Sealed { nonce: String::new(), ct: String::new() };
+        let empty = vault::Sealed { alg: None, nonce: String::new(), ct: String::new() };
         let mut json = VaultJson { schema: vault::SCHEMA, kdf, created, id: vault::new_id()?, publics: BTreeMap::new(), wraps: vault::Wraps { passphrase: empty, latch: None } };
         json.wrap_passphrase(passphrase, &vmk, self.kdf_bounds())?;
         let items = BTreeMap::new();

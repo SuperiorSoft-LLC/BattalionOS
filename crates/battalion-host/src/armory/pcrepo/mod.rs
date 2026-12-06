@@ -770,11 +770,11 @@ fn short_endpoint(e: &str) -> String {
     rest.strip_suffix(&format!(":{DEFAULT_PORT}")).unwrap_or(rest).to_string()
 }
 
-/// The hex SHA-256 pin as unpadded base64url (43 characters).
-fn pin_b64url(hex: &str) -> String {
+/// The pin's raw digest as unpadded base64url: 43 characters for SHA-256, 64 for SHA-384 (the length names the hash;
+/// CRYPTO-TAG-1). An unreadable pin gives an empty `c`, which every phone refuses.
+fn pin_b64url(pin: &str) -> String {
     use base64::Engine;
-    let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    tls::CertPin::parse(pin).map(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(p.digest())).unwrap_or_default()
 }
 
 /// The local addresses the PC would use toward the home network and toward Tailscale. A UDP `connect` only picks a
