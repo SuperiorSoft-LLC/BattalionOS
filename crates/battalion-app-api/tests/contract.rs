@@ -151,6 +151,25 @@ fn feed_v1_refusals() {
 }
 
 #[test]
+fn feed_sig_alg_defaults_to_minisign_and_is_not_written_when_absent() {
+    // CRYPTO-INV-1: the seam for a later hybrid signature. Old feeds say nothing and mean minisign-ed25519; a feed that
+    // says it keeps it through a round trip; a feed without it writes back without it (feeds stay byte-identical).
+    let sha = "a".repeat(64);
+    let plat = |extra: Value| {
+        let mut p = json!({"url": "https://x.org/a.bosapp", "signature": "sig", "sha256": sha, "size": 10});
+        if let Value::Object(m) = extra { p.as_object_mut().unwrap().extend(m); }
+        json!({"version": "1.0.0", "contract": 1, "platforms": {P: p}}).to_string()
+    };
+    let old = Feed::parse(&plat(json!({}))).unwrap();
+    assert_eq!(old.platforms[P].sig_alg(), battalion_app_api::catalog::DEFAULT_SIG_ALG);
+    assert_eq!(old.platforms[P].sig_alg(), "minisign-ed25519");
+    assert!(!serde_json::to_string(&old).unwrap().contains("sigAlg"));
+    let new = Feed::parse(&plat(json!({"sigAlg": "minisign-ed25519+ml-dsa-65"}))).unwrap();
+    assert_eq!(new.platforms[P].sig_alg(), "minisign-ed25519+ml-dsa-65");
+    assert_eq!(Feed::parse(&serde_json::to_string(&new).unwrap()).unwrap(), new, "round trip");
+}
+
+#[test]
 fn schemas_are_valid_json_and_fixture_manifest_loads() {
     for (name, text) in schemas::ALL {
         let v: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));

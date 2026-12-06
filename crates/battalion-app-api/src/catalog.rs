@@ -84,6 +84,21 @@ pub struct FeedPlatform {
     pub signature: String,
     pub sha256: String,
     pub size: u64,
+    /// CRYPTO-INV-1: the signature scheme of `signature`. Absent = `minisign-ed25519` (every feed written so far). Nothing
+    /// writes it yet and the verifier does not branch on it; it is the seam a hybrid (Ed25519 + ML-DSA) signature uses
+    /// later (docs/security/crypto-inventory.md). Not written when absent, so feeds stay byte-identical.
+    #[serde(default, rename = "sigAlg", skip_serializing_if = "Option::is_none")]
+    pub sig_alg: Option<String>,
+}
+
+/// CRYPTO-INV-1: the scheme a feed signature without a `sigAlg` uses.
+pub const DEFAULT_SIG_ALG: &str = "minisign-ed25519";
+
+impl FeedPlatform {
+    /// The signature scheme of this platform's package: `sigAlg`, or [`DEFAULT_SIG_ALG`] when the feed does not say.
+    pub fn sig_alg(&self) -> &str {
+        self.sig_alg.as_deref().unwrap_or(DEFAULT_SIG_ALG)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
