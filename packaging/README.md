@@ -24,7 +24,7 @@ First open (`battalion-host/src/firstrun.rs`, wired in `battalion-desktop`):
 | An app fails (bad package) | the other apps still install; no marker; retry runs the rest |
 | Killed mid-install | the Armory journal is recovered first (finished or undone), then the run resumes; the marker is written last |
 | Already done | never runs again, so an app the person removed is not put back |
-| Uninstall the OS | removes the install folder only; the OS home (apps, their state, the marker) stays. OS-BIN-1: first runs `BattalionOS --remove-user-path`, which takes the OS tools folder out of the user PATH (put there only when "Also make these available in outside terminals" was on) |
+| Uninstall the OS | removes the install folder only; the OS home (apps, their state, the marker) stays. OS-BIN-1: first runs `BattalionOS --remove-user-path`, which takes the OS tools folder out of the user PATH (the registry entry; on Linux the profile.d snippet) (put there only when "Also make these available in outside terminals" was on) |
 
 Build the MSI (Windows; needs the UI built once, see `crates/battalion-desktop/ui`):
 

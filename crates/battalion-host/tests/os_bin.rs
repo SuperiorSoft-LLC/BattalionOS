@@ -84,7 +84,11 @@ fn runner_app(w: &World, id: &str, cmd: &str) -> PathBuf {
     let dir = w.root.join(format!("runner-{id}"));
     std::fs::create_dir_all(dir.join("ui")).unwrap();
     std::fs::write(dir.join("ui/index.html"), "<h1>runner</h1>").unwrap();
-    let (file, body) = script("run", &format!("call {cmd} > \"%BATTALION_STATE_DIR%\\ran.txt\""), &format!("{cmd} > \"$BATTALION_STATE_DIR/ran.txt\""));
+    let (file, body) = script(
+        "run",
+        &format!("call {cmd} > \"%BATTALION_STATE_DIR%\\ran.txt\"\r\necho %BOS_PATH%> \"%BATTALION_STATE_DIR%\\bos-path.txt\""),
+        &format!("{cmd} > \"$BATTALION_STATE_DIR/ran.txt\"\nprintf %s \"$BOS_PATH\" > \"$BATTALION_STATE_DIR/bos-path.txt\""),
+    );
     write_exec(&dir.join("bin").join(&file), &body);
     let m = json!({"manifest":1,"id":id,"name":"Runner","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1},
         "init":{"exec": format!("bin/{file}")}});
@@ -92,9 +96,30 @@ fn runner_app(w: &World, id: &str, cmd: &str) -> PathBuf {
     dir
 }
 
+/// Start `line` in the system shell the way the OS starts every process: `process::spawn` with the environment the OS builds
+/// (`tools::apply_to_env`: BOS_PATH, and the BattalionOS Path in front of PATH). Answers what it printed.
+fn run_like_the_os(w: &World, line: &str) -> String {
+    let mut env: Vec<(String, String)> = Vec::new();
+    tools::apply_to_env(&w.paths, &mut env);
+    let out = w.root.join("spawn-out.txt");
+    let _ = std::fs::remove_file(&out);
+    let (exe, args): (PathBuf, Vec<std::ffi::OsString>) = if cfg!(windows) {
+        let bat = w.root.join("spawn-line.cmd");
+        std::fs::write(&bat, format!("@{line} > \"{}\"\r\n", out.display())).unwrap();
+        (bat, vec![])
+    } else {
+        (PathBuf::from("/bin/sh"), vec!["-c".into(), format!("{line} > '{}'", out.display()).into()])
+    };
+    let log = w.root.join("spawn.log");
+    let mut sp = battalion_host::process::spawn(&battalion_host::process::Spec { exe: &exe, args, cwd: &w.root, env: &env, env_remove: &[], log: &log, rotate: None, stdin_piped: false }).unwrap();
+    assert!(sp.child.wait().unwrap().success(), "{line}: {}", std::fs::read_to_string(&log).unwrap_or_default());
+    std::fs::read_to_string(&out).unwrap_or_default()
+}
+
+/// The real file the tool runs (under lib/<app>/), read through `tools.find`'s `target`.
 fn tool_text(w: &World, cmd: &str) -> String {
     let t = tools::find(&w.paths, cmd).unwrap_or_else(|| panic!("{cmd} is on the BattalionOS Path"));
-    std::fs::read_to_string(&t.path).unwrap()
+    std::fs::read_to_string(t.target.expect("a tool of the OS tools folder names its real file")).unwrap()
 }
 
 #[test]
@@ -108,6 +133,19 @@ fn os_bin_1_a_cli_tool_installs_resolves_runs_by_bare_name_swaps_and_goes() {
     assert_eq!(PathBuf::from(&t.dir), w.paths.bin());
     assert_eq!(t.app.as_deref(), Some("tool-maker"));
     assert!(tool_text(&w, "hello-tool").contains("hello-v1"));
+    // the layout: the real file under lib/<app>/ (as in the package), the bin entry a link (Unix) or a .cmd shim (Windows)
+    let (file, _) = script("hello-tool", "", "");
+    let real = w.paths.lib_dir("tool-maker").unwrap().join("tools").join(&file);
+    assert!(real.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let link = w.paths.bin().join("hello-tool");
+        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("../lib/tool-maker/tools/hello-tool"));
+        assert!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o111 != 0, "executable");
+    }
+    #[cfg(windows)]
+    assert!(std::fs::read_to_string(w.paths.bin().join("hello-tool.cmd")).unwrap().contains(r"..\lib\tool-maker\tools\hello-tool.cmd"));
 
     // the capability (bos.tools): any app, no permission, from a process part or a page
     let d = Dispatch::new(vec![Arc::new(ToolsCap::new(w.paths.clone()))], Events::new(8));
@@ -119,10 +157,14 @@ fn os_bin_1_a_cli_tool_installs_resolves_runs_by_bare_name_swaps_and_goes() {
     assert_eq!(listed["path"][0], w.paths.bin().display().to_string());
     assert!(listed["tools"].as_array().unwrap().iter().any(|t| t["name"] == "hello-tool"));
 
-    // a process the OS starts (another app's init) runs it by its bare name
-    a.install_from_path(&runner_app(&w, "runner", "hello-tool"), &yes()).unwrap();
-    let ran = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("ran.txt")).unwrap();
-    assert!(ran.contains("hello-v1"), "the init ran the tool by bare name: {ran:?}");
+    // a process the OS starts runs it by its bare name: started the OS's own way (process::spawn + the OS environment) on every
+    // platform, and as another app's init where an unpacked package keeps its init runnable (Windows; see BOS-LINUX-EXEC-1)
+    assert!(run_like_the_os(&w, "hello-tool").contains("hello-v1"));
+    if cfg!(windows) {
+        a.install_from_path(&runner_app(&w, "runner", "hello-tool"), &yes()).unwrap();
+        let ran = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("ran.txt")).unwrap();
+        assert!(ran.contains("hello-v1"), "the init ran the tool by bare name: {ran:?}");
+    }
 
     // update swaps it
     a.install_from_path(&tool_app(&w, "maker", "tool-maker", "1.1.0", "hello-tool", "hello-v2"), &yes()).unwrap();
@@ -149,6 +191,8 @@ fn os_bin_1_a_cli_tool_installs_resolves_runs_by_bare_name_swaps_and_goes() {
     a.remove("tool-maker", &RemoveOptions::default()).unwrap();
     assert!(tools::find(&w.paths, "hello-tool").is_none());
     assert!(!tools::records(&w.paths).contains_key("hello-tool"));
+    assert!(!w.paths.lib_dir("tool-maker").unwrap().exists(), "lib/<app> goes with its last tool");
+    assert!(w.paths.etc().join("tools.json").is_file());
     // and the rival installs now that the name is free
     a.install_from_path(&tool_app(&w, "rival", "rival-app", "1.0.0", "hello-tool", "rival"), &yes()).unwrap();
     assert_eq!(tools::find(&w.paths, "hello-tool").unwrap().app.as_deref(), Some("rival-app"));
@@ -171,9 +215,17 @@ fn os_bin_1_a_persons_folder_follows_the_os_tools_folder_and_applies_to_the_next
     let (file, body) = script("mine", "echo mine", "echo mine");
     write_exec(&mine.join(&file), &body);
     tools::set_folders(&w.paths, &[mine.display().to_string()]).unwrap();
-    // no restart: the next process the OS starts gets it
+    // no restart: the next process the OS starts gets it, and BOS_PATH
+    assert!(run_like_the_os(&w, "mine").contains("mine"));
+    let bos = run_like_the_os(&w, if cfg!(windows) { "echo %BOS_PATH%" } else { "printf %s \"$BOS_PATH\"" });
+    assert_eq!(std::env::split_paths(bos.trim()).collect::<Vec<_>>(), vec![w.paths.bin(), mine.clone()], "BOS_PATH reaches the process, in PATH syntax");
+    if !cfg!(windows) {
+        return;
+    }
     w.armory().install_from_path(&runner_app(&w, "runner", "mine"), &yes()).unwrap();
     let ran = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("ran.txt")).unwrap();
     assert!(ran.contains("mine"), "{ran:?}");
+    let bos = std::fs::read_to_string(w.paths.data_dir("runner").unwrap().join("bos-path.txt")).unwrap();
+    assert_eq!(std::env::split_paths(bos.trim()).collect::<Vec<_>>(), vec![w.paths.bin(), mine.clone()], "BOS_PATH reaches the process, in PATH syntax");
     assert_eq!(tools::view(&w.paths).folders.len(), 2);
 }

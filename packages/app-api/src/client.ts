@@ -132,6 +132,8 @@ export interface Tool {
   path: string;
   dir: string;
   app?: string;
+  /** The real file a tool of the OS tools folder runs (`<home>/lib/<app>/...`); its entry is a link (a `.cmd` shim on Windows). */
+  target?: string;
   shadowed: boolean;
 }
 export interface ToolsApi {

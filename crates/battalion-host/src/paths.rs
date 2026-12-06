@@ -2,7 +2,10 @@
 //! The on-disk layout, per user, no admin. `BATTALION_HOME` overrides the root (every test uses it).
 //!
 //! ```text
-//! <home>/os.json  installed.json  journal.jsonl  os.lock  logs/  catalog/  staging/  bin/
+//! <home>/os.json  installed.json  journal.jsonl  os.lock  logs/  catalog/  staging/
+//! <home>/bin/                        OS-BIN-1: the OS tools folder (first on the BattalionOS Path): links into lib/
+//! <home>/lib/<id>/                   OS-BIN-1: a package's tool files (the real files bin/ links to)
+//! <home>/etc/  share/                OS-BIN-1: the OS's own config (etc/tools.json) and shared data
 //! <home>/apps/<id>/<version>/        immutable package contents
 //! <home>/apps/<id>/current.json      {version, previous, state, publicKey}
 //! <home>/apps/<id>/app.lock          one writer per app
@@ -87,6 +90,25 @@ impl Paths {
     pub fn apps(&self) -> PathBuf {
         self.root.join("apps")
     }
+    /// OS-BIN-1: the packages' tool files, one folder per app (`lib/<id>`).
+    pub fn lib(&self) -> PathBuf {
+        self.root.join("lib")
+    }
+    pub fn lib_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
+        if valid_id(id) {
+            Ok(self.lib().join(id))
+        } else {
+            Err(BadAppId(id.to_string()))
+        }
+    }
+    /// OS-BIN-1: the OS's own configuration files.
+    pub fn etc(&self) -> PathBuf {
+        self.root.join("etc")
+    }
+    /// OS-BIN-1: data the OS shares between apps.
+    pub fn share(&self) -> PathBuf {
+        self.root.join("share")
+    }
 
     // Per app. The id is checked first: it becomes a folder name, so `..` never gets in.
     fn app(&self, id: &str) -> Result<PathBuf, BadAppId> {
@@ -139,7 +161,7 @@ impl Paths {
 
     /// Create the fixed folders.
     pub fn ensure(&self) -> std::io::Result<()> {
-        for d in [self.root.clone(), self.logs(), self.catalog_dir(), self.staging(), self.bin(), self.apps()] {
+        for d in [self.root.clone(), self.logs(), self.catalog_dir(), self.staging(), self.bin(), self.apps(), self.lib(), self.etc(), self.share()] {
             std::fs::create_dir_all(d)?;
         }
         Ok(())

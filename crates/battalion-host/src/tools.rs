@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! OS-BIN-1: the BattalionOS Path, the OS's own search path for command-line tools. Knows no app and no tool by name.
 //!
+//! Linux first: the layout is an FHS-style tree under the OS home; Windows and macOS map onto it.
+//!
 //! ```text
 //! BattalionOS Path = [<home>/bin (the OS tools folder, always first, cannot be removed), os.json path.folders...]
+//! <home>/bin/<name>            -> ../lib/<app>/<file>    a symbolic link (Windows: <name>.cmd, a shim running it)
+//! <home>/lib/<app>/<file>      the real file, copied from the package, executable (ELF or shebang script)
+//! <home>/etc/tools.json        who placed each tool ({name: {app, version, file, target}})
 //!
-//! app.json cli: [{name, exec | files.<platform>}]
-//!   install / update / rollback  ── sync(app) ──>  <home>/bin/<name><ext>      owner kept in <home>/tools.json
-//!   remove                       ── sync(app) ──>  its tools taken out
+//! app.json cli: [{name, exec (the Linux file, primary), files.<platform | os>? (overrides)}]
+//!   install / update / rollback  ── sync(app) ──>  lib/<app>/ + bin/ follow the current version
+//!   remove                       ── sync(app) ──>  its tools and lib/<app> taken out
 //!   a name another app owns      ── refused before anything is placed (ToolError::Clash)
 //!
 //! every process the OS starts (process::spawn: app workers, an install's init, and what they start)
-//!   PATH = BattalionOS Path + the PATH it would have had
-//! apps: tools.find {name} -> {name, path, dir, app} | not_found;  tools.list -> {path, tools}   (bos.tools 1.0.0)
+//!   BOS_PATH = the BattalionOS Path (PATH syntax: ':' on Unix, ';' on Windows)
+//!   PATH     = BOS_PATH + the PATH it would have had
+//! apps: tools.find {name} -> {name, path, dir, app, target} | not_found;  tools.list -> {path, tools}   (bos.tools 1.0.0)
 //! ```
 //!
 //! The Path is read from os.json at each start, so a change in Settings applies to the next process the OS starts, with no
@@ -140,9 +146,17 @@ pub fn path_value(paths: &Paths, base: Option<&std::ffi::OsStr>) -> String {
     join_path(&os_path(paths), base).to_string_lossy().into_owned()
 }
 
-/// Put the BattalionOS Path in front of the `PATH` of `env` (the variables a process is started with on top of the inherited
-/// ones): an existing `PATH` entry there is the base, else the OS's own PATH. The name keeps the case Windows uses (`Path`).
+/// The BattalionOS Path as one value in PATH syntax (`:` on Unix, `;` on Windows): what `BOS_PATH` holds.
+pub fn bos_path(paths: &Paths) -> String {
+    join_path(&os_path(paths), None).to_string_lossy().into_owned()
+}
+
+/// Give `env` (the variables a process is started with on top of the inherited ones) `BOS_PATH`, and put the BattalionOS Path in
+/// front of its `PATH`: an existing `PATH` entry there is the base, else the OS's own PATH. The name keeps the case Windows uses
+/// (`Path`).
 pub fn apply_to_env(paths: &Paths, env: &mut Vec<(String, String)>) {
+    env.retain(|(k, _)| k != battalion_app_api::env::BOS_PATH);
+    env.push((battalion_app_api::env::BOS_PATH.into(), bos_path(paths)));
     let at = env.iter().position(|(k, _)| k.eq_ignore_ascii_case("PATH"));
     let inherited = std::env::var_os("PATH");
     let base: Option<OsString> = at.map(|i| OsString::from(env[i].1.clone())).or(inherited);
@@ -160,26 +174,28 @@ fn path_var_name() -> String {
 
 // ---- tools of apps -----------------------------------------------------------------------------------------------------------
 
-/// One tool the OS placed: which app (and version) it came from and its file name in the OS tools folder.
+/// One tool the OS placed: which app (and version) it came from, its entry in the OS tools folder (`file`: `<name>`, a link, on
+/// Unix; `<name>.cmd`, a shim, on Windows) and its real file under `lib/<app>/` (`target`, `/`-separated, as in the package).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRecord {
     pub app: String,
     pub version: String,
     pub file: String,
+    pub target: String,
 }
 
-/// `<home>/tools.json`: tool name -> who placed it.
+/// `<home>/etc/tools.json`: tool name -> who placed it.
 pub fn records(paths: &Paths) -> BTreeMap<String, ToolRecord> {
     store::read_json(&tools_json(paths)).ok().flatten().unwrap_or_default()
 }
 
 fn tools_json(paths: &Paths) -> PathBuf {
-    paths.root().join("tools.json")
+    paths.etc().join("tools.json")
 }
 
 /// The tools `manifest` ships on `platform`: (name, file in the package).
 pub fn planned(manifest: &Manifest, platform: &str) -> Vec<(String, String)> {
-    manifest.cli.iter().filter_map(|c| c.file_for(platform).map(|f| (c.name.clone(), f.to_string()))).collect()
+    manifest.cli.iter().filter_map(|c| c.file_for(platform).map(|f| (c.name.clone(), f.replace('\\', "/")))).collect()
 }
 
 /// Refuse `manifest` when one of its tools has a name another installed app already ships. Asked before anything is placed.
@@ -214,12 +230,10 @@ pub struct SyncReport {
     pub clashes: Vec<String>,
 }
 
-/// Make the OS tools folder hold exactly the tools of app `id`'s current version (none when it is not installed): its old tools
-/// out, its current ones in. Install, update, rollback and remove each end with this, so the folder follows `current.json`.
+/// Make `lib/<id>/` and the OS tools folder hold exactly the tools of app `id`'s current version (none when it is not installed):
+/// its old tools out, its current ones in. Install, update, rollback and remove each end with this, so both follow `current.json`.
 pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolError> {
-    if !valid_id(id) {
-        return Err(ToolError::Io(format!("app id '{id}' is not allowed")));
-    }
+    let lib = paths.lib_dir(id).map_err(|e| ToolError::Io(e.to_string()))?;
     let mut recs = records(paths);
     let current = Current::load(&paths.current_json(id).map_err(|e| ToolError::Io(e.to_string()))?).map_err(io)?.filter(|c| !matches!(c.state, AppState::Absent | AppState::Removing));
     let (version, dir, wanted) = match &current {
@@ -236,30 +250,38 @@ pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolE
     // Out: every tool of this app that is not wanted any more, or comes from another version.
     let mine: Vec<(String, ToolRecord)> = recs.iter().filter(|(_, r)| r.app == id).map(|(n, r)| (n.clone(), r.clone())).collect();
     for (name, r) in mine {
-        let keep = r.version == version && wanted.iter().any(|(n, f)| *n == name && file_name(&name, f) == r.file);
+        let keep = r.version == version && wanted.iter().any(|(n, f)| *n == name && *f == r.target) && entry_present(&bin.join(&r.file));
         if !keep {
             remove_tool(&bin.join(&r.file)).map_err(io)?;
+            remove_tool(&lib.join(&r.target)).map_err(io)?;
             recs.remove(&name);
             if !wanted.iter().any(|(n, _)| *n == name) {
                 report.removed.push(name);
             }
         }
     }
-    // In: each wanted tool not owned by another app.
+    // In: each wanted tool not owned by another app: the real file under lib/<id>/, then its entry in bin/.
     for (name, f) in &wanted {
         if let Some(r) = recs.get(name) {
             if r.app != id {
                 report.clashes.push(name.clone());
-                continue;
             }
-            continue; // already placed from this version
+            continue; // another app's, or already placed from this version
         }
         let src = dir.join(f);
-        let file = file_name(name, f);
-        place_tool(&src, &bin.join(&file)).map_err(|e| ToolError::Io(format!("could not place the command '{name}' from {}: {e}", src.display())))?;
-        recs.insert(name.clone(), ToolRecord { app: id.into(), version: version.clone(), file });
+        let real = lib.join(f);
+        let fail = |e: std::io::Error| ToolError::Io(format!("could not place the command '{name}' from {}: {e}", src.display()));
+        if let Some(parent) = real.parent() {
+            std::fs::create_dir_all(parent).map_err(fail)?;
+        }
+        place_tool(&src, &real).map_err(fail)?;
+        let file = entry_name(name);
+        link_tool(&bin.join(&file), id, f).map_err(fail)?;
+        recs.insert(name.clone(), ToolRecord { app: id.into(), version: version.clone(), file, target: f.clone() });
         report.placed.push(name.clone());
     }
+    prune_empty(&lib);
+    std::fs::create_dir_all(paths.etc()).map_err(io)?;
     store::write_json(&tools_json(paths), &recs).map_err(io)?;
     Ok(report)
 }
@@ -274,17 +296,52 @@ pub fn sync_all(paths: &Paths, platform: &str) -> Vec<(String, String)> {
     ids.into_iter().filter_map(|id| sync(paths, &id, platform).err().map(|e| (id, e.to_string()))).collect()
 }
 
-/// The file name of tool `name` in the OS tools folder: the name plus the extension of its file in the package (`.exe`, `.cmd`),
-/// so Windows runs it by its bare name; no extension elsewhere unless the package file has one.
-fn file_name(name: &str, package_file: &str) -> String {
-    match Path::new(package_file).extension().and_then(|e| e.to_str()) {
-        Some(ext) if !ext.is_empty() => format!("{name}.{}", ext.to_ascii_lowercase()),
-        _ => name.to_string(),
+/// The entry of tool `name` in the OS tools folder: `<name>` (a symbolic link) on Unix, `<name>.cmd` (a shim) on Windows.
+fn entry_name(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.cmd") } else { name.to_string() }
+}
+
+/// The entry exists (a link counts even when its target is gone: it is replaced the same way).
+fn entry_present(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// Make `entry` run `lib/<id>/<target>`. Unix: a relative symbolic link `../lib/<id>/<target>` (a copy where the file system has
+/// no links). Windows: a `.cmd` shim that runs the real file with every argument and hands back its exit code.
+fn link_tool(entry: &Path, id: &str, target: &str) -> std::io::Result<()> {
+    if entry_present(entry) {
+        remove_tool(entry)?;
+    }
+    #[cfg(unix)]
+    {
+        let rel = PathBuf::from("..").join("lib").join(id).join(target);
+        match std::os::unix::fs::symlink(&rel, entry) {
+            Ok(()) => Ok(()),
+            Err(_) => std::fs::copy(entry.parent().unwrap_or(Path::new(".")).join(&rel), entry).map(|_| ()),
+        }
+    }
+    #[cfg(windows)]
+    {
+        crate::store::write_atomic(entry, shim(id, target).as_bytes())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (entry, id, target);
+        Err(std::io::Error::other("no tool links on this platform"))
     }
 }
 
-/// Copy `src` to `dst` through a temporary file. A tool that is running cannot be replaced on Windows, but it can be renamed: the
-/// old file is moved aside first (and deleted when it can be).
+/// The Windows shim of `lib/<id>/<target>`: a batch target is `call`ed (so the shim's caller gets control back), anything else run
+/// directly. `%~dp0` is the OS tools folder, so the shim keeps working when the OS home moves.
+pub fn shim(id: &str, target: &str) -> String {
+    let t = target.replace('/', "\\");
+    let lower = t.to_ascii_lowercase();
+    let call = if lower.ends_with(".cmd") || lower.ends_with(".bat") { "call " } else { "" };
+    format!("@{call}\"%~dp0..\\lib\\{id}\\{t}\" %*\r\n")
+}
+
+/// Copy `src` to `dst` through a temporary file, executable on Unix. A tool that is running cannot be replaced on Windows, but it can
+/// be renamed: the old file is moved aside first (and deleted when it can be).
 fn place_tool(src: &Path, dst: &Path) -> std::io::Result<()> {
     if !src.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the package has no such file"));
@@ -297,13 +354,13 @@ fn place_tool(src: &Path, dst: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     }
-    if dst.exists() {
+    if entry_present(dst) {
         remove_tool(dst)?;
     }
     std::fs::rename(&tmp, dst)
 }
 
-/// Take a tool out. A running one (Windows keeps its file) is renamed aside and deleted on a later sync.
+/// Take a file or link out. A running tool (Windows keeps its file) is renamed aside and deleted on a later sync.
 fn remove_tool(p: &Path) -> std::io::Result<()> {
     sweep_aside(p.parent().unwrap_or(Path::new(".")));
     match std::fs::remove_file(p) {
@@ -326,6 +383,17 @@ fn sweep_aside(dir: &Path) {
     }
 }
 
+/// Remove the empty folders under `dir`, and `dir` itself when it ends up empty (a removed app leaves no `lib/<id>`).
+fn prune_empty(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            prune_empty(&e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir); // only succeeds when empty
+}
+
 // ---- finding tools -----------------------------------------------------------------------------------------------------------
 
 /// One tool on the BattalionOS Path.
@@ -337,6 +405,9 @@ pub struct Tool {
     /// The app that placed it (tools of the OS tools folder only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// The real file a tool of the OS tools folder runs (`<home>/lib/<app>/...`): the entry is a link or a shim to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     /// An earlier folder has a tool of the same name: this one is never found by its bare name.
     pub shadowed: bool,
 }
@@ -377,6 +448,14 @@ fn tool_name(file: &Path, exts: &[String]) -> Option<String> {
     }
 }
 
+/// The app and the real file of a tool of the OS tools folder.
+fn owner(paths: &Paths, rec: Option<&ToolRecord>) -> (Option<String>, Option<String>) {
+    match rec {
+        Some(r) => (Some(r.app.clone()), paths.lib_dir(&r.app).ok().map(|l| l.join(&r.target).display().to_string())),
+        None => (None, None),
+    }
+}
+
 /// Every tool on the BattalionOS Path, folder by folder in Path order.
 pub fn list(paths: &Paths) -> Vec<Tool> {
     let recs = records(paths);
@@ -394,8 +473,9 @@ pub fn list(paths: &Paths) -> Vec<Tool> {
             if !shadowed {
                 seen.push(key);
             }
-            let app = if same_dir(&dir, &bin) { recs.get(&name).filter(|r| p.file_name().is_some_and(|f| f.to_string_lossy() == r.file)).map(|r| r.app.clone()) } else { None };
-            out.push(Tool { name, path: p.display().to_string(), dir: dir.display().to_string(), app, shadowed });
+            let rec = if same_dir(&dir, &bin) { recs.get(&name).filter(|r| p.file_name().is_some_and(|f| f.to_string_lossy() == r.file)) } else { None };
+            let (app, target) = owner(paths, rec);
+            out.push(Tool { name, path: p.display().to_string(), dir: dir.display().to_string(), app, target, shadowed });
         }
     }
     out
@@ -422,8 +502,8 @@ pub fn find(paths: &Paths, name: &str) -> Option<Tool> {
         }
         for p in cands {
             if let Some(n) = tool_name(&p, &exts) {
-                let app = if same_dir(&dir, &bin) { recs.get(&n).map(|r| r.app.clone()) } else { None };
-                return Some(Tool { name: n, path: p.display().to_string(), dir: dir.display().to_string(), app, shadowed: false });
+                let (app, target) = owner(paths, if same_dir(&dir, &bin) { recs.get(&n) } else { None });
+                return Some(Tool { name: n, path: p.display().to_string(), dir: dir.display().to_string(), app, target, shadowed: false });
             }
         }
     }
@@ -577,6 +657,37 @@ mod tests {
         let got: Vec<PathBuf> = std::env::split_paths(&env[0].1).collect();
         assert_eq!(got[0], p.bin());
         assert_eq!(got.len(), 2);
+    }
+
+    #[test]
+    fn every_start_gets_bos_path_in_path_syntax() {
+        let (d, p) = home();
+        let mine = d.path().join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        set_folders(&p, &[mine.display().to_string()]).unwrap();
+        let mut env = vec![("BOS_PATH".to_string(), "stale".to_string())];
+        apply_to_env(&p, &mut env);
+        let bos: Vec<&(String, String)> = env.iter().filter(|(k, _)| k == "BOS_PATH").collect();
+        assert_eq!(bos.len(), 1);
+        assert_eq!(std::env::split_paths(&bos[0].1).collect::<Vec<_>>(), vec![p.bin(), mine]);
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        assert!(bos[0].1.contains(sep));
+    }
+
+    #[test]
+    fn the_windows_shim_runs_the_real_file_with_every_argument() {
+        assert_eq!(shim("maker", "bin/tool.exe"), "@\"%~dp0..\\lib\\maker\\bin\\tool.exe\" %*\r\n");
+        assert!(shim("maker", "tools/run.CMD").starts_with("@call "));
+    }
+
+    #[test]
+    fn linux_first_the_primary_file_is_used_unless_an_override_names_the_platform_or_os() {
+        let m: Manifest = serde_json::from_value(json!({"manifest":1,"id":"a","name":"A","version":"1.0.0","contract":{"min":1,"max":1},
+            "cli":[{"name":"t","exec":"bin/t","files":{"windows":"bin/t.exe","macos-aarch64":"bin/t-mac"}}]})).unwrap();
+        assert_eq!(planned(&m, "linux-x86_64"), vec![("t".to_string(), "bin/t".to_string())]);
+        assert_eq!(planned(&m, "windows-x86_64")[0].1, "bin/t.exe");
+        assert_eq!(planned(&m, "macos-aarch64")[0].1, "bin/t-mac");
+        assert_eq!(planned(&m, "macos-x86_64")[0].1, "bin/t");
     }
 
     #[test]

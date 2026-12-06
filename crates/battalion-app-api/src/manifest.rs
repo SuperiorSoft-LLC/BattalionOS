@@ -269,10 +269,11 @@ fn default_schema() -> u32 {
     1
 }
 
-/// OS-BIN-1: one command-line tool the app ships. The Armory puts it in the OS tools folder (`<home>/bin`, the first folder of
-/// the BattalionOS Path) on install, update and rollback, and takes it out on remove; the OS never starts it on its own.
-/// `name` follows the `id` rule and is the command people type. The file is `files.<platform>` (`windows-x86_64`, ...) when
-/// given, else `exec` (one file for every platform). A platform with neither carries no such tool.
+/// OS-BIN-1: one command-line tool the app ships. Linux first: `exec` is the primary file (an ELF binary or a shebang script,
+/// executable), used on every platform that has no override; `files` holds the optional overrides, keyed by platform key
+/// (`windows-x86_64`) or by OS alone (`windows`, `macos`). The Armory puts the file under `<home>/lib/<app id>/` and links it as
+/// `<home>/bin/<name>` (a `.cmd` shim on Windows) on install, update and rollback, and takes it out on remove; the OS never starts
+/// it on its own. `name` follows the `id` rule and is the command people type. A platform with neither carries no such tool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CliSpec {
     pub name: String,
@@ -283,9 +284,11 @@ pub struct CliSpec {
 }
 
 impl CliSpec {
-    /// The file of this tool in the package for platform `platform`, when it has one there.
+    /// The file of this tool in the package for platform `platform` (`linux-x86_64`): `files.<platform>`, else `files.<os>`, else
+    /// the primary `exec`.
     pub fn file_for(&self, platform: &str) -> Option<&str> {
-        self.files.get(platform).or(self.exec.as_ref()).map(String::as_str).filter(|f| !f.trim().is_empty())
+        let os = platform.split('-').next().unwrap_or(platform);
+        self.files.get(platform).or_else(|| self.files.get(os)).or(self.exec.as_ref()).map(String::as_str).filter(|f| !f.trim().is_empty())
     }
 }
 

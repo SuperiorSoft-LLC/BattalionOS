@@ -4,12 +4,14 @@
 //! `--remove-user-path`, run by the MSI) takes that entry out again. Nothing else of the person's PATH is ever touched.
 //!
 //! ```text
+//! Linux     ONE snippet, battalionos-path.sh: /etc/profile.d (a system install, run as root) or ~/.profile.d (a user install;
+//!           ~/.profile gets a marked block that sources ~/.profile.d/*.sh when it does not already)
+//! macOS     the same, with ~/.zprofile as the user profile (zsh)
 //! Windows   HKCU\Environment Path (REG_EXPAND_SZ), then WM_SETTINGCHANGE "Environment" so new terminals see it
-//! Unix      a marked block in ~/.profile:  # >>> BattalionOS Path >>>  export PATH="<bin>:$PATH"  # <<< BattalionOS Path <<<
 //! Android   none: apps reach the tools through the capability only
 //! ```
 //!
-//! Every store is behind [`UserPath`], and the list logic behind [`EnvValue`], so tests run on a fake value and a temp profile:
+//! Every store is behind [`UserPath`], and the list logic behind [`EnvValue`], so tests run on a fake value and temp folders:
 //! no test ever reads or writes the real PATH or registry.
 
 use crate::tools::{PathSettings, ToolError};
@@ -88,71 +90,105 @@ impl<V: EnvValue> UserPath for PathList<V> {
     }
 }
 
-const BEGIN: &str = "# >>> BattalionOS Path >>>";
-const END: &str = "# <<< BattalionOS Path <<<";
+/// The snippet's file name in a `profile.d` folder.
+pub const SNIPPET: &str = "battalionos-path.sh";
+const BEGIN: &str = "# >>> BattalionOS profile.d >>>";
+const END: &str = "# <<< BattalionOS profile.d <<<";
 
-/// The Unix store: a marked block in a shell profile. Only the block is ever written; the rest of the file is the person's.
-pub struct ProfileSnippet {
-    pub file: PathBuf,
+/// The Linux store (and the Unix one in general): ONE snippet, `<dir>/battalionos-path.sh`, that a login shell sources. A system
+/// install writes it to `/etc/profile.d` (`loader: None`: the system profile sources that folder). A user install writes it to
+/// `~/.profile.d`, and when the person's profile (`loader`: `~/.profile`, `~/.zprofile` on macOS) does not source that folder yet,
+/// adds a marked block that does, taken out again with the snippet when nothing else is in the folder.
+pub struct ProfileD {
+    pub dir: PathBuf,
+    pub loader: Option<PathBuf>,
 }
 
-impl ProfileSnippet {
-    fn text(&self) -> io::Result<String> {
-        match std::fs::read_to_string(&self.file) {
+impl ProfileD {
+    fn snippet(&self) -> PathBuf {
+        self.dir.join(SNIPPET)
+    }
+    fn read(p: &Path) -> io::Result<String> {
+        match std::fs::read_to_string(p) {
             Ok(t) => Ok(t),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(e),
         }
     }
-    /// The file without our block.
+    /// The text without our marked block.
     fn without_block(text: &str) -> String {
         let mut out = String::new();
         let mut inside = false;
         for line in text.lines() {
-            if line.trim() == BEGIN {
-                inside = true;
-                continue;
-            }
-            if line.trim() == END {
-                inside = false;
-                continue;
-            }
-            if !inside {
-                out.push_str(line);
-                out.push('\n');
+            match line.trim() {
+                l if l == BEGIN => inside = true,
+                l if l == END => inside = false,
+                _ if !inside => {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                _ => {}
             }
         }
         out
     }
+    fn sh_quote(p: &Path) -> String {
+        format!("'{}'", p.display().to_string().replace('\'', "'\\''"))
+    }
 }
 
-impl UserPath for ProfileSnippet {
+/// The snippet: `dir` in front of PATH once, as `BOS_PATH` too. POSIX sh, so every login shell reads it.
+pub fn snippet_text(dir: &Path) -> String {
+    let d = ProfileD::sh_quote(dir);
+    format!("# BattalionOS Path: the OS tools folder for terminals BattalionOS did not open. Written by BattalionOS\n# (Settings > Path > Also make these available in outside terminals); turning that off removes this file.\nBOS_PATH={d}\ncase \":$PATH:\" in\n  *\":$BOS_PATH:\"*) ;;\n  *) PATH=\"$BOS_PATH:$PATH\" ;;\nesac\nexport BOS_PATH PATH\n")
+}
+
+impl UserPath for ProfileD {
     fn has(&self, dir: &Path) -> io::Result<bool> {
-        let t = self.text()?;
-        Ok(t.contains(BEGIN) && t.contains(&dir.display().to_string()))
+        Ok(Self::read(&self.snippet())?.contains(&Self::sh_quote(dir)))
     }
     fn add(&self, dir: &Path) -> io::Result<()> {
-        if self.has(dir)? {
-            return Ok(());
+        std::fs::create_dir_all(&self.dir)?;
+        crate::store::write_atomic(&self.snippet(), snippet_text(dir).as_bytes())?;
+        if let Some(l) = &self.loader {
+            let t = Self::read(l)?;
+            if !t.contains(".profile.d") {
+                let mut t = t;
+                if !t.is_empty() && !t.ends_with('\n') {
+                    t.push('\n');
+                }
+                let d = Self::sh_quote(&self.dir);
+                t.push_str(&format!("{BEGIN}\nfor f in {d}/*.sh; do [ -r \"$f\" ] && . \"$f\"; done; unset f\n{END}\n"));
+                crate::store::write_atomic(l, t.as_bytes())?;
+            }
         }
-        let mut t = Self::without_block(&self.text()?);
-        if !t.is_empty() && !t.ends_with('\n') {
-            t.push('\n');
-        }
-        let d = dir.display().to_string().replace('"', "\\\"");
-        t.push_str(&format!("{BEGIN}\nexport PATH=\"{d}:$PATH\"\n{END}\n"));
-        crate::store::write_atomic(&self.file, t.as_bytes())
+        Ok(())
     }
     fn remove(&self, _dir: &Path) -> io::Result<()> {
-        let t = self.text()?;
-        if !t.contains(BEGIN) {
-            return Ok(());
+        match std::fs::remove_file(self.snippet()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
-        crate::store::write_atomic(&self.file, Self::without_block(&t).as_bytes())
+        if let Some(l) = &self.loader {
+            let others = std::fs::read_dir(&self.dir).map(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "sh"))).unwrap_or(false);
+            let t = Self::read(l)?;
+            if !others && t.contains(BEGIN) {
+                crate::store::write_atomic(l, Self::without_block(&t).as_bytes())?;
+            }
+            let _ = std::fs::remove_dir(&self.dir); // only when empty
+        }
+        Ok(())
     }
     fn describe(&self) -> String {
-        self.file.display().to_string()
+        self.snippet().display().to_string()
     }
+}
+
+/// Linux: whether this process runs as root (the `Uid:` line of `/proc/self/status`), so the OS is a system install.
+#[cfg(all(unix, not(target_os = "android")))]
+fn is_root() -> bool {
+    std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with("Uid:")).and_then(|l| l.split_whitespace().nth(1)).map(|u| u == "0")).unwrap_or(false)
 }
 
 /// The person's real user PATH on this device; `None` where there is none to change (Android).
@@ -163,8 +199,14 @@ pub fn system() -> Option<Box<dyn UserPath>> {
     }
     #[cfg(all(unix, not(target_os = "android")))]
     {
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-        Some(Box::new(ProfileSnippet { file: PathBuf::from(home).join(".profile") }))
+        let etc = PathBuf::from("/etc/profile.d");
+        if is_root() && etc.is_dir() {
+            return Some(Box::new(ProfileD { dir: etc, loader: None }));
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+        // macOS maps onto the same design: zsh, its login shell, reads ~/.zprofile instead of ~/.profile.
+        let loader = home.join(if cfg!(target_os = "macos") { ".zprofile" } else { ".profile" });
+        Some(Box::new(ProfileD { dir: home.join(".profile.d"), loader: Some(loader) }))
     }
     #[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
     {
@@ -360,18 +402,50 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_block_is_added_once_and_removed_leaving_the_rest() {
+    fn a_user_install_writes_one_snippet_and_a_loader_only_when_the_profile_has_none() {
         let d = tempfile::tempdir().unwrap();
-        let f = d.path().join(".profile");
-        std::fs::write(&f, "alias ll='ls -l'\n").unwrap();
-        let s = ProfileSnippet { file: f.clone() };
-        s.add(Path::new("/h/bin")).unwrap();
-        s.add(Path::new("/h/bin")).unwrap();
-        let t = std::fs::read_to_string(&f).unwrap();
+        let profile = d.path().join(".profile");
+        std::fs::write(&profile, "alias ll='ls -l'\n").unwrap();
+        let s = ProfileD { dir: d.path().join(".profile.d"), loader: Some(profile.clone()) };
+        let bin = Path::new("/home/me/.local/share/BattalionOS/bin");
+        s.add(bin).unwrap();
+        s.add(bin).unwrap();
+        assert!(s.has(bin).unwrap());
+        let snip = std::fs::read_to_string(d.path().join(".profile.d").join(SNIPPET)).unwrap();
+        assert!(snip.contains("BOS_PATH='/home/me/.local/share/BattalionOS/bin'") && snip.contains("export BOS_PATH PATH"));
+        let t = std::fs::read_to_string(&profile).unwrap();
         assert_eq!(t.matches(BEGIN).count(), 1);
-        assert!(t.contains("export PATH=\"/h/bin:$PATH\"") && t.starts_with("alias ll"));
-        s.remove(Path::new("/h/bin")).unwrap();
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "alias ll='ls -l'\n");
+        assert!(t.starts_with("alias ll"));
+        s.remove(bin).unwrap();
+        assert!(!d.path().join(".profile.d").exists());
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "alias ll='ls -l'\n");
+    }
+
+    #[test]
+    fn a_profile_that_already_sources_profile_d_is_left_alone_and_a_system_install_has_no_loader() {
+        let d = tempfile::tempdir().unwrap();
+        let profile = d.path().join(".profile");
+        let own = "for f in ~/.profile.d/*.sh; do . \"$f\"; done\n";
+        std::fs::write(&profile, own).unwrap();
+        let s = ProfileD { dir: d.path().join(".profile.d"), loader: Some(profile.clone()) };
+        s.add(Path::new("/x/bin")).unwrap();
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), own);
+        let sys = ProfileD { dir: d.path().join("etc-profile.d"), loader: None };
+        sys.add(Path::new("/opt/battalionos/bin")).unwrap();
+        assert!(d.path().join("etc-profile.d").join(SNIPPET).is_file());
+        sys.remove(Path::new("/opt/battalionos/bin")).unwrap();
+        assert!(!d.path().join("etc-profile.d").join(SNIPPET).exists());
+    }
+
+    /// The snippet does what it says in a real POSIX shell: BOS_PATH in front of PATH, once, even when sourced twice.
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn the_snippet_runs_in_sh() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SNIPPET);
+        std::fs::write(&f, snippet_text(Path::new("/opt/bos dir/bin"))).unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(format!(". '{0}'; . '{0}'; printf %s \"$PATH\"", f.display())).env("PATH", "/usr/bin:/bin").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/opt/bos dir/bin:/usr/bin:/bin");
     }
 
     #[test]

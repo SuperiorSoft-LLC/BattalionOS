@@ -74,10 +74,10 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
     starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
   - **`tools.*`** (no permission; OS-BIN-1, `bos.tools`): the BattalionOS Path ([apps/path.md](apps/path.md)).
-    `tools.find {name}` -> `{name, path, dir, app?, shadowed}`, the tool a process the OS starts runs for that bare name (the
+    `tools.find {name}` -> `{name, path, dir, app?, target?, shadowed}` (`target`: the real file under `<home>/lib/<app>/`), the tool a process the OS starts runs for that bare name (the
     first match on the Path), or `not_found`; `tools.list` -> `{path: [folder...], tools: [...]}`. From the page too
     (`bos.tools` in `@battalionos/app-api`). Every process the OS starts (the worker, an install's `init`, and what they start)
-    has the Path in front of its `PATH`, so a tool runs by its bare name without asking.
+    gets `BOS_PATH` (the Path, in PATH syntax) and has it in front of its `PATH`, so a tool runs by its bare name without asking.
   - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows
     and ignores the rest (an OS from before SVC-APP-2 ignores the field and gives no `osUrl`), so one package installs on both;
     the app checks `osUrl` and falls back to its own way when it is absent.

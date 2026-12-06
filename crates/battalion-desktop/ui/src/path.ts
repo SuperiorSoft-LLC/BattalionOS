@@ -8,6 +8,8 @@ export interface PathTool {
   path: string;
   dir: string;
   app?: string;
+  /** The real file under `<home>/lib/<app>/` (the entry is a link, or a `.cmd` shim on Windows). */
+  target?: string;
   shadowed: boolean;
 }
 export interface PathFolder {

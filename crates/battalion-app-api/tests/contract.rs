@@ -291,6 +291,11 @@ fn os_bin_1_cli_files_per_platform() {
     assert_eq!(m.cli[0].file_for(P), Some("bin/tool.exe"));
     assert_eq!(m.cli[0].file_for("linux-x86_64"), Some("bin/tool"));
     assert_eq!(m.cli[1].file_for(P), None, "no file for this platform: no such tool here");
+    // Linux first: exec is the primary file; an override may name the OS alone
+    let mut v = good();
+    v["cli"] = json!([{"name": "tee", "exec": "bin/t", "files": {"windows": "bin/t.exe"}}]);
+    let m2 = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!((m2.cli[0].file_for(P), m2.cli[0].file_for("linux-aarch64")), (Some("bin/t.exe"), Some("bin/t")));
     assert_eq!(refuse(|v| v["cli"] = json!([{"name": "tool"}])), ManifestError::EmptyExec("cli"));
     assert_eq!(refuse(|v| v["cli"] = json!([{"name": "tool", "exec": "a"}, {"name": "tool", "exec": "b"}])), ManifestError::BadCliName("tool".into()));
     assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "files": {P: "../x.exe"}}])), ManifestError::UnsafePath { field: "cli.files", .. }));

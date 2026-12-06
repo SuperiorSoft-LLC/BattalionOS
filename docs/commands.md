@@ -627,15 +627,15 @@ not watch the network, so `os_network` is not sent there.
 ### The BattalionOS Path (OS-BIN-1)
 
 The OS's own search path for command-line tools ([apps/path.md](apps/path.md)): the OS tools folder `<home>/bin` first (it
-cannot be removed or moved), then the person's folders (os.json `path.folders`). Every process the OS starts gets it in front of
-its `PATH`; a change applies to the next one, with no restart. Apps reach it as `tools.*` (`bos.tools`, no permission; a page
+cannot be removed or moved; its entries link into `<home>/lib/<app>/`), then the person's folders (os.json `path.folders`). Every
+process the OS starts gets it as `BOS_PATH` and in front of its `PATH`; a change applies to the next one, with no restart. Apps reach it as `tools.*` (`bos.tools`, no permission; a page
 through `os_cap_call`). Settings > Path shows each folder with its tools and the app that placed each.
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, shadowed}]}], outsideTerminals, userPath}` (`userPath`: where the user PATH lives, `null` where there is none) |
+| `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, target?, shadowed}]}], outsideTerminals, userPath}` (`userPath`: where the outside-terminals entry lives (the profile.d snippet, the registry value), `null` where there is none) |
 | `os_path_set_folders` | `folders` (the person's folders in order; never the OS tools folder) | main | the page as `os_path_get`; a folder that is not absolute or does not exist is refused |
-| `os_path_outside_terminals` | `on` | main | the page as `os_path_get`, after adding (on) or taking out (off) the ONE user PATH entry `<home>/bin` |
+| `os_path_outside_terminals` | `on` | main | the page as `os_path_get`, after adding (on) or taking out (off) the ONE entry `<home>/bin`: a profile.d snippet on Linux and macOS, the user PATH on Windows |
 
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
