@@ -351,7 +351,7 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
 
 /// A ureq agent that speaks TLS 1.3 to the PC whose certificate has `pin`, and to nothing else.
 fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Agent> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::provider();
     let verifier = PinVerifier { pin: pin.to_ascii_lowercase(), provider: provider.clone() };
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -359,7 +359,7 @@ fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Ag
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    Ok(ureq::AgentBuilder::new()
+    Ok(ureq::AgentBuilder::new() // tls-guard: ok (its own pinned config, on crate::tls::provider())
         .tls_config(Arc::new(cfg))
         .timeout_connect(std::time::Duration::from_millis(connect_ms))
         .timeout_read(std::time::Duration::from_millis(read_ms))

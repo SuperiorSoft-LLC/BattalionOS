@@ -22,10 +22,13 @@ blake2 = "0.10"
 getrandom = "0.2"
 # CRUD-6: bos-pack bake reads the patterns of packages/crud/collection.schema.json.
 regex = "1"
-# PCREPO-1: "My apps" served to paired phones over TLS 1.3 with a pinned self-signed P-256 certificate (rustls on ring,
-# already in the tree through ureq; no aws-lc). PCREPO-4's "Your PC" source pins the PC's certificate with the same
-# rustls (TLS 1.3 only); `tls12` as PCREPO-4 had it.
+# PCREPO-1: "My apps" served to paired phones over TLS 1.3 with a pinned self-signed P-256 certificate. PCREPO-4's "Your
+# PC" source pins the PC's certificate with the same rustls (TLS 1.3 only); `tls12` as PCREPO-4 had it.
+# PQ-TLS-1: the provider is picked in src/tls.rs: aws-lc-rs with the hybrid X25519MLKEM768 under the `pq-tls` feature,
+# `ring` (always compiled, ureq needs it) as the off switch.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+# PQ-TLS-1: the roots of src/tls.rs's web config, the same bundle ureq's default config uses.
+webpki-roots = "0.26"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 # SVC-APP-2: the OS keystore (keyvault.rs) and the loopback server of the OS capabilities an app's process part calls (caps.rs).
 battalion-keystore = { path = "../battalion-keystore" }
@@ -34,6 +37,10 @@ tiny_http = "0.12"
 # OS-GAP-NET-1: the origin of a url an app asks for (net.rs); already in the tree through ureq.
 url = "2"
 [features]
+default = ["pq-tls"]
+# PQ-TLS-1: every rustls config on aws-lc-rs, offering and preferring the hybrid X25519MLKEM768 (classic groups still
+# offered). aws-lc-sys builds from C (cc; prebuilt NASM objects on Windows). Off = ring, classic groups only.
+pq-tls = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.
 dev = []
 # Tests only: BATTALION_KILL_AT=<journal step> ends the process at that step (a power cut).

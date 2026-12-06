@@ -2,7 +2,7 @@
 //! PCREPO-1: the server's TLS identity. One self-signed EC P-256 certificate per PC, kept in
 //! `<home>/pc-repo/tls-{cert,key}.der`. There is no CA and no host name check: the phone pins the certificate by the
 //! lower-case hex SHA-256 of its DER (the `cert=` of the pairing QR), checked inside the handshake. Same pin format as
-//! the first app's runner link. TLS 1.3 only, rustls on `ring`.
+//! the first app's runner link. TLS 1.3 only, rustls on the provider of `crate::tls` (PQ-TLS-1: hybrid X25519MLKEM768 preferred).
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -28,7 +28,7 @@ impl std::fmt::Debug for Identity {
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    crate::tls::provider()
 }
 
 /// Lower-case hex SHA-256 of a certificate's DER: the pin.

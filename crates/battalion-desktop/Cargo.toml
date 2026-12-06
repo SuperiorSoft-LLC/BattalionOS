@@ -7,7 +7,9 @@ description = "BattalionOS desktop host (Tauri 2): main window, one window per a
 build = "build.rs"
 
 [features]
-default = ["gui"]
+default = ["gui", "pq-tls"]
+# PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
+pq-tls = ["battalion-host/pq-tls"]
 # The Tauri part. Without it the crate is the pure logic (labels, access, scheme server), fast to test.
 # BOS-30 test build (never a release): reads BATTALION_OS_UPDATE_* (another feed and key; BOS-LOCALREPO-1: a poll that installs).
 test-update = []
@@ -17,7 +19,7 @@ gui = ["dep:windows", "dep:webview2-com", "dep:windows-core", "dep:tauri", "dep:
 
 [dependencies]
 battalion-app-api.workspace = true
-battalion-host = { path = "../battalion-host" }
+battalion-host = { path = "../battalion-host", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.12.6", optional = true, features = ["tray-icon", "image-png", "image-ico"] }

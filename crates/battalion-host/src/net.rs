@@ -433,7 +433,7 @@ impl NetCap {
         let _slot = self.take_slot(&caller.id)?;
 
         let allow_local = grant.local_net;
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::tls::agent_builder()
             .redirects(0)
             .timeout(Duration::from_millis(timeout))
             .user_agent(concat!("BattalionOS/", env!("CARGO_PKG_VERSION")))

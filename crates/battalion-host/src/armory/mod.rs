@@ -415,7 +415,7 @@ impl DefaultFetcher {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "only https and file urls are fetched (a loopback http url needs the developer setting armory.devAllowLoopbackHttp)"));
         }
         let t = std::time::Duration::from_millis(self.timeout_ms);
-        Ok((ureq::AgentBuilder::new().timeout_connect(t).timeout_read(t).build(), url))
+        Ok((crate::tls::agent_builder().timeout_connect(t).timeout_read(t).build(), url))
     }
 
     /// A plain read that still keeps the validators the server sent (a file has none).

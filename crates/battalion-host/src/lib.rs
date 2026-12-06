@@ -26,6 +26,7 @@ pub mod sdk;
 pub mod xfer;
 pub mod state;
 pub mod store;
+pub mod tls;
 pub mod supervisor;
 pub mod uiport;
 pub mod win32;
