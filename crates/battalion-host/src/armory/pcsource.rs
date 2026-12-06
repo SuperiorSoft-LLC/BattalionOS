@@ -16,9 +16,12 @@
 //! ```
 //!
 //! The pairing, pin and bearer formats follow the runner link (PCREPO-0 section 2): the certificate pin is the lower-case
-//! hex SHA-256 of the leaf certificate DER, with no CA and no host name check. Numbers are settings in `os.json`
+//! hex SHA-256 of the leaf certificate DER, with no CA and no host name check. CRYPTO-TAG-1: a pin may name its hash
+//! (`sha256:` / `sha384:`, [`super::pcrepo::tls::CertPin`]); a bare pin is SHA-256. The short QR's `c` is the raw digest,
+//! so its length names the hash (32 bytes SHA-256, 48 bytes SHA-384). Numbers are settings in `os.json`
 //! `"pcRepo"` ([`PcRepoSettings`]).
 
+use super::pcrepo::tls::CertPin;
 use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -59,7 +62,7 @@ pub struct PairPayload {
     pub name: String,
     /// `https://host:port`, in the PC's order (LAN first, then Tailscale).
     pub endpoints: Vec<String>,
-    /// Lower-case hex SHA-256 of the PC's certificate (DER).
+    /// The PC's certificate pin as [`CertPin::text`] writes it: lower-case hex SHA-256 (bare), or `sha384:<hex>`.
     pub cert: String,
     /// The PC publisher key (minisign base64 line): the only key whose apps this source lists. `None` in the short form: it
     /// is read from `/v1/hello` over the pinned TLS while pairing.
@@ -189,13 +192,9 @@ pub fn parse_pair(text: &str) -> Result<PairPayload> {
         return Err(bad(format!("the pairing code names no address of the PC ({})", if short { "e" } else { "ep" })));
     }
     let cert = if short {
-        pin_hex_of_b64url(one("c").unwrap_or_default().trim()).ok_or_else(|| bad("the certificate pin (c) is not 43 base64url characters"))?
+        pin_hex_of_b64url(one("c").unwrap_or_default().trim()).ok_or_else(|| bad("the certificate pin (c) is not 43 base64url characters (SHA-256) or 64 (SHA-384)"))?
     } else {
-        let cert = one("cert").unwrap_or_default().trim().to_ascii_lowercase();
-        if cert.len() != 64 || !cert.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err(bad("the certificate pin (cert) is not 64 hex characters"));
-        }
-        cert
+        CertPin::parse(&one("cert").unwrap_or_default()).ok_or_else(|| bad("the certificate pin (cert) is not 64 hex characters (or sha256:/sha384: and its hex)"))?.text()
     };
     let key = if short {
         None
@@ -231,11 +230,12 @@ fn long_endpoint(e: &str) -> String {
     if has_port { format!("https://{e}") } else { format!("https://{e}:{SHORT_DEFAULT_PORT}") }
 }
 
-/// A base64url (unpadded) SHA-256 pin as lower-case hex, or `None` when it is not 32 bytes.
+/// A base64url (unpadded) pin as [`CertPin::text`]: 32 bytes = SHA-256 (bare hex), 48 bytes = SHA-384 (`sha384:<hex>`);
+/// `None` for any other length.
 fn pin_hex_of_b64url(s: &str) -> Option<String> {
     use base64::Engine;
     let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok()?;
-    (b.len() == 32).then(|| b.iter().map(|x| format!("{x:02x}")).collect())
+    CertPin::from_digest(&b).map(|p| p.text())
 }
 
 // ---- the paired PCs: os.json and the secret --------------------------------------------------------------------------------
@@ -306,10 +306,11 @@ fn edit_os_json(paths: &Paths, f: impl FnOnce(&mut serde_json::Map<String, serde
 /// The text a refused pin carries, so a caller can tell it from "not reachable".
 const PIN_REFUSED: &str = "certificate does not match the pin";
 
-/// Accepts exactly the leaf whose SHA-256 is the pin. No CA, no host name; the handshake signature is still checked.
+/// Accepts exactly the leaf whose hash (the pin's algorithm) is the pin. No CA, no host name; the handshake signature
+/// is still checked.
 #[derive(Debug)]
 struct PinVerifier {
-    pin: String,
+    pin: CertPin,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -322,7 +323,7 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         _ocsp: &[u8],
         _now: rustls::pki_types::UnixTime,
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if sha256_hex(end_entity.as_ref()) == self.pin {
+        if self.pin.matches(end_entity.as_ref()) {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(PIN_REFUSED.into()))
@@ -352,7 +353,8 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
 /// A ureq agent that speaks TLS 1.3 to the PC whose certificate has `pin`, and to nothing else.
 fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Agent> {
     let provider = crate::tls::provider();
-    let verifier = PinVerifier { pin: pin.to_ascii_lowercase(), provider: provider.clone() };
+    let pin = CertPin::parse(pin).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the paired certificate pin is not readable"))?;
+    let verifier = PinVerifier { pin, provider: provider.clone() };
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| io::Error::other(e.to_string()))?
@@ -653,7 +655,7 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
     register_key(paths, &src)?;
     let key = devicekey::DeviceKey::load_or_create(paths)?;
     use pcrepo::approvals as ap;
-    let mut a = ap::SignedAnswer { rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), sha256: request.sha256.clone(), decision: if approve { ap::APPROVE } else { ap::DECLINE }.into(), at: now_ms(), nonce: ap::new_nonce(), signature: String::new() };
+    let mut a = ap::SignedAnswer { v: Some(ap::ANSWER_V1), rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), sha256: request.sha256.clone(), decision: if approve { ap::APPROVE } else { ap::DECLINE }.into(), at: now_ms(), nonce: ap::new_nonce(), signature: String::new() };
     a.signature = key.sign(ap::message(pc, &a).as_bytes(), ap::DOMAIN);
     let body = serde_json::to_string(&a).map_err(|e| bad(e.to_string()))?;
     let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
@@ -1022,6 +1024,24 @@ mod tests {
         // The long v=1 form still reads, key and name included.
         let old = parse_pair(&payload()).unwrap();
         assert_eq!((old.key.as_deref(), old.name.as_str()), (Some(KEY), "Office PC"));
+    }
+
+    /// CRYPTO-TAG-1 / CRYPTO-HASH-1: a tagged pin reads in both forms; a bare pin stays SHA-256 and is kept bare.
+    #[test]
+    fn a_tagged_or_sha384_pin_is_read_in_both_forms() {
+        use crate::armory::pcrepo::tls::{CertPin, PinAlg};
+        let p384 = CertPin::of(PinAlg::Sha384, b"the PC certificate");
+        let long = payload().replace(&PIN.to_uppercase(), &p384.tagged());
+        assert_eq!(parse_pair(&long).unwrap().cert, p384.text());
+        let long256 = payload().replace(&PIN.to_uppercase(), &format!("sha256:{PIN}"));
+        assert_eq!(parse_pair(&long256).unwrap().cert, PIN, "a sha256 tag reads as the bare pin");
+        // The short form: 64 base64url characters (48 bytes) is a SHA-384 pin.
+        let t = crate::armory::pcrepo::payload(&["https://pc-a.example.com:18994".into()], &p384.text(), "ABCD-EFGH-JKMN-PQRS");
+        assert!(t.len() <= 150, "{} chars: {t}", t.len());
+        assert_eq!(parse_pair(&t).unwrap().cert, p384.text());
+        // An unknown tag is refused, never guessed.
+        let md5 = payload().replace(&PIN.to_uppercase(), &format!("md5:{PIN}"));
+        assert!(parse_pair(&md5).unwrap_err().to_string().contains("64 hex"));
     }
 
     #[test]

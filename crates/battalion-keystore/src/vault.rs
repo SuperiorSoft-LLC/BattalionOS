@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! vault.json  {schema, kdf: {alg: "argon2id", m, t, p, salt}, created, id?, publics: {<name>: <public line>},
-//!              wraps: {passphrase: {nonce, ct}, latch?: {kind, keyName, blob}}}
+//!              wraps: {passphrase: {alg?, nonce, ct}, latch?: {kind, keyName, blob}}}
 //! vault.bin   nonce(24) || XChaCha20-Poly1305 under the VMK of the records
 //! ```
 //!
@@ -12,6 +12,9 @@
 //! every unlock (a changed public is refused as damage, a missing or stale one is rewritten). Every ciphertext is bound
 //! (AEAD associated data) to its vault (`id`, `created`), and the passphrase wrap also to the KDF parameters, so a lowered
 //! cost or a `vault.bin` from another vault fails to open rather than misleads.
+//!
+//! CRYPTO-TAG-1: the passphrase wrap names its AEAD in `alg` (`xchacha20poly1305`, written on every new wrap); a wrap
+//! with no `alg` (every vault before the tag) is XChaCha20-Poly1305, and an unknown `alg` is refused as damage.
 //!
 //! Schema 1 (CM-A6) is read: its two fixed keys (a signing key, and `ssh-device` for SSH) become two records, and the
 //! first unlock with the passphrase rewrites the vault as schema 2 (`vault.bin` first; a crash between the two writes is
@@ -72,10 +75,31 @@ pub(crate) struct Wraps {
     pub latch: Option<LatchBlob>,
 }
 
+/// CRYPTO-TAG-1: the AEAD of a [`Sealed`] wrap, and what an absent `alg` means.
+pub(crate) const AEAD_XCHACHA20POLY1305: &str = "xchacha20poly1305";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Sealed {
+    /// CRYPTO-TAG-1: the AEAD; absent = [`AEAD_XCHACHA20POLY1305`] (wraps written before the tag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
     pub nonce: String,
     pub ct: String,
+}
+
+impl Sealed {
+    /// A wrap made by [`seal`].
+    pub fn new(nonce: &[u8], ct: &[u8]) -> Sealed {
+        Sealed { alg: Some(AEAD_XCHACHA20POLY1305.into()), nonce: B64.encode(nonce), ct: B64.encode(ct) }
+    }
+
+    /// The AEAD this wrap uses, checked: only XChaCha20-Poly1305 is known.
+    pub fn check_alg(&self) -> Result<(), Error> {
+        match self.alg.as_deref().unwrap_or(AEAD_XCHACHA20POLY1305) {
+            AEAD_XCHACHA20POLY1305 => Ok(()),
+            other => Err(Error::Corrupt(format!("unknown wrap cipher {other}"))),
+        }
+    }
 }
 
 /// One key held in the vault. Never leaves the crate.
@@ -216,13 +240,14 @@ impl VaultJson {
     pub fn wrap_passphrase(&mut self, pass: &str, vmk: &[u8; VMK_LEN], max: KdfBounds) -> Result<(), Error> {
         let kek = derive(pass, &self.kdf, max)?;
         let (nonce, ct) = seal(&kek, &self.passphrase_aad(), vmk)?;
-        self.wraps.passphrase = Sealed { nonce: B64.encode(nonce), ct: B64.encode(ct) };
+        self.wraps.passphrase = Sealed::new(&nonce, &ct);
         Ok(())
     }
 
     pub fn unwrap_passphrase(&self, pass: &str, max: KdfBounds) -> Result<Zeroizing<[u8; VMK_LEN]>, Error> {
         let kek = derive(pass, &self.kdf, max)?;
         let s = &self.wraps.passphrase;
+        s.check_alg()?;
         let nonce = B64.decode(&s.nonce).map_err(|_| Error::Corrupt("bad passphrase wrap".into()))?;
         let ct = B64.decode(&s.ct).map_err(|_| Error::Corrupt("bad passphrase wrap".into()))?;
         let vmk = open(&kek, &self.passphrase_aad(), &nonce, &ct).ok_or(Error::WrongPassphrase)?;

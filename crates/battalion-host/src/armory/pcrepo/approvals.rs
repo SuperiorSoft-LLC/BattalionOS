@@ -86,10 +86,17 @@ impl ApprovalRequest {
     }
 }
 
+/// CRYPTO-TAG-1: the [`SignedAnswer`] format version this build writes and reads; an absent `v` is this version.
+pub const ANSWER_V1: u32 = 1;
+
 /// The phone's signed decision.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SignedAnswer {
+    /// CRYPTO-TAG-1: the format version (which [`message`] and signature scheme). Absent = 1 (answers before the tag);
+    /// an unknown version is refused. Not part of the v1 signed message: v1's own domain line (`-v1`) names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<u32>,
     pub rid: String,
     pub app_id: String,
     pub version: String,
@@ -191,6 +198,9 @@ pub fn verify(device: &str, allowed: bool, key: Option<&str>, pending: Option<&A
         return Err(Refusal::NotAllowed);
     }
     let key = key.ok_or(Refusal::NoKey)?;
+    if a.v.unwrap_or(ANSWER_V1) != ANSWER_V1 {
+        return Err(Refusal::BadSignature); // a format this PC cannot check: never accepted
+    }
     if a.decision != APPROVE && a.decision != DECLINE {
         return Err(Refusal::BadDecision);
     }
@@ -386,7 +396,7 @@ mod tests {
 
     fn signed(k: &DeviceKey, device: &str, decision: &str, at: u64, nonce: &str) -> SignedAnswer {
         let r = req();
-        let mut a = SignedAnswer { rid: r.rid, app_id: r.app_id, version: r.version, sha256: r.sha256, decision: decision.into(), at, nonce: nonce.into(), signature: String::new() };
+        let mut a = SignedAnswer { v: None, rid: r.rid, app_id: r.app_id, version: r.version, sha256: r.sha256, decision: decision.into(), at, nonce: nonce.into(), signature: String::new() };
         a.signature = k.sign(message(device, &a).as_bytes(), DOMAIN);
         a
     }
@@ -411,6 +421,22 @@ mod tests {
         assert_eq!(verify("d1", true, Some(&other), Some(&r), &a, false, 5_000, HOUR), Err(Refusal::BadSignature));
         assert_eq!(verify("d1", true, Some(&key), Some(&r), &SignedAnswer { signature: "junk".into(), ..a.clone() }, false, 5_000, HOUR), Err(Refusal::BadSignature));
         assert_eq!(verify("d1", true, Some(&key), Some(&r), &SignedAnswer { decision: "maybe".into(), ..a }, false, 5_000, HOUR), Err(Refusal::BadDecision));
+    }
+
+    /// CRYPTO-TAG-1: an answer with no `v` (before the tag) and one with `v: 1` both verify; an unknown `v` is refused.
+    #[test]
+    fn answer_version_absent_is_v1_and_unknown_is_refused() {
+        let k = DeviceKey::generate().unwrap();
+        let key = k.public_line();
+        let a = signed(&k, "d1", APPROVE, 5_000, N1);
+        let parsed: SignedAnswer = serde_json::from_value(serde_json::json!({"rid": a.rid, "appId": a.app_id, "version": a.version, "sha256": a.sha256, "decision": a.decision, "at": a.at, "nonce": a.nonce, "signature": a.signature})).unwrap();
+        assert_eq!(parsed.v, None);
+        assert_eq!(verify("d1", true, Some(&key), Some(&req()), &parsed, false, 5_000, HOUR), Ok(()));
+        let v1 = SignedAnswer { v: Some(ANSWER_V1), ..a.clone() };
+        assert_eq!(serde_json::to_value(&v1).unwrap()["v"], 1);
+        assert_eq!(verify("d1", true, Some(&key), Some(&req()), &v1, false, 5_000, HOUR), Ok(()));
+        let v9 = SignedAnswer { v: Some(9), ..a };
+        assert_eq!(verify("d1", true, Some(&key), Some(&req()), &v9, false, 5_000, HOUR), Err(Refusal::BadSignature));
     }
 
     #[test]

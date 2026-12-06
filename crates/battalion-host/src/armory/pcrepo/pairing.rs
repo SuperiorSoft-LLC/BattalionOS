@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PCREPO-2: the one-time pair code and the paired devices. Formats copy the first app's runner link: the code is 16 symbols
 //! of Crockford-style base32 (80 bits, shown `XXXX-XXXX-XXXX-XXXX`), a device secret is 32 lower-case symbols (160 bits),
-//! and only `sha256(secret)` is stored, so a copy of `devices.json` is not a credential.
+//! and only `sha256(secret)` is stored, so a copy of `devices.json` is not a credential. CRYPTO-TAG-1: each device names
+//! the hash of its `hash` in `alg` (`sha256`); a device with no `alg` (every file before the tag) is SHA-256, and an
+//! unknown `alg` never authenticates.
 //!
 //! The code lives `pcRepo.pairCodeTtlMs` and is spent by the first attempt, right or wrong. Attempts are also limited per
 //! minute for all devices together (`pcRepo.pairAttemptsPerMinute`).
@@ -20,6 +22,8 @@ const SECRET_SIZE: usize = 32;
 const ID_SIZE: usize = 12;
 const MINUTE_MS: u64 = 60_000;
 pub const DEVICES_FILE: &str = "devices.json";
+/// CRYPTO-TAG-1: the `alg` of a device's stored secret hash, and what an absent `alg` means.
+pub const HASH_ALG_SHA256: &str = "sha256";
 /// How stale `lastSeen` on disk may get before a request writes it again.
 const LAST_SEEN_WRITE_MS: u64 = 60_000;
 
@@ -119,6 +123,9 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub hash: String,
+    /// CRYPTO-TAG-1: the hash `hash` was made with; absent = `sha256` (files written before the tag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
     pub paired_at: u64,
     #[serde(default)]
     pub last_seen: Option<u64>,
@@ -196,7 +203,7 @@ impl Devices {
             id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
         }
         let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
-        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), paired_at: now, last_seen: None, approve_installs: false, approve_key: None });
+        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: false, approve_key: None });
         self.save()?;
         Ok((id, secret))
     }
@@ -207,8 +214,11 @@ impl Devices {
         if secret.len() != SECRET_SIZE || !secret.bytes().all(|c| SECRET_ALPHABET.contains(&c)) {
             return None;
         }
-        let want = hex(&sha256(secret));
         let d = self.list.iter_mut().find(|d| d.id == id)?;
+        let want = match d.alg.as_deref().unwrap_or(HASH_ALG_SHA256) {
+            HASH_ALG_SHA256 => hex(&sha256(secret)),
+            _ => return None, // a hash this build cannot make: never a match
+        };
         if !same(want.as_bytes(), d.hash.as_bytes()) {
             return None;
         }
@@ -324,5 +334,25 @@ mod tests {
         assert!(again.remove(&id).unwrap());
         assert!(again.authenticate(&format!("{id}.{secret}"), 4).is_none());
         assert!(!again.remove(&id).unwrap());
+    }
+
+    /// CRYPTO-TAG-1: a new device is written with `alg`; a file from before the tag (no `alg`) still authenticates as
+    /// SHA-256; an unknown `alg` never does.
+    #[test]
+    fn device_hash_alg_is_written_and_absent_means_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Devices::load(dir.path());
+        let (id, secret) = d.add("Pixel", 1).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join(DEVICES_FILE)).unwrap()).unwrap();
+        assert_eq!(v["devices"][0]["alg"], "sha256");
+        let hash = hex(&sha256(&secret));
+        let old = serde_json::json!({"schema": 1, "devices": [{"id": id, "name": "Pixel", "hash": hash, "pairedAt": 1}]});
+        std::fs::write(dir.path().join(DEVICES_FILE), old.to_string()).unwrap();
+        let mut d = Devices::load(dir.path());
+        assert_eq!(d.get(&id).unwrap().alg, None);
+        assert_eq!(d.authenticate(&format!("{id}.{secret}"), 2).as_deref(), Some(id.as_str()));
+        let future = serde_json::json!({"schema": 1, "devices": [{"id": id, "name": "Pixel", "hash": hash, "alg": "sha3-512", "pairedAt": 1}]});
+        std::fs::write(dir.path().join(DEVICES_FILE), future.to_string()).unwrap();
+        assert!(Devices::load(dir.path()).authenticate(&format!("{id}.{secret}"), 3).is_none());
     }
 }

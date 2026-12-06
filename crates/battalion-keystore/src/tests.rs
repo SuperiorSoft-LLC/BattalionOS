@@ -424,13 +424,35 @@ fn values_round_trip_sealed_and_are_never_keys() {
 }
 
 /// Write a CM-A6 (schema 1) vault by hand: two fixed keys, both bound to the v1 header.
+/// CRYPTO-TAG-1: a new wrap names its AEAD; a wrap with no `alg` (vaults before the tag) opens as XChaCha20-Poly1305;
+/// an unknown `alg` is refused as damage, never guessed.
+#[test]
+fn wrap_alg_is_written_absent_means_xchacha_and_unknown_is_refused() {
+    let d = Dir::new("wrapalg");
+    let k = ks(&d.0);
+    k.create_keys(PASS).unwrap();
+    k.lock();
+    let jp = d.0.join("keystore/vault.json");
+    let orig = std::fs::read_to_string(&jp).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&orig).unwrap();
+    assert_eq!(v["wraps"]["passphrase"]["alg"], "xchacha20poly1305");
+    v["wraps"]["passphrase"].as_object_mut().unwrap().remove("alg");
+    std::fs::write(&jp, v.to_string()).unwrap();
+    k.unlock(PASS).unwrap();
+    k.lock();
+    v["wraps"]["passphrase"]["alg"] = "aes-256-gcm".into();
+    std::fs::write(&jp, v.to_string()).unwrap();
+    assert!(matches!(k.unlock(PASS), Err(Error::Corrupt(_))));
+    assert!(!k.holds_secrets());
+}
+
 fn write_schema1(dir: &Path, pass: &str) -> (String, String) {
     std::fs::create_dir_all(dir).unwrap();
     let vmk = Zeroizing::new(vault::random::<VMK_LEN>().unwrap());
     let keys = [("services-device", vault::new_key().unwrap()), ("ssh-device", vault::new_key().unwrap())];
     let publics: BTreeMap<String, String> =
         keys.iter().map(|(n, e)| (n.to_string(), public_line(if *n == "ssh-device" { KeyUse::Ssh } else { KeyUse::Sign }, e))).collect();
-    let empty = vault::Sealed { nonce: String::new(), ct: String::new() };
+    let empty = vault::Sealed { alg: None, nonce: String::new(), ct: String::new() };
     let mut json = VaultJson { schema: 1, kdf: vault::KdfJson::new(&opts().kdf).unwrap(), created: 1_700_000_000, id: String::new(), publics: publics.clone(), wraps: vault::Wraps { passphrase: empty, latch: None } };
     let bounds = vault::KdfBounds { memory_kib: 1 << 20, iterations: 64, parallelism: 16 };
     json.wrap_passphrase(pass, &vmk, bounds).unwrap();
