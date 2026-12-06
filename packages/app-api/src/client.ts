@@ -53,6 +53,8 @@ export interface Bos {
   net: NetApi;
   /** OS-GAP-NET-1: the OS wakes the app every N minutes (`schedule`). */
   schedule: ScheduleApi;
+  /** OS-BIN-1: the BattalionOS Path (bos.tools): find a command-line tool by its bare name, or list them all. Every app. */
+  tools: ToolsApi;
 }
 
 /** OS-GAP-NET-1: the keystore's public state. */
@@ -121,6 +123,22 @@ export interface ScheduleApi {
   list(): Promise<{ name: string; minutes: number; nextInMs: number }[]>;
   /** `fn` gets the name of each wake (`os_schedule`). Returns the unsubscribe. */
   onWake(fn: (name: string) => void): () => void;
+}
+
+/** OS-BIN-1: one tool on the BattalionOS Path. `app`: the app that placed it (tools of the OS tools folder only). `shadowed`:
+ *  an earlier folder has one of the same name, so this one never runs by its bare name. */
+export interface Tool {
+  name: string;
+  path: string;
+  dir: string;
+  app?: string;
+  shadowed: boolean;
+}
+export interface ToolsApi {
+  /** The tool a process the OS starts runs for `name` (the first match on the BattalionOS Path); `null` when there is none. */
+  find(name: string): Promise<Tool | null>;
+  /** The BattalionOS Path (folders in order) and every tool on it. */
+  list(): Promise<{ path: string[]; tools: Tool[] }>;
 }
 
 /** PHONE-1: the answer of `os_phone_call`. */
@@ -432,12 +450,25 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
       }),
   };
 
+  const tools: ToolsApi = {
+    async find(name) {
+      try {
+        return await cap<Tool>("tools.find", { name });
+      } catch (e) {
+        if (isNotFound(e)) return null;
+        throw e;
+      }
+    },
+    list: () => cap<{ path: string[]; tools: Tool[] }>("tools.list"),
+  };
+
   return {
     backend,
     call,
     keystore,
     net,
     schedule,
+    tools,
     onEvent: (fn) => transport.listen(fn),
     fs,
     store,

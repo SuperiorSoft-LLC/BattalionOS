@@ -204,7 +204,11 @@ impl Armory {
         let was_running = cur.state == AppState::Running;
         let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{new}"))?;
         let vdir = self.paths.version_dir(id, new)?;
-        let manifest = match place(&j, tx, &vdir) {
+        let manifest = match place(&j, tx, &vdir).and_then(|m| {
+            // OS-BIN-1: the new version's tools clash with no other app's and are all in the package.
+            crate::tools::check_package(&self.paths, &m, &crate::supervisor::platform_key(), &self.paths.content_dir(id, new)?)?;
+            Ok(m)
+        }) {
             Ok(m) => m,
             Err(e) => {
                 let _ = j.abort(tx, &e.to_string());
@@ -222,7 +226,9 @@ impl Armory {
         if matches!(o.key_policy, KeyPolicy::Replace | KeyPolicy::Rotated) {
             cur.public_key = key;
         }
-        match self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema) {
+        let switched = self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema);
+        self.sync_tools(id); // OS-BIN-1: the version that is current now (the new one, or the old one after a roll back)
+        match switched {
             Ok(()) => {
                 self.point("commit");
                 j.commit(tx)?;
@@ -430,6 +436,7 @@ impl Armory {
         let back = Current { version: prev.clone(), previous: Some(cur.version.clone()), state: AppState::Stopped, public_key: cur.public_key.clone() };
         store::write_json(&cur_path, &back)?;
         store::write_json(&meta_path(&self.paths, id)?, &Meta { previous_state_schema: Some(meta.state_schema), ..meta })?;
+        self.sync_tools(id); // OS-BIN-1: the previous version's tools back in the OS tools folder
         if was_running {
             self.report(Progress::stage(id, "rollback", "start"));
             self.sup.start(id).map_err(|e| ArmoryError::UpdateFailed { reason: e.to_string(), rolled_back: false })?;

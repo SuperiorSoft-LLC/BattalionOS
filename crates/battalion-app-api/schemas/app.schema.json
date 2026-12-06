@@ -64,7 +64,7 @@
       "type": "object",
       "properties": { "dir": { "type": "object", "additionalProperties": { "type": "string" } }, "schema": { "type": "integer", "minimum": 1 } }
     },
-    "cli": { "type": "array", "items": { "type": "object", "required": ["name", "exec"], "properties": { "name": { "type": "string" }, "exec": { "type": "string" } } } },
+    "cli": { "type": "array", "description": "OS-BIN-1: command-line tools placed in the OS tools folder (the BattalionOS Path). files.<platform> wins over exec.", "items": { "type": "object", "required": ["name"], "anyOf": [{ "required": ["exec"] }, { "required": ["files"] }], "properties": { "name": { "type": "string" }, "exec": { "type": "string" }, "files": { "type": "object", "additionalProperties": { "type": "string" } } } } },
     "permissions": { "type": "array", "items": { "enum": ["process.spawn", "network", "files.user", "window", "login.window", "notifications", "scan.code", "files.read", "files.write", "armory.manage", "phone.call", "keystore", "ssh", "net.user-origins", "schedule", "armory.pc"] } },
     "optionalPermissions": { "type": "array", "description": "SVC-APP-2: permissions used when the OS offers them; an OS that does not know one ignores it.", "items": { "type": "string", "pattern": "^[a-z0-9._:-]{1,64}$" } },
     "fileTypes": {

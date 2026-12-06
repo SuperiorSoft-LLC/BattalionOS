@@ -269,10 +269,24 @@ fn default_schema() -> u32 {
     1
 }
 
+/// OS-BIN-1: one command-line tool the app ships. The Armory puts it in the OS tools folder (`<home>/bin`, the first folder of
+/// the BattalionOS Path) on install, update and rollback, and takes it out on remove; the OS never starts it on its own.
+/// `name` follows the `id` rule and is the command people type. The file is `files.<platform>` (`windows-x86_64`, ...) when
+/// given, else `exec` (one file for every platform). A platform with neither carries no such tool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CliSpec {
     pub name: String,
-    pub exec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+}
+
+impl CliSpec {
+    /// The file of this tool in the package for platform `platform`, when it has one there.
+    pub fn file_for(&self, platform: &str) -> Option<&str> {
+        self.files.get(platform).or(self.exec.as_ref()).map(String::as_str).filter(|f| !f.trim().is_empty())
+    }
 }
 
 /// Why a manifest was refused. One variant per reason, so callers and tests can match on it.
@@ -504,11 +518,23 @@ impl Manifest {
             }
             check("init.exec", &init.exec)?;
         }
+        let mut cli_names = std::collections::BTreeSet::new();
         for cli in &self.cli {
-            if !valid_id(&cli.name) {
+            if !valid_id(&cli.name) || !cli_names.insert(cli.name.as_str()) {
                 return Err(BadCliName(cli.name.clone()));
             }
-            check("cli.exec", &cli.exec)?;
+            if cli.exec.is_none() && cli.files.is_empty() {
+                return Err(EmptyExec("cli"));
+            }
+            if let Some(e) = &cli.exec {
+                check("cli.exec", e)?;
+            }
+            for (target, f) in &cli.files {
+                if target.trim().is_empty() {
+                    return Err(UnsafePath { field: "cli.files", path: target.clone() });
+                }
+                check("cli.files", f)?;
+            }
         }
         for p in &self.permissions {
             if !known_permission(p) {

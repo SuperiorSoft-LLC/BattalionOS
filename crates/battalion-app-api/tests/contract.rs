@@ -280,3 +280,21 @@ fn svc_app_1_services_permissions_are_retired() {
     let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
     assert!(!v["properties"]["permissions"].to_string().contains("services"), "the schema offers no services permission");
 }
+
+/// OS-BIN-1: `cli` tools: one `exec` for every platform, or `files` per platform (which wins); each entry needs one of them, a
+/// name once, and safe paths. The JSON schema says the same.
+#[test]
+fn os_bin_1_cli_files_per_platform() {
+    let mut v = good();
+    v["cli"] = json!([{"name": "tool", "exec": "bin/tool", "files": {P: "bin/tool.exe"}}, {"name": "other", "files": {"linux-x86_64": "bin/other"}}]);
+    let m = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!(m.cli[0].file_for(P), Some("bin/tool.exe"));
+    assert_eq!(m.cli[0].file_for("linux-x86_64"), Some("bin/tool"));
+    assert_eq!(m.cli[1].file_for(P), None, "no file for this platform: no such tool here");
+    assert_eq!(refuse(|v| v["cli"] = json!([{"name": "tool"}])), ManifestError::EmptyExec("cli"));
+    assert_eq!(refuse(|v| v["cli"] = json!([{"name": "tool", "exec": "a"}, {"name": "tool", "exec": "b"}])), ManifestError::BadCliName("tool".into()));
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "files": {P: "../x.exe"}}])), ManifestError::UnsafePath { field: "cli.files", .. }));
+    // round trip: an exec-only entry writes no files, a files-only entry no exec
+    let back: Value = serde_json::to_value(&m.cli[1]).unwrap();
+    assert!(back.get("exec").is_none() && back["files"]["linux-x86_64"] == "bin/other");
+}

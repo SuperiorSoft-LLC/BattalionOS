@@ -65,6 +65,7 @@ fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: 
         Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
         Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter))),
         Arc::new(ScheduleCap::new(schedules)),
+        Arc::new(battalion_host::tools::ToolsCap::new(paths.clone())),
     ]
 }
 
@@ -100,6 +101,23 @@ fn start_caps(paths: &Paths, _sup: &Supervisor, vault: &battalion_host::keyvault
     (None, Some(std::sync::Arc::new(Dispatch::new(page_caps(paths, vault, grants), Events::new(settings.max_events)))))
 }
 
+/// OS-BIN-1: at start, off the UI thread: the OS tools folder follows every app's current version (`tools::sync_all`), and the
+/// user PATH agrees with `path.outsideTerminals` (`userpath::reconcile`). A failure is logged; the OS starts either way.
+fn start_tools(paths: &Paths) {
+    let paths = paths.clone();
+    let _ = std::thread::Builder::new().name("bos-tools".into()).spawn(move || {
+        let _ = std::fs::create_dir_all(paths.bin());
+        for (id, e) in battalion_host::tools::sync_all(&paths, &battalion_host::supervisor::platform_key()) {
+            battalion_host::oslog::line(format!("tools: {id}: {e}"));
+        }
+        if let Some(store) = battalion_host::userpath::system() {
+            if let Err(e) = battalion_host::userpath::reconcile(&paths, store.as_ref()) {
+                battalion_host::oslog::line(format!("tools: the user PATH could not be checked: {e}"));
+            }
+        }
+    });
+}
+
 impl Host {
     /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
     /// Armory judges each app's `minOs` and APP-COMPAT-1 `engines.battalionos` against it.
@@ -117,6 +135,7 @@ impl Host {
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &sup, &vault, &net_grants);
+        start_tools(&paths);
         Host {
             pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants }
     }

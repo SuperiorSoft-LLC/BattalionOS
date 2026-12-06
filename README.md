@@ -26,6 +26,7 @@ engine; this repository holds nothing of it.
 | [docs/apps/package-and-sign.md](docs/apps/package-and-sign.md) | The `.bosapp` package, the author key, the feed |
 | [docs/apps/armory.md](docs/apps/armory.md) | The Armory (the OS's app manager and updater): catalogs, install, update, rollback, remove |
 | [docs/apps/android.md](docs/apps/android.md) | BattalionOS on Android: page-only apps |
+| [docs/apps/path.md](docs/apps/path.md) | The BattalionOS Path: the OS's own search path for command-line tools; an app's `cli` tools |
 | [docs/app-abi.md](docs/app-abi.md) | The C ABI of an app's library |
 | [docs/commands.md](docs/commands.md) | The OS window's commands, events and the frame an app page runs in |
 | [packaging/README.md](packaging/README.md) | The Windows installer (MSI) and first run |

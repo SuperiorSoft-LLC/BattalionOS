@@ -34,6 +34,7 @@ impl Armory {
             Ok(()) => {
                 self.point("commit");
                 j.commit(tx)?;
+                self.sync_tools(id); // OS-BIN-1: its tools leave the OS tools folder
                 drop(lock);
                 if let Ok(d) = self.paths.app_dir(id) {
                     let _ = std::fs::remove_file(d.join("armory.lock"));

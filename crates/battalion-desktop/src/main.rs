@@ -12,6 +12,10 @@ fn main() {
     if let Some(code) = battalion_desktop::update_helper::run_if_helper() {
         std::process::exit(code);
     }
+    // OS-BIN-1: the installer's uninstall: the OS tools folder leaves the user PATH. No window code either.
+    if let Some(code) = battalion_host::userpath::run_if_remove_arg() {
+        std::process::exit(code);
+    }
     use battalion_desktop::{commands::*, host::Host, instance};
     use battalion_host::{boot, oslog, Paths};
     use tauri::Manager;
@@ -220,6 +224,9 @@ fn main() {
             os_net_origin_answer,
             os_net_grants,
             os_net_grant_revoke,
+            os_path_get,
+            os_path_set_folders,
+            os_path_outside_terminals,
             os_frame_open_with,
             os_open_with_pick,
             os_open_with_defaults,
