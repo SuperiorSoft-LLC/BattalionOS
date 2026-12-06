@@ -223,7 +223,9 @@ impl Armory {
         // A signature that is there must hold, whatever the key.
         let key = match (&picked.signature, &picked.key) {
             (Some(sig), Some(key)) => {
-                self.verify_signature(&picked.package, sig, key)?;
+                // PQ-SIG-1: a folder package carries the minisign signature only; a key with a pinned post-quantum key
+                // refuses it as a downgrade.
+                self.verify_signature(&picked.package, &sig::PackageSigs { signature: sig, ..Default::default() }, key)?;
                 // A whole .pub file holds a comment line; the key is its base64 line (what catalogs and pins carry).
                 let line = localrepo::device_key_line(key).unwrap_or_else(|| key.trim().to_string());
                 Some(line)

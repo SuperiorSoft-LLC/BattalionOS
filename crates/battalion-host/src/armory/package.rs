@@ -50,9 +50,10 @@ impl Armory {
         Ok(())
     }
 
-    /// Minisign over the package bytes, streamed. `key` is the pinned key.
-    pub(crate) fn verify_signature(&self, file: &Path, signature: &str, key: &str) -> Result<()> {
-        sig::verify_stream(file, signature, key)
+    /// Minisign over the package bytes, streamed, plus the ML-DSA signature when the key has a post-quantum key
+    /// (PQ-SIG-1, [`sig::verify_dual`]). `key` is the pinned key.
+    pub(crate) fn verify_signature(&self, file: &Path, sigs: &sig::PackageSigs, key: &str) -> Result<()> {
+        sig::verify_dual(&self.paths, file, sigs, key)
     }
 
     /// Unzip `zip_path` into the empty-or-new folder `dest`. Refuses a path that leaves the
@@ -171,7 +172,8 @@ impl Armory {
             steps("download")?;
             self.download(plat, &part, (&app.id, op))?;
             steps("verify")?;
-            self.verify_signature(&part, &plat.signature, key)?;
+            let sigs = sig::PackageSigs { sig_alg: plat.sig_alg.as_deref(), signature: &plat.signature, signature_pq: plat.signature_pq.as_deref(), intro: app.public_key_pq.as_ref(), rotations: &app.public_key_pq_rotations };
+            self.verify_signature(&part, &sigs, key)?;
             steps("unpack")?;
             self.unpack(&part, &dir)?;
             let m = self.check_manifest(&dir, &app.id, &feed.version)?;

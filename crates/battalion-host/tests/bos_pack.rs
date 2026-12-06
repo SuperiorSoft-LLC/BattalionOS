@@ -257,3 +257,69 @@ fn copy_dir(from: &Path, to: &Path) {
         if p.is_dir() { copy_dir(&p, &to.join(e.file_name())) } else { std::fs::copy(&p, to.join(e.file_name())).unwrap(); }
     }
 }
+// ---- PQ-SIG-1: the dual signature on the app-package path. Every key is a throwaway made here (never a real key). -----
+
+/// A fresh ML-DSA-65 key from a random seed, its public key (base64), and a signer of `signaturePq` (over BLAKE2b-512).
+fn pq_key() -> ml_dsa::SigningKey<ml_dsa::MlDsa65> {
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).unwrap();
+    ml_dsa::SigningKey::from_seed(&seed.into())
+}
+fn b64e(b: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+fn pq_sign(sk: &ml_dsa::SigningKey<ml_dsa::MlDsa65>, file: &Path) -> String {
+    use blake2::Digest;
+    let digest = blake2::Blake2b512::digest(std::fs::read(file).unwrap());
+    b64e(sk.expanded_key().sign_deterministic(&digest, battalion_app_api::catalog::PQ_CONTEXT).unwrap().encode().as_slice())
+}
+
+#[test]
+fn a_hybrid_signed_package_installs_pins_the_pq_key_and_then_an_ed25519_only_package_is_refused() {
+    use battalion_app_api::catalog::{KeyIntro, PQ_ALG, SIG_ALG_HYBRID};
+    use battalion_host::armory::sig::{pq_pin, PQ_PINS_FILE};
+    let root = tmp("pq");
+    let paths = Paths::new(root.join("home"));
+    paths.ensure().unwrap();
+    let dir = paths.root().join("local-repos").join("rust");
+    let app = dir.join("apps").join("page-app");
+    let key = DeviceKey::generate().unwrap();
+    let mut o = PackOptions::new(repo().join("fixtures/page-app"), &app);
+    o.base_url = Some(file_url(&app));
+    let p = pack(&o, &key).unwrap();
+    // bos-pack writes no PQ field yet (nothing signs with ML-DSA until PQ-SIG-2): feeds stay as they were.
+    let feed_text = std::fs::read_to_string(app.join("feed.json")).unwrap();
+    assert!(!feed_text.contains("sigAlg") && !feed_text.contains("signaturePq"), "{feed_text}");
+    assert!(!std::fs::read_to_string(app.join("catalog-entry.json")).unwrap().contains("publicKeyPq"));
+
+    // What PQ-SIG-2's CI will add: the record (signed by the Ed25519 key) and a second signature per package.
+    let pq = pq_key();
+    let pq_pub = b64e(pq.expanded_key().verifying_key().encode().as_slice());
+    let intro = KeyIntro { alg: PQ_ALG.into(), key: pq_pub.clone(), version: 1, signature: key.sign(&KeyIntro::message(PQ_ALG, &pq_pub, 1, &p.public_key), "pq key introduction") };
+    let mut feed = json(&app.join("feed.json"));
+    for (plat, v) in feed["platforms"].as_object_mut().unwrap() {
+        let file = app.join(format!("page-app-1.0.0-{plat}.bosapp"));
+        v["sigAlg"] = SIG_ALG_HYBRID.into();
+        v["signaturePq"] = pq_sign(&pq, &file).into();
+    }
+    std::fs::write(app.join("stable.json"), feed.to_string()).unwrap();
+    std::fs::create_dir_all(paths.root().join("keys")).unwrap();
+    std::fs::write(paths.root().join("keys/local-repo.pub"), format!("untrusted comment: test\n{}\n", p.public_key)).unwrap();
+    std::fs::write(dir.join("repo.json"), r#"{"schema":1,"name":"Rust"}"#).unwrap();
+    let mut entry = json(&app.join("catalog-entry.json"));
+    entry["channels"]["stable"] = file_url(&app.join("stable.json")).into();
+    entry["publicKeyPq"] = serde_json::to_value(&intro).unwrap();
+    std::fs::write(dir.join("catalog.json"), serde_json::json!({"schema": 2, "apps": [entry]}).to_string()).unwrap();
+
+    armory(&paths).install("page-app", "stable").unwrap();
+    assert_eq!(Current::load(&paths.current_json("page-app").unwrap()).unwrap().unwrap().version, "1.0.0");
+    assert!(paths.root().join(PQ_PINS_FILE).is_file());
+    assert_eq!(pq_pin(&paths, &p.public_key).unwrap().map(|x| x.key), Some(pq_pub), "the introduced key is pinned");
+
+    // The same publisher's package as a package file carries the minisign signature only: refused as a downgrade.
+    let file = p.packages.iter().find(|f| f.to_string_lossy().contains(&platform_key())).unwrap().clone();
+    let e = armory(&paths).install_from_path(&file, &FolderOptions { allow_unsigned: true, replace_catalog: true }).unwrap_err();
+    assert!(e.to_string().contains("downgrade refused"), "{e}");
+    let _ = std::fs::remove_dir_all(root);
+}
