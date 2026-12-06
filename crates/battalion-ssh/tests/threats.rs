@@ -57,13 +57,15 @@ impl HostKeyConfirm for Count {
     }
 }
 
+/// A fresh, empty known_hosts folder for ONE test. SSH-FLAKE-1: the name used to come from the pid and the clock's low
+/// 15 bits; tests in one binary share the pid and start together, so two tests got the same folder (one test's pin
+/// showed up in, or was deleted from under, another). Now: OS randomness, and `create_dir` so a reused or stale
+/// folder is a loud error, never a shared one.
 fn home() -> PathBuf {
-    let mut b = [0u8; 8];
-    for (i, x) in b.iter_mut().enumerate() {
-        *x = (std::process::id() as u8).wrapping_add(i as u8).wrapping_mul(31) ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() >> i) as u8;
-    }
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("os randomness");
     let p = std::env::temp_dir().join(format!("cm-sec1-ssh-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
-    std::fs::create_dir_all(&p).unwrap();
+    std::fs::create_dir(&p).expect("a fresh test folder (it must not exist yet)");
     p
 }
 
