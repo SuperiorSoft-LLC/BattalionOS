@@ -192,7 +192,10 @@ mod win {
         if s.handoff_timeout_ms == 0 || !first_instance_runs(identifier) {
             return Outcome::Primary;
         }
-        let nonce = process::random_token().chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect::<String>();
+        let Ok(nonce) = process::random_token() else {
+            oslog::line("start: another BattalionOS runs; no OS random source for the hand-off nonce, leaving it to the single-instance plugin");
+            return Outcome::Primary;
+        };
         let (Some(ack), Some(busy)) = (Event::create(&event_name(identifier, &nonce, Signal::Ack)), Event::create(&event_name(identifier, &nonce, Signal::Busy))) else {
             oslog::line("start: another BattalionOS runs; could not make the hand-off events, leaving it to the single-instance plugin");
             return Outcome::Primary;

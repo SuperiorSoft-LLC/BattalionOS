@@ -132,7 +132,7 @@ pub fn os_env_remove(scrub: &[String]) -> Vec<String> {
 /// own job from before it reads its first line (it does nothing until the handshake below), with
 /// its stdin held by us.
 pub fn spawn_worker(spec: &WorkerSpec) -> io::Result<Worker> {
-    let nonce = random_token();
+    let nonce = random_token()?;
     let mut env = spec.env.clone();
     env.push((crate::worker::NONCE_ENV.to_string(), nonce.clone()));
     let Spawned { mut child, job } = spawn(&Spec {
@@ -524,15 +524,29 @@ The app is already running with this data. End it, then press Retry.
     }
 }
 
-/// 32 hex characters from the OS-seeded hasher: a per-start secret for the stop call.
-pub fn random_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for i in 0..2u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i ^ std::process::id() as u64);
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        out.push_str(&format!("{:016x}", h.finish()));
+/// 32 hex characters (128 bits) from the OS random source: a per-start secret for the stop call. CRYPTO-HYGIENE-1 R3: fails
+/// closed. There is no fallback to a hasher seeded from the pid and the clock: no random source means no token.
+pub fn random_token() -> io::Result<String> {
+    random_token_from(|b| getrandom::getrandom(b).map_err(|e| io::Error::other(format!("no OS random source for a token: {e}"))))
+}
+
+fn random_token_from(fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<String> {
+    let mut b = [0u8; 16];
+    fill(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::{random_token, random_token_from};
+
+    /// CRYPTO-HYGIENE-1 R3: 128 random bits as hex, and no token at all when the random source fails (no pid/clock fallback).
+    #[test]
+    fn the_token_is_random_and_fails_closed() {
+        let (a, b) = (random_token().unwrap(), random_token().unwrap());
+        assert!(a.len() == 32 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a != b);
+        let failed = random_token_from(|_| Err(std::io::Error::other("no random source")));
+        assert!(failed.is_err());
+        assert_eq!(random_token_from(|b| { b.fill(0xab); Ok(()) }).unwrap(), "ab".repeat(16));
     }
-    out
 }
