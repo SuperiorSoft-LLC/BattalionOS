@@ -213,4 +213,68 @@ mod dev {
         assert!(dev::apps(&paths).is_empty(), "a tool-only app has no library to watch");
         assert!(dev::register(&paths, &write("dev-other", "other-arch"), None, &Default::default()).is_err());
     }
+
+    /// A folder whose `cli` ships command `cmd` (a `.cmd` on Windows, a shell script elsewhere) printing `says`.
+    fn tool_folder(paths: &Paths, id: &str, cmd: &str, says: &str) -> PathBuf {
+        let dir = paths.root().join("src").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, body) = if cfg!(windows) { (format!("{cmd}.cmd"), format!("@echo off\r\necho {says}\r\n")) } else { (cmd.to_string(), format!("#!/bin/sh\necho {says}\n")) };
+        std::fs::write(dir.join(&file), body).unwrap();
+        let files = std::collections::BTreeMap::from([(platform_key(), file)]);
+        let m = serde_json::json!({ "manifest": 1, "id": id, "name": id, "version": "0.0.1", "contract": { "min": 1, "max": 1 }, "cli": [{ "name": cmd, "files": files }] });
+        std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+        dir
+    }
+
+    /// Run `cmd` by its bare name with the environment the OS gives every process it starts.
+    fn run_by_name(paths: &Paths, cmd: &str) -> String {
+        let mut env = Vec::new();
+        battalion_host::tools::apply_to_env(paths, &mut env);
+        let mut c = std::process::Command::new(if cfg!(windows) { "cmd" } else { "/bin/sh" });
+        c.args([if cfg!(windows) { "/C" } else { "-c" }, cmd]).envs(env);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// BOS-DEV-TOOLS-1: registering links the folder's tools onto the BattalionOS Path, registering again takes the rebuilt
+    /// file, and removing the app unlinks them and leaves the developer's folder alone.
+    #[test]
+    fn a_dev_tool_is_linked_on_register_run_by_name_and_gone_on_remove() {
+        use battalion_host::armory::{remove::RemoveOptions, Armory};
+        use battalion_host::tools;
+        let paths = home("tool-link");
+        let dir = tool_folder(&paths, "dev-tool", "bos-dev-hello", "v1");
+        dev::register(&paths, &dir, None, &Default::default()).unwrap();
+        assert_eq!(tools::records(&paths).get("bos-dev-hello").map(|r| r.app.as_str()), Some("dev-tool"));
+        assert_eq!(run_by_name(&paths, "bos-dev-hello"), "v1");
+
+        // rebuilt, same version
+        tool_folder(&paths, "dev-tool", "bos-dev-hello", "v2");
+        dev::register(&paths, &dir, None, &Default::default()).unwrap();
+        assert_eq!(run_by_name(&paths, "bos-dev-hello"), "v2");
+
+        // another folder shipping the same command is refused, with nothing registered
+        let e = dev::register(&paths, &tool_folder(&paths, "dev-rival", "bos-dev-hello", "rival"), None, &Default::default()).unwrap_err();
+        assert!(e.contains("bos-dev-hello") && e.contains("dev-tool"), "{e}");
+        assert!(!paths.current_json("dev-rival").unwrap().exists());
+        assert_eq!(run_by_name(&paths, "bos-dev-hello"), "v2");
+
+        Armory::with_parts(
+            paths.clone(),
+            supervisor(&paths),
+            "1.0.0",
+            battalion_host::armory::Settings::default(),
+            Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }),
+        )
+        .remove("dev-tool", &RemoveOptions::default())
+        .unwrap();
+        assert!(tools::records(&paths).is_empty());
+        assert!(tools::find(&paths, "bos-dev-hello").is_none());
+        assert_eq!(std::fs::read_dir(paths.bin()).unwrap().count(), 0, "no entry left in bin/");
+        assert!(!paths.lib_dir("dev-tool").unwrap().exists());
+        assert!(!paths.app_dir("dev-tool").unwrap().exists(), "no dev.json left behind");
+        assert!(dir.join("app.json").is_file(), "the developer's folder is not touched");
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
 }

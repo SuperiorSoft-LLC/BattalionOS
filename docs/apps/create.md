@@ -172,6 +172,10 @@ scripts/bos-dev.ps1 -Stop -DevRoot D:\my-dev-data                       # the sa
   line and names the log.
 - **Disk.** Below `-MinFreeGb` free GB (default 8) on the target drive the script stops with one line.
 
+The folder's `cli` commands go onto the BattalionOS Path when the app is registered (each start with `-App`), as at install;
+a command another app ships refuses the folder. After rebuilding a command, start the dev OS again to take the new file.
+Uninstalling the app (`-Uninstall <id>`) takes its commands out and leaves your folder alone.
+
 Without `-AppUrl` the OS serves the page from the folder (files are read at every request; reload to see a change).
 
 Without the script: build `battalion-desktop` with `--features dev` and start it with
