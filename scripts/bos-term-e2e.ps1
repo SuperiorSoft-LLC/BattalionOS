@@ -253,12 +253,14 @@ try {
     [void](Main 'const b=t=>[...document.querySelectorAll("button")].find(x=>x.textContent.trim()===t); b("Start").click(); await new Promise(r=>setTimeout(r,500)); b("Settings").click(); await new Promise(r=>setTimeout(r,800)); const o=document.querySelector("[data-path-open=starbase]"); o.scrollIntoView({block:"center"}); return !!o')
     Shot $main 'b-0-settings-path'
     [void](Main 'document.querySelector("[data-path-open=starbase]").click(); return true')
-    $prompt = Cdp @('wait', 'terminal\.html', 'return /Targets:|usage/i.test(document.querySelector(".xterm-rows")?.innerText ?? "") && /> ?$/m.test(document.querySelector(".xterm-rows").innerText.trimEnd() + " ")', '30000')
-    Check '(b) the tool runs from the shell, and the shell stays open' ([bool]$prompt)
+    # BOS-TERM-3: a bare `starbase` printed its usage up to 0.1.0 (then `starbase tui` is typed); from 0.1.1 it opens the TUI
+    # itself, on the standalone picker. Either way it runs from the shell, which is back after `q`.
+    $first = Cdp @('wait', 'terminal\.html', 'const t=document.querySelector(".xterm-rows")?.innerText ?? ""; return t.includes("Where are your models?") ? "tui" : (/Targets:|usage/i.test(t) && /> ?$/m.test(t.trimEnd() + " ")) ? "usage" : false', '30000')
+    Check '(b) the tool runs from the shell in a BattalionOS terminal' ([bool]$first) "first screen: $first"
     Shot 'terminal\.html' 'b-0-shell'
     Check-Window 'b' 'starbase' 'cmd'
     [void](Cdp @('eval', 'terminal\.html', 'document.querySelector(".xterm-helper-textarea").focus(); return true'))
-    [void](Cdp @('type', 'terminal\.html', 'starbase tui')); [void](Cdp @('key', 'terminal\.html', 'Enter'))
+    if ($first -eq 'usage') { [void](Cdp @('type', 'terminal\.html', 'starbase tui')); [void](Cdp @('key', 'terminal\.html', 'Enter')) }
     # The TUI may open the shell's folder as a project (an Enter that reached its picker): Escape goes back to the picker.
     [void](Cdp @('wait', 'terminal\.html', 'return (document.querySelector(".xterm-rows")?.innerText ?? "").includes("q quit")', '30000'))
     if (-not (Screen).Contains('Where are your models?')) { [void](Cdp @('key', 'terminal\.html', 'Escape')); Start-Sleep -Milliseconds 800 }
