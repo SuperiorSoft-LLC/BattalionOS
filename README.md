@@ -41,6 +41,7 @@ engine; this repository holds nothing of it.
 | OS as an Android app | `crates/battalion-android` | MPL-2.0 |
 | App contract (`app.json`, catalog, feed, ABI) | `crates/battalion-app-api` | MPL-2.0 |
 | App page client (`@battalionos/app-api`) | `packages/app-api` | MPL-2.0 |
-| Demo app and page-only app fixtures, app templates | `fixtures/`, `templates/` | MPL-2.0 |
+| Demo app and page-only app fixtures | `fixtures/` | MPL-2.0 |
+| App templates (what a new app is copied from) | `templates/` | Apache-2.0 |
 
-BattalionOS is licensed under the Mozilla Public License 2.0 (LICENSE-2, owner decision 2026-12-04): the full text is the root [LICENSE](LICENSE), and each crate holding its own `LICENSE` carries the same text. Source files carry an `SPDX-License-Identifier: MPL-2.0` header (`crates/battalion-host/tests/licence.rs` checks it). MPL-2.0 is file-level: an app that uses the app contract or the client unchanged keeps its own licence for its own files. Third-party code keeps its own licence.
+BattalionOS is licensed under the Mozilla Public License 2.0 (LICENSE-2, owner decision 2026-12-04): the full text is the root [LICENSE](LICENSE), and each crate holding its own `LICENSE` carries the same text. Source files carry an `SPDX-License-Identifier: MPL-2.0` header (`crates/battalion-host/tests/licence.rs` checks it). MPL-2.0 is file-level: an app that uses the app contract or the client unchanged keeps its own licence for its own files. Third-party code keeps its own licence. The app templates under `templates/` are the exception (LICENSE-FIX-1, 2026-12-06): they are Apache-2.0, each with its own `LICENSE`, so an app copied from one starts as Apache-2.0.
