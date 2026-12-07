@@ -158,10 +158,17 @@ async function main() {
   }
 }
 
+// BOS-TERM-3: no process.exit() right after the socket closes: Node 24 on Windows then aborts on a libuv assertion
+// (!(handle->flags & UV_HANDLE_CLOSING), src/win/async.c) with a non-zero code after the answer was printed. Set the code and let
+// the loop drain; a socket that keeps it alive is cut after 2 s.
+const done = (code) => {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 2000).unref();
+};
 main().then(
-  () => process.exit(0),
+  () => done(0),
   (e) => {
     console.error(String(e?.message ?? e));
-    process.exit(1);
+    done(1);
   },
 );

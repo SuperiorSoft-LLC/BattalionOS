@@ -140,7 +140,18 @@ output (`*-pty.bin`, and `*-pty.txt` without escape codes) and the OS window lis
 reads Services' `client.json` only when it is owner-only, which a FAT or exFAT drive cannot express. `-OsVersion` (default
 0.2.18) is the version the dev OS reports, so a package with that `minOs` installs (`scripts/bos-dev.ps1 -OsVersion`).
 
-**Known limits (BOS-TERM-2).** The dev OS's windows take the keyboard focus when they open: run it when nobody is typing at
-the PC. Run it from a terminal: started with no console or with stdin at NUL, the dev OS's WebView2 opened no debugging port.
-On the PC it was written on, a new sandbox on NTFS opened none at all (cause not found), while a sandbox on an exFAT drive did
-from its second start; there client.json cannot be owner-only, so route (a)'s check that the TUI reaches Services fails.
+**Known limits.** The dev OS's windows take the keyboard focus when they open: run it when nobody is typing at the PC.
+
+**The WebView2 debugging port (BOS-TERM-3).** The cause of "a new sandbox on NTFS opens no debugging port" (BOS-TERM-2) was
+`--remote-debugging-port=0`. With port 0 (the browser picks), the WebView2 runtime started with that flag (it is on the browser
+process's command line) but opened no debugging server at all: no listener, no `DevToolsActivePort`, on both starts. The same
+sandbox with an explicit port listened at once. The drive was not the cause. The script now picks a free loopback port itself and
+passes it explicitly. Two more fixes for this PC (Windows 11 26300, Node 24): the file dialog's name box and Open button showed
+in UI Automation as plain panes with no patterns, so `win.ps1 pick` falls back to window messages to the dialog's own controls
+(`WM_SETTEXT`, then `WM_COMMAND IDOK`; no focus, no input). And `cdp.mjs` no longer calls `process.exit()` right after its socket
+closes, which made Node abort on a libuv assertion after printing its answer.
+
+**Route (a) needs a catalog whose StarbaseCMS has `serviceTokens` and the web `local` flag** (Services `fixtures/local-catalog`). The
+local repo's `test-catalog/local` from 12-03 has neither. The CLI then shows its error screen for the target: `not_available`
+(not published on loopback), then `bad_args` (no service tokens). Pass `-Catalog` with a current one (Services
+`scripts/local-catalog.sh`, a StarbaseCMS image with the admin routes).

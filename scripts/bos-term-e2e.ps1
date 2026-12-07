@@ -22,9 +22,8 @@
 # on NTFS: the Starbase CLI accepts Services' client.json only when it is owner-only, which a FAT/exFAT drive cannot express.
 #
 # NOTE: the dev OS's own windows take the keyboard focus when they open (a terminal window, the Services window, its file
-# dialog): run this when nobody is typing at this PC. Run it from a terminal (an open stdin and console): on this PC, started
-# without them the dev OS's WebView2 opened no debugging port. A new sandbox on NTFS also opened none here (cause not found;
-# the D: exFAT sandbox did from its second start), so route (a)'s 'reaches' check is not yet proven by this script.
+# dialog): run this when nobody is typing at this PC. The debugging port is an explicit free loopback port (BOS-TERM-3): with
+# port 0 WebView2 opened no debugging server on a new NTFS sandbox, which is why route (a) could not run on NTFS before.
 param(
     [Parameter(Mandatory)][string]$Starbase,
     [string]$Services = '',
@@ -160,20 +159,21 @@ try {
     Get-ChildItem $DevRoot -Force | Where-Object { $_.Name -ne 'results' } | Remove-Item -Recurse -Force
     }
     Get-ChildItem $out -Force | Where-Object { $_.Name -notlike 'bos-dev-*' } | Remove-Item -Recurse -Force
-    # WebView2 opens no debugging port on the very first start of a new web data folder (seen on every fresh sandbox): one more
-    # start then does.
-    $portFile = Join-Path $DevRoot 'os\webview-os\EBWebView\DevToolsActivePort'
-    Remove-Item $portFile -ErrorAction SilentlyContinue   # an earlier run's
-    for ($start = 1; $start -le 2 -and -not (Test-Path $portFile); $start++) {
-        if ($start -gt 1) { Say 'no debugging port on the first start of a new web data folder; starting once more'; [void](Dev @('-Stop')) }
-        $code = Dev @('-Quiet', '-OsVersion', $OsVersion, '-TestUpdateEnv', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=0')
+    # BOS-TERM-3: an EXPLICIT free loopback port. With `--remote-debugging-port=0` (the browser picks) WebView2 started no
+    # debugging server at all on a new sandbox on C: (NTFS): no listener, no DevToolsActivePort, on both starts; the same sandbox
+    # with an explicit port listened at once. A port taken between the pick and the start shows as no listener: one more try.
+    function Test-Cdp([int]$p) { try { [void](Invoke-RestMethod "http://127.0.0.1:$p/json/version" -TimeoutSec 2); $true } catch { $false } }
+    $port = 0
+    for ($start = 1; $start -le 2 -and -not $port; $start++) {
+        if ($start -gt 1) { Say 'no debugging server on the first start; starting once more on another port'; [void](Dev @('-Stop')) }
+        $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $try = $l.LocalEndpoint.Port; $l.Stop()
+        $code = Dev @('-Quiet', '-OsVersion', $OsVersion, '-TestUpdateEnv', "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$try")
         if ($code) { Fail "the dev OS did not start; see the bos-dev-*.log files in $out" }
-        for ($i = 0; $i -lt 60 -and -not (Test-Path $portFile); $i++) { Start-Sleep -Milliseconds 500 }
+        for ($i = 0; $i -lt 60 -and -not $port; $i++) { if (Test-Cdp $try) { $port = $try } else { Start-Sleep -Milliseconds 500 } }
     }
-    if (-not (Test-Path $portFile)) { Fail "no remote debugging port ($portFile)" }
+    if (-not $port) { Fail 'no remote debugging server on the dev OS''s WebView2' }
     $pids = Get-Content (Join-Path $DevRoot 'pids.json') -Raw | ConvertFrom-Json
     $main = "127\.0\.0\.1:$($pids.uiPort)/(\?.*)?$"
-    $port = [int](Get-Content $portFile -TotalCount 1)
     $osPid = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pids.os.id) AND Name='battalion-desktop.exe'").ProcessId
     [void](Cdp @('wait', $main, 'return document.readyState === "complete" && !!document.querySelector("button")', '60000'))
     Say "OS pid $osPid, debugging on 127.0.0.1:$port"
@@ -194,12 +194,14 @@ try {
     [void](Main 'const b=t=>[...document.querySelectorAll("button")].find(x=>x.textContent.trim()===t); b("Start").click(); await new Promise(r=>setTimeout(r,500)); b("Settings").click(); await new Promise(r=>setTimeout(r,800)); const o=document.querySelector("[data-path-open=starbase]"); o.scrollIntoView({block:"center"}); return !!o')
     Shot $main 'b-0-settings-path'
     [void](Main 'document.querySelector("[data-path-open=starbase]").click(); return true')
-    $prompt = Cdp @('wait', 'terminal\.html', 'return /Targets:|usage/i.test(document.querySelector(".xterm-rows")?.innerText ?? "") && /> ?$/m.test(document.querySelector(".xterm-rows").innerText.trimEnd() + " ")', '30000')
-    Check '(b) the tool runs from the shell, and the shell stays open' ([bool]$prompt)
+    # A bare `starbase` printed its usage up to 0.1.0 (then `starbase tui` is typed); from 0.1.1 it opens the TUI itself, on the
+    # standalone picker. Either way it runs from the shell, which is back after `q`.
+    $first = Cdp @('wait', 'terminal\.html', 'const t=document.querySelector(".xterm-rows")?.innerText ?? ""; return t.includes("Where are your models?") ? "tui" : (/Targets:|usage/i.test(t) && /> ?$/m.test(t.trimEnd() + " ")) ? "usage" : false', '30000')
+    Check '(b) the tool runs from the shell in a BattalionOS terminal' ([bool]$first) "first screen: $first"
     Shot 'terminal\.html' 'b-0-shell'
     Check-Window 'b' 'starbase' 'cmd'
     [void](Cdp @('eval', 'terminal\.html', 'document.querySelector(".xterm-helper-textarea").focus(); return true'))
-    [void](Cdp @('type', 'terminal\.html', 'starbase tui')); [void](Cdp @('key', 'terminal\.html', 'Enter'))
+    if ($first -eq 'usage') { [void](Cdp @('type', 'terminal\.html', 'starbase tui')); [void](Cdp @('key', 'terminal\.html', 'Enter')) }
     Drive-Tui 'b' 'starbase' 'Where are your models?'
     [void](Cdp @('key', 'terminal\.html', 'q'))
     $back = Cdp @('wait', 'terminal\.html', 'return /> ?$/.test(document.querySelector(".xterm-rows").innerText.trimEnd() + " ")', '10000')
@@ -215,7 +217,7 @@ try {
         # The page reaches its engine once the keystore is open: the OS asks for the passphrase (create on first use, else unlock;
         # a throwaway one, this sandbox only). A page that gave up first (preview) is loaded again.
         $pp = ConvertTo-Json $Passphrase
-        $fillPass = "const ins=[...document.querySelectorAll('input[type=password]')]; if(!ins.length) return 'none'; const set=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v); el.dispatchEvent(new Event('input',{bubbles:true}))}; ins.forEach(i=>set(i,$pp)); await new Promise(r=>setTimeout(r,300)); const box=ins[0].closest('[role=dialog],[role=alertdialog],form,section') ?? document; const b=[...box.querySelectorAll('button')].reverse().find(b=>/^(Create keystore|Unlock)$/.test(b.textContent.trim())); b?.click(); await new Promise(r=>setTimeout(r,3000)); return b ? b.textContent.trim() : 'no button'"
+        $fillPass = "const ins=[...document.querySelectorAll('input[type=password]')]; if(!ins.length) return 'none'; const set=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v); el.dispatchEvent(new Event('input',{bubbles:true}))}; ins.forEach(i=>set(i,$pp)); await new Promise(r=>setTimeout(r,300)); const box=ins[0].closest('[role=dialog],[role=alertdialog]') ?? ins[0].closest('form,section') ?? document; const b=[...box.querySelectorAll('button')].reverse().find(b=>/^(Create keystore|Unlock)$/.test(b.textContent.trim())); b?.click(); await new Promise(r=>setTimeout(r,3000)); return b ? b.textContent.trim() : 'no button'"
         Start-Sleep -Seconds 3; [void](Main $fillPass)
         $real = $false
         for ($i = 0; $i -lt 6 -and -not $real; $i++) {
@@ -231,7 +233,8 @@ try {
         [void](Svc 'const t=[...document.querySelectorAll("[role=tab]")].find(x=>x.textContent.trim().startsWith("Catalog")); t.dispatchEvent(new MouseEvent("mousedown",{bubbles:true})); t.click(); await new Promise(r=>setTimeout(r,800)); return true')
         $listed = Svc 'return document.querySelector("main").innerText.includes("StarbaseCMS")'
         if (-not $listed) {
-            [void](Svc '[...document.querySelectorAll("button")].find(x=>x.textContent.trim()==="Add catalog…").click(); await new Promise(r=>setTimeout(r,600)); [...document.querySelector("[role=dialog]").querySelectorAll("button")].find(x=>x.textContent.trim()==="Choose a file…").click(); return true')
+            # Each button is waited for (up to 10 s): right after the keystore opens, the tab and its dialog draw late.
+            [void](Svc 'const until=async f=>{for(let i=0;i<50;i++){const v=f(); if(v) return v; await new Promise(r=>setTimeout(r,200))} throw new Error("not drawn")}; const btn=(root,t)=>[...root.querySelectorAll("button")].find(x=>x.textContent.trim()===t); (await until(()=>btn(document,"Add catalog…"))).click(); (await until(()=>{const d=document.querySelector("[role=dialog]"); return d && btn(d,"Choose a file…")})).click(); return true')
             & pwsh -NoProfile -File $win pick -ProcId $osPid -Title 'Add a services catalog (catalog.json)' -File $Catalog | Out-Null
             [void](Cdp @('wait', $main, 'return /Trust this signer and add|Add catalog$/m.test(document.querySelector("[role=dialog]")?.innerText ?? "")', '30000') 'bos-app=services')
             [void](Svc 'const b=[...document.querySelector("[role=dialog]").querySelectorAll("button")].find(x=>/^(Trust this signer and add|Add)$/.test(x.textContent.trim())); b.click(); await new Promise(r=>setTimeout(r,4000)); return true')
@@ -253,9 +256,21 @@ try {
         [void](Cdp @('wait', 'terminal\.html', 'return (document.querySelector(".xterm-rows")?.innerText ?? "").trim().length > 0', '30000'))
         Start-Sleep -Seconds 2
         Check-Window 'a' $title 'tui --target services:this-pc/starbase'
+        # BOS-TERM-3: the argv the CLI got (the env is set beside it: BOS_SERVICES_HOME, BOS_SERVICES_TARGET), and it opens straight
+        # into that instance: never the standalone picker ("Where are your models").
+        $cli = @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $osPid -and $_.CommandLine -like '*tui --target*' } | ForEach-Object CommandLine)
+        $cli | Set-Content (Join-Path $out 'a-argv.txt')
+        Start-Sleep -Seconds 4
+        $s = Screen
+        Check '(a) opens straight into the instance (no "Where are your models" picker)' (-not ($s -match 'Where are your models|This folder|Add a server')) "argv: $($cli -join ' | ')"
+        Shot 'terminal\.html' 'a-0-opened'
         Drive-Tui 'a' $title 'starbase'
         $s = Screen
         Check '(a) the TUI reaches Services'' Starbase' (-not ($s -match 'Services is not running|services_not_running')) $(if ($ownerOnly) { '' } else { "(-DevRoot on $fs)" })
+        # (3) open the selected model.
+        [void](Cdp @('key', 'terminal\.html', 'Enter')); Start-Sleep -Seconds 2
+        Shot 'terminal\.html' 'a-4-model-open'
+        [void](Save-Pty 'a-model')
         Close-Terminal
     }
 }

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # BOS-TERM-2: window helpers for scripts/bos-term-e2e.ps1, on the sandboxed dev OS's OWN windows only (found by its pid). No mouse,
-# no keys, no focus change: SetWindowPos with SWP_NOACTIVATE, and UI Automation patterns for its own file dialog.
+# no keys, no focus change: SetWindowPos with SWP_NOACTIVATE, and UI Automation patterns (else window messages) for its own file dialog.
 #
 #   win.ps1 list   -ProcId <pid>                                 every visible top-level window: handle, class, size, title
 #   win.ps1 resize -ProcId <pid> -Title <exact> -Width W -Height H
@@ -31,6 +31,19 @@ public static class BosWin {
     EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { var t = new StringBuilder(512); GetWindowText(h, t, 512); var c = new StringBuilder(256); GetClassName(h, c, 256); RECT r; GetWindowRect(h, out r); l.Add(h + "\t" + c + "\t" + (r.R - r.L) + "x" + (r.B - r.T) + "\t" + t); } return true; }, IntPtr.Zero);
     return l;
   }
+  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr d, int id);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
+  // BOS-TERM-3: a file dialog filled by window messages to its own controls (no focus, no input): the name box's Edit gets
+  // WM_SETTEXT, the dialog gets WM_COMMAND IDOK (its Open). For where UI Automation shows the controls without patterns.
+  public static string Pick(IntPtr dlg, string file) {
+    IntPtr cbx = GetDlgItem(dlg, 1148); if (cbx == IntPtr.Zero) return "no name box (1148)";
+    IntPtr cb = FindWindowEx(cbx, IntPtr.Zero, "ComboBox", null);
+    IntPtr ed = FindWindowEx(cb != IntPtr.Zero ? cb : cbx, IntPtr.Zero, "Edit", null); if (ed == IntPtr.Zero) return "no Edit in the name box";
+    SendMessage(ed, 0x000C, IntPtr.Zero, file);            // WM_SETTEXT
+    SendMessage(dlg, 0x0111, (IntPtr)1, null);             // WM_COMMAND IDOK
+    return "";
+  }
   public static IntPtr Find(uint pid, string title) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); var t = new StringBuilder(512); GetWindowText(h, t, 512); if (p == pid && IsWindowVisible(h) && t.ToString() == title) { found = h; return false; } return true; }, IntPtr.Zero);
@@ -60,11 +73,19 @@ switch ($Command) {
             if (-not $dlg) { Start-Sleep -Milliseconds 250 }
         }
         if (-not $dlg) { Write-Error "no dialog '$Title' of pid $ProcId" }
-        $edit = $dlg.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1148')))
+        # BOS-TERM-3: the Edit inside the name ComboBox (both have id 1148; the ComboBox has no ValuePattern on Windows 11 26300).
+        $isEdit = New-Object Windows.Automation.PropertyCondition ($A::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+        $id1148 = New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1148')
+        $edit = $dlg.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.AndCondition ($id1148, $isEdit)))
         $open = $dlg.FindFirst([Windows.Automation.TreeScope]::Children, (New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1')))
-        if (-not $edit -or -not $open) { Write-Error 'not a file dialog (no name box or Open button)' }
-        $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($File)
-        $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $vp = $null; $ip = $null
+        if ($edit -and $open) { [void]$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$vp); [void]$open.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$ip) }
+        if ($vp -and $ip) { $vp.SetValue($File); $ip.Invoke() }
+        else {
+            # BOS-TERM-3: no patterns (seen on Windows 11 26300: the name box and Open show as plain panes): window messages.
+            $why = [BosWin]::Pick([IntPtr]$dlg.Current.NativeWindowHandle, $File)
+            if ($why) { Write-Error "not a file dialog ($why)" }
+        }
         "picked $File"
     }
 }
