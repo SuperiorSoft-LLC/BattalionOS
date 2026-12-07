@@ -15,7 +15,8 @@ export function plainTransport(src: string): string {
   const out = ts.transpileModule(src.replace(/\r\n/g, "\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, removeComments: false },
   }).outputText;
-  return HEADER + out.replace(/\r\n/g, "\n");
+  // LICENSE-FIX-1: the source is MPL-2.0, the copy shipped in a template is Apache-2.0.
+  return HEADER + out.replace(/\r\n/g, "\n").replace("SPDX-License-Identifier: MPL-2.0", "SPDX-License-Identifier: Apache-2.0");
 }
 
 describe("plain-app bos-frame.js", () => {

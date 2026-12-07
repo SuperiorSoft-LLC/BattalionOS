@@ -160,8 +160,11 @@ fn a_release_build_has_no_door_to_another_feed_or_key() {
         let at = code.find(var).expect("the override is there");
         assert!(code[..at].rfind("#[cfg(feature = \"test-update\")]").is_some_and(|f| at - f < 200), "{var} must sit behind the test-update feature");
     }
-    assert!(!read("Cargo.toml").contains("default = [\"gui\", \"test-update\"]"), "test-update is not a default feature");
-    assert!(read("Cargo.toml").contains("default = [\"gui\"]"));
+    let manifest = read("Cargo.toml");
+    let default = manifest.lines().find(|l| l.starts_with("default = [")).expect("a default features line");
+    for door in ["test-update", "dev"] {
+        assert!(!default.contains(&format!("\"{door}\"")), "{door} is not a default feature");
+    }
 }
 
 #[test]
