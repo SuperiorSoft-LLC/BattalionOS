@@ -25,6 +25,9 @@ pub const FRAME_LOGIN_CLOSED: &str = "os://frame-login-closed";
 /// `{id, tag, route}` (BOS-NOTIFY-1): the person clicked a desktop notice of app `id`. The shell brings the app forward and tells
 /// that app's frame `{bos: 1, event: "os_notify_click", tag, route}`.
 pub const FRAME_NOTIFY_CLICK: &str = "os://frame-notify-click";
+/// `{id, app, title, text, tag, route}` (OS-NOTIFY-1): app `id` showed a notice (`os_notify`). Sent to the main window only; the
+/// shell draws it inside BattalionOS (a toast on the desktop and a row in the tray's notice list), never as a host OS toast.
+pub const OS_NOTICE: &str = "os://os-notice";
 /// FS-API-1: a watched path under the OS root changed: `{id, watch, path, change}` (the shell tells that app's frame only).
 pub const FRAME_FS_CHANGED: &str = "os://frame-fs-changed";
 /// (OPEN-WITH-1) `{id, path}`: "open with" handed file `path` to app `id`; the shell tells that app's frame (`os_open_file`).

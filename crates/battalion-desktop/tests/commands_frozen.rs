@@ -454,3 +454,21 @@ fn the_os_carries_no_app_engine() {
         }
     }
 }
+
+#[test]
+fn an_app_notice_shows_inside_the_os_never_as_a_host_toast() {
+    // OS-NOTIFY-1 ("It is an OS"): os_notify on the desktop is drawn by the shell (os://os-notice to the main window only);
+    // the host never opens a Windows toast for an app. A click comes back as os_notice_click, the shell's only.
+    let src = read("src/commands.rs");
+    let notify = src.split("pub async fn os_frame_notify(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    assert!(!notify.contains("toast::"), "os_frame_notify must not open a host OS toast");
+    assert!(notify.contains("emit_to(\"main\", crate::events::OS_NOTICE"), "os_frame_notify must tell the shell only");
+    let click = src.split("pub async fn os_notice_click(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    assert!(click.contains("authorize_shell("), "os_notice_click is the shell's only");
+    assert!(click.contains("FRAME_NOTIFY_CLICK") && click.contains("APP_OPEN"), "a click opens the app and tells its frame");
+    let main = read("capabilities/main.json");
+    let app = read("capabilities/app.json");
+    let native = read("capabilities/native.json");
+    assert!(main.contains("\"allow-os-notice-click\""));
+    assert!(!app.contains("os-notice-click") && !native.contains("os-notice-click"), "an app window cannot fake a notice click");
+}

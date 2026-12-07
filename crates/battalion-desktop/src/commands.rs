@@ -300,10 +300,11 @@ pub async fn os_frame_open_external(window: WebviewWindow, host: State<'_, Host>
     blocking(move || open::that_detached(url).map_err(|e| e.to_string())).await?
 }
 
-/// Show a desktop notice for the app of the frame (`os_notify` on the desktop): a Windows toast naming the app, shown without
-/// taking the focus. `args` is the page's (`title`, `text?`, `tag?`, `route?`; a repeat with the same tag replaces the shown one).
-/// A click restores BattalionOS, opens the app (`os://app-open`) and emits `os://frame-notify-click` `{id, tag, route}`. Needs
-/// `notifications`; at most `NOTIFY_PER_MINUTE` a minute per app.
+/// Show a desktop notice for the app of the frame (`os_notify` on the desktop). OS-NOTIFY-1 ("It is an OS"): the notice shows
+/// inside BattalionOS, never as a host OS toast: the host tells the shell `os://os-notice` `{id, app, title, text, tag, route}`
+/// and the shell draws a toast on its desktop and keeps it in the tray's notice list. `args` is the page's (`title`, `text?`,
+/// `tag?`, `route?`; a repeat with the same tag replaces the shown one). A click is `os_notice_click`. Needs `notifications`; at
+/// most `NOTIFY_PER_MINUTE` a minute per app.
 #[tauri::command]
 pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<()> {
     crate::access::authorize_frame(window.label(), "os_frame_notify", &id).map_err(|e| e.to_string())?;
@@ -320,21 +321,30 @@ pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<
     #[cfg(not(target_os = "android"))]
     {
         crate::frame_calls::take_notice(&id)?;
-        let app_id = if tauri::is_dev() { crate::toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
-        let (handle, click) = (app.clone(), json!({"id": id, "tag": n.tag, "route": n.route}));
-        let group = format!("app-{id}");
         // PUSH-1: the same notice is queued for the paired phones ("Send notifications to my phone"; nothing when off).
         let (pc, phone) = (host.pc_repo.clone(), phone_notice(&id, &name, &n));
         let _ = blocking(move || pc.notify(&phone)).await;
-        blocking(move || {
-            crate::toast::show(&app_id, &group, &name, &n.title, &n.text, n.tag.as_deref(), move || {
-                crate::front::bring_main_to_front(&handle);
-                let _ = handle.emit(crate::events::APP_OPEN, click["id"].as_str().unwrap_or_default());
-                let _ = handle.emit(crate::events::FRAME_NOTIFY_CLICK, click.clone());
-            })
-        })
-        .await?
+        // To the shell only: another app's window never hears this app's notice.
+        app.emit_to("main", crate::events::OS_NOTICE, os_notice(&id, &name, &n)).map_err(|e| e.to_string())
     }
+}
+
+/// OS-NOTIFY-1: the payload of `os://os-notice`, the in-OS notice the shell draws (`app` is the app's name, its id when unnamed).
+pub fn os_notice(id: &str, name: &str, n: &crate::frame_calls::Notice) -> Value {
+    let app = if name.trim().is_empty() { id } else { name };
+    json!({"id": id, "app": app, "title": n.title, "text": n.text, "tag": n.tag, "route": n.route})
+}
+
+/// OS-NOTIFY-1: the person clicked an in-OS notice of app `id` (its toast or its row in the tray list). As a click on the old
+/// host toast: BattalionOS comes to the front, the app opens (`os://app-open`) and `os://frame-notify-click` `{id, tag, route}`
+/// tells that app's frame (`os_notify_click`, in the main window or the app's native window). The shell only.
+#[tauri::command]
+pub async fn os_notice_click(window: WebviewWindow, app: AppHandle, id: String, tag: Option<String>, route: Option<String>) -> R<()> {
+    authorize_shell(window.label(), "os_notice_click").map_err(|e| e.to_string())?;
+    crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    crate::front::bring_main_to_front(&app);
+    let _ = app.emit(crate::events::APP_OPEN, id.as_str());
+    app.emit(crate::events::FRAME_NOTIFY_CLICK, json!({"id": id, "tag": tag, "route": route})).map_err(|e| e.to_string())
 }
 
 /// PUSH-1: an app's desktop notice as the phone gets it: the app's name before the title, a tap opens the app (`app:<id>`,
