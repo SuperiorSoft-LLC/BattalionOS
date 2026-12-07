@@ -279,6 +279,12 @@
           "markdownDescription": "Enables the os_frame_badge command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_frame_cap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-cap",
+          "markdownDescription": "Enables the os_frame_cap command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_frame_fs command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-frame-fs",
@@ -501,6 +507,24 @@
           "markdownDescription": "Enables the os_main_inset command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_net_grant_revoke command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-net-grant-revoke",
+          "markdownDescription": "Enables the os_net_grant_revoke command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_net_grants command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-net-grants",
+          "markdownDescription": "Enables the os_net_grants command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_net_origin_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-net-origin-answer",
+          "markdownDescription": "Enables the os_net_origin_answer command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_open_app_window command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-open-app-window",
@@ -523,6 +547,24 @@
           "type": "string",
           "const": "allow-os-open-with-pick",
           "markdownDescription": "Enables the os_open_with_pick command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_path_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-path-get",
+          "markdownDescription": "Enables the os_path_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_path_outside_terminals command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-path-outside-terminals",
+          "markdownDescription": "Enables the os_path_outside_terminals command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_path_set_folders command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-path-set-folders",
+          "markdownDescription": "Enables the os_path_set_folders command without any pre-configured scope."
         },
         {
           "description": "Enables the os_pc_approval_answer command without any pre-configured scope.",
@@ -721,6 +763,30 @@
           "type": "string",
           "const": "allow-os-take-open-request",
           "markdownDescription": "Enables the os_take_open_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_term_attach command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-term-attach",
+          "markdownDescription": "Enables the os_term_attach command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-term-resize",
+          "markdownDescription": "Enables the os_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_term_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-term-write",
+          "markdownDescription": "Enables the os_term_write command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_terminal_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-terminal-open",
+          "markdownDescription": "Enables the os_terminal_open command without any pre-configured scope."
         },
         {
           "description": "Enables the os_update_abort command without any pre-configured scope.",
@@ -931,6 +997,12 @@
           "type": "string",
           "const": "deny-os-frame-badge",
           "markdownDescription": "Denies the os_frame_badge command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_cap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-cap",
+          "markdownDescription": "Denies the os_frame_cap command without any pre-configured scope."
         },
         {
           "description": "Denies the os_frame_fs command without any pre-configured scope.",
@@ -1155,6 +1227,24 @@
           "markdownDescription": "Denies the os_main_inset command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_net_grant_revoke command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-net-grant-revoke",
+          "markdownDescription": "Denies the os_net_grant_revoke command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_net_grants command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-net-grants",
+          "markdownDescription": "Denies the os_net_grants command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_net_origin_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-net-origin-answer",
+          "markdownDescription": "Denies the os_net_origin_answer command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_open_app_window command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-open-app-window",
@@ -1177,6 +1267,24 @@
           "type": "string",
           "const": "deny-os-open-with-pick",
           "markdownDescription": "Denies the os_open_with_pick command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_path_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-path-get",
+          "markdownDescription": "Denies the os_path_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_path_outside_terminals command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-path-outside-terminals",
+          "markdownDescription": "Denies the os_path_outside_terminals command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_path_set_folders command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-path-set-folders",
+          "markdownDescription": "Denies the os_path_set_folders command without any pre-configured scope."
         },
         {
           "description": "Denies the os_pc_approval_answer command without any pre-configured scope.",
@@ -1375,6 +1483,30 @@
           "type": "string",
           "const": "deny-os-take-open-request",
           "markdownDescription": "Denies the os_take_open_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_term_attach command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-term-attach",
+          "markdownDescription": "Denies the os_term_attach command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-term-resize",
+          "markdownDescription": "Denies the os_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_term_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-term-write",
+          "markdownDescription": "Denies the os_term_write command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_terminal_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-terminal-open",
+          "markdownDescription": "Denies the os_terminal_open command without any pre-configured scope."
         },
         {
           "description": "Denies the os_update_abort command without any pre-configured scope.",
