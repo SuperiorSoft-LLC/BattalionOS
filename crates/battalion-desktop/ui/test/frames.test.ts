@@ -244,6 +244,13 @@ describe("window calls (WM-2)", () => {
     expect(winEventFor(frames, { bos: 1, event: "os_login_url", id: "app-a", wid: "x" })).toBeNull();
     expect(winEventFor(frames, null)).toBeNull();
   });
+  it("FIX-ARMORY-REFRESH-2: the shell raising an app's window (os_win_focus: taskbar, title bar, a click into its frame) tells that app's frame", () => {
+    // The frame is cross-origin inside a window the shell draws: the raise moves no focus into it and changes no visibility, so this
+    // event is what an app that refreshes on being looked at (the Armory's update list) hears.
+    const e = winEventFor(frames, { bos: 1, event: "os_win", id: "app-a", wid: "w-app-a-1", change: "focus", z: 9, state: "normal" });
+    expect(e).toEqual({ to: winA, origin: "http://127.0.0.1:5001", message: { bos: 1, event: "os_win", wid: "w-app-a-1", change: "focus", z: 9, state: "normal" } });
+    expect(e!.to).not.toBe(winB);
+  });
   it("BOS-NOTIFY-1: os_notify carries tag and route, and a click is told to that app's frame only", async () => {
     const { be, calls } = backend();
     const n = await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_notify", { title: "T", body: "B", tag: "ticket:7", route: "board" })), be);
