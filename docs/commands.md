@@ -310,12 +310,14 @@ native window an `os_open_with` that needs the person's choice opens nothing (`{
 | `os_frame_open_external` | `id`, `url` | main, `win-<id>-<n>` | nothing |
 | `os_frame_login_open` | `id`, `url` | main, `win-<id>-<n>` | nothing |
 | `os_frame_login_close` | `id` | main, `win-<id>-<n>` | nothing |
-| `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main, `win-<id>-<n>` | nothing; the desktop toast (BOS-NOTIFY-1). A click emits `os://app-open` and `os://frame-notify-click` |
+| `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main, `win-<id>-<n>` | nothing; emits `os://os-notice` to the shell, which shows the notice inside BattalionOS (OS-NOTIFY-1; never a host OS toast) |
+| `os_notice_click` | `id`, `tag?`, `route?` | main | nothing; the person clicked an in-OS notice: emits `os://app-open` and `os://frame-notify-click` (OS-NOTIFY-1) |
 | `os_frame_phone_call` | `id`, `cmd`, `args?` | main | `{call, args}` checked for the app's slot (AND-4) |
 
 Events to the shell: `os://frame-login-url` `{id, url}` (the sign-in window reached a web address) and `os://frame-login-closed` `{id}`.
 The shell sends them on to that app's frame only, as `{bos: 1, event: "os_login_url", url}` and `{bos: 1, event: "os_login_closed"}`.
-`os://frame-notify-click` `{id, tag, route}` (BOS-NOTIFY-1, a desktop notice was clicked) goes to that app's frame only as
+`os://os-notice` `{id, app, title, text, tag, route}` (OS-NOTIFY-1, to the main window only): app `id` showed a notice; the shell draws a
+toast on its desktop and a row in the tray's notice list. `os://frame-notify-click` `{id, tag, route}` (BOS-NOTIFY-1, a desktop notice was clicked) goes to that app's frame only as
 `{bos: 1, event: "os_notify_click", tag, route}`.
 
 #### On a phone (AND-4)

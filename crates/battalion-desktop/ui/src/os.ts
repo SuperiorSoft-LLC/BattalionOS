@@ -177,6 +177,10 @@ export interface Os {
   frameNotify(id: string, args: { title: string; text?: string; tag?: string; route?: string }): Promise<void>;
   /** BOS-NOTIFY-1: the person clicked a desktop notice of app `id` (`os://frame-notify-click`); returns the unsubscribe. */
   onFrameNotifyClick(cb: (e: { id: string; tag: string | null; route: string | null }) => void): () => void;
+  /** OS-NOTIFY-1: app `id` showed a notice (`os://os-notice`, to the shell only); the shell draws it inside BattalionOS. */
+  onOsNotice?(cb: (e: OsNoticeIn) => void): () => void;
+  /** OS-NOTIFY-1: the person clicked an in-OS notice (`os_notice_click`): the host opens the app and tells its frame `os_notify_click`. */
+  noticeClick?(id: string, tag: string | null, route: string | null): Promise<void>;
   /** FS-API-1: a file call of the app of a frame (`os_frame_fs`); the host checks `files.read` and the path. */
   frameFs(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
   /** FS-API-2: app `id`'s frame closed: the host drops its file watches (`os_frame_fs_close`). */
@@ -319,6 +323,9 @@ export const onDevApp = (cb: (e: DevAppEvent) => void): (() => void) => {
   return () => void sub.then((off) => off());
 };
 
+/** OS-NOTIFY-1: an app's notice as the host tells the shell (`os://os-notice`); `app` is the app's name. */
+export type OsNoticeIn = { id: string; app: string; title: string; text: string; tag: string | null; route: string | null };
+
 export const hostOs: Os = {
   window: {
     minimize: () => win().minimize(),
@@ -396,6 +403,11 @@ export const hostOs: Os = {
     const sub = tauri().event.listen("os://frame-notify-click", (e) => cb(e.payload as { id: string; tag: string | null; route: string | null }));
     return () => void sub.then((off) => off());
   },
+  onOsNotice(cb) {
+    const sub = tauri().event.listen("os://os-notice", (e) => cb(e.payload as OsNoticeIn));
+    return () => void sub.then((off) => off());
+  },
+  noticeClick: async (id, tag, route) => void (await call("os_notice_click", { id, tag, route })),
   frameFs: (id, cmd, args) => call("os_frame_fs", { id, cmd, args }),
   frameFsClose: async (id) => void (await call("os_frame_fs_close", { id })),
   frameStore: (id, cmd, args) => call("os_frame_store", { id, cmd, args }),

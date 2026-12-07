@@ -43,6 +43,8 @@ const COMMANDS: &[&str] = &[
     "os_frame_login_open",
     "os_frame_login_close",
     "os_frame_notify",
+    // OS-NOTIFY-1: a click on an in-OS notice (the shell).
+    "os_notice_click",
     "os_frame_fs",
     "os_frame_store",
     // OS-GAP-NET-1: a page's OS capabilities (keystore.*, net.*, schedule.*), the origin sheet's answer, Settings' grants.

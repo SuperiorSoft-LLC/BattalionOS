@@ -69,7 +69,7 @@ export interface FrameBackend {
   loginOpen(id: string, url: string): Promise<void>;
   loginClose(id: string): Promise<void>;
   /** AND-4: a notice on the app's own channel (`notifications`) and a QR code scanned by the OS (`scan.code`). */
-  //  BOS-NOTIFY-1: on the desktop a Windows toast; `tag` (a repeat replaces it) and `route` (given back on a click, `os_notify_click`).
+  //  BOS-NOTIFY-1: on the desktop a notice inside BattalionOS (OS-NOTIFY-1: a desktop toast and the tray list, never a host toast); `tag` (a repeat replaces it) and `route` (given back on a click, `os_notify_click`).
   notify(id: string, title: string, text: string | undefined, extra?: { tag?: string; route?: string }): Promise<void>;
   scanCode(id: string): Promise<string | null>;
   /** PHONE-1: a phone call (`phone.call`): the OS's own confirm sheet, then the call. Absent = not on this device (the desktop:

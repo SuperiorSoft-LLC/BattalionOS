@@ -218,6 +218,7 @@ fn main() {
             os_frame_login_open,
             os_frame_login_close,
             os_frame_notify,
+            os_notice_click,
             os_frame_fs,
             os_frame_store,
             os_frame_cap,
