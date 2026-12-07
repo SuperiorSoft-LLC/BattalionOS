@@ -977,6 +977,10 @@ pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<((b
             // A local repo offers what is in it (no channel to pick): `null`, as the Armory expects.
             "channels": (!e.from_local_repo).then(|| e.app.channels.keys().collect::<Vec<_>>()), "platforms": e.app.platforms,
             "notes": v.notes, "size": v.size,
+            // BOS-CATALOG-TOOLS-1: from the offered feed, for a local repo as for a remote one; null when it does not say.
+            "toolOnly": v.tool_only, "cli": v.cli,
+            // BOS-CATALOG-TOOLS-1: from the offered feed, for a local repo as for a remote one; null when it does not say.
+            "toolOnly": v.tool_only, "cli": v.cli,
             "testKey": test_key,
             // APP-COMPAT-1: {status: ok|legacy|needs, needs: [..]} of the offered version; null when its feed cannot be read.
             "compat": compat
@@ -3014,9 +3018,10 @@ mod catalog_json_tests {
             false,
         );
         let l = Listing { apps: vec![full, entry(json!({"homepage": "javascript:x"}), "local:Mine", true)], ..Default::default() };
-        let offers = vec![Offer { version: Some("1.2.0".into()), notes: Some("Faster.".into()), size: Some(2_400_000), ..Default::default() }, Offer::default()];
+        let offers = vec![Offer { version: Some("1.2.0".into()), notes: Some("Faster.".into()), size: Some(2_400_000), tool_only: Some(true), cli: Some(vec![battalion_app_api::catalog::FeedTool { name: "demo-run".into(), kind: "mcp".into() }]), ..Default::default() }, Offer::default()];
         let out = catalog_json(&l, offers.into_iter().map(|o| ((o, None), None)).collect(), 8);
         let a = &out["apps"][0];
+        assert_eq!((&a["toolOnly"], &a["cli"]), (&json!(true), &json!([{"name": "demo-run", "kind": "mcp"}])));
         assert_eq!(a["category"], "Productivity");
         assert_eq!(a["description"], "Longer.");
         assert_eq!(a["screenshots"], json!(["data:image/png;base64,AA==", "https://x.example/s.png"]), "only what the page may load");
@@ -3029,6 +3034,7 @@ mod catalog_json_tests {
         assert_eq!((a["summary"].as_str(), a["publisher"].as_str()), (Some("One line"), Some("Pub")));
         // An old entry (none of the new fields) and a local repo's: nulls and empties, never an error.
         let b = &out["apps"][1];
+        assert!(b["toolOnly"].is_null() && b["cli"].is_null(), "a feed that does not say");
         assert!(b["category"].is_null() && b["description"].is_null() && b["notes"].is_null() && b["size"].is_null());
         assert_eq!(b["screenshots"], json!([]));
         assert!(b["homepage"].is_null(), "not https");

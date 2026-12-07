@@ -655,6 +655,11 @@ impl Manifest {
         self.ui.is_none() && !self.process.contains_key(platform)
     }
 
+    /// BOS-CATALOG-TOOLS-1: the tools `platform` gets, as a feed names them.
+    pub fn feed_tools(&self, platform: &str) -> Vec<crate::catalog::FeedTool> {
+        self.cli.iter().filter(|c| c.file_for(platform).is_some()).map(|c| crate::catalog::FeedTool { name: c.name.clone(), kind: c.kind.as_str().into() }).collect()
+    }
+
     /// The process part for a platform, if the app has one.
     pub fn process_for(&self, platform: &str) -> Option<&ProcessSpec> {
         self.process.get(platform)

@@ -518,8 +518,21 @@ impl Armory {
             plats.extend(super::pack::DEFAULT_PLATFORMS.iter().map(|p| p.to_string()).filter(|p| *p != plat));
         }
         let entry_of_plat = serde_json::json!({"url": file_url(&dest), "signature": sig, "sha256": offer.sha256, "size": data.len() as u64});
+        // BOS-CATALOG-TOOLS-1: what each platform's entry says before an install (a manifest this OS cannot read says nothing).
+        let manifest_text = manifest.to_string();
+        let platforms: serde_json::Map<String, serde_json::Value> = plats
+            .iter()
+            .map(|p| {
+                let mut e = entry_of_plat.clone();
+                if let Ok(m) = battalion_app_api::Manifest::parse(&manifest_text, p, battalion_app_api::CONTRACT) {
+                    e["toolOnly"] = m.tool_only(p).into();
+                    e["cli"] = serde_json::json!(m.feed_tools(p));
+                }
+                (p.clone(), e)
+            })
+            .collect();
         let feed = serde_json::json!({"version": offer.version, "contract": cmax, "stateSchema": schema, "notes": format!("made by {}", offer.agent),
-            "platforms": plats.iter().map(|p| (p.clone(), entry_of_plat.clone())).collect::<serde_json::Map<String, serde_json::Value>>()});
+            "platforms": platforms});
         store::write_atomic(&feed_path, (serde_json::to_string_pretty(&feed).unwrap() + "\n").as_bytes())?;
         let cat_path = repo.dir.join("catalog.json");
         let mut catalog: serde_json::Value = std::fs::read_to_string(&cat_path).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(|c: &serde_json::Value| c.get("schema").and_then(|s| s.as_u64()) == Some(2)).unwrap_or(serde_json::json!({"schema": 2, "apps": []}));

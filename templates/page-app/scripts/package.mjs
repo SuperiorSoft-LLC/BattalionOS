@@ -43,8 +43,15 @@ function files(dir) {
   return out;
 }
 
+/** BOS-CATALOG-TOOLS-1: what a store says before an install: tools only, and this platform's tools (bos-pack does the same). */
+export function tools(manifest, platform) {
+  const os = platform.split("-")[0];
+  const has = (c) => !!(c.files?.[platform] ?? c.files?.[os] ?? c.exec)?.trim();
+  return { toolOnly: !manifest.ui && !manifest.process?.[platform], cli: (manifest.cli ?? []).filter(has).map((c) => ({ name: c.name, kind: c.kind ?? "cli" })) };
+}
+
 /**
- * @typedef {{ url: string, signature: string, sha256: string, size: number }} FeedPlatform
+ * @typedef {{ url: string, signature: string, sha256: string, size: number, toolOnly: boolean, cli: { name: string, kind: string }[] }} FeedPlatform
  * @param {{ app?: string, out?: string, baseUrl?: string, platforms?: string[], channel?: string,
  *   env?: Record<string, string | undefined>, now?: number, log?: (s: string) => void }} [opts]
  */
@@ -80,7 +87,7 @@ export function pack({ app = "dist-app", out = "out", baseUrl, platforms = ["win
     const signature = signBytes(key, bytes, name, now);
     writeFileSync(join(outDir, name), bytes);
     writeFileSync(join(outDir, name + ".minisig"), signature);
-    feed.platforms[platform] = { url: base + name, signature, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
+    feed.platforms[platform] = { url: base + name, signature, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, ...tools(manifest, platform) };
   }
   const pub = publicKeyLine(key);
   writeFileSync(join(outDir, "feed.json"), JSON.stringify(feed, null, 2) + "\n");

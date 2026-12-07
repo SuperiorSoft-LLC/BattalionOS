@@ -102,6 +102,9 @@ fn approve_signs_with_the_device_key_publishes_to_my_apps_and_installs() {
     // Listed from the local repo "My apps", marked personal with the agent that made it.
     let repo = a.local_repos().into_iter().find(|r| r.name == DEFAULT_REPO).expect("My apps repo");
     assert!(repo.dir.join("apps/notes-me/stable.json").is_file());
+    // BOS-CATALOG-TOOLS-1: the personal repo's feed says what a store shows before an install.
+    let feed: serde_json::Value = serde_json::from_slice(&std::fs::read(repo.dir.join("apps/notes-me/stable.json")).unwrap()).unwrap();
+    assert!(feed["platforms"].as_object().unwrap().values().all(|p| p["toolOnly"] == false && p["cli"] == serde_json::json!([])), "{feed}");
     let entry = a.catalog().unwrap().apps.into_iter().find(|e| e.app.id == "notes-me").unwrap();
     assert!(entry.from_local_repo && entry.source == format!("local:{DEFAULT_REPO}"));
     assert_eq!(a.personal_app("notes-me").unwrap().agent, "agent A");
