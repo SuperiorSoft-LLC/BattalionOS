@@ -262,7 +262,12 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     let local_repos = shared.share().local_repos;
     let repos = repo::served(paths, &shared.settings.repo, local_repos);
     match req.path.as_str() {
-        "/v1/hello" => json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "localRepos": local_repos, "serverTime": now})),
+        // PC-TAILNET-1: `endpoints` = where this PC is reachable now, so a paired phone learns a new address (an overlay that
+        // came up after pairing, a new LAN address) whenever it reaches the PC at any one of them.
+        "/v1/hello" => {
+            let endpoints = shared.listening_port().map(|p| shared.endpoints(p)).unwrap_or_default();
+            json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "localRepos": local_repos, "serverTime": now, "endpoints": endpoints}))
+        }
         "/v1/catalog.json" => match repo::catalog_of(&repos, key.as_deref(), armory.max_catalog_bytes) {
             Ok(view) => {
                 if req.header("if-none-match").is_some_and(|v| v.split(',').any(|t| t.trim() == view.etag)) {
