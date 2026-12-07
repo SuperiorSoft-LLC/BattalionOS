@@ -177,6 +177,22 @@ pub struct FeedPlatform {
     /// minisign's prehashed mode signs) with the context [`PQ_CONTEXT`]. Present with `sigAlg` = [`SIG_ALG_HYBRID`].
     #[serde(default, rename = "signaturePq", skip_serializing_if = "Option::is_none")]
     pub signature_pq: Option<String>,
+    /// BOS-CATALOG-TOOLS-1, optional: this platform's package ships tools only (no window, no process), copied from app.json
+    /// by the packer so a store can say so before any download. Absent = not said. For display only: the installed manifest
+    /// decides.
+    #[serde(default, rename = "toolOnly", skip_serializing_if = "Option::is_none")]
+    pub tool_only: Option<bool>,
+    /// BOS-CATALOG-TOOLS-1, optional: the tools this platform's package puts on the Path, name and kind only. Absent = not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<Vec<FeedTool>>,
+}
+
+/// BOS-CATALOG-TOOLS-1: one `cli` entry as a feed names it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FeedTool {
+    pub name: String,
+    /// `cli` or `mcp`. Text, so a kind added later does not break an older OS's reading of the feed.
+    pub kind: String,
 }
 
 /// CRYPTO-INV-1: the scheme a feed signature without a `sigAlg` uses.

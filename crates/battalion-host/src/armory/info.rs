@@ -4,7 +4,7 @@
 //! network, and only for a catalog entry the caller is already listing.
 
 use super::*;
-use battalion_app_api::manifest::safe_rel_path;
+use battalion_app_api::manifest::{safe_rel_path, valid_id};
 use crate::supervisor::platform_key;
 use battalion_app_api::{Feed, Version};
 
@@ -134,9 +134,14 @@ impl Armory {
             Ok((f, _)) => {
                 let unavailable = (!f.platforms.contains_key(&here)).then(not_available_here);
                 // CATALOG-FIELDS-1: the feed's notes, and the size of the package this device would download.
-                let size = f.platforms.get(&here).map(|p| p.size);
+                let mine = f.platforms.get(&here);
+                let size = mine.map(|p| p.size);
+                // BOS-CATALOG-TOOLS-1: what the package ships, before any download. A feed is outside input: only well-formed
+                // names and the kinds this OS knows reach a page.
+                let tool_only = mine.and_then(|p| p.tool_only);
+                let cli = mine.and_then(|p| p.cli.as_ref()).map(|t| t.iter().filter(|t| valid_id(&t.name) && matches!(t.kind.as_str(), "cli" | "mcp")).cloned().collect());
                 let compat = f.compat(&self.os_version, battalion_app_api::OS_APIS);
-                (Offer { version: Some(f.version), unavailable, notes: f.notes.filter(|n| !n.trim().is_empty()), size }, Some(compat))
+                (Offer { version: Some(f.version), unavailable, notes: f.notes.filter(|n| !n.trim().is_empty()), size, tool_only, cli }, Some(compat))
             }
             Err(_) => (Offer::default(), None),
         }
@@ -153,6 +158,10 @@ pub struct Offer {
     pub notes: Option<String>,
     /// CATALOG-FIELDS-1: the bytes of this device's package (its feed's `size`); `None` when there is none for it.
     pub size: Option<u64>,
+    /// BOS-CATALOG-TOOLS-1: this device's package ships tools only; `None` when the feed does not say.
+    pub tool_only: Option<bool>,
+    /// BOS-CATALOG-TOOLS-1: the tools this device's package ships; `None` when the feed does not say.
+    pub cli: Option<Vec<battalion_app_api::catalog::FeedTool>>,
 }
 
 /// The plain reason an app is not offered on this device.

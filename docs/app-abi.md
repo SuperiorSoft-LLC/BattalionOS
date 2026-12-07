@@ -128,4 +128,6 @@ against; the same rule judges a page app and an app with a Rust process part.
 - **Legacy**: no `requires` and no `engines` = treated as compatible, shown with a muted "no compatibility info".
 - The packer copies `requires` and `engines` into each feed, so an offered version is judged before any download; the
   installed manifest is checked again at install.
+- The packer also writes `toolOnly` and `cli` (`[{name, kind}]`) into each feed platform entry; `os_catalog` serves this
+  device's as the app's `toolOnly` and `cli` (null when the feed does not say, e.g. one packed before this).
 - An API version moves like semver: a minor adds, a major breaks; `oldest` moves up only when an old major is no longer served.

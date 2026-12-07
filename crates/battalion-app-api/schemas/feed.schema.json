@@ -22,7 +22,9 @@
           "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
           "size": { "type": "integer", "minimum": 0 },
           "sigAlg": { "description": "CRYPTO-INV-1, optional: the signature scheme of `signature`. Absent = minisign-ed25519.", "type": "string" },
-          "signaturePq": { "description": "PQ-SIG-1, optional: base64 ML-DSA-65 signature over the file's BLAKE2b-512, context battalionos-package:1.", "type": "string" }
+          "signaturePq": { "description": "PQ-SIG-1, optional: base64 ML-DSA-65 signature over the file's BLAKE2b-512, context battalionos-package:1.", "type": "string" },
+          "toolOnly": { "description": "BOS-CATALOG-TOOLS-1, optional: this package ships tools only (no window, no process).", "type": "boolean" },
+          "cli": { "description": "BOS-CATALOG-TOOLS-1, optional: the tools of this package, copied from its app.json.", "type": "array", "items": { "type": "object", "required": ["name", "kind"], "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } } }
         }
       }
     }

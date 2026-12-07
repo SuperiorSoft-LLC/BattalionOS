@@ -290,7 +290,8 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
         let signature = key.sign_with(&bytes, &format!("timestamp:{}\tfile:{name}\thashed", o.now_ms / 1000), "signature from minisign secret key");
         store::write_atomic(&out_dir.join(&name), &bytes)?;
         store::write_atomic(&out_dir.join(format!("{name}.minisig")), signature.as_bytes())?;
-        platforms.insert(plat.clone(), serde_json::json!({"url": format!("{base}{name}"), "signature": signature, "sha256": sha, "size": bytes.len()}));
+        platforms.insert(plat.clone(), serde_json::json!({"url": format!("{base}{name}"), "signature": signature, "sha256": sha, "size": bytes.len(),
+            "toolOnly": manifest.tool_only(plat), "cli": manifest.feed_tools(plat)}));
         packages.push(out_dir.join(name));
     }
     let feed = FeedOut { version: &manifest.version, contract: manifest.contract.max, state_schema: install::schema_of(&manifest), platforms, requires: &manifest.requires, engines: &manifest.engines };

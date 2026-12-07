@@ -153,6 +153,63 @@ fn a_rust_package_installs_through_the_catalog_path() {
 }
 
 #[test]
+fn bos_catalog_tools_1_a_catalog_entry_says_tool_only_and_its_tools_before_an_install() {
+    let root = tmp("tools");
+    let paths = Paths::new(root.join("home"));
+    paths.ensure().unwrap();
+    let src = root.join("src");
+    std::fs::create_dir_all(src.join("bin")).unwrap();
+    std::fs::write(src.join("bin/run"), "#!/bin/sh
+echo run
+").unwrap();
+    let here = battalion_host::supervisor::platform_key();
+    // `elsewhere` has a file for another platform only, so this device's entry does not name it.
+    let manifest = serde_json::json!({"manifest":1,"id":"kit","name":"Kit","version":"1.0.0","contract":{"min":1,"max":1},
+        "cli":[{"name":"kit-run","exec":"bin/run"},{"name":"kit-server","exec":"bin/run","kind":"mcp"},{"name":"elsewhere","files":{"macos":"bin/run"}}]});
+    std::fs::write(src.join("app.json"), manifest.to_string()).unwrap();
+    let dir = paths.root().join("local-repos").join("tools");
+    let app = dir.join("apps").join("kit");
+    let mut o = PackOptions::new(&src, &app);
+    o.base_url = Some(file_url(&app));
+    o.platforms = vec![here.clone()];
+    let p = pack(&o, &DeviceKey::generate().unwrap()).unwrap();
+    std::fs::create_dir_all(paths.root().join("keys")).unwrap();
+    std::fs::write(paths.root().join("keys/local-repo.pub"), format!("untrusted comment: test
+{}
+", p.public_key)).unwrap();
+    std::fs::write(dir.join("repo.json"), r#"{"schema":1,"name":"Tools"}"#).unwrap();
+    let mut entry = json(&app.join("catalog-entry.json"));
+    entry["channels"]["stable"] = file_url(&app.join("feed.json")).into();
+    std::fs::write(dir.join("catalog.json"), serde_json::json!({"schema": 2, "apps": [entry]}).to_string()).unwrap();
+
+    let a = armory(&paths);
+    let listed = a.catalog().unwrap();
+    let mut e = listed.apps.iter().find(|e| e.app.id == "kit").unwrap().clone();
+    assert!(a.installed().unwrap().is_empty(), "nothing is installed");
+    let named = |o: &battalion_host::armory::Offer| o.cli.as_ref().map(|c| c.iter().map(|t| (t.name.clone(), t.kind.clone())).collect::<Vec<_>>());
+    let want = Some(vec![("kit-run".to_string(), "cli".to_string()), ("kit-server".to_string(), "mcp".to_string())]);
+    let offer = a.offer(&e, "stable");
+    assert_eq!((offer.tool_only, named(&offer)), (Some(true), want.clone()), "local repo");
+    // A remote source's entry reads the same feed fields.
+    (e.from_local_repo, e.source) = (false, "https://x.example/catalog.json".into());
+    let offer = a.offer(&e, "stable");
+    assert_eq!((offer.tool_only, named(&offer)), (Some(true), want), "remote source");
+
+    // A bad name or an unknown kind never reaches a page; a feed that says nothing stays unsaid.
+    let mut feed = json(&app.join("feed.json"));
+    feed["platforms"][&here]["cli"] = serde_json::json!([{"name":"../x","kind":"cli"},{"name":"ok","kind":"other"}]);
+    std::fs::write(app.join("feed.json"), feed.to_string()).unwrap();
+    assert_eq!(named(&a.offer(&e, "stable")), Some(vec![]));
+    let plat = feed["platforms"][&here].as_object_mut().unwrap();
+    plat.remove("cli");
+    plat.remove("toolOnly");
+    std::fs::write(app.join("feed.json"), feed.to_string()).unwrap();
+    let offer = a.offer(&e, "stable");
+    assert_eq!((offer.version.as_deref(), offer.tool_only, offer.cli), (Some("1.0.0"), None, None));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_rust_package_installs_as_a_package_file_and_a_changed_one_is_refused() {
     let root = tmp("file");
     let paths = Paths::new(root.join("home"));
