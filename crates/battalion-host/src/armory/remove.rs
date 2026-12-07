@@ -16,7 +16,7 @@ use crate::supervisor::AppStatus;
 /// [super::personal]). A remove deletes each, so the app folder is left empty and goes; a new marker is added here.
 pub(crate) const LOCAL_MARKER: &str = "local.json";
 pub(crate) const PERSONAL_MARKER: &str = "personal.json";
-pub(crate) const APP_MARKERS: [&str; 2] = [LOCAL_MARKER, PERSONAL_MARKER];
+pub(crate) const APP_MARKERS: [&str; 3] = [LOCAL_MARKER, PERSONAL_MARKER, "dev.json"];
 
 #[derive(Debug, Clone, Default)]
 pub struct RemoveOptions {

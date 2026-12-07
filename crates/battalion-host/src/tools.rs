@@ -286,13 +286,15 @@ pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolE
         }
         None => (String::new(), PathBuf::new(), Vec::new(), BTreeMap::new()),
     };
+    // A dev app's files are rebuilt under the same version: its tools are always placed again.
+    let dev = crate::dev::load(paths, id).is_some();
     let bin = paths.bin();
     std::fs::create_dir_all(&bin).map_err(io)?;
     let mut report = SyncReport::default();
     // Out: every tool of this app that is not wanted any more, or comes from another version.
     let mine: Vec<(String, ToolRecord)> = recs.iter().filter(|(_, r)| r.app == id).map(|(n, r)| (n.clone(), r.clone())).collect();
     for (name, r) in mine {
-        let keep = r.version == version && wanted.iter().any(|(n, f)| *n == name && *f == r.target) && entry_present(&bin.join(&r.file));
+        let keep = !dev && r.version == version && wanted.iter().any(|(n, f)| *n == name && *f == r.target) && entry_present(&bin.join(&r.file));
         if !keep {
             remove_tool(&bin.join(&r.file)).map_err(io)?;
             remove_tool(&lib.join(&r.target)).map_err(io)?;
@@ -311,6 +313,11 @@ pub fn sync(paths: &Paths, id: &str, platform: &str) -> Result<SyncReport, ToolE
             continue; // another app's, or already placed from this version
         }
         let src = dir.join(f);
+        // A dev folder's command may not be built yet (install refuses such a package up front): left out, the others are placed.
+        if dev && !src.is_file() {
+            crate::oslog::line(format!("tools: {id}: the command '{name}' is not built yet ({})", src.display()));
+            continue;
+        }
         let real = lib.join(f);
         let fail = |e: std::io::Error| ToolError::Io(format!("could not place the command '{name}' from {}: {e}", src.display()));
         if let Some(parent) = real.parent() {
