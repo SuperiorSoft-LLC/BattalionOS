@@ -25,6 +25,7 @@ import { armoryHasUpdate, confirmText, osReadyText, runOsUpdate, type OsPhase, t
 import { armoryCallBreaks, armoryLoadFailed, armoryOpenTarget, checkOsNow, pcRouteTarget, type NoticeStep } from "./osUpdateSafe";
 import { appView, barItems, mainOf, needsStart, openableIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, homeIcons, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
 import { frameOwner, watchFrameFocus } from "./frameFocus";
+import { exitApp as runExit, type ExitDeps } from "./exit";
 import { Taskbar, type WinOp } from "./Taskbar";
 import { FloatWindows } from "./FloatWindows";
 import { appAt, takeEarlyTap } from "./earlyTaps";
@@ -310,21 +311,24 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   showRef.current = showNow;
   const minimize = useCallback((id: string) => { if (!mainCall(id, "os_win_minimize")) dispatch({ type: "view-minimize", id }); }, [mainCall]);
   // BOS-EXIT-TASKBAR-2: close is Exit: closing the main window makes the host stop the app (its button goes until it is opened again).
-  // Without a main window (no window manager) the view closes and the app is stopped here. A phone slot ends with its view already.
-  // Minimize (above) keeps the app running and on the taskbar.
-  const exitApp = useCallback((id: string) => {
-    if (mainCall(id, "os_win_close")) return dispatch({ type: "view-close", id });
-    dispatch({ type: "view-close", id });
-    if (!phone) void os.stopApp(id).then(() => loadInstalled(), (e) => setNotice(`Could not end ${labelOf(mRef.current, id)}: ${errText(e)}`));
-  }, [mainCall, os, phone, loadInstalled]);
+  // Without a main window (no window manager, a phone) the view closes (on a phone that ends its slot) and the app is stopped here.
+  // PHONE-CLOSE-X-1: the phone is no exception any more: its X stops the app's worker too (exit.ts). Minimize keeps the app running.
+  const exitDeps = useCallback(
+    (closeMain: (id: string) => boolean): ExitDeps => ({
+      closeMain,
+      closeView: (id) => dispatch({ type: "view-close", id }),
+      stop: (id) => os.stopApp(id),
+      stopped: () => void loadInstalled(),
+      failed: (id, e) => setNotice(`Could not end ${labelOf(mRef.current, id)}: ${errText(e)}`),
+    }),
+    [os, loadInstalled],
+  );
+  const exitApp = useCallback((id: string) => runExit(id, exitDeps((i) => mainCall(i, "os_win_close"))), [exitDeps, mainCall]);
   const closeView = exitApp;
   const endedView = useCallback((id: string) => dispatch({ type: "view-ended", id }), []);
   // PHONE-TASKS-1: an app swiped away in Android's Recents is closed like Android closes it: its view goes (its slot is already
   // gone) and the app is stopped, so it leaves the taskbar. Stopping an app with no process is a no-op.
-  const exitedView = useCallback((id: string) => {
-    dispatch({ type: "view-close", id });
-    void os.stopApp(id).then(() => loadInstalled(), (e) => setNotice(`Could not end ${labelOf(mRef.current, id)}: ${errText(e)}`));
-  }, [os, loadInstalled]);
+  const exitedView = useCallback((id: string) => runExit(id, exitDeps(() => false)), [exitDeps]);
   // AND-6: phone Settings ("Apps open at once"); the host owns the value and reports it with the slots.
   const [settings, setSettings] = useState(false);
   const [slotLimit, setSlotLimit] = useState<{ inUse: number; max: number } | null>(null);

@@ -2710,6 +2710,20 @@ pub fn set_app_handle(app: AppHandle) {
     let _ = APP_HANDLE.set(app);
 }
 
+/// PHONE-CLOSE-X-1: the shell itself was closed while the OS process lives on (on a phone: the BattalionOS task swiped away in
+/// Android's Recents, and something such as a bound app slot or the notice service keeps the process). No shell is left to show
+/// an app or end it, so every running app is stopped, as the OS's Exit does. Where the process dies instead, its workers go with
+/// it, and the next start stops any leftover by its recorded pid (`recover_all`). Returns how many apps could not be stopped
+/// (-1 before setup: nothing was started).
+pub fn shell_closed() -> i32 {
+    let Some(app) = APP_HANDLE.get() else { return -1 };
+    let failed = app.state::<Host>().sup.stop_all();
+    for (id, e) in &failed {
+        battalion_host::oslog::line(format!("shell closed: could not stop {id}: {e}"));
+    }
+    failed.len() as i32
+}
+
 /// What the shell's unlock sheet is asked to show: the app that asked and why (`os://keystore-request`).
 #[derive(Clone, serde::Serialize)]
 pub struct KeystoreRequest {
