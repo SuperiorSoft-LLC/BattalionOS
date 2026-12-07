@@ -80,14 +80,27 @@ function Pub-B64 { if (-not (Test-Path $pub)) { Fail "no local test key yet: run
 function Check-Disk { $free = [math]::Floor((Get-Item $Root).PSDrive.Free / 1GB); if ($free -lt $MinFreeGb) { Fail "only $free GB free; this needs $MinFreeGb GB (clean with: scripts/local-os-repo.ps1 clean -Build)" } }
 
 function Get-BosPack {
+    # LOCAL-PACK-1: an existing bos-pack is never trusted as is (an old one drops new app fields or refuses new apps).
+    # cargo build runs every time and rebuilds what was edited. It compares file times only, so a binary built from another
+    # checkout or commit can look fresh: then this checkout's own crates are cleaned first (dependencies stay built).
     $exe = Join-Path $target 'debug\bos-pack.exe'
-    if (-not (Test-Path $exe)) {
-        Check-Disk
-        Say 'building bos-pack (once)...'
-        $env:CARGO_TARGET_DIR = $target
-        Push-Location $repo
-        try { Invoke-Native cargo build -q -p battalion-host --bin bos-pack } finally { Pop-Location; Remove-Item Env:CARGO_TARGET_DIR }
-    }
+    $stamp = "$exe.source"
+    $tree = & git -C $repo rev-parse 'HEAD^{tree}'
+    if ($LASTEXITCODE) { Fail "cannot read the commit of $repo, so bos-pack cannot be checked against its source" }
+    $now = "$repo $tree"
+    Check-Disk
+    $env:CARGO_TARGET_DIR = $target
+    Push-Location $repo
+    try {
+        if ((Test-Path $exe) -and (-not (Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $now)) {
+            Say 'bos-pack was built from other source; rebuilding it...'
+            $own = (Invoke-Native cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.name
+            Invoke-Native cargo clean -q --profile dev @($own | ForEach-Object { '-p'; $_ })
+        }
+        Say 'building bos-pack...'
+        Invoke-Native cargo build -q -p battalion-host --bin bos-pack
+    } finally { Pop-Location; Remove-Item Env:CARGO_TARGET_DIR }
+    Set-Content -LiteralPath $stamp $now
     $exe
 }
 
