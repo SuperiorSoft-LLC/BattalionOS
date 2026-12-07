@@ -162,7 +162,9 @@ function Do-Catalog {
     if (-not (Test-Path $key)) { Do-Keys }
     $bosPack = Get-BosPack
     New-Item -ItemType Directory -Force $appsDir | Out-Null
-    $entries = @()
+    $entries = @(); $failed = @()
+    $cat = Join-Path $Root 'catalog.json'
+    $before = if (Test-Path $cat) { @((Get-Content $cat -Raw | ConvertFrom-Json).apps) } else { @() }
     foreach ($a in Read-AppList) {
         $r = $a.repo -replace '^~', $env:USERPROFILE
         if (-not (Test-Path $r)) { Write-Warning "skipped: no checkout at $r"; continue }
@@ -181,39 +183,56 @@ function Do-Catalog {
         if (-not (Test-Path (Join-Path $dist 'app.json'))) { Write-Warning "skipped: no built app at $dist (build it, or pass -BuildApps)"; continue }
         $m = Get-Content (Join-Path $dist 'app.json') -Raw | ConvertFrom-Json
         $out = Join-Path $appsDir $m.id
-        Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-        # CAL-PHONE-1: an entry may name its platforms (e.g. ["windows-x86_64", "android-aarch64"] for a page app that also runs
-        # on the phone OS); left out, this PC's windows-x86_64 alone, as before.
-        $plats = if ($a.platforms) { @($a.platforms) -join ',' } else { 'windows-x86_64' }
-        Invoke-Native $bosPack $dist --out $out --key $key --base-url "$base/apps/$($m.id)/" --platforms $plats --channel stable | Out-Null
-        $e = Get-Content (Join-Path $out 'catalog-entry.json') -Raw | ConvertFrom-Json
-        if ($Linkable) {
-            # SVC-APP-1: the shape a linked local repo reads (ARMORY-LOCAL-2, in every release since 0.2.13): each channel is a
-            # path relative to catalog.json, each package a path relative to its feed, so every url is a file inside this
-            # folder and nothing is fetched over the network. The feed is not signed itself (each package carries its own
-            # signature), so pointing its urls at the same files changes no trust.
-            foreach ($c in @($e.channels.PSObject.Properties)) { $c.Value = "apps/$($m.id)/" + ($c.Value -split '/')[-1] }
-            # CATALOG-FIELDS-1: a screenshot bos-pack copied beside the feed becomes a path relative to catalog.json too (the OS
-            # inlines it for the page); an https one stays.
-            $pre = "$base/apps/$($m.id)/"
-            if ($e.screenshots) { $e.screenshots = @($e.screenshots | ForEach-Object { if ($_.StartsWith($pre)) { "apps/$($m.id)/" + $_.Substring($pre.Length) } else { $_ } }) }
-            $feedPath = Join-Path $out 'feed.json'
-            $feed = Get-Content $feedPath -Raw | ConvertFrom-Json
-            foreach ($p in @($feed.platforms.PSObject.Properties)) { $p.Value.url = ($p.Value.url -split '/')[-1] }
-            Write-Json $feed $feedPath
+        # LOCAL-PACK-2: packed under work\pack and swapped in only when whole, so a failed pack keeps the old version.
+        $new = Join-Path $work "pack\$($m.id)"; $old = "$new.old"
+        try {
+            if ((Test-Path $old) -and -not (Test-Path $out)) { [IO.Directory]::Move($old, $out) }   # a swap that was cut short
+            foreach ($d in $new, $old) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
+            New-Item -ItemType Directory -Force (Split-Path $new) | Out-Null
+            # CAL-PHONE-1: an entry may name its platforms (e.g. ["windows-x86_64", "android-aarch64"] for a page app that also runs
+            # on the phone OS); left out, this PC's windows-x86_64 alone, as before.
+            $plats = if ($a.platforms) { @($a.platforms) -join ',' } else { 'windows-x86_64' }
+            Invoke-Native $bosPack $dist --out $new --key $key --base-url "$base/apps/$($m.id)/" --platforms $plats --channel stable | Out-Null
+            $e = Get-Content (Join-Path $new 'catalog-entry.json') -Raw | ConvertFrom-Json
+            if ($Linkable) {
+                # SVC-APP-1: the shape a linked local repo reads (ARMORY-LOCAL-2, in every release since 0.2.13): each channel is a
+                # path relative to catalog.json, each package a path relative to its feed, so every url is a file inside this
+                # folder and nothing is fetched over the network. The feed is not signed itself (each package carries its own
+                # signature), so pointing its urls at the same files changes no trust.
+                foreach ($c in @($e.channels.PSObject.Properties)) { $c.Value = "apps/$($m.id)/" + ($c.Value -split '/')[-1] }
+                # CATALOG-FIELDS-1: a screenshot bos-pack copied beside the feed becomes a path relative to catalog.json too (the OS
+                # inlines it for the page); an https one stays.
+                $pre = "$base/apps/$($m.id)/"
+                if ($e.screenshots) { $e.screenshots = @($e.screenshots | ForEach-Object { if ($_.StartsWith($pre)) { "apps/$($m.id)/" + $_.Substring($pre.Length) } else { $_ } }) }
+                $feedPath = Join-Path $new 'feed.json'
+                $feed = Get-Content $feedPath -Raw | ConvertFrom-Json
+                foreach ($p in @($feed.platforms.PSObject.Properties)) { $p.Value.url = ($p.Value.url -split '/')[-1] }
+                Write-Json $feed $feedPath
+            }
+            if ($m.permissions -and -not $e.permissions) { $e | Add-Member -NotePropertyName permissions -NotePropertyValue @($m.permissions) }
+            if ($m.license -and -not $e.license) { $e | Add-Member -NotePropertyName license -NotePropertyValue $m.license }
+            Write-Json ([ordered]@{ repo = $r; commit = "$commit".Trim(); dist = $dist; version = $m.version; built = [bool]$BuildApps }) (Join-Path $new 'source.json')
+            # A folder rename is all or nothing (Move-Item can leave half a folder when a file in it is open).
+            if (Test-Path $out) { [IO.Directory]::Move($out, $old) }
+            try { [IO.Directory]::Move($new, $out) } catch { if (Test-Path $old) { [IO.Directory]::Move($old, $out) }; throw }
+        } catch {
+            $kept = if (Test-Path $out) { $before | Where-Object { $_.id -eq $m.id } | Select-Object -First 1 }
+            if ($kept) { $entries += $kept }
+            $failed += $m.id
+            Write-Warning "FAILED to pack $($m.id) $($m.version): $($_.Exception.Message) ($(if ($kept) { "kept $($kept.version)" } else { 'no earlier version to keep' }))"
+            Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
+            continue
         }
-        if ($m.permissions -and -not $e.permissions) { $e | Add-Member -NotePropertyName permissions -NotePropertyValue @($m.permissions) }
-        if ($m.license -and -not $e.license) { $e | Add-Member -NotePropertyName license -NotePropertyValue $m.license }
         $entries += $e
-        Write-Json ([ordered]@{ repo = $r; commit = "$commit".Trim(); dist = $dist; version = $m.version; built = [bool]$BuildApps }) (Join-Path $out 'source.json')
+        Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
         Say "packed $($m.id) $($m.version)"
     }
     if (-not $entries) { Fail 'no app was packed' }
-    $cat = Join-Path $Root 'catalog.json'
     Write-Json ([ordered]@{ schema = 2; apps = $entries }) $cat
     Invoke-Native node (Join-Path $here 'sign-file.mjs') $cat $key | Out-Null
     if ($Linkable) { Say "catalog: $cat ($($entries.Count) apps, relative urls: link this folder in BattalionOS, Armory > Local repos > Add folder...)" }
     else { Say "catalog: $base/catalog.json ($($entries.Count) apps, signed with the local test key)" }
+    if ($failed) { Fail "not packed: $($failed -join ', ') (see the warnings above; the rest of the catalog was written)" }
 }
 
 $serveFile = Join-Path $Root 'serve.json'
