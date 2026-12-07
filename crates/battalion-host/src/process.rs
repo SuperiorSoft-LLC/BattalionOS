@@ -471,6 +471,7 @@ mod tree_tests {
         ProcRow { pid, ppid, exe: exe.map(PathBuf::from) }
     }
 
+    #[cfg(windows)] // Windows paths and its case-insensitive file names
     #[test]
     fn the_tree_is_the_program_file_and_its_descendants_never_the_image_name() {
         let os = r"D:\Apps\BattalionOS\battalion-desktop.exe";
