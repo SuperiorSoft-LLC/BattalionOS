@@ -32,8 +32,9 @@ An app has up to two parts, both named in its manifest, `app.json` ([create.md](
   thread. The worker is the OS's child, in a Job Object (Windows) or its own process group, and the OS holds its stdin
   (end of file = stop). The C ABI is in [app-abi.md](../app-abi.md).
 
-An app needs at least one of the two for the platform it runs on; with neither, the manifest is refused ("app has
-neither a process part for this platform nor a UI part").
+An app needs at least one of the two for the platform it runs on, or a `cli` tool for it (a
+[tool-only package](path.md#tool-only-packages): no window, no process). With none of the three, the manifest is refused
+("app has no UI part, and no process part or command-line tool for this platform").
 
 **A page-only app** (a `ui` and no process part for this platform) runs on the page runner: it goes through the same
 states as any app (starting, running, stopped), with no worker, and opens as its page. That is how every app runs on

@@ -62,6 +62,8 @@ pub struct InstalledApp {
     pub needs: Option<String>,
     /// APP-COMPAT-1: where the installed version came from (`None` for an install from before it, until its next update).
     pub origin: Option<super::Origin>,
+    /// OS-CLI-ONLY-1: the installed version ships tools only: no window and no process ([`Manifest::tool_only`]).
+    pub tool_only: bool,
 }
 
 impl Armory {
@@ -105,9 +107,11 @@ impl Armory {
                 let channel_version = self.cached_version(&id, channel.as_deref(), &offer_key);
                 let channels = channels_of.remove(&id).unwrap_or_default();
                 let local = self.local_install(&id);
-                let compat = self.installed_manifest(&id, &cur.version).map(|m| m.compat(&self.os_version, battalion_app_api::OS_APIS));
+                let manifest = self.installed_manifest(&id, &cur.version);
+                let compat = manifest.as_ref().map(|m| m.compat(&self.os_version, battalion_app_api::OS_APIS));
+                let tool_only = manifest.is_some_and(|m| m.tool_only(&crate::supervisor::platform_key()));
                 let needs = self.cached_needs(&id, &cur.version, channel.as_deref(), &offer_key);
-                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local, compat, needs, origin });
+                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local, compat, needs, origin, tool_only });
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));

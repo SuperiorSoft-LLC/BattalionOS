@@ -34,8 +34,9 @@ Native content it recognises: ELF libraries or programs (`\x7fELF`), Android dex
 (`PK\x03\x04`; a zip inside the package counts), Windows DLL or EXE (`MZ`), Mach-O programs, and Java classes. Keep the
 page files plain (HTML, JS, CSS, images, fonts, JSON, wasm).
 
-An app with no `ui` cannot run on Android: with no process part for `android-aarch64` and no page, its manifest is
-refused ("app has neither a process part for this platform nor a UI part").
+An app with no `ui` cannot run on Android: with no process part for `android-aarch64`, no page and no `cli` file for
+it, its manifest is refused ("app has no UI part, and no process part or command-line tool for this platform"). A
+[tool-only package](path.md#tool-only-packages) whose `cli` entry has an `exec` is accepted, but Android starts no tools.
 
 ## What the phone shell does differently
 

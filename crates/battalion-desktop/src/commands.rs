@@ -115,7 +115,7 @@ pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
         .iter()
         .map(|(a, p, m, pc)| json!({"manager": m, "armoryPc": pc, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
             // APP-COMPAT-1: the installed version's compatibility, what a newer version needs, and where it came from.
-            "compat": a.compat, "needs": a.needs, "origin": a.origin}))
+            "compat": a.compat, "needs": a.needs, "origin": a.origin, "toolOnly": a.tool_only}))
         .collect::<Vec<_>>()))
 }
 

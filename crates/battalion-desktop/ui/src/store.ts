@@ -225,7 +225,10 @@ export function appView(m: Model, id: string): AppView {
  *  opened (`--open <id>`, the first start) holds an empty list until the first read, and would otherwise skip the start. */
 export const needsStart = (m: Model, id: string): boolean => { const v = appView(m, id); return v.kind === "installed" && !v.running; };
 
-/** The installed apps that get a desktop icon: any state but absent and being removed. */
+/** OS-CLI-ONLY-1: the installed apps there is something to open for: [`desktopIds`] without the tool-only packages. */
+export const openableIds = (m: Model): string[] => desktopIds(m).filter((id) => !m.installed.find((a) => a.id === id)?.toolOnly);
+
+/** The installed apps (the Armory's list): any state but absent and being removed. */
 export const desktopIds = (m: Model): string[] => m.installed.filter((a) => a.state !== "absent" && a.state !== "removing").map((a) => a.id);
 
 /** Taskbar entries: the apps with a live process (running dot), and a failed one (badge). */
@@ -426,14 +429,14 @@ export const runOp = runAppOp;
 /** BOS-29: the Armory is part of the OS, not an app. Its desktop icon has this fixed id (a colon never occurs in an app id); nothing about it is stored in app.json or the catalog. */
 export const ARMORY_ICON = "os:armory";
 /** The desktop's icons: the Armory first, then one per installed app. It is always there (no app installed, offline) and is not in the installed list. */
-export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
+export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...openableIds(m)];
 /** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
 export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;
 /** PHONE-ARMORY-1: what "Open Armory" opens: the Armory app when one is installed (desktop and phone alike), else the phone's
  *  built-in panel (its fallback), else on the desktop the "no Armory" notice with Repair Armory. */
 export const armoryTarget = (phone: boolean, manager: string | null): "app" | "panel" | "missing" => (manager ? "app" : phone ? "panel" : "missing");
 /** PHONE-ARMORY-1: the home screen's icons: the built-in Armory icon only on a phone without the Armory app (no duplicate). */
-export const homeIcons = (m: Model, phone: boolean): string[] => (phone && !managerOf(m) ? iconIds(m) : desktopIds(m));
+export const homeIcons = (m: Model, phone: boolean): string[] => (phone && !managerOf(m) ? iconIds(m) : openableIds(m));
 
 /** KEY-MISMATCH-UPDATE-1: the sources offering installed app `id` under another publisher key (never an update). */
 export const switchesOf = (m: Model, id: string): SourceSwitch[] => m.catalog?.switches?.[id] ?? [];

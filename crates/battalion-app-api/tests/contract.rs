@@ -64,6 +64,27 @@ fn bad_manifests_are_refused_by_reason() {
 }
 
 #[test]
+fn os_cli_only_1_a_tool_only_package_is_valid_and_an_empty_one_is_not() {
+    let base = json!({"manifest":1,"id":"tools","name":"Tools","version":"1.0.0","contract":{"min":1,"max":1}});
+    let with = |k: &str, val: Value| {
+        let mut v = base.clone();
+        v[k] = val;
+        Manifest::parse(&v.to_string(), P, CONTRACT)
+    };
+    for cli in [json!([{"name": "starbase", "exec": "bin/starbase"}]), json!([{"name": "starbase-mcp", "kind": "mcp", "files": {"windows": "bin/m.exe"}}])] {
+        let m = with("cli", cli).unwrap();
+        assert!(m.tool_only(P) && m.ui.is_none() && m.process.is_empty());
+    }
+    // truly empty, and tools for another platform only
+    assert_eq!(Manifest::parse(&base.to_string(), P, CONTRACT), Err(ManifestError::NothingToRun));
+    assert_eq!(with("cli", json!([])), Err(ManifestError::NothingToRun));
+    assert_eq!(with("cli", json!([{"name": "starbase", "files": {"macos": "bin/starbase"}}])), Err(ManifestError::NothingToRun));
+    // an app with a page or a process is not tool-only
+    assert!(!with("ui", json!({"entry": "ui/index.html"})).unwrap().tool_only(P));
+    assert!(!Manifest::parse(&good().to_string(), P, CONTRACT).unwrap().tool_only(P));
+}
+
+#[test]
 fn paths_that_leave_the_package_are_refused() {
     for p in ["../x.dll", "/abs/x.dll", "C:/x.dll", "bin\\..\\..\\x.dll", "bin//x.dll", ""] {
         let e = refuse(|v| v["process"][P]["library"] = json!(p));

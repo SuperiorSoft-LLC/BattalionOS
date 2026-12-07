@@ -3,6 +3,11 @@
   "title": "BattalionOS app manifest (app.json), manifest 1",
   "type": "object",
   "required": ["manifest", "id", "name", "version", "contract"],
+  "anyOf": [
+    { "required": ["ui"] },
+    { "required": ["process"], "properties": { "process": { "minProperties": 1 } } },
+    { "required": ["cli"], "properties": { "cli": { "minItems": 1 } } }
+  ],
   "properties": {
     "manifest": { "const": 1 },
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
