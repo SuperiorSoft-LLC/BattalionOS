@@ -181,6 +181,8 @@ export interface Os {
   onOsNotice?(cb: (e: OsNoticeIn) => void): () => void;
   /** OS-NOTIFY-1: the person clicked an in-OS notice (`os_notice_click`): the host opens the app and tells its frame `os_notify_click`. */
   noticeClick?(id: string, tag: string | null, route: string | null): Promise<void>;
+  /** OS-NOTIFY-2: the OS's own notices waiting for the shell, once (`os_take_os_notices`); their `id` is empty. */
+  takeOsNotices?(): Promise<OsNoticeIn[]>;
   /** FS-API-1: a file call of the app of a frame (`os_frame_fs`); the host checks `files.read` and the path. */
   frameFs(id: string, cmd: string, args: Record<string, unknown>): Promise<unknown>;
   /** FS-API-2: app `id`'s frame closed: the host drops its file watches (`os_frame_fs_close`). */
@@ -408,6 +410,7 @@ export const hostOs: Os = {
     return () => void sub.then((off) => off());
   },
   noticeClick: async (id, tag, route) => void (await call("os_notice_click", { id, tag, route })),
+  takeOsNotices: () => call("os_take_os_notices"),
   frameFs: (id, cmd, args) => call("os_frame_fs", { id, cmd, args }),
   frameFsClose: async (id) => void (await call("os_frame_fs_close", { id })),
   frameStore: (id, cmd, args) => call("os_frame_store", { id, cmd, args }),

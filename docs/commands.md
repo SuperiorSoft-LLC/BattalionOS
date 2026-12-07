@@ -293,7 +293,7 @@ the permission's name. Nothing else is added: files and the clipboard are the fr
 | `os_open_external` | `url` | `network` | nothing; opens the system browser. Only `http`, `https` and `mailto` (no spaces or control characters, up to 2048 bytes); any other is refused |
 | `os_login_window_open` | `url` | `login.window` | nothing; the OS opens a window (no capability, its own data folder `webview/<id>-login`) showing `url` (`http`/`https` only). A second call replaces it |
 | `os_login_window_close` | | `login.window` | nothing; closes it (none open is not an error) |
-| `os_notify` | `title`, `text?` (or `body?`), `tag?`, `route?` | `notifications` | nothing; a notice for the app. Phone: on the app's own channel (AND-4). Desktop (BOS-NOTIFY-1): a Windows toast naming the app, shown without taking the focus (PUSH-1: also queued for the paired phones while "Send notifications to my phone" is on, `os_pc_repo_notices`); a repeat with the same `tag` replaces the shown one; at most 10 a minute per app. A click restores BattalionOS, brings the app forward and sends its frame `{bos: 1, event: "os_notify_click", tag, route}`. `title` up to 80 characters, `text` up to 400, `tag` up to 64 of `A-Za-z0-9_.:-`, `route` up to 512 |
+| `os_notify` | `title`, `text?` (or `body?`), `tag?`, `route?` | `notifications` | nothing; a notice for the app. Phone: on the app's own channel (AND-4). Desktop (OS-NOTIFY-1): a notice inside BattalionOS naming the app (a toast on its desktop and a row in the tray list), never a host OS toast (PUSH-1: also queued for the paired phones while "Send notifications to my phone" is on, `os_pc_repo_notices`); a repeat with the same `tag` replaces the shown one; at most 10 a minute per app. A click restores BattalionOS, brings the app forward and sends its frame `{bos: 1, event: "os_notify_click", tag, route}`. `title` up to 80 characters, `text` up to 400, `tag` up to 64 of `A-Za-z0-9_.:-`, `route` up to 512 |
 | `os_scan_code` | | `scan.code` | the text of the QR code the OS scanned, or null when cancelled (AND-4, phone only); the page never gets the camera |
 | `os_phone_call` | `number`, `label?`, `onBehalfOf?` | `phone.call` | `{placed, how: "call" \| "dialer" \| "cancelled"}` (PHONE-1, phone only). The OS shows its own confirm sheet first, always: "<app> (for <onBehalfOf>) wants to call <label> (<number>)", Call / Cancel. `number`: an optional leading `+` and 3 to 15 digits; spaces and `-.()/` and a `tel:` prefix are dropped; letters, `*`, `#`, `,`, `;` are refused (`bad_args`). `label` and `onBehalfOf` up to 60 characters; any other argument is dropped. Desktop: refused, "calls are only on the phone" (`not_available`) |
 
@@ -312,6 +312,7 @@ native window an `os_open_with` that needs the person's choice opens nothing (`{
 | `os_frame_login_close` | `id` | main, `win-<id>-<n>` | nothing |
 | `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main, `win-<id>-<n>` | nothing; emits `os://os-notice` to the shell, which shows the notice inside BattalionOS (OS-NOTIFY-1; never a host OS toast) |
 | `os_notice_click` | `id`, `tag?`, `route?` | main | nothing; the person clicked an in-OS notice: emits `os://app-open` and `os://frame-notify-click` (OS-NOTIFY-1) |
+| `os_take_os_notices` | | main | the OS's own waiting notices ("BattalionOS recovered"), once, shaped as `os://os-notice` with an empty `id` (OS-NOTIFY-2) |
 | `os_frame_phone_call` | `id`, `cmd`, `args?` | main | `{call, args}` checked for the app's slot (AND-4) |
 
 Events to the shell: `os://frame-login-url` `{id, url}` (the sign-in window reached a web address) and `os://frame-login-closed` `{id}`.
@@ -831,7 +832,7 @@ No commands; what a start, an update and a crash do, so nobody ever needs a rein
   `launch.healthyAfterMs`, or it ended cleanly. After `launch.safeModeAfter` failed starts in a row the next start is **safe
   mode**: no app is started, updated or installed on its own (the update's resume list is dropped; pending updates, the agent
   inbox, bundled and first-run installs are skipped), the app installed or updated last (the journal) is held for that run
-  (`os_start_app` refuses it), and a "BattalionOS recovered" Windows notice says so. A healthy safe-mode start makes the next
+  (`os_start_app` refuses it), and a "BattalionOS recovered" notice inside BattalionOS says so. A healthy safe-mode start makes the next
   start normal.
 - **The OS log** is `<home>/logs/os.log` (capped with the `logs` settings): start steps, hand-offs, takeovers, safe mode,
   notices, exit, and every panic with a backtrace. A GUI start has no stderr, so stderr goes there too.

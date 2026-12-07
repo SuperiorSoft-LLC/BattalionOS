@@ -17,7 +17,7 @@ An unknown name in `permissions` refuses the manifest.
 | `network` | Open `http`, `https` and `mailto` links in the system browser | |
 | `window` | More windows of the app's own | |
 | `login.window` | A sign-in window whose addresses are reported to the page | Not served on a phone yet |
-| `notifications` | Notices (Windows toasts; a channel per app on a phone) | |
+| `notifications` | Notices (inside BattalionOS on the desktop; a channel per app on a phone) | |
 | `scan.code` | Scan a QR code; the page gets only the text | Phone only |
 | `phone.call` | Place a call after the OS's own confirm sheet | Phone only |
 | `process.spawn` | Start a program | Never granted on a phone |

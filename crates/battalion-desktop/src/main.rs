@@ -80,6 +80,12 @@ fn main() {
         host.sup.hold(id);
     }
     let safe_mode = boot_plan.safe_mode;
+    // BOS-P0-1: the "recovered" notices (safe mode, an OS update rolled back), in the log and (OS-NOTIFY-2) inside BattalionOS:
+    // queued here, before any window exists, until the shell takes them.
+    for n in &notices {
+        oslog::line(format!("notice: {n}"));
+    }
+    *host.own_notices.lock().unwrap() = notices;
     // Started with `--open <app-id>` (a shortcut, the command line): the shell opens that app when it has loaded.
     let argv: Vec<String> = std::env::args().skip(1).collect();
     *host.open_request.lock().unwrap() = battalion_desktop::launch::open_request(&argv);
@@ -241,6 +247,7 @@ fn main() {
             os_fs_info,
             os_frame_fs_close,
             os_take_open_request,
+            os_take_os_notices,
             os_update_state,
             os_update_check,
             os_update_set_channel,
@@ -382,21 +389,6 @@ fn main() {
             // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
             battalion_desktop::front::tray(app.handle())?;
             oslog::line("start: setup done, the desktop window is built");
-            // BOS-P0-1: the "recovered" notices (safe mode, an OS update rolled back), as a Windows notice and in the log.
-            #[cfg(not(target_os = "android"))]
-            if !notices.is_empty() {
-                let app_id = if tauri::is_dev() { battalion_desktop::toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
-                let h6 = app.handle().clone();
-                std::thread::spawn(move || {
-                    for n in notices {
-                        oslog::line(format!("notice: {n}"));
-                        let h = h6.clone();
-                        if let Err(e) = battalion_desktop::toast::show(&app_id, "os", "BattalionOS", "BattalionOS recovered", &n, Some("bos-recovered"), move || battalion_desktop::front::bring_main_to_front(&h)) {
-                            oslog::line(format!("notice not shown: {e}"));
-                        }
-                    }
-                });
-            }
             Ok(())
         })
         .build(context)

@@ -23,6 +23,9 @@ pub struct Host {
     pub badges: crate::badge::Badges,
     /// The app a start from outside asked for (`--open <id>`), until the shell takes it (BOS-19).
     pub open_request: Mutex<Option<String>>,
+    /// OS-NOTIFY-2: the OS's own notices (the "recovered" ones), until the shell takes them (`os_take_os_notices`). Held here
+    /// because they exist before the shell does.
+    pub own_notices: Mutex<Vec<String>>,
     /// BOS-30: the newer BattalionOS the last check found, and whether an install runs.
     pub os_update: Mutex<crate::osupdate::OsUpdateState>,
     /// The first-run plan carried in the build, for a host with no `first-run.json` beside its executable (Android).
@@ -139,7 +142,7 @@ impl Host {
         let (caps, cap_dispatch) = start_caps(&paths, &sup, &vault, &net_grants);
         start_tools(&paths);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants }
+            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants }
     }
 
     /// The OS capability dispatch (see `cap_dispatch`): the frame calls and the OS's events go through it on every device.

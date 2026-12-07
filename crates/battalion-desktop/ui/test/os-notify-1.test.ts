@@ -88,3 +88,16 @@ describe("the shell wires it", () => {
     expect(app).toContain("{!phone && <OsNoticeTray n={osNotices} />}");
   });
 });
+
+describe("OS-NOTIFY-2: the OS's own notice", () => {
+  const own = n({ id: "", app: "BattalionOS", title: "BattalionOS recovered" });
+  it("is taken from the host's queue", () => {
+    expect(osSrc).toContain('call("os_take_os_notices")');
+  });
+  it("shows as a toast with Close and no Open (no app is behind it)", () => {
+    const html = renderToStaticMarkup(createElement(OsNoticeToasts, { n: view(addNotice([], own, "k1", 1)) }));
+    expect(html).toContain("BattalionOS recovered");
+    expect(html).toContain("Close");
+    expect(html).not.toContain(">Open<");
+  });
+});
