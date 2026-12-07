@@ -128,4 +128,16 @@ reads Services' `client.json` only when it is owner-only, which a FAT or exFAT d
 **Known limits (BOS-TERM-2).** The dev OS's windows take the keyboard focus when they open: run it when nobody is typing at
 the PC. Run it from a terminal: started with no console or with stdin at NUL, the dev OS's WebView2 opened no debugging port.
 On the PC it was written on, a new sandbox on NTFS opened none at all (cause not found), while a sandbox on an exFAT drive did
-from its second start; there client.json cannot be owner-only, so route (a)'s check that the TUI reaches Services fails.
+from its second start; there client.json cannot be owner-only, so route (a)'s check that the TUI reaches Services fails. On
+such a drive the script adds check (a2): the same client.json copied to an owner-only folder on NTFS, and
+`starbase tui --target services:this-pc/starbase` with `BOS_SERVICES_HOME` set to it, in a terminal from Settings > Path.
+Both "reaches" checks pass only when the TUI shows the instance's collections, not the picker. A package of another
+version than the one installed is updated (Services) or removed and installed again (a tools-only app, which the OS
+cannot update in place: its update tries to start the new version, "the app has no process part for this platform").
+
+**What the TUI needs to open an instance through Services (BOS-TERM-2).** Each of these stopped it, in this order: the
+Starbase CLI's access in Services (Services > Access; Services 0.4.6 turns it on from "Open in Starbase CLI"); the TUI
+reading the process environment for Services (starbase-cli 0.1.1; before it, "no BattalionOS home is known"); the
+service's manifest publishing its web port on loopback (the web `local` flag) and declaring `serviceTokens` and
+`STARBASE_ADMIN_API=1`; and a StarbaseCMS image with the admin routes (WebServices rust-port e6be10f or later; an older
+image answers `GET /api/v1/admin/collections` with 404).

@@ -158,10 +158,16 @@ async function main() {
   }
 }
 
+// The exit code is set and node ends once the sockets have closed: process.exit() while a WebSocket is still closing aborts
+// node on Windows (libuv "UV_HANDLE_CLOSING"). A socket that never closes ends it after 2 s.
+const end = (code) => {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 2000).unref();
+};
 main().then(
-  () => process.exit(0),
+  () => end(0),
   (e) => {
     console.error(String(e?.message ?? e));
-    process.exit(1);
+    end(1);
   },
 );

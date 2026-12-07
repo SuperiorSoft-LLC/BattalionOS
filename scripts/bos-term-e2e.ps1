@@ -178,11 +178,26 @@ try {
     [void](Cdp @('wait', $main, 'return document.readyState === "complete" && !!document.querySelector("button")', '60000'))
     Say "OS pid $osPid, debugging on 127.0.0.1:$port"
 
+    # A package of another version than the one installed (from its file name, <id>-<version>-<platform>.bosapp) is an update.
+    function Update-App([string]$id, [string]$pkg) {
+        $cur = Join-Path $DevRoot "os\apps\$id\current.json"
+        if ((Test-Path $cur) -and ($pkg -match '-(\d+\.\d+\.\d+)-[^\\/]*\.bosapp$') -and ((Get-Content $cur -Raw | ConvertFrom-Json).version -ne $Matches[1])) {
+            $v = $Matches[1]
+            if (Dev @('-Update', $pkg)) { Fail "$id did not update to $v; see the bos-dev-*.log files in $out" }
+        }
+    }
     # 2. The Starbase CLI: its package (installed as a tool app), or a bare exe in a folder added to the BattalionOS Path.
     $toolsJson = Join-Path $DevRoot 'os\etc\tools.json'
     $haveStarbase = (Test-Path $toolsJson) -and (Get-Content $toolsJson -Raw) -match '"starbase"'
     if ($Starbase -like '*.bosapp' -and -not $haveStarbase) {
         if (Dev @('-Install', $Starbase)) { Fail "the Starbase CLI package did not install; see the bos-dev-*.log files in $out" }
+    } elseif ($Starbase -like '*.bosapp') {
+        # A tools-only app cannot be updated in place: the OS's update tries to start the new version and fails with "the app has
+        # no process part for this platform" (BOS-TERM-2 finding). Another version is removed and installed again.
+        $sbCur = Join-Path $DevRoot 'os\apps\starbase-cli\current.json'
+        if ((Test-Path $sbCur) -and ($Starbase -match '-(\d+\.\d+\.\d+)-[^\\/]*\.bosapp$') -and ((Get-Content $sbCur -Raw | ConvertFrom-Json).version -ne $Matches[1])) {
+            if ((Dev @('-Uninstall', 'starbase-cli')) -or (Dev @('-Install', $Starbase))) { Fail "the Starbase CLI package did not reinstall; see the bos-dev-*.log files in $out" }
+        }
     } elseif ($Starbase -notlike '*.bosapp') {
         $tools = Join-Path $DevRoot 'tools'; New-Item -ItemType Directory -Force $tools | Out-Null
         Copy-Item $Starbase (Join-Path $tools 'starbase.exe') -Force
@@ -200,6 +215,9 @@ try {
     Check-Window 'b' 'starbase' 'cmd'
     [void](Cdp @('eval', 'terminal\.html', 'document.querySelector(".xterm-helper-textarea").focus(); return true'))
     [void](Cdp @('type', 'terminal\.html', 'starbase tui')); [void](Cdp @('key', 'terminal\.html', 'Enter'))
+    # The TUI may open the shell's folder as a project (an Enter that reached its picker): Escape goes back to the picker.
+    [void](Cdp @('wait', 'terminal\.html', 'return (document.querySelector(".xterm-rows")?.innerText ?? "").includes("q quit")', '30000'))
+    if (-not (Screen).Contains('Where are your models?')) { [void](Cdp @('key', 'terminal\.html', 'Escape')); Start-Sleep -Milliseconds 800 }
     Drive-Tui 'b' 'starbase' 'Where are your models?'
     [void](Cdp @('key', 'terminal\.html', 'q'))
     $back = Cdp @('wait', 'terminal\.html', 'return /> ?$/.test(document.querySelector(".xterm-rows").innerText.trimEnd() + " ")', '10000')
@@ -210,12 +228,13 @@ try {
     # 4. (a) Services > a Starbase service > "Open in Starbase CLI".
     if ($Services) {
         if (-not (Test-Path (Join-Path $DevRoot 'os\apps\services')) -and (Dev @('-Install', $Services))) { Fail "Services did not install; see the bos-dev-*.log files in $out" }
+        Update-App 'services' $Services
         [void](Dev @('-Run', 'services'))
         [void](Cdp @('wait', $main, 'return !!document.querySelector("iframe[src*=\"bos-app=services\"]") || !!document.querySelector("[role=dialog] input[type=password]")', '60000'))
         # The page reaches its engine once the keystore is open: the OS asks for the passphrase (create on first use, else unlock;
         # a throwaway one, this sandbox only). A page that gave up first (preview) is loaded again.
         $pp = ConvertTo-Json $Passphrase
-        $fillPass = "const ins=[...document.querySelectorAll('input[type=password]')]; if(!ins.length) return 'none'; const set=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v); el.dispatchEvent(new Event('input',{bubbles:true}))}; ins.forEach(i=>set(i,$pp)); await new Promise(r=>setTimeout(r,300)); const box=ins[0].closest('[role=dialog],[role=alertdialog],form,section') ?? document; const b=[...box.querySelectorAll('button')].reverse().find(b=>/^(Create keystore|Unlock)$/.test(b.textContent.trim())); b?.click(); await new Promise(r=>setTimeout(r,3000)); return b ? b.textContent.trim() : 'no button'"
+        $fillPass = "const ins=[...document.querySelectorAll('input[type=password]')]; if(!ins.length) return 'none'; const set=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v); el.dispatchEvent(new Event('input',{bubbles:true}))}; ins.forEach(i=>set(i,$pp)); await new Promise(r=>setTimeout(r,300)); const want=b=>/^(Create keystore|Unlock)$/.test(b.textContent.trim()); let box=ins[0].parentElement; while(box && ![...box.querySelectorAll('button')].some(want)) box=box.parentElement; const b=box ? [...box.querySelectorAll('button')].filter(want).pop() : null; b?.click(); await new Promise(r=>setTimeout(r,3000)); return b ? b.textContent.trim() : 'no button'"
         Start-Sleep -Seconds 3; [void](Main $fillPass)
         $real = $false
         for ($i = 0; $i -lt 6 -and -not $real; $i++) {
@@ -231,10 +250,25 @@ try {
         [void](Svc 'const t=[...document.querySelectorAll("[role=tab]")].find(x=>x.textContent.trim().startsWith("Catalog")); t.dispatchEvent(new MouseEvent("mousedown",{bubbles:true})); t.click(); await new Promise(r=>setTimeout(r,800)); return true')
         $listed = Svc 'return document.querySelector("main").innerText.includes("StarbaseCMS")'
         if (-not $listed) {
-            [void](Svc '[...document.querySelectorAll("button")].find(x=>x.textContent.trim()==="Add catalog…").click(); await new Promise(r=>setTimeout(r,600)); [...document.querySelector("[role=dialog]").querySelectorAll("button")].find(x=>x.textContent.trim()==="Choose a file…").click(); return true')
-            & pwsh -NoProfile -File $win pick -ProcId $osPid -Title 'Add a services catalog (catalog.json)' -File $Catalog | Out-Null
-            [void](Cdp @('wait', $main, 'return /Trust this signer and add|Add catalog$/m.test(document.querySelector("[role=dialog]")?.innerText ?? "")', '30000') 'bos-app=services')
-            [void](Svc 'const b=[...document.querySelector("[role=dialog]").querySelectorAll("button")].find(x=>/^(Trust this signer and add|Add)$/.test(x.textContent.trim())); b.click(); await new Promise(r=>setTimeout(r,4000)); return true')
+            # What "Add catalog... > Choose a file... > Trust this signer and add" saves, written directly: the native file dialog
+            # could not be filled reliably by UI Automation. The engine's own files under its data folder: trust/catalog-keys.json
+            # (the catalog's signer) and os.json services.sources (the file: url). The engine reads both on every catalog load.
+            $svcHome = Join-Path $DevRoot 'os\data\services'
+            $cat = Get-Content $Catalog -Raw | ConvertFrom-Json
+            $trustPath = Join-Path $svcHome 'trust\catalog-keys.json'
+            New-Item -ItemType Directory -Force (Split-Path $trustPath) | Out-Null
+            $trust = if (Test-Path $trustPath) { Get-Content $trustPath -Raw | ConvertFrom-Json } else { [pscustomobject]@{ schema = 1; keys = @() } }
+            if (-not ($trust.keys | Where-Object { $_.publicKey -eq $cat.signer.publicKey })) { $trust.keys = @($trust.keys) + [pscustomobject]@{ label = $cat.signer.name; publicKey = $cat.signer.publicKey } }
+            [IO.File]::WriteAllText($trustPath, ($trust | ConvertTo-Json -Depth 5))
+            $osJson = Join-Path $svcHome 'os.json'
+            $os = if (Test-Path $osJson) { Get-Content $osJson -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+            if (-not $os.services) { $os | Add-Member -NotePropertyName services -NotePropertyValue ([pscustomobject]@{}) -Force }
+            $url = ([Uri]$Catalog).AbsoluteUri
+            $os.services | Add-Member -NotePropertyName sources -NotePropertyValue @(@($os.services.sources | Where-Object { $_ -and $_ -ne $url }) + $url) -Force
+            [IO.File]::WriteAllText($osJson, ($os | ConvertTo-Json -Depth 8))
+            [void](Svc 'setTimeout(()=>location.reload(),50); return true'); Start-Sleep -Seconds 8
+            [void](Cdp @('wait', $main, 'return document.body.innerText.includes("This PC")', '60000') 'bos-app=services')
+            [void](Svc 'const t=[...document.querySelectorAll("[role=tab]")].find(x=>x.textContent.trim().startsWith("Catalog")); t.dispatchEvent(new MouseEvent("mousedown",{bubbles:true})); t.click(); await new Promise(r=>setTimeout(r,1500)); return true')
         }
         Check '(a) the catalog lists StarbaseCMS' ([bool](Svc 'return document.querySelector("main").innerText.includes("StarbaseCMS")'))
         $sbCard = 'const card=[...document.querySelectorAll("main *")].find(e=>e.textContent.trim()==="StarbaseCMS").closest("div:has(button)");'
@@ -244,7 +278,13 @@ try {
             [void](Svc '[...document.querySelector("[role=dialog]").querySelectorAll("button")].find(x=>x.textContent.trim()==="Allow and install").click(); return true')
             [void](Cdp @('wait', $main, "$sbCard return card.innerText.includes('Installed') || /failed|refused/i.test(card.innerText)", "$($WaitSec * 1000)") 'bos-app=services')
         }
-        $c = @(docker ps --format '{{.Names}} {{.Status}}' | Where-Object { $_ -like "bos-$ns-starbase *" })
+        # The card says Installed when the install is accepted; the container is healthy some seconds later (its health start period).
+        $until = (Get-Date).AddSeconds($WaitSec)
+        do {
+            $c = @(docker ps --format '{{.Names}} {{.Status}}' | Where-Object { $_ -like "bos-$ns-starbase *" })
+            if ($c -and $c[0] -match '\(healthy\)') { break }
+            Start-Sleep -Seconds 3
+        } while ((Get-Date) -lt $until)
         Check '(a) StarbaseCMS runs in the sandbox namespace' ([bool]($c -and $c[0] -match 'healthy')) "$c"
         [void](Svc "$sbCard [...card.querySelectorAll('button')].find(x=>x.textContent.trim()==='Open').click(); await new Promise(r=>setTimeout(r,1500)); return true")
         Shot $main 'a-1-starbase-service'
@@ -255,8 +295,32 @@ try {
         Check-Window 'a' $title 'tui --target services:this-pc/starbase'
         Drive-Tui 'a' $title 'starbase'
         $s = Screen
-        Check '(a) the TUI reaches Services'' Starbase' (-not ($s -match 'Services is not running|services_not_running')) $(if ($ownerOnly) { '' } else { "(-DevRoot on $fs)" })
+        Check '(a) the TUI reaches Services'' Starbase (its collections, not the picker)' ($s.Contains('Collections') -and -not $s.Contains('Where are your models?')) $(if ($ownerOnly) { '' } else { "(-DevRoot on $fs)" })
         Close-Terminal
+        if (-not $ownerOnly) {
+            # (a2) The connection itself, from a sandbox on a drive with no ACLs: the same client.json (Services' live url and key)
+            # copied to an owner-only folder on NTFS, and the TUI on that target in a BattalionOS terminal window (Settings > Path).
+            $cj = Join-Path $env:TEMP 'bos-term-e2e-client'
+            New-Item -ItemType Directory -Force $cj | Out-Null
+            Copy-Item (Join-Path $DevRoot 'os\data\services\client.json') (Join-Path $cj 'client.json') -Force
+            & icacls.exe $cj /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" | Out-Null
+            & icacls.exe (Join-Path $cj 'client.json') /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
+            [void](Main 'const b=t=>[...document.querySelectorAll("button")].find(x=>x.textContent.trim()===t); b("Start").click(); await new Promise(r=>setTimeout(r,500)); b("Settings").click(); await new Promise(r=>setTimeout(r,800)); document.querySelector("[data-path-open=starbase]").click(); return true')
+            [void](Cdp @('wait', 'terminal\.html', 'return /> ?$/m.test((document.querySelector(".xterm-rows")?.innerText ?? "").trimEnd() + " ")', '30000'))
+            [void](Cdp @('eval', 'terminal\.html', 'document.querySelector(".xterm-helper-textarea").focus(); return true'))
+            [void](Cdp @('type', 'terminal\.html', "set BOS_SERVICES_HOME=$cj&& starbase tui --target services:this-pc/starbase"))
+            [void](Cdp @('key', 'terminal\.html', 'Enter'))
+            Start-Sleep -Seconds 6
+            $s = Screen
+            Shot 'terminal\.html' 'a2-1-connected'
+            Check '(a2) the TUI reaches Services'' Starbase (its collections; owner-only client.json on NTFS)' ($s.Contains('Collections') -and -not $s.Contains('Where are your models?')) (($s -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 3) -join ' / ')
+            [void](Cdp @('key', 'terminal\.html', 'Down')); Start-Sleep -Milliseconds 800
+            Shot 'terminal\.html' 'a2-2-after-down'
+            [void](Save-Pty 'a2')
+            Close-Terminal
+            [void](Cdp @('key', $main, 'Escape'))
+            Remove-Item -Recurse -Force $cj
+        }
     }
 }
 catch {
