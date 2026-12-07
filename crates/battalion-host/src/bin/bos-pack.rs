@@ -27,6 +27,10 @@ mod bake;
 #[path = "submit/mod.rs"]
 mod submit;
 
+/// BOS-PACK-PLATFORMS-1: the platform keys `--platforms` takes (`<os>-<arch>` as `supervisor::platform_key` reports it).
+/// A name outside this list would make a feed entry no OS ever asks for.
+const PLATFORMS: &[&str] = &["windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "android-aarch64"];
+
 fn usage() -> ! {
     eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64,linux-x86_64] [--channel stable]\n       bos-pack --new-key <file>
        bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]
@@ -126,6 +130,10 @@ fn main() {
     o.base_url = base;
     if let Some(p) = plats {
         o.platforms = p.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let unknown: Vec<&str> = o.platforms.iter().map(String::as_str).filter(|p| !PLATFORMS.contains(p)).collect();
+        if !unknown.is_empty() {
+            fail(format!("unknown platform {}; the valid names are {}", unknown.join(", "), PLATFORMS.join(", ")));
+        }
     }
     if let Some(c) = channel {
         o.channel = c;
