@@ -24,6 +24,7 @@ param(
   [string]$InstanceId = 'org.battalionos.desktop.dev',  # its own single-instance id, so two dev OSes (two -DevRoot) run side by side; use with its own -OsTargetDir
   [string]$OsTargetDir = '',  # default: %LOCALAPPDATA%\bos-dev-target\os (its own folder, outside every checkout)
   [string]$Open = '',          # an app id the OS window opens at start (its `--open <id>`)
+  [string]$OsVersion = '',     # BOS-TERM-2: the version this dev OS reports (e.g. 0.2.18, so an app with that minOs installs); default tauri.conf.json's
   [int]$MinFreeGb = 8,         # a debug OS build needs room: below this the start stops with one line
   [switch]$OsWatch,
   [switch]$Stop,
@@ -150,7 +151,10 @@ for ($i = 0; $i -lt 150 -and -not $up -and -not $vite.HasExited; $i++) { try { $
 if (-not $up) { Stop-Tree $vite.Id; Fail "the screens' dev server did not start on port $uiPort (taken, or a build error). Run this again; details: $(Join-Path $logs 'ui.log')" }
 
 # 2. The OS: dev feature, its own identity and target folder; the window loads the dev server.
-$env:TAURI_CONFIG = (@{ identifier = $InstanceId; build = @{ devUrl = "http://127.0.0.1:$uiPort" } } | ConvertTo-Json -Compress -Depth 5)
+if ($OsVersion -and $OsVersion -notmatch '^\d+\.\d+\.\d+$') { Stop-Tree $vite.Id; Fail "-OsVersion '$OsVersion': a version like 0.2.18" }
+$tauriCfg = @{ identifier = $InstanceId; build = @{ devUrl = "http://127.0.0.1:$uiPort" } }
+if ($OsVersion) { $tauriCfg.version = $OsVersion }
+$env:TAURI_CONFIG = ($tauriCfg | ConvertTo-Json -Compress -Depth 5)
 $env:CARGO_TARGET_DIR = $OsTargetDir
 $built = Test-Path (Join-Path $OsTargetDir 'debug\battalion-desktop.exe')
 function Build-Os {

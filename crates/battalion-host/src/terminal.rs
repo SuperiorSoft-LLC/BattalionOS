@@ -362,6 +362,24 @@ pub fn resolve(paths: &Paths, command: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((file, Vec::new()))
 }
 
+/// BOS-TERM-2: `command` (a tool's bare name) run from the person's command shell, which stays open after it ends: a CLI that needs
+/// arguments prints its usage and the person types the next command (`starbase tui`), with the BattalionOS Path first as for any
+/// terminal program. Windows: `%ComSpec% /d /k <command> <args>`; elsewhere `sh -c '"$@"; exec "${SHELL:-/bin/sh}" -i' sh <command>
+/// <args>`. Only a plain name (letters, digits, `.`, `-`, `_`) is taken: it reaches a shell's command line.
+pub fn in_shell(command: &str, args: &[String]) -> Result<(String, Vec<String>), String> {
+    let plain = !command.is_empty() && command.len() <= 64 && command.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) && !command.starts_with(['-', '.']);
+    if !plain {
+        return Err(format!("'{command}' is not a tool name"));
+    }
+    if cfg!(windows) {
+        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
+        Ok((comspec, ["/d", "/k", command].into_iter().map(String::from).chain(args.iter().cloned()).collect()))
+    } else {
+        let script = r#""$@"; exec "${SHELL:-/bin/sh}" -i"#;
+        Ok(("/bin/sh".into(), ["-c", script, "sh", command].into_iter().map(String::from).chain(args.iter().cloned()).collect()))
+    }
+}
+
 fn ext_is(p: &Path, exts: &[&str]) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
@@ -525,6 +543,37 @@ mod tests {
         t.write(i.id, b"hello\r").unwrap();
         assert!(until(|| exit.lock().unwrap().is_some()));
         assert!(until(|| String::from_utf8_lossy(&out.lock().unwrap()).contains("GOT=hello")), "{}", String::from_utf8_lossy(&out.lock().unwrap()));
+    }
+
+    /// BOS-TERM-2: a tool run from the person's shell prints its output, and the shell stays open for the next command.
+    #[test]
+    fn a_tool_in_the_shell_runs_from_the_os_path_and_the_shell_stays_for_the_next_command() {
+        let (_d, p) = home();
+        if cfg!(windows) {
+            std::fs::write(p.bin().join("bos-term-hello.cmd"), "@echo HELLO-FROM-TOOL\r\n@exit /b 2\r\n").unwrap();
+        } else {
+            let f = p.bin().join("bos-term-hello");
+            std::fs::write(&f, "#!/bin/sh\necho HELLO-FROM-TOOL\nexit 2\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let t = Terminals::new(p, TerminalSettings::default());
+        let (command, args) = in_shell("bos-term-hello", &[]).unwrap();
+        let i = t.open("os", &OpenSpec { command, args, ..Default::default() }).unwrap();
+        let (out, exit) = collect(&t, i.id);
+        let text = || String::from_utf8_lossy(&out.lock().unwrap()).to_string();
+        assert!(until(|| text().contains("HELLO-FROM-TOOL")), "{}", text());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(exit.lock().unwrap().is_none(), "the shell stays open after the tool ends: {}", text());
+        t.write(i.id, b"exit 5\r").unwrap();
+        assert!(until(|| exit.lock().unwrap().is_some()), "{}", text());
+        assert_eq!(*exit.lock().unwrap(), Some(Some(5)));
+        for bad in ["", "a&b", "a b", "x|y", "-rf", "..", "a\"b", "%PATH%", "$(x)"] {
+            assert!(in_shell(bad, &[]).is_err(), "{bad}");
+        }
     }
 
     #[test]

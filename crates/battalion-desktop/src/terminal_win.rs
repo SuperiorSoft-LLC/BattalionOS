@@ -58,7 +58,12 @@ pub fn open_window(info: &SessionInfo) -> Result<(), String> {
         .title(&title)
         .decorations(false)
         .inner_size(WIDTH, HEIGHT)
-        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+        .min_inner_size(MIN_WIDTH, MIN_HEIGHT);
+    // BOS-TERM-2, developer builds: the same web data folder as the desktop window (front.rs), so the window shares its browser
+    // process and stays inside the dev data folder.
+    #[cfg(feature = "dev")]
+    let w = w.data_directory(app.state::<crate::host::Host>().paths.root().join("webview-os"));
+    let w = w
         .build()
         .map_err(|e| e.to_string())?;
     w.on_window_event(move |e| {

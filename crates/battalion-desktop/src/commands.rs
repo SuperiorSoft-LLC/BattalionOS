@@ -2982,14 +2982,16 @@ pub async fn os_path_outside_terminals(window: WebviewWindow, host: State<'_, Ho
 }
 
 /// BOS-TERM-1: open a command-line tool in a BattalionOS terminal window (Settings > Path, a `kind: cli` tool): `command` is its bare
-/// name on the BattalionOS Path (or a full path), run with `args` in the person's home folder. Main only; apps use `terminal.open`.
+/// name on the BattalionOS Path, run with `args` in the person's home folder. BOS-TERM-2: from the person's command shell, which stays
+/// open (a CLI that needs arguments prints its usage, then the person types `starbase tui`). Main only; apps use `terminal.open`.
 #[tauri::command]
 pub async fn os_terminal_open(window: WebviewWindow, host: State<'_, Host>, command: String, args: Option<Vec<String>>, title: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_terminal_open").map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "android"))]
     {
         let terminals = crate::terminal_win::terminals(&host.paths);
-        let spec = battalion_host::terminal::OpenSpec { command, args: args.unwrap_or_default(), title, ..Default::default() };
+        let (shell, args) = battalion_host::terminal::in_shell(&command, &args.unwrap_or_default())?;
+        let spec = battalion_host::terminal::OpenSpec { command: shell, args, title: Some(title.unwrap_or(command)), ..Default::default() };
         let info = blocking(move || terminals.open("os", &spec).map_err(|e| e.to_string())).await??;
         if let Err(e) = crate::terminal_win::open_window(&info) {
             if let Some(t) = crate::terminal_win::started() {

@@ -77,7 +77,7 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     BattalionOS terminal window: the OS runs it on its own pseudo terminal (ConPTY on Windows, openpty on Linux and macOS) and
     draws it with xterm.js, so no outside console window opens. `terminal.open {command, args?, cwd?, title?, env?}` ->
     `{terminal, title}`: `command` is a bare name (found on the BattalionOS Path, then the PATH) or a full path; it gets
-    `BOS_PATH`, the Path first on `PATH`, `TERM=xterm-256color`, the app's `env` (never `BATTALION_*`, `BOS_PATH` or `PATH`), and
+    `BOS_PATH`, the Path first on `PATH`, `TERM=xterm-256color`, `COLORTERM=truecolor`, the app's `env` (never `BATTALION_*`, `BOS_PATH` or `PATH`), and
     starts in `cwd` (default the person's home folder). `terminal.close {terminal}` -> `{closed}` ends one of the app's own.
     Closing the window ends the program and everything it started. From the page too. Declare `terminal` in
     `optionalPermissions` to keep installing on an older OS (the call is then `unknown`: fall back). os.json `terminal`:
