@@ -109,7 +109,13 @@ impl Armory {
             if let Some(p) = target.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create_new(true);
+            // BOS-LINUX-EXEC-1: of the entry's mode only "is a program" is taken, so no setuid and no group or world write.
+            // The umask still applies.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut open, if entry.unix_mode().is_some_and(|m| m & 0o111 != 0) { 0o755 } else { 0o644 });
+            let mut out = open.open(&target)?;
             let wrote = std::io::copy(&mut (&mut entry).take(declared + 1), &mut out).map_err(|e| ArmoryError::Zip(format!("{name}: {e}")))?;
             if wrote > declared {
                 return Err(ArmoryError::ZipLimit(format!("{name} is larger than its header says")));

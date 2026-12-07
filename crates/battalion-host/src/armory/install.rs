@@ -293,6 +293,15 @@ impl Armory {
         ];
         crate::tools::apply_to_env(&self.paths, &mut env); // OS-BIN-1
         let rotate = crate::applog::Settings::load(&self.paths);
+        // BOS-LINUX-EXEC-1: a package zipped on Windows records no execute bit; the manifest says this file is a program.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(vdir.join(exec)) {
+                let mode = meta.permissions().mode();
+                std::fs::set_permissions(vdir.join(exec), std::fs::Permissions::from_mode(mode | 0o100 | ((mode & 0o444) >> 2)))?;
+            }
+        }
         let crate::process::Spawned { mut child, job } = crate::process::spawn(&crate::process::Spec {
             exe: &vdir.join(exec),
             args: args.iter().map(Into::into).collect(),
