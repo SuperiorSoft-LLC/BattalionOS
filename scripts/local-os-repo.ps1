@@ -235,7 +235,10 @@ function Do-Catalog {
             $kept = if (Test-Path $out) { $before | Where-Object { $_.id -eq $m.id } | Select-Object -First 1 }
             if ($kept) { $entries += $kept }
             $failed += $m.id
-            Write-Warning "FAILED to pack $($m.id) $($m.version): $($_.Exception.Message) ($(if ($kept) { "kept $($kept.version)" } else { 'no earlier version to keep' }))"
+            # The catalog entry carries no version; the kept app's own feed does.
+            $keptFeed = Join-Path $out 'feed.json'
+            $keptVer = if (Test-Path $keptFeed) { (Get-Content $keptFeed -Raw | ConvertFrom-Json).version } else { '(unknown version)' }
+            Write-Warning "FAILED to pack $($m.id) $($m.version): $($_.Exception.Message) ($(if ($kept) { "kept $keptVer" } else { 'no earlier version to keep' }))"
             Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
             continue
         }
