@@ -171,14 +171,30 @@ function Do-Catalog {
         $dist = Join-Path $r $a.dist
         $commit = (& git -C $r rev-parse HEAD 2>$null)
         if ($BuildApps) {
-            # Built from the checkout's HEAD in an export under work\apps, never in the checkout itself.
-            $exp = Join-Path $work ("apps\" + (Split-Path $r -Leaf))
-            Remove-Item -Recurse -Force $exp -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $exp | Out-Null
-            $tar = Join-Path $work 'app-export.tar'
-            Invoke-Native git -C $r archive -o $tar HEAD; Invoke-Native tar -xf $tar -C $exp; Remove-Item $tar
-            Push-Location $exp
-            try { Invoke-Native pnpm install --frozen-lockfile --silent; Invoke-Native pnpm build } finally { Pop-Location }
-            $dist = Join-Path $exp $a.dist
+            # BOS-PACK-PLATFORMS-1: a failed build skips this app only. Its id is read from what was packed from this checkout
+            # before (apps\<id>\source.json), as the build that would name it did not finish.
+            try {
+                # Built from the checkout's HEAD in an export under work\apps, never in the checkout itself.
+                $exp = Join-Path $work ("apps\" + (Split-Path $r -Leaf))
+                Remove-Item -Recurse -Force $exp -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $exp | Out-Null
+                $tar = Join-Path $work 'app-export.tar'
+                Invoke-Native git -C $r archive -o $tar HEAD; Invoke-Native tar -xf $tar -C $exp; Remove-Item $tar
+                Push-Location $exp
+                try { Invoke-Native pnpm install --frozen-lockfile --silent; Invoke-Native pnpm build } finally { Pop-Location }
+                $dist = Join-Path $exp $a.dist
+            } catch {
+                $dists = (Join-Path $exp $a.dist), (Join-Path $r $a.dist)
+                $ids = @(Get-ChildItem $appsDir -Directory | Where-Object {
+                        $sj = Join-Path $_.FullName 'source.json'
+                        (Test-Path $sj) -and $dists -contains (Get-Content $sj -Raw | ConvertFrom-Json).dist
+                    } | ForEach-Object Name)
+                $kept = @($before | Where-Object { $ids -contains $_.id })
+                $entries += $kept
+                $name = if ($kept) { $kept.id -join ', ' } else { "$(Split-Path $r -Leaf)/$($a.dist)" }
+                $failed += $name
+                Write-Warning "FAILED to build ${name}: $($_.Exception.Message) ($(if ($kept) { "kept $(@($kept | ForEach-Object { (Get-Content (Join-Path $appsDir "$($_.id)\source.json") -Raw | ConvertFrom-Json).version }) -join ', ')" } else { 'no earlier version to keep' }))"
+                continue
+            }
         }
         if (-not (Test-Path (Join-Path $dist 'app.json'))) { Write-Warning "skipped: no built app at $dist (build it, or pass -BuildApps)"; continue }
         $m = Get-Content (Join-Path $dist 'app.json') -Raw | ConvertFrom-Json
@@ -227,7 +243,7 @@ function Do-Catalog {
         Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
         Say "packed $($m.id) $($m.version)"
     }
-    if (-not $entries) { Fail 'no app was packed' }
+    if (-not $entries) { Fail "no app was packed$(if ($failed) { " (failed: $($failed -join ', '))" })" }
     Write-Json ([ordered]@{ schema = 2; apps = $entries }) $cat
     Invoke-Native node (Join-Path $here 'sign-file.mjs') $cat $key | Out-Null
     if ($Linkable) { Say "catalog: $cat ($($entries.Count) apps, relative urls: link this folder in BattalionOS, Armory > Local repos > Add folder...)" }

@@ -390,3 +390,26 @@ fn a_windows_only_tool_on_the_default_platforms_says_what_to_pass() {
     let e = pack(&PackOptions::new(&app, tmp("winonly-out")), &DeviceKey::generate().unwrap()).unwrap_err().to_string();
     assert!(e.contains("android-aarch64") && e.contains("--platforms windows-x86_64"), "{e}");
 }
+
+#[test]
+fn bos_pack_platforms_1_the_command_refuses_a_platform_name_no_os_has() {
+    let root = tmp("platnames");
+    let run = |platforms: &str, out: &Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bos-pack")).arg(repo().join("fixtures/page-app")).arg("--out").arg(out).args(["--platforms", platforms]).output().unwrap()
+    };
+    let valid = ["windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "android-aarch64"];
+    // One typo among good names refuses the whole pack: nothing is written, and the error lists the good names.
+    let bad = root.join("bad");
+    let o = run("windows-x86_64,linux-x86-64", &bad);
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{e}");
+    assert!(e.contains("unknown platform linux-x86-64;") && valid.iter().all(|p| e.contains(p)), "{e}");
+    assert!(!bad.exists());
+    // Every listed name packs.
+    let good = root.join("good");
+    let o = run(&valid.join(","), &good);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let feed = json(&good.join("feed.json"));
+    assert!(valid.iter().all(|p| feed["platforms"][*p].is_object()), "{feed}");
+    let _ = std::fs::remove_dir_all(root);
+}

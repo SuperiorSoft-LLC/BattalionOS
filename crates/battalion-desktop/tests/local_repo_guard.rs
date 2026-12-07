@@ -134,3 +134,15 @@ fn the_local_repo_builds_only_test_builds_with_its_own_key() {
     assert!(serve.contains("(\"127.0.0.1\", port)"), "the server is loopback only");
     assert!(serve.contains("PREFIXES = (\"/os/\", \"/apps/\")"), "the server serves the feed and apps only, never keys/");
 }
+
+#[test]
+fn a_failed_app_build_skips_that_app_only() {
+    // BOS-PACK-PLATFORMS-1: `catalog -BuildApps` keeps the failed app's old entry, goes on, and exits 1 naming it.
+    let s = read("scripts/local-os-repo.ps1");
+    let build = s.find("Invoke-Native pnpm build").expect("the app build");
+    let catch = &s[build..][..s[build..].find("if (-not (Test-Path (Join-Path $dist 'app.json')))").expect("the packing step")];
+    for step in ["} catch {", "$entries += $kept", "$failed += $name", "continue"] {
+        assert!(catch.contains(step), "a failed build must keep: {step}");
+    }
+    assert!(s.contains("if ($failed) { Fail \"not packed: "), "the failures are reported at the end with exit 1");
+}
