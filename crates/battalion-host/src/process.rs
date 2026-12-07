@@ -199,10 +199,13 @@ mod sys {
     extern "system" {
         pub fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
         pub fn GetProcessTimes(h: *mut c_void, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
+        pub fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
     }
     pub use crate::win32::{CloseHandle, OpenProcess};
     pub const QUERY_LIMITED: u32 = 0x1000;
     pub const STILL_ACTIVE: u32 = 259;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const WAIT_TIMEOUT: u32 = 258;
 }
 
 /// `None` when the process does not exist (or cannot be queried).
@@ -367,18 +370,42 @@ pub fn tree_of_exe(rows: &[ProcRow], exe: &Path) -> Vec<u32> {
     }
 }
 
-/// Wait until the process is gone or `timeout` passed. True = gone.
+/// Waits up to `timeout` for the process to be gone: not running, and (Windows) done tearing down, so the files it held (its
+/// loaded libraries, its working folder) can be removed. `false` when the time passes first.
 pub fn wait_gone(id: &ProcId, timeout: Duration) -> bool {
     let end = Instant::now() + timeout;
     loop {
         if !is_alive(id) {
-            return true;
+            return torn_down(id, end.saturating_duration_since(Instant::now()));
         }
         if Instant::now() >= end {
             return false;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// FIX-ARMORY-FLAKE-1: Windows gives a process its exit code before it has let go of its images and handles; only the
+/// signalled process object says that is done. `true` when there is no such process (any more).
+#[cfg(windows)]
+fn torn_down(id: &ProcId, timeout: Duration) -> bool {
+    use sys::*;
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE | QUERY_LIMITED, 0, id.pid);
+        if h.is_null() {
+            return true;
+        }
+        let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        let reused = !id.start.is_empty() && GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0 && (((c.hi as u64) << 32) | c.lo as u64).to_string() != id.start;
+        let done = reused || WaitForSingleObject(h, timeout.as_millis().min(u32::MAX as u128 - 1) as u32) != WAIT_TIMEOUT;
+        CloseHandle(h);
+        done
+    }
+}
+
+#[cfg(unix)]
+fn torn_down(_id: &ProcId, _timeout: Duration) -> bool {
+    true
 }
 
 /// One loopback HTTP/1.1 call. Returns (status, body). `base` is the ready file's `url`.
@@ -550,5 +577,24 @@ mod token_tests {
         let failed = random_token_from(|_| Err(std::io::Error::other("no random source")));
         assert!(failed.is_err());
         assert_eq!(random_token_from(|b| { b.fill(0xab); Ok(()) }).unwrap(), "ab".repeat(16));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod wait_gone_tests {
+    use super::*;
+
+    /// FIX-ARMORY-FLAKE-1: once `wait_gone` says gone, the process has finished tearing down (its handle is signalled).
+    #[test]
+    fn a_gone_process_has_finished_exiting() {
+        for _ in 0..20 {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "pause"]).stdin(Stdio::piped()).stdout(Stdio::null());
+            let mut child = quiet(&mut c).spawn().unwrap();
+            let id = ProcId { pid: child.id(), start: start_token_of(child.id()).unwrap() };
+            child.kill().unwrap();
+            assert!(wait_gone(&id, Duration::from_secs(10)));
+            assert!(child.try_wait().unwrap().is_some());
+        }
     }
 }
