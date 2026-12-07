@@ -85,9 +85,9 @@ fn the_rust_package_matches_the_node_package() {
         v
     };
     assert_eq!(names(&out), names(&node_out()));
-    assert_eq!(p.packages.len(), 2);
+    assert_eq!(p.packages.len(), 3);
     // The same zip entries, in the same order, the same content, method, crc, size and time.
-    for plat in ["windows-x86_64", "android-aarch64"] {
+    for plat in ["windows-x86_64", "android-aarch64", "linux-x86_64"] {
         let f = format!("page-app-1.0.0-{plat}.bosapp");
         let (r, n) = (entries(&out.join(&f)), entries(&node_out().join(&f)));
         assert_eq!(r.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), n.iter().map(|e| e.name.as_str()).collect::<Vec<_>>());

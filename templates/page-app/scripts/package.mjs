@@ -12,7 +12,7 @@
 // Without BOS_APP_SIGNING_KEY it signs with a THROWAWAY key (printed as such): fine for a local test, never for a release.
 //
 // Options: --app <folder> (default dist-app)  --out <folder> (default out)  --base-url <https://.../> (default: file: urls
-// of the out folder)  --platforms windows-x86_64,android-aarch64  --channel stable
+// of the out folder)  --platforms windows-x86_64,android-aarch64,linux-x86_64  --channel stable
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -48,7 +48,7 @@ function files(dir) {
  * @param {{ app?: string, out?: string, baseUrl?: string, platforms?: string[], channel?: string,
  *   env?: Record<string, string | undefined>, now?: number, log?: (s: string) => void }} [opts]
  */
-export function pack({ app = "dist-app", out = "out", baseUrl, platforms = ["windows-x86_64", "android-aarch64"], channel = "stable", env = process.env, now = Date.now(), log = console.log } = {}) {
+export function pack({ app = "dist-app", out = "out", baseUrl, platforms = ["windows-x86_64", "android-aarch64", "linux-x86_64"], channel = "stable", env = process.env, now = Date.now(), log = console.log } = {}) {
   const appDir = resolve(app);
   const manifest = JSON.parse(readFileSync(join(appDir, "app.json"), "utf8"));
   for (const f of ["id", "name", "version"]) if (typeof manifest[f] !== "string") throw new Error(`app.json has no ${f}`);

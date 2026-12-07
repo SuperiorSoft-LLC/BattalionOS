@@ -75,9 +75,11 @@ pub fn kill_pid_tree(pid: u32) {
 }
 
 /// Whether the process is inside any Job Object (Windows) or leads its own group (unix).
-pub fn in_job(pid: u32) -> bool {
+/// `worker` leads the job: on unix the job is its process group; a Windows job has no leader.
+pub fn in_job(pid: u32, worker: u32) -> bool {
     #[cfg(windows)]
     unsafe {
+        let _ = worker;
         #[link(name = "kernel32")]
         extern "system" {
             fn OpenProcess(a: u32, i: i32, p: u32) -> *mut std::ffi::c_void;
@@ -94,7 +96,7 @@ pub fn in_job(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let out = std::process::Command::new("ps").args(["-o", "pgid=", "-p", &pid.to_string()]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).trim() == pid.to_string()
+        String::from_utf8_lossy(&out.stdout).trim() == worker.to_string()
     }
 }
 

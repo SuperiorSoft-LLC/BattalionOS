@@ -1,0 +1,2 @@
+# The Node package fixture (template-package) is packed from these bytes and the tests compare the two: LF everywhere.
+fixtures/page-app/** text eol=lf

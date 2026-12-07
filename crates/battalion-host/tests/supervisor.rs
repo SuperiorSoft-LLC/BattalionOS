@@ -178,10 +178,10 @@ fn the_worker_is_the_os_child_in_its_own_job_and_its_grandchild_ends_with_it() {
     let s = sup.start("kid").unwrap();
     let worker = s.pid.unwrap();
     assert_eq!(parent_of(worker), Some(std::process::id()), "the worker is a child of the OS (here: this test)");
-    assert!(in_job(worker), "the worker is in its job");
+    assert!(in_job(worker, worker), "the worker is in its job");
     let grandchild = child_pid(&h, "kid");
     assert_eq!(parent_of(grandchild), Some(worker), "the app's own helper is the worker's child");
-    assert!(in_job(grandchild), "and it joined the app's job");
+    assert!(in_job(grandchild, worker), "and it joined the app's job");
     assert!(process::pid_running(grandchild));
     // A clean stop: the worker ends, and the group goes with it.
     sup.stop("kid").unwrap();
