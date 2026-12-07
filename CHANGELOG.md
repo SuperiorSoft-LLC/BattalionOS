@@ -14,12 +14,15 @@ Version numbers are not committed: the release workflows stamp them at build tim
   not start.
 - **Services to Starbase CLI contract.** Services opens an instance with `starbase tui --target services:<target>/<service>`;
   `BOS_SERVICES_TARGET` is the fallback when no `--target` is given, and `BOS_SERVICES_HOME` stays.
-- The built-in Armory is 1.3.4: catalog cards line up and strips no longer clip their first card, and the update list
-  shows a new version without a reload.
+- The built-in Armory is 1.3.5: catalog cards line up and strips no longer clip their first card, the update list
+  shows a new version without a reload, and a raised Armory window reads the update list again.
+- **App rollback.** An app update that rolls back now waits for the new version's process to finish exiting before its
+  files are removed.
 
 ## BattalionOS for Android 0.1.23 (versionCode 123, not released yet)
 
-- The built-in Armory is 1.3.4: catalog cards line up, and the update list shows a new version without a reload.
+- The built-in Armory is 1.3.5: catalog cards line up, the update list shows a new version without a reload, and a
+  raised Armory window reads the update list again.
 
 ## BattalionOS 0.2.18 (desktop, not released yet)
 
