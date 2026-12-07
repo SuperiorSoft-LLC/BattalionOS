@@ -601,7 +601,7 @@ process part's. The calls, arguments and codes are app-abi.md's; a refusal ends 
 
 | Page message `cmd` | Args | Result |
 |---|---|---|
-| `os_cap_call` | `cmd` (`keystore.*`, `net.*` or `schedule.*`), `args?` | the capability's `value`; a refusal `<sentence> [<code>]` |
+| `os_cap_call` | `cmd` (`keystore.*`, `net.*`, `schedule.*` or `tools.*`), `args?` | the capability's `value`; a refusal `<sentence> [<code>]` |
 
 **The origin prompt.** `net.request_origin` brings the OS window forward and the shell shows its own sheet: "<app> wants to
 connect to <origin>", the app's reason, and for a local network address (loopback, a private range, `localhost`, a one-label
@@ -623,6 +623,19 @@ not watch the network, so `os_network` is not sent there.
 | `os_net_origin_answer` | `rid`, `allow` | main | true when prompt `rid` was still waiting; the sheet's Allow / Don't allow |
 | `os_net_grants` | | main | `[{id, name, origins: [{origin, localNet, insecure, grantedAt}]}]` (Settings) |
 | `os_net_grant_revoke` | `id`, `origin` | main | true when it was granted; the app's next `net.fetch` there is refused (`origin`) |
+
+### The BattalionOS Path (OS-BIN-1)
+
+The OS's own search path for command-line tools ([apps/path.md](apps/path.md)): the OS tools folder `<home>/bin` first (it
+cannot be removed or moved; its entries link into `<home>/lib/<app>/`), then the person's folders (os.json `path.folders`). Every
+process the OS starts gets it as `BOS_PATH` and in front of its `PATH`; a change applies to the next one, with no restart. Apps reach it as `tools.*` (`bos.tools`, no permission; a page
+through `os_cap_call`). Settings > Path shows each folder with its tools and the app that placed each.
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, target?, shadowed, kind, ...}]}], outsideTerminals, userPath}` (`userPath`: where the outside-terminals entry lives (the profile.d snippet, the registry value), `null` where there is none) |
+| `os_path_set_folders` | `folders` (the person's folders in order; never the OS tools folder) | main | the page as `os_path_get`; a folder that is not absolute or does not exist is refused |
+| `os_path_outside_terminals` | `on` | main | the page as `os_path_get`, after adding (on) or taking out (off) the ONE entry `<home>/bin`: a profile.d snippet on Linux and macOS, the user PATH on Windows |
 
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 

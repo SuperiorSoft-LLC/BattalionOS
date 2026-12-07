@@ -509,6 +509,8 @@ impl Supervisor {
         if let Some(u) = &os_url {
             envs.push((env::OS_URL.into(), u.clone()));
         }
+        // OS-BIN-1: the BattalionOS Path in front of its PATH (read now, so a Settings change applies to the next start).
+        crate::tools::apply_to_env(paths, &mut envs);
         let context = battalion_app_api::abi::Context {
             contract: CONTRACT,
             abi: battalion_app_api::abi::ABI_VERSION,

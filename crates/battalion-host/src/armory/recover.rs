@@ -39,6 +39,7 @@ impl Armory {
                 "remove" => self.recover_remove(&p.app, p.detail == "purge"),
                 other => Err(ArmoryError::WrongState(format!("unknown journal action '{other}'"))),
             };
+            self.sync_tools(&p.app); // OS-BIN-1: the OS tools folder follows what recovery left current
             match outcome {
                 Ok(what) => {
                     if what == "committed" || what == "rolled forward" {

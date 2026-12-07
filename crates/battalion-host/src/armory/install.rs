@@ -164,6 +164,7 @@ impl Armory {
             Ok(v) => {
                 self.point("commit");
                 j.commit(tx)?;
+                self.sync_tools(id);
                 Ok(v)
             }
             Err(e) => {
@@ -180,6 +181,8 @@ impl Armory {
     pub(crate) fn place_new(&self, j: &Journal, tx: u64, cur: &mut Current, src: &Path, manifest: &Manifest, channel: &str, place: Place) -> Result<()> {
         let id = manifest.id.as_str();
         let cur_path = self.paths.current_json(id)?;
+        // OS-BIN-1: a tool name another app ships, or a tool file missing, refuses the install before anything is placed.
+        crate::tools::check_package(&self.paths, manifest, &platform_key(), src)?;
         self.step(j, tx, "place")?;
         let vdir = self.paths.version_dir(id, &cur.version)?;
         remove_tree(&vdir)?;
@@ -241,6 +244,17 @@ impl Armory {
         Ok(Installed { id: id.into(), version: feed.version.clone() })
     }
 
+    /// OS-BIN-1: the OS tools folder follows app `id`'s current version (its tools in, old ones out; none once removed). Called
+    /// after install, update, rollback and remove. A failure here never undoes the app change: it is logged, and the next sync
+    /// (the next change of that app) tries again.
+    pub(crate) fn sync_tools(&self, id: &str) {
+        match crate::tools::sync(&self.paths, id, &platform_key()) {
+            Ok(r) if !r.clashes.is_empty() => crate::oslog::line(format!("tools: {id}: left out (another app ships them): {:?}", r.clashes)),
+            Ok(_) => {}
+            Err(e) => crate::oslog::line(format!("tools: {id}: {e}")),
+        }
+    }
+
     /// Put an install back to "absent": the version folder, the sidecar, `current.json`.
     pub(crate) fn undo_install(&self, id: &str, version: &str) {
         if let Ok(v) = self.paths.version_dir(id, version) {
@@ -266,13 +280,14 @@ impl Armory {
         let log_path = self.paths.logs().join(format!("{id}-init.log"));
         let scrub = m.process_for(&platform_key()).map(|p| p.env_scrub.clone()).unwrap_or_default();
         let env_remove = crate::process::os_env_remove(&scrub);
-        let env: Vec<(String, String)> = vec![
+        let mut env: Vec<(String, String)> = vec![
             (env::CONTRACT.into(), CONTRACT.to_string()),
             (env::APP_ID.into(), id.into()),
             (env::APP_VERSION.into(), m.version.clone()),
             (env::APP_DIR.into(), vdir.display().to_string()),
             (env::STATE_DIR.into(), state_dir.display().to_string()),
         ];
+        crate::tools::apply_to_env(&self.paths, &mut env); // OS-BIN-1
         let rotate = crate::applog::Settings::load(&self.paths);
         let crate::process::Spawned { mut child, job } = crate::process::spawn(&crate::process::Spec {
             exe: &vdir.join(exec),

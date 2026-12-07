@@ -138,3 +138,23 @@ describe("the local backend", () => {
     expect(NotFoundError).toBeDefined();
   });
 });
+
+describe("bos.tools (OS-BIN-1)", () => {
+  it("finds a tool by bare name, answers null when it is not on the Path, and lists the Path", async () => {
+    const s = shell((_c, a) => {
+      const inner = a.args as Record<string, string>;
+      if (a.cmd === "tools.find") {
+        if (inner.name !== "starbase") throw new Error("no command 'x' on the BattalionOS Path [not_found]");
+        return { name: "starbase", path: "C:/h/bin/starbase.exe", dir: "C:/h/bin", app: "services", shadowed: false };
+      }
+      if (a.cmd === "tools.list") return { path: ["C:/h/bin"], tools: [] };
+      return null;
+    });
+    expect((await s.bos.tools.find("starbase"))?.app).toBe("services");
+    expect(s.seen[0]!.args).toEqual({ cmd: "tools.find", args: { name: "starbase" } });
+    expect(await s.bos.tools.find("nope")).toBeNull();
+    expect((await s.bos.tools.list()).path).toEqual(["C:/h/bin"]);
+    await s.bos.tools.list({ kind: "mcp" });
+    expect(s.seen.at(-1)!.args).toEqual({ cmd: "tools.list", args: { kind: "mcp" } });
+  });
+});

@@ -67,6 +67,7 @@ export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErro
 /** AND-3b: where the page's files are, when the host serves them itself by request interception (Android; absent on the desktop). */
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
+import type { PathApi, PathView } from "./path";
 import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
@@ -188,6 +189,8 @@ export interface Os {
   onNetwork?(cb: () => void): () => void;
   /** OS-GAP-NET-1: the origins the person allows apps (`net.*`): the prompt, its answer, and Settings' list and revoke. */
   net?: NetApi;
+  /** OS-BIN-1: Settings > Path: the BattalionOS Path, its tools, the person's folders and the outside-terminals switch. */
+  path?: PathApi;
   /** FS-API-1: a watched path of app `id` changed (`os://frame-fs-changed`); returns the unsubscribe. */
   onFrameFsChanged(cb: (e: { id: string; watch: string; path: string; change: string }) => void): () => void;
   /** OPEN-WITH-1: app `id`'s page asks to open a file (`os_frame_open_with`): `{opened, path}`, or `{choose, path, ext}` for the chooser. */
@@ -415,6 +418,11 @@ export const hostOs: Os = {
     answer: (rid, allow) => call<boolean>("os_net_origin_answer", { rid, allow }),
     grants: () => call<{ id: string; name: string; origins: NetGrant[] }[]>("os_net_grants"),
     revoke: (id, origin) => call<boolean>("os_net_grant_revoke", { id, origin }),
+  },
+  path: {
+    get: () => call<PathView>("os_path_get"),
+    setFolders: (folders) => call<PathView>("os_path_set_folders", { folders }),
+    outsideTerminals: (on) => call<PathView>("os_path_outside_terminals", { on }),
   },
   onFrameFsChanged(cb) {
     const sub = tauri().event.listen("os://frame-fs-changed", (e) => cb(e.payload as { id: string; watch: string; path: string; change: string }));

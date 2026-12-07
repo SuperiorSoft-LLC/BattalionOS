@@ -280,3 +280,43 @@ fn svc_app_1_services_permissions_are_retired() {
     let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
     assert!(!v["properties"]["permissions"].to_string().contains("services"), "the schema offers no services permission");
 }
+
+/// OS-BIN-1: `cli` tools: one `exec` for every platform, or `files` per platform (which wins); each entry needs one of them, a
+/// name once, and safe paths. The JSON schema says the same.
+#[test]
+fn os_bin_1_cli_files_per_platform() {
+    let mut v = good();
+    v["cli"] = json!([{"name": "tool", "exec": "bin/tool", "files": {P: "bin/tool.exe"}}, {"name": "other", "files": {"linux-x86_64": "bin/other"}}]);
+    let m = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!(m.cli[0].file_for(P), Some("bin/tool.exe"));
+    assert_eq!(m.cli[0].file_for("linux-x86_64"), Some("bin/tool"));
+    assert_eq!(m.cli[1].file_for(P), None, "no file for this platform: no such tool here");
+    // Linux first: exec is the primary file; an override may name the OS alone
+    let mut v = good();
+    v["cli"] = json!([{"name": "tee", "exec": "bin/t", "files": {"windows": "bin/t.exe"}}]);
+    let m2 = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!((m2.cli[0].file_for(P), m2.cli[0].file_for("linux-aarch64")), (Some("bin/t.exe"), Some("bin/t")));
+    assert_eq!(refuse(|v| v["cli"] = json!([{"name": "tool"}])), ManifestError::EmptyExec("cli"));
+    assert_eq!(refuse(|v| v["cli"] = json!([{"name": "tool", "exec": "a"}, {"name": "tool", "exec": "b"}])), ManifestError::BadCliName("tool".into()));
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "files": {P: "../x.exe"}}])), ManifestError::UnsafePath { field: "cli.files", .. }));
+    // round trip: an exec-only entry writes no files, a files-only entry no exec
+    let back: Value = serde_json::to_value(&m.cli[1]).unwrap();
+    assert!(back.get("exec").is_none() && back["files"]["linux-x86_64"] == "bin/other");
+}
+
+/// OS-BIN-1 (owner's MCP note): a `cli` entry is `kind: cli` (default) or `mcp`; an mcp entry has a transport (stdio, the default)
+/// and args; a cli entry may not carry either; an unknown transport or kind is refused.
+#[test]
+fn os_bin_1_cli_kind_mcp_with_transport_and_args() {
+    use battalion_app_api::manifest::CliKind;
+    let mut v = good();
+    v["cli"] = json!([{"name": "srv", "kind": "mcp", "args": ["--stdio"], "exec": "bin/srv"}, {"name": "tool", "exec": "bin/tool"}]);
+    let m = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!((m.cli[0].kind, m.cli[0].mcp_transport(), m.cli[0].args.clone()), (CliKind::Mcp, Some("stdio"), vec!["--stdio".to_string()]));
+    assert_eq!((m.cli[1].kind, m.cli[1].mcp_transport()), (CliKind::Cli, None));
+    let back = serde_json::to_value(&m.cli[1]).unwrap();
+    assert!(back.get("kind").is_none() && back.get("args").is_none(), "a cli entry writes no mcp fields");
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "srv", "kind": "mcp", "transport": "http", "exec": "bin/srv"}])), ManifestError::BadCli(_)));
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "args": ["x"], "exec": "bin/tool"}])), ManifestError::BadCli(_)));
+    assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "kind": "daemon", "exec": "bin/tool"}])), ManifestError::NotJson(_)));
+}

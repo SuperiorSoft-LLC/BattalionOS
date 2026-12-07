@@ -238,6 +238,8 @@ pub enum ArmoryError {
     Privileged { id: String, permission: String },
     /// PCREPO-4: pairing with a PC, or a paired PC, refused (the text says why and what to do).
     PcSource(String),
+    /// OS-BIN-1: the package's command-line tools cannot be placed (a name another app ships, a file missing from the package).
+    Tools(String),
     Io(String),
 }
 
@@ -286,6 +288,7 @@ impl std::fmt::Display for ArmoryError {
             NoPrevious => write!(f, "there is no previous version to go back to"),
             Init(m) => write!(f, "init failed: {m}"),
             PcSource(m) => write!(f, "{m}"),
+            Tools(m) => write!(f, "{m}"),
             Io(m) => write!(f, "{m}"),
         }
     }
@@ -294,6 +297,11 @@ impl std::error::Error for ArmoryError {}
 impl From<BadAppId> for ArmoryError {
     fn from(e: BadAppId) -> ArmoryError {
         ArmoryError::BadId(e.0)
+    }
+}
+impl From<crate::tools::ToolError> for ArmoryError {
+    fn from(e: crate::tools::ToolError) -> ArmoryError {
+        ArmoryError::Tools(e.to_string())
     }
 }
 impl From<io::Error> for ArmoryError {

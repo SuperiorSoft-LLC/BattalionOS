@@ -17,6 +17,9 @@ pub mod env {
     pub const OS_URL: &str = "BATTALION_OS_URL";
     /// Tests and installs only: the OS home. Not given to apps.
     pub const HOME: &str = "BATTALION_HOME";
+    /// OS-BIN-1: the BattalionOS Path (PATH syntax: `:` on Unix, `;` on Windows). Every process the OS starts gets it, and it is
+    /// also in front of that process's `PATH`.
+    pub const BOS_PATH: &str = "BOS_PATH";
 }
 
 /// `{contract, pid, url, health, stop, prepare?}` written by the process when it is ready.

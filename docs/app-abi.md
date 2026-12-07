@@ -42,7 +42,7 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     session locked or unlocked), `keystore` `{exists, unlocked}`, `sources` (SOURCES-LIVE-1), `network` `{changed: true}` (an
     address came or went; try a sync now) and, for this app only, `schedule` `{name}`. `session.state` (no permission) answers
     `{locked, seq}`.
-  - **The page reaches them too** (OS-GAP-NET-1): `keystore.*`, `net.*` and `schedule.*` (not `ssh.*`) through the frame call
+  - **The page reaches them too** (OS-GAP-NET-1): `keystore.*`, `net.*`, `schedule.*` and `tools.*` (OS-BIN-1; not `ssh.*`) through the frame call
     `os_cap_call {cmd, args}` (docs/commands.md), with the same permission and the same per-app records: what the page puts in
     the keystore, the process part reads, and the reverse. The page hears `os_schedule` `{name}` and `os_network` as page
     events. In `@battalionos/app-api`: `bos.keystore`, `bos.net`, `bos.schedule`.
@@ -73,6 +73,12 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     `default`; setting a name again replaces it) -> `{name, minutes}`; `schedule.cancel {name?}` -> `{cancelled}`;
     `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
     starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
+  - **`tools.*`** (no permission; OS-BIN-1, `bos.tools`): the BattalionOS Path ([apps/path.md](apps/path.md)).
+    `tools.find {name}` -> `{name, path, dir, app?, target?, shadowed, kind}` (`target`: the real file under `<home>/lib/<app>/`;
+    `kind`: `cli` or `mcp`, an MCP server with `transport`, `command`, `args`, `env`), the tool a process the OS starts runs for that bare name (the
+    first match on the Path), or `not_found`; `tools.list {kind?}` -> `{path: [folder...], tools: [...]}` (`kind: "mcp"`: every MCP server with what starts it). From the page too
+    (`bos.tools` in `@battalionos/app-api`). Every process the OS starts (the worker, an install's `init`, and what they start)
+    gets `BOS_PATH` (the Path, in PATH syntax) and has it in front of its `PATH`, so a tool runs by its bare name without asking.
   - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows
     and ignores the rest (an OS from before SVC-APP-2 ignores the field and gives no `osUrl`), so one package installs on both;
     the app checks `osUrl` and falls back to its own way when it is absent.
@@ -110,6 +116,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.keystore` | `keystore.*`; 1.1: also from the page | `keystore` |
 | `bos.schedule` | `schedule.*`, `os_schedule` events: the OS timer wakes the app | `schedule` |
 | `bos.ssh` | `ssh.*` | `ssh` |
+| `bos.tools` | `tools.*`: the BattalionOS Path (find a tool by name, list them); manifest `cli` tools in the OS tools folder (OS-BIN-1) | none |
 | `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes | `armory.manage`, `armory.pc` |
 | `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
 

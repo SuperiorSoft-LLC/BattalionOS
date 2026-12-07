@@ -269,10 +269,67 @@ fn default_schema() -> u32 {
     1
 }
 
+/// OS-BIN-1: one command-line tool the app ships. Linux first: `exec` is the primary file (an ELF binary or a shebang script,
+/// executable), used on every platform that has no override; `files` holds the optional overrides, keyed by platform key
+/// (`windows-x86_64`) or by OS alone (`windows`, `macos`). The Armory puts the file under `<home>/lib/<app id>/` and links it as
+/// `<home>/bin/<name>` (on Windows `<name>.exe`, a hard link, or `<name>.cmd`, a shim) on install, update and rollback, and takes it out on remove; the OS never starts
+/// it on its own. `name` follows the `id` rule and is the command people type. A platform with neither carries no such tool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CliSpec {
     pub name: String,
-    pub exec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+    /// OS-BIN-1: what the program is: a command people and programs run (`cli`, the default) or an MCP server that hosts and
+    /// agents start (`mcp`).
+    #[serde(default, skip_serializing_if = "CliKind::is_cli")]
+    pub kind: CliKind,
+    /// `mcp` only: how a host talks to the server. `stdio` (the default, and the only one today): the host starts the program and
+    /// speaks MCP over its stdin and stdout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// `mcp` only: the arguments the server is started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+/// OS-BIN-1: the kind of a `cli` entry.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum CliKind {
+    #[default]
+    Cli,
+    Mcp,
+}
+
+impl CliKind {
+    pub fn is_cli(&self) -> bool {
+        *self == CliKind::Cli
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CliKind::Cli => "cli",
+            CliKind::Mcp => "mcp",
+        }
+    }
+}
+
+/// The MCP transports this OS starts servers with.
+pub const MCP_TRANSPORTS: &[&str] = &["stdio"];
+
+impl CliSpec {
+    /// `mcp` only: the transport, `stdio` when the manifest names none.
+    pub fn mcp_transport(&self) -> Option<&str> {
+        (self.kind == CliKind::Mcp).then(|| self.transport.as_deref().unwrap_or("stdio"))
+    }
+
+    /// The file of this tool in the package for platform `platform` (`linux-x86_64`): `files.<platform>`, else `files.<os>`, else
+    /// the primary `exec`.
+    pub fn file_for(&self, platform: &str) -> Option<&str> {
+        let os = platform.split('-').next().unwrap_or(platform);
+        self.files.get(platform).or_else(|| self.files.get(os)).or(self.exec.as_ref()).map(String::as_str).filter(|f| !f.trim().is_empty())
+    }
 }
 
 /// Why a manifest was refused. One variant per reason, so callers and tests can match on it.
@@ -297,6 +354,8 @@ pub enum ManifestError {
     UnsafePath { field: &'static str, path: String },
     EmptyExec(&'static str),
     BadCliName(String),
+    /// OS-BIN-1: a `cli` entry's MCP fields do not hold together (the text says which).
+    BadCli(String),
     UnknownPermission(String),
     /// OPEN-WITH-1: a `fileTypes` entry with no label, no extension and no MIME type, or a malformed one; the reason says which.
     BadFileType(String),
@@ -326,6 +385,7 @@ impl std::fmt::Display for ManifestError {
             UnsafePath { field, path } => write!(f, "{field} path '{path}' leaves the package"),
             EmptyExec(w) => write!(f, "{w} has no library (or exec)"),
             BadCliName(n) => write!(f, "cli name '{n}' is not allowed"),
+            BadCli(m) => write!(f, "cli: {m}"),
             UnknownPermission(p) => write!(f, "permission '{p}' is not known"),
             BadFileType(r) => write!(f, "fileTypes: {r}"),
             BadAction(r) => write!(f, "actions: {r}"),
@@ -504,11 +564,38 @@ impl Manifest {
             }
             check("init.exec", &init.exec)?;
         }
+        let mut cli_names = std::collections::BTreeSet::new();
         for cli in &self.cli {
-            if !valid_id(&cli.name) {
+            if !valid_id(&cli.name) || !cli_names.insert(cli.name.as_str()) {
                 return Err(BadCliName(cli.name.clone()));
             }
-            check("cli.exec", &cli.exec)?;
+            if cli.exec.is_none() && cli.files.is_empty() {
+                return Err(EmptyExec("cli"));
+            }
+            if let Some(e) = &cli.exec {
+                check("cli.exec", e)?;
+            }
+            for (target, f) in &cli.files {
+                if target.trim().is_empty() {
+                    return Err(UnsafePath { field: "cli.files", path: target.clone() });
+                }
+                check("cli.files", f)?;
+            }
+            match cli.kind {
+                CliKind::Cli if cli.transport.is_some() || !cli.args.is_empty() => {
+                    return Err(BadCli(format!("'{}' is a cli tool; transport and args belong to an mcp entry", cli.name)));
+                }
+                CliKind::Mcp => {
+                    let t = cli.mcp_transport().unwrap_or("stdio");
+                    if !MCP_TRANSPORTS.contains(&t) {
+                        return Err(BadCli(format!("'{}': transport '{t}' is not one this OS starts (it starts {})", cli.name, MCP_TRANSPORTS.join(", "))));
+                    }
+                    if cli.args.iter().any(|a| a.contains('\0')) {
+                        return Err(BadCli(format!("'{}': an argument holds a NUL character", cli.name)));
+                    }
+                }
+                _ => {}
+            }
         }
         for p in &self.permissions {
             if !known_permission(p) {

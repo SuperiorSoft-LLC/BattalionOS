@@ -2921,6 +2921,43 @@ pub async fn os_net_grant_revoke(window: WebviewWindow, host: State<'_, Host>, i
     Ok(removed)
 }
 
+/// OS-BIN-1: Settings' Path page: the BattalionOS Path, folder by folder with its tools (and the app that placed each), the
+/// outside-terminals switch and where the user PATH lives (`userPath`, `null` where there is none). Main only.
+#[tauri::command]
+pub async fn os_path_get(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_path_get").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    blocking(move || path_view(&paths)).await
+}
+
+fn path_view(paths: &battalion_host::Paths) -> Value {
+    let mut v = serde_json::to_value(battalion_host::tools::view(paths)).unwrap_or(Value::Null);
+    v["userPath"] = battalion_host::userpath::system().map(|s| Value::String(s.describe())).unwrap_or(Value::Null);
+    v
+}
+
+/// OS-BIN-1: Settings: the person's folders of the BattalionOS Path, in order (added, removed, moved). The OS tools folder is not
+/// among them (always first). Applies to the next process the OS starts; no restart. Answers the page as `os_path_get`. Main only.
+#[tauri::command]
+pub async fn os_path_set_folders(window: WebviewWindow, host: State<'_, Host>, folders: Vec<String>) -> R<Value> {
+    authorize_shell(window.label(), "os_path_set_folders").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    blocking(move || battalion_host::tools::set_folders(&paths, &folders).map(|_| path_view(&paths)).map_err(|e| e.to_string())).await?
+}
+
+/// OS-BIN-1: Settings: "Also make these available in outside terminals". On adds the OS tools folder (one entry) to the user PATH,
+/// off takes it out. Answers the page as `os_path_get`. Main only.
+#[tauri::command]
+pub async fn os_path_outside_terminals(window: WebviewWindow, host: State<'_, Host>, on: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_path_outside_terminals").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    blocking(move || {
+        let store = battalion_host::userpath::system().ok_or_else(|| "this device has no user PATH to change".to_string())?;
+        battalion_host::userpath::set_outside_terminals(&paths, store.as_ref(), on).map(|_| path_view(&paths)).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
 /// OS-GAP-NET-1: the OS's timer woke app `id` for its schedule `name`: its page hears `os_schedule` (`os://app-wake` `{id, name}`,
 /// the shell tells that app's frames only) and its process part the `schedule` event (that app only).
 pub fn app_wake(id: &str, name: &str) {
