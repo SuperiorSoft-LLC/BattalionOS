@@ -10,6 +10,8 @@ pub const LOGIN: &str = "login";
 pub const APP_PREFIX: &str = "app-";
 /// OS-WINDOW-1: a native window of an app, `win-<app>-<n>` (WM-6 opens them). Its app is in the label.
 pub const WIN_PREFIX: &str = "win-";
+/// BOS-TERM-1: a BattalionOS terminal window, `term-<session id>` (bundled terminal.html); it speaks for its own session only.
+pub const TERM_PREFIX: &str = "term-";
 
 /// Closing this window only hides it: apps and agents keep working, and a new start of the OS shows
 /// it again. Exit (`os_exit`) is the only way the OS ends. Other windows really close.
@@ -135,6 +137,16 @@ pub fn authorize_wid(app: &str, wid: &str) -> Result<(), Denied> {
     }
 }
 
+/// BOS-TERM-1: the terminal session a `term-<id>` window speaks for (`os_term_*`): the id is the label's, never an argument, so a
+/// terminal window reaches its own session only. Every other label is refused.
+pub fn authorize_terminal(label: &str, command: &str) -> Result<u64, Denied> {
+    match label.strip_prefix(TERM_PREFIX) {
+        Some(n) if !n.is_empty() && n.len() <= 19 && n.bytes().all(|b| b.is_ascii_digit()) => n.parse().map_err(|_| Denied::UnknownLabel(label.to_string())),
+        Some(_) => Err(Denied::UnknownLabel(label.to_string())),
+        None => Err(Denied::ShellOnly(format!("{command} (a terminal window's own call)"))),
+    }
+}
+
 /// Commands an app makes about itself (`os_badge`, `os_show_desktop`): only an app window, and the app is the one the label
 /// names. The id is never an argument, so no window can act as another app.
 pub fn authorize_self(label: &str, command: &str) -> Result<String, Denied> {
@@ -147,6 +159,15 @@ pub fn authorize_self(label: &str, command: &str) -> Result<String, Denied> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_window_speaks_for_its_own_session_only() {
+        assert_eq!(authorize_terminal("term-7", "os_term_write"), Ok(7));
+        for l in ["term-", "term-x", "term-7-1", "term-99999999999999999999", "main", "app-files", "win-files-1", "login"] {
+            assert!(authorize_terminal(l, "os_term_write").is_err(), "{l}");
+        }
+        assert!(caller_of("term-7").is_err(), "a terminal window is no app and not the shell");
+    }
 
     #[test]
     fn closing_the_main_window_hides_it_and_keeps_apps_running() {

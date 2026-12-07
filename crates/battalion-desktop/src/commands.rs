@@ -2981,6 +2981,83 @@ pub async fn os_path_outside_terminals(window: WebviewWindow, host: State<'_, Ho
     .await?
 }
 
+/// BOS-TERM-1: open a command-line tool in a BattalionOS terminal window (Settings > Path, a `kind: cli` tool): `command` is its bare
+/// name on the BattalionOS Path (or a full path), run with `args` in the person's home folder. Main only; apps use `terminal.open`.
+#[tauri::command]
+pub async fn os_terminal_open(window: WebviewWindow, host: State<'_, Host>, command: String, args: Option<Vec<String>>, title: Option<String>) -> R<Value> {
+    authorize_shell(window.label(), "os_terminal_open").map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let terminals = crate::terminal_win::terminals(&host.paths);
+        let spec = battalion_host::terminal::OpenSpec { command, args: args.unwrap_or_default(), title, ..Default::default() };
+        let info = blocking(move || terminals.open("os", &spec).map_err(|e| e.to_string())).await??;
+        if let Err(e) = crate::terminal_win::open_window(&info) {
+            if let Some(t) = crate::terminal_win::started() {
+                let _ = t.kill(info.id);
+            }
+            return Err(format!("the terminal window did not open: {e}"));
+        }
+        Ok(json!({ "terminal": info.id, "title": info.title }))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (host, command, args, title);
+        Err("a phone has no terminal".into())
+    }
+}
+
+/// BOS-TERM-1: a terminal window (`term-<id>`) is ready: its session's title, what it printed so far (`backlog`, base64) and its exit
+/// (`exited`, `exitCode`) when it ended; from now on the window hears `os://term`. Its own session only (the id is the label's).
+#[tauri::command]
+pub async fn os_term_attach(window: WebviewWindow, app: AppHandle) -> R<Value> {
+    let id = crate::access::authorize_terminal(window.label(), "os_term_attach").map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        use base64::Engine;
+        let t = crate::terminal_win::started().ok_or("no terminal is running")?;
+        let info = t.info(id).map_err(|e| e.to_string())?;
+        let (backlog, exit) = t.attach(id, crate::terminal_win::sink(app, id)).map_err(|e| e.to_string())?;
+        Ok(json!({ "terminal": id, "title": info.title, "command": info.command, "backlog": base64::engine::general_purpose::STANDARD.encode(backlog), "exited": exit.is_some(), "exitCode": exit.flatten() }))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (id, app);
+        Err("a phone has no terminal".into())
+    }
+}
+
+/// BOS-TERM-1: keys the person typed or pasted in a terminal window, to its own session.
+#[tauri::command]
+pub async fn os_term_write(window: WebviewWindow, data: String) -> R<()> {
+    let id = crate::access::authorize_terminal(window.label(), "os_term_write").map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let t = crate::terminal_win::started().ok_or("no terminal is running")?;
+        blocking(move || t.write(id, data.as_bytes()).map_err(|e| e.to_string())).await?
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (id, data);
+        Err("a phone has no terminal".into())
+    }
+}
+
+/// BOS-TERM-1: a terminal window's size in character cells, for its own session.
+#[tauri::command]
+pub async fn os_term_resize(window: WebviewWindow, cols: u16, rows: u16) -> R<()> {
+    let id = crate::access::authorize_terminal(window.label(), "os_term_resize").map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let t = crate::terminal_win::started().ok_or("no terminal is running")?;
+        t.resize(id, cols, rows).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (id, cols, rows);
+        Err("a phone has no terminal".into())
+    }
+}
+
 /// OS-GAP-NET-1: the OS's timer woke app `id` for its schedule `name`: its page hears `os_schedule` (`os://app-wake` `{id, name}`,
 /// the shell tells that app's frames only) and its process part the `schedule` event (that app only).
 pub fn app_wake(id: &str, name: &str) {

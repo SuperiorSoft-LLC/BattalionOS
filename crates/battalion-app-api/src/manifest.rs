@@ -409,7 +409,7 @@ impl std::error::Error for ManifestError {}
 /// app, to origins the person approved at run time) and `schedule` (`schedule.*`: the OS wakes the app every N minutes), for the
 /// page and the process part.
 /// ARMORY-PC-1 adds `armory.pc` (the Armory app's "Your PC": `os_armory_pc_*` and the shell's Armory routes); privileged.
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE, PERM_ARMORY_PC];
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE, PERM_ARMORY_PC, PERM_TERMINAL];
 
 /// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
 /// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
@@ -440,6 +440,8 @@ pub const PERM_SCHEDULE: &str = "schedule";
 /// ARMORY-PC-1: the Armory app serves "Your PC" itself (pairing, the PC's apps, PC notices): its `os_armory_pc_*` calls, and
 /// the shell hands it the pairing links, package files and PC notices. Privileged, like `armory.manage`.
 pub const PERM_ARMORY_PC: &str = "armory.pc";
+/// BOS-TERM-1: open a BattalionOS terminal window running a command-line program (`terminal.*`, bos.terminal).
+pub const PERM_TERMINAL: &str = "terminal";
 
 /// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
 /// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no

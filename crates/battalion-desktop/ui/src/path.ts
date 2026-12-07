@@ -31,7 +31,12 @@ export interface PathApi {
   get(): Promise<PathView>;
   setFolders(folders: string[]): Promise<PathView>;
   outsideTerminals(on: boolean): Promise<PathView>;
+  /** BOS-TERM-1: run the tool `command` (its bare name) in a BattalionOS terminal window (`os_terminal_open`). */
+  open?(command: string): Promise<void>;
 }
+
+/** BOS-TERM-1: a tool the page offers to open in a terminal window: a command (`kind` cli), the one its name runs (not shadowed). */
+export const openable = (t: PathTool): boolean => (t.kind ?? "cli") === "cli" && !t.shadowed;
 
 /** The person's own folders, in Path order (what `os_path_set_folders` takes). */
 export const userFolders = (v: PathView): string[] => v.folders.filter((f) => !f.os).map((f) => f.path);

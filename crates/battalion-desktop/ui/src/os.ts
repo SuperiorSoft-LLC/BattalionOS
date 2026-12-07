@@ -425,6 +425,7 @@ export const hostOs: Os = {
     get: () => call<PathView>("os_path_get"),
     setFolders: (folders) => call<PathView>("os_path_set_folders", { folders }),
     outsideTerminals: (on) => call<PathView>("os_path_outside_terminals", { on }),
+    open: (command) => call<{ terminal: number; title: string }>("os_terminal_open", { command, title: command }).then(() => undefined),
   },
   onFrameFsChanged(cb) {
     const sub = tauri().event.listen("os://frame-fs-changed", (e) => cb(e.payload as { id: string; watch: string; path: string; change: string }));

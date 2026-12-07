@@ -42,3 +42,5 @@ pub mod os_window;
 pub mod sources;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 pub mod toast;
+#[cfg(all(feature = "gui", not(target_os = "android")))]
+pub mod terminal_win;

@@ -79,6 +79,8 @@ fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault:
     let settings = CapsSettings::load(paths);
     let mut caps = page_caps(paths, vault, grants);
     caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths))));
+    // BOS-TERM-1: `terminal.*` (permission `terminal`): an app's CLI or TUI in a BattalionOS terminal window, never an outside console.
+    caps.push(Arc::new(crate::terminal_win::capability(paths)));
     match CapsServer::start(paths.clone(), Dispatch::new(caps, Events::new(settings.max_events)), settings) {
         Ok(s) => {
             sup.set_os_url(Some(s.url().to_string()));

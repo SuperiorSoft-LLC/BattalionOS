@@ -42,7 +42,7 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     session locked or unlocked), `keystore` `{exists, unlocked}`, `sources` (SOURCES-LIVE-1), `network` `{changed: true}` (an
     address came or went; try a sync now) and, for this app only, `schedule` `{name}`. `session.state` (no permission) answers
     `{locked, seq}`.
-  - **The page reaches them too** (OS-GAP-NET-1): `keystore.*`, `net.*`, `schedule.*` and `tools.*` (OS-BIN-1; not `ssh.*`) through the frame call
+  - **The page reaches them too** (OS-GAP-NET-1): `keystore.*`, `net.*`, `schedule.*`, `tools.*` (OS-BIN-1) and `terminal.*` (BOS-TERM-1; not `ssh.*`) through the frame call
     `os_cap_call {cmd, args}` (docs/commands.md), with the same permission and the same per-app records: what the page puts in
     the keystore, the process part reads, and the reverse. The page hears `os_schedule` `{name}` and `os_network` as page
     events. In `@battalionos/app-api`: `bos.keystore`, `bos.net`, `bos.schedule`.
@@ -73,6 +73,16 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     `default`; setting a name again replaces it) -> `{name, minutes}`; `schedule.cancel {name?}` -> `{cancelled}`;
     `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
     starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
+  - **`terminal.*`** (permission `terminal`; BOS-TERM-1, `bos.terminal` 1.0.0): a command-line program (a CLI or a TUI) in a
+    BattalionOS terminal window: the OS runs it on its own pseudo terminal (ConPTY on Windows, openpty on Linux and macOS) and
+    draws it with xterm.js, so no outside console window opens. `terminal.open {command, args?, cwd?, title?, env?}` ->
+    `{terminal, title}`: `command` is a bare name (found on the BattalionOS Path, then the PATH) or a full path; it gets
+    `BOS_PATH`, the Path first on `PATH`, `TERM=xterm-256color`, the app's `env` (never `BATTALION_*`, `BOS_PATH` or `PATH`), and
+    starts in `cwd` (default the person's home folder). `terminal.close {terminal}` -> `{closed}` ends one of the app's own.
+    Closing the window ends the program and everything it started. From the page too. Declare `terminal` in
+    `optionalPermissions` to keep installing on an older OS (the call is then `unknown`: fall back). os.json `terminal`:
+    `maxSessions` 16, `backlogBytes` 262144, `cols` 100, `rows` 30, `maxCols` 1000, `maxRows` 500, `readChunk` 16384,
+    `maxText` 4096, `maxArgs` 64.
   - **`tools.*`** (no permission; OS-BIN-1, `bos.tools`): the BattalionOS Path ([apps/path.md](apps/path.md)).
     `tools.find {name}` -> `{name, path, dir, app?, target?, shadowed, kind}` (`target`: the real file under `<home>/lib/<app>/`;
     `kind`: `cli` or `mcp`, an MCP server with `transport`, `command`, `args`, `env`), the tool a process the OS starts runs for that bare name (the
@@ -116,6 +126,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.keystore` | `keystore.*`; 1.1: also from the page | `keystore` |
 | `bos.schedule` | `schedule.*`, `os_schedule` events: the OS timer wakes the app | `schedule` |
 | `bos.ssh` | `ssh.*` | `ssh` |
+| `bos.terminal` | `terminal.*`: a CLI or TUI in a BattalionOS terminal window (BOS-TERM-1) | `terminal` |
 | `bos.tools` | `tools.*`: the BattalionOS Path (find a tool by name, list them); manifest `cli` tools in the OS tools folder (OS-BIN-1) | none |
 | `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes | `armory.manage`, `armory.pc` |
 | `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |

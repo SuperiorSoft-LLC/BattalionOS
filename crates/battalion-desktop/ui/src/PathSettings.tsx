@@ -2,11 +2,12 @@
 // OS-BIN-1: the Path section of Settings: the BattalionOS Path folder by folder with each folder's tools (and the app that placed
 // each), add / remove / move the person's own folders (`os_path_set_folders`; the OS tools folder is first and fixed), and "Also
 // make these available in outside terminals" (`os_path_outside_terminals`). Every change applies to the next process the OS
-// starts, with no restart. Desktop only: a phone has no user PATH and reaches tools through `bos.tools` alone.
-import { ArrowDown, ArrowUp, FolderPlus, Trash2 } from "lucide-react";
+// starts, with no restart. BOS-TERM-1: a command-line tool opens in a BattalionOS terminal window (`os_terminal_open`), never an
+// outside console. Desktop only: a phone has no user PATH and reaches tools through `bos.tools` alone.
+import { ArrowDown, ArrowUp, FolderPlus, SquareTerminal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button, Chip, Field, Input, Switch } from "../kit";
-import { addFolder, moveFolder, removeFolder, toolSource, userFolders, type PathApi, type PathView } from "./path";
+import { addFolder, moveFolder, openable, removeFolder, toolSource, userFolders, type PathApi, type PathView } from "./path";
 
 export function PathSettings({ api }: { api: PathApi }) {
   const [view, setView] = useState<PathView | null>(null);
@@ -52,6 +53,11 @@ export function PathSettings({ api }: { api: PathApi }) {
                     <li key={t.path} className={`text-xs ${t.shadowed ? "text-muted-foreground line-through" : ""}`} title={t.path} data-path-tool={t.name}>
                       <span className="font-mono">{t.name}</span>
                       {toolSource(t) && <span className="text-muted-foreground"> · {toolSource(t)}</span>}
+                      {api.open && openable(t) && (
+                        <Button variant="ghost" size="icon-sm" className="ml-1 align-middle" aria-label={`Open ${t.name} in a terminal`} title={`Open ${t.name} in a BattalionOS terminal`} onClick={() => void api.open!(t.name).catch((e) => setError(String(e)))} data-path-open={t.name}>
+                          <SquareTerminal />
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>

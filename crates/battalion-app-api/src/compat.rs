@@ -63,6 +63,7 @@ pub const OS_APIS: &[OsApi] = &[
     OsApi { name: "bos.ssh", version: "1.0.0", oldest: "1.0.0", permissions: &["ssh"], summary: "The SSH transport (ssh.* capability)." },
     OsApi { name: "bos.armory", version: "1.1.0", oldest: "1.0.0", permissions: &["armory.manage", "armory.pc"], summary: "Install, update and remove apps and the OS (os_armory_*); BattalionOS-signed apps only; 1.1 (ARMORY-PC-1): Your PC (os_armory_pc_*, armory.pc) and the shell's Armory routes." },
     OsApi { name: "bos.tools", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "OS-BIN-1: the BattalionOS Path: tools.find / tools.list (process part and page); manifest cli tools placed in the OS tools folder." },
+    OsApi { name: "bos.terminal", version: "1.0.0", oldest: "1.0.0", permissions: &["terminal"], summary: "BOS-TERM-1: a command-line program (CLI or TUI) in a BattalionOS terminal window: terminal.open / terminal.close (process part and page)." },
     OsApi { name: "bos.sdk.crud", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "The CRUD library the OS serves at /_bos/sdk/crud/1/." },
 ];
 

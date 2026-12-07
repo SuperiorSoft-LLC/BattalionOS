@@ -227,6 +227,10 @@ fn main() {
             os_path_get,
             os_path_set_folders,
             os_path_outside_terminals,
+            os_terminal_open,
+            os_term_attach,
+            os_term_write,
+            os_term_resize,
             os_frame_open_with,
             os_open_with_pick,
             os_open_with_defaults,
@@ -269,6 +273,7 @@ fn main() {
             // SVC-APP-2: the OS keystore: its lock state goes to the shell (the idle lock too) and to every app; the OS session
             // locking and unlocking is told to every app, and locks the keystore when `keystore.lockOnOsLock` is on.
             battalion_desktop::commands::set_app_handle(app.handle().clone());
+            battalion_desktop::terminal_win::set_app(app.handle().clone());
             battalion_desktop::commands::watch_keystore(app.handle().clone());
             // SOURCES-LIVE-1: the OS notices by itself when where apps come from changes (file watch, timers, resume, network).
             battalion_desktop::sources::start(app.handle().clone());

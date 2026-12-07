@@ -53,6 +53,11 @@ const COMMANDS: &[&str] = &[
     "os_path_get",
     "os_path_set_folders",
     "os_path_outside_terminals",
+    // BOS-TERM-1: a tool in a BattalionOS terminal window (main), and the terminal window's own session calls (term-*).
+    "os_terminal_open",
+    "os_term_attach",
+    "os_term_write",
+    "os_term_resize",
     "os_frame_open_with",
     "os_open_with_pick",
     "os_open_with_defaults",

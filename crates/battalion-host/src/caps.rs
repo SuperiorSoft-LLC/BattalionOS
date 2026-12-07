@@ -265,7 +265,7 @@ impl Dispatch {
 }
 
 /// OS-GAP-NET-1: the capability prefixes an app's page may call (`os_cap_call`). `ssh.` is the process part's only.
-pub const PAGE_PREFIXES: &[&str] = &["keystore.", "net.", "schedule.", "tools."];
+pub const PAGE_PREFIXES: &[&str] = &["keystore.", "net.", "schedule.", "tools.", "terminal."];
 
 /// The running capability server. Dropping it stops it.
 pub struct CapsServer {

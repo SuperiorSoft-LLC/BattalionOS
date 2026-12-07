@@ -26,6 +26,8 @@ pub mod sdk;
 pub mod xfer;
 pub mod state;
 pub mod store;
+#[cfg(not(target_os = "android"))]
+pub mod terminal;
 pub mod tls;
 pub mod tools;
 pub mod userpath;

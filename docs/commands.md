@@ -636,6 +636,10 @@ through `os_cap_call`). Settings > Path shows each folder with its tools and the
 | `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, target?, shadowed, kind, ...}]}], outsideTerminals, userPath}` (`userPath`: where the outside-terminals entry lives (the profile.d snippet, the registry value), `null` where there is none) |
 | `os_path_set_folders` | `folders` (the person's folders in order; never the OS tools folder) | main | the page as `os_path_get`; a folder that is not absolute or does not exist is refused |
 | `os_path_outside_terminals` | `on` | main | the page as `os_path_get`, after adding (on) or taking out (off) the ONE entry `<home>/bin`: a profile.d snippet on Linux and macOS, the user PATH on Windows |
+| `os_terminal_open` | `command`, `args?`, `title?` | main | BOS-TERM-1: `{terminal, title}`; runs a command-line tool (a bare name on the BattalionOS Path, or a full path) on the OS's pseudo terminal in a BattalionOS terminal window `term-<id>` (never an outside console) |
+| `os_term_attach` | (none) | `term-*` | BOS-TERM-1: `{terminal, title, command, backlog (base64), exited, exitCode}` of the window's own session (the id is the label's); from then on the window hears `os://term` `{data}` (base64) / `{exit}` |
+| `os_term_write` | `data` | `term-*` | BOS-TERM-1: keys typed or pasted, to the window's own session |
+| `os_term_resize` | `cols`, `rows` | `term-*` | BOS-TERM-1: the window's size in character cells (os.json `terminal.maxCols` / `maxRows`) |
 
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 

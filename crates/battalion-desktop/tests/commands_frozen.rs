@@ -69,7 +69,7 @@ fn every_command_checks_the_calling_window() {
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
         assert!(chunk.contains("window: WebviewWindow"), "{name} takes no calling window");
-        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN");
+        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN") || chunk.contains("authorize_terminal(");
         assert!(body_checked, "{name} does not check who is calling");
     }
 }
@@ -377,6 +377,34 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
         assert!(!app.contains(c), "{c} is not for app windows");
     }
     assert!(native.contains("allow-os-frame-armory\"") && !native.contains("os-armory-repair"));
+}
+
+#[test]
+fn a_terminal_window_gets_its_own_session_calls_and_nothing_wider() {
+    // BOS-TERM-1: a `term-<id>` window (bundled terminal.html) reaches its own session only (the id is the label's) and drives its
+    // own window bar; it is granted no os_* command of the shell or an app. Opening one from Settings is main's.
+    let term = granted("capabilities/terminal.json");
+    assert!(read("capabilities/terminal.json").contains("\"term-*\""));
+    let page = read("ui/src/terminal.tsx");
+    let calls = invoked(&page);
+    assert!(calls.contains("os_term_attach"), "the scan finds the terminal page's calls");
+    for c in &calls {
+        assert!(term.contains(&perm(c)), "the terminal page calls {c} but capabilities/terminal.json does not grant {}", perm(c));
+    }
+    for p in &term {
+        assert!(p.starts_with("allow-os-term-") || p.starts_with("core:window:") || p.starts_with("core:event:"), "terminal windows are granted {p}");
+    }
+    let src = read("src/commands.rs");
+    for name in ["os_term_attach", "os_term_write", "os_term_resize"] {
+        let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        assert!(body.contains("authorize_terminal("), "{name} is a terminal window's own call");
+        let sig = body.split(')').next().unwrap();
+        assert!(!sig.contains("id:"), "{name} takes no session id: the window's label names it");
+    }
+    for cap in ["capabilities/app.json", "capabilities/main.json", "capabilities/native.json"] {
+        assert!(!read(cap).contains("allow-os-term-"), "{cap} grants a terminal window's call");
+    }
+    assert!(read("capabilities/main.json").contains("\"allow-os-terminal-open\""));
 }
 
 #[test]
