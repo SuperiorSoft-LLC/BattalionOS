@@ -177,6 +177,24 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the os_action_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-action-answer",
+          "markdownDescription": "Enables the os_action_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_action_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-action-requests",
+          "markdownDescription": "Enables the os_action_requests command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_app_back_to_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-app-back-to-release",
+          "markdownDescription": "Enables the os_app_back_to_release command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_app_health command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-app-health",
@@ -193,6 +211,12 @@
           "type": "string",
           "const": "allow-os-app-status",
           "markdownDescription": "Enables the os_app_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_armory_repair command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-armory-repair",
+          "markdownDescription": "Enables the os_armory_repair command without any pre-configured scope."
         },
         {
           "description": "Enables the os_badge command without any pre-configured scope.",
@@ -213,6 +237,12 @@
           "markdownDescription": "Enables the os_close_app_window command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_developer_installs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-developer-installs",
+          "markdownDescription": "Enables the os_developer_installs command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_exit command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-exit",
@@ -225,10 +255,46 @@
           "markdownDescription": "Enables the os_first_run_retry command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_frame_action_done command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-action-done",
+          "markdownDescription": "Enables the os_frame_action_done command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_action_take command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-action-take",
+          "markdownDescription": "Enables the os_frame_action_take command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_armory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-armory",
+          "markdownDescription": "Enables the os_frame_armory command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_frame_badge command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-frame-badge",
           "markdownDescription": "Enables the os_frame_badge command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_cap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-cap",
+          "markdownDescription": "Enables the os_frame_cap command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_fs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-fs",
+          "markdownDescription": "Enables the os_frame_fs command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_fs_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-fs-close",
+          "markdownDescription": "Enables the os_frame_fs_close command without any pre-configured scope."
         },
         {
           "description": "Enables the os_frame_login_close command without any pre-configured scope.",
@@ -243,10 +309,28 @@
           "markdownDescription": "Enables the os_frame_login_open command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_frame_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-notify",
+          "markdownDescription": "Enables the os_frame_notify command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_frame_open_external command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-frame-open-external",
           "markdownDescription": "Enables the os_frame_open_external command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_open_file_take command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-open-file-take",
+          "markdownDescription": "Enables the os_frame_open_file_take command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_open_with command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-open-with",
+          "markdownDescription": "Enables the os_frame_open_with command without any pre-configured scope."
         },
         {
           "description": "Enables the os_frame_phone_call command without any pre-configured scope.",
@@ -267,10 +351,112 @@
           "markdownDescription": "Enables the os_frame_pick_folder command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_frame_store command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-store",
+          "markdownDescription": "Enables the os_frame_store command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-close",
+          "markdownDescription": "Enables the os_frame_win_close command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_focus command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-focus",
+          "markdownDescription": "Enables the os_frame_win_focus command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-list",
+          "markdownDescription": "Enables the os_frame_win_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_maximize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-maximize",
+          "markdownDescription": "Enables the os_frame_win_maximize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_minimize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-minimize",
+          "markdownDescription": "Enables the os_frame_win_minimize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-open",
+          "markdownDescription": "Enables the os_frame_win_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-restore",
+          "markdownDescription": "Enables the os_frame_win_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-set",
+          "markdownDescription": "Enables the os_frame_win_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_frame_win_snap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-frame-win-snap",
+          "markdownDescription": "Enables the os_frame_win_snap command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_fs_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-fs-info",
+          "markdownDescription": "Enables the os_fs_info command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_install_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-install-app",
           "markdownDescription": "Enables the os_install_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_install_from_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-install-from-folder",
+          "markdownDescription": "Enables the os_install_from_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-create",
+          "markdownDescription": "Enables the os_keystore_create command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-lock",
+          "markdownDescription": "Enables the os_keystore_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-settings",
+          "markdownDescription": "Enables the os_keystore_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-status",
+          "markdownDescription": "Enables the os_keystore_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_keystore_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-keystore-unlock",
+          "markdownDescription": "Enables the os_keystore_unlock command without any pre-configured scope."
         },
         {
           "description": "Enables the os_list_apps command without any pre-configured scope.",
@@ -279,10 +465,64 @@
           "markdownDescription": "Enables the os_list_apps command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_local_repo_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-local-repo-add",
+          "markdownDescription": "Enables the os_local_repo_add command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_local_repo_link command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-local-repo-link",
+          "markdownDescription": "Enables the os_local_repo_link command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_local_repo_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-local-repo-remove",
+          "markdownDescription": "Enables the os_local_repo_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_local_repo_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-local-repo-rename",
+          "markdownDescription": "Enables the os_local_repo_rename command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_local_repos command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-local-repos",
+          "markdownDescription": "Enables the os_local_repos command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_login_done command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-login-done",
           "markdownDescription": "Enables the os_login_done command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_main_inset command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-main-inset",
+          "markdownDescription": "Enables the os_main_inset command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_net_grant_revoke command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-net-grant-revoke",
+          "markdownDescription": "Enables the os_net_grant_revoke command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_net_grants command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-net-grants",
+          "markdownDescription": "Enables the os_net_grants command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_net_origin_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-net-origin-answer",
+          "markdownDescription": "Enables the os_net_origin_answer command without any pre-configured scope."
         },
         {
           "description": "Enables the os_open_app_window command without any pre-configured scope.",
@@ -297,6 +537,156 @@
           "markdownDescription": "Enables the os_open_login command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_open_with_defaults command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-open-with-defaults",
+          "markdownDescription": "Enables the os_open_with_defaults command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_open_with_pick command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-open-with-pick",
+          "markdownDescription": "Enables the os_open_with_pick command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_path_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-path-get",
+          "markdownDescription": "Enables the os_path_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_path_outside_terminals command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-path-outside-terminals",
+          "markdownDescription": "Enables the os_path_outside_terminals command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_path_set_folders command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-path-set-folders",
+          "markdownDescription": "Enables the os_path_set_folders command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_approval_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-approval-answer",
+          "markdownDescription": "Enables the os_pc_approval_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_approvals command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-approvals",
+          "markdownDescription": "Enables the os_pc_approvals command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_auto_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-auto-update",
+          "markdownDescription": "Enables the os_pc_auto_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_pair command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-pair",
+          "markdownDescription": "Enables the os_pc_pair command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_pair_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-pair-check",
+          "markdownDescription": "Enables the os_pc_pair_check command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_approvals command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-approvals",
+          "markdownDescription": "Enables the os_pc_repo_approvals command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_device_approve command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-device-approve",
+          "markdownDescription": "Enables the os_pc_repo_device_approve command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-devices",
+          "markdownDescription": "Enables the os_pc_repo_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_notices command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-notices",
+          "markdownDescription": "Enables the os_pc_repo_notices command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_pair command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-pair",
+          "markdownDescription": "Enables the os_pc_repo_pair command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_pair_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-pair-cancel",
+          "markdownDescription": "Enables the os_pc_repo_pair_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_reset command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-reset",
+          "markdownDescription": "Enables the os_pc_repo_reset command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_revoke command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-revoke",
+          "markdownDescription": "Enables the os_pc_repo_revoke command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-set",
+          "markdownDescription": "Enables the os_pc_repo_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-status",
+          "markdownDescription": "Enables the os_pc_repo_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_repo_test_notice command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-repo-test-notice",
+          "markdownDescription": "Enables the os_pc_repo_test_notice command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_sources command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-sources",
+          "markdownDescription": "Enables the os_pc_sources command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_unpair command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-unpair",
+          "markdownDescription": "Enables the os_pc_unpair command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_personal_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-personal-answer",
+          "markdownDescription": "Enables the os_personal_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_personal_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-personal-requests",
+          "markdownDescription": "Enables the os_personal_requests command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_remove_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-remove-app",
@@ -307,6 +697,36 @@
           "type": "string",
           "const": "allow-os-rollback-app",
           "markdownDescription": "Enables the os_rollback_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_set_app_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-set-app-channel",
+          "markdownDescription": "Enables the os_set_app_channel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_shell_win command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-shell-win",
+          "markdownDescription": "Enables the os_shell_win command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_shell_win_bounds command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-shell-win-bounds",
+          "markdownDescription": "Enables the os_shell_win_bounds command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_shell_win_main command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-shell-win-main",
+          "markdownDescription": "Enables the os_shell_win_main command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_shell_win_pop_out command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-shell-win-pop-out",
+          "markdownDescription": "Enables the os_shell_win_pop_out command without any pre-configured scope."
         },
         {
           "description": "Enables the os_show_desktop command without any pre-configured scope.",
@@ -327,6 +747,12 @@
           "markdownDescription": "Enables the os_stop_app command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_switch_app_source command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-switch-app-source",
+          "markdownDescription": "Enables the os_switch_app_source command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_take_first_run_notice command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-take-first-run-notice",
@@ -339,6 +765,30 @@
           "markdownDescription": "Enables the os_take_open_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_term_attach command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-term-attach",
+          "markdownDescription": "Enables the os_term_attach command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-term-resize",
+          "markdownDescription": "Enables the os_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_term_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-term-write",
+          "markdownDescription": "Enables the os_term_write command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_terminal_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-terminal-open",
+          "markdownDescription": "Enables the os_terminal_open command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_update_abort command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-update-abort",
@@ -349,6 +799,12 @@
           "type": "string",
           "const": "allow-os-update-app",
           "markdownDescription": "Enables the os_update_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_update_app_local command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-update-app-local",
+          "markdownDescription": "Enables the os_update_app_local command without any pre-configured scope."
         },
         {
           "description": "Enables the os_update_check command without any pre-configured scope.",
@@ -369,16 +825,94 @@
           "markdownDescription": "Enables the os_update_later command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_update_set_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-update-set-channel",
+          "markdownDescription": "Enables the os_update_set_channel command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_update_state command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-update-state",
           "markdownDescription": "Enables the os_update_state command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_win_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-close",
+          "markdownDescription": "Enables the os_win_close command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_focus command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-focus",
+          "markdownDescription": "Enables the os_win_focus command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-list",
+          "markdownDescription": "Enables the os_win_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_maximize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-maximize",
+          "markdownDescription": "Enables the os_win_maximize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_minimize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-minimize",
+          "markdownDescription": "Enables the os_win_minimize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-open",
+          "markdownDescription": "Enables the os_win_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-restore",
+          "markdownDescription": "Enables the os_win_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-set",
+          "markdownDescription": "Enables the os_win_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_win_snap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-win-snap",
+          "markdownDescription": "Enables the os_win_snap command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_window_info command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-window-info",
           "markdownDescription": "Enables the os_window_info command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_action_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-action-answer",
+          "markdownDescription": "Denies the os_action_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_action_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-action-requests",
+          "markdownDescription": "Denies the os_action_requests command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_app_back_to_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-app-back-to-release",
+          "markdownDescription": "Denies the os_app_back_to_release command without any pre-configured scope."
         },
         {
           "description": "Denies the os_app_health command without any pre-configured scope.",
@@ -399,6 +933,12 @@
           "markdownDescription": "Denies the os_app_status command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_armory_repair command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-armory-repair",
+          "markdownDescription": "Denies the os_armory_repair command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_badge command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-badge",
@@ -417,6 +957,12 @@
           "markdownDescription": "Denies the os_close_app_window command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_developer_installs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-developer-installs",
+          "markdownDescription": "Denies the os_developer_installs command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_exit command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-exit",
@@ -429,10 +975,46 @@
           "markdownDescription": "Denies the os_first_run_retry command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_frame_action_done command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-action-done",
+          "markdownDescription": "Denies the os_frame_action_done command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_action_take command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-action-take",
+          "markdownDescription": "Denies the os_frame_action_take command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_armory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-armory",
+          "markdownDescription": "Denies the os_frame_armory command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_frame_badge command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-frame-badge",
           "markdownDescription": "Denies the os_frame_badge command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_cap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-cap",
+          "markdownDescription": "Denies the os_frame_cap command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_fs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-fs",
+          "markdownDescription": "Denies the os_frame_fs command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_fs_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-fs-close",
+          "markdownDescription": "Denies the os_frame_fs_close command without any pre-configured scope."
         },
         {
           "description": "Denies the os_frame_login_close command without any pre-configured scope.",
@@ -447,10 +1029,28 @@
           "markdownDescription": "Denies the os_frame_login_open command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_frame_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-notify",
+          "markdownDescription": "Denies the os_frame_notify command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_frame_open_external command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-frame-open-external",
           "markdownDescription": "Denies the os_frame_open_external command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_open_file_take command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-open-file-take",
+          "markdownDescription": "Denies the os_frame_open_file_take command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_open_with command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-open-with",
+          "markdownDescription": "Denies the os_frame_open_with command without any pre-configured scope."
         },
         {
           "description": "Denies the os_frame_phone_call command without any pre-configured scope.",
@@ -471,10 +1071,112 @@
           "markdownDescription": "Denies the os_frame_pick_folder command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_frame_store command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-store",
+          "markdownDescription": "Denies the os_frame_store command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-close",
+          "markdownDescription": "Denies the os_frame_win_close command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_focus command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-focus",
+          "markdownDescription": "Denies the os_frame_win_focus command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-list",
+          "markdownDescription": "Denies the os_frame_win_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_maximize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-maximize",
+          "markdownDescription": "Denies the os_frame_win_maximize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_minimize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-minimize",
+          "markdownDescription": "Denies the os_frame_win_minimize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-open",
+          "markdownDescription": "Denies the os_frame_win_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-restore",
+          "markdownDescription": "Denies the os_frame_win_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-set",
+          "markdownDescription": "Denies the os_frame_win_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_frame_win_snap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-frame-win-snap",
+          "markdownDescription": "Denies the os_frame_win_snap command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_fs_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-fs-info",
+          "markdownDescription": "Denies the os_fs_info command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_install_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-install-app",
           "markdownDescription": "Denies the os_install_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_install_from_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-install-from-folder",
+          "markdownDescription": "Denies the os_install_from_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-create",
+          "markdownDescription": "Denies the os_keystore_create command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-lock",
+          "markdownDescription": "Denies the os_keystore_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-settings",
+          "markdownDescription": "Denies the os_keystore_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-status",
+          "markdownDescription": "Denies the os_keystore_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_keystore_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-keystore-unlock",
+          "markdownDescription": "Denies the os_keystore_unlock command without any pre-configured scope."
         },
         {
           "description": "Denies the os_list_apps command without any pre-configured scope.",
@@ -483,10 +1185,64 @@
           "markdownDescription": "Denies the os_list_apps command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_local_repo_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-local-repo-add",
+          "markdownDescription": "Denies the os_local_repo_add command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_local_repo_link command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-local-repo-link",
+          "markdownDescription": "Denies the os_local_repo_link command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_local_repo_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-local-repo-remove",
+          "markdownDescription": "Denies the os_local_repo_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_local_repo_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-local-repo-rename",
+          "markdownDescription": "Denies the os_local_repo_rename command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_local_repos command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-local-repos",
+          "markdownDescription": "Denies the os_local_repos command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_login_done command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-login-done",
           "markdownDescription": "Denies the os_login_done command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_main_inset command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-main-inset",
+          "markdownDescription": "Denies the os_main_inset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_net_grant_revoke command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-net-grant-revoke",
+          "markdownDescription": "Denies the os_net_grant_revoke command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_net_grants command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-net-grants",
+          "markdownDescription": "Denies the os_net_grants command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_net_origin_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-net-origin-answer",
+          "markdownDescription": "Denies the os_net_origin_answer command without any pre-configured scope."
         },
         {
           "description": "Denies the os_open_app_window command without any pre-configured scope.",
@@ -501,6 +1257,156 @@
           "markdownDescription": "Denies the os_open_login command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_open_with_defaults command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-open-with-defaults",
+          "markdownDescription": "Denies the os_open_with_defaults command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_open_with_pick command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-open-with-pick",
+          "markdownDescription": "Denies the os_open_with_pick command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_path_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-path-get",
+          "markdownDescription": "Denies the os_path_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_path_outside_terminals command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-path-outside-terminals",
+          "markdownDescription": "Denies the os_path_outside_terminals command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_path_set_folders command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-path-set-folders",
+          "markdownDescription": "Denies the os_path_set_folders command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_approval_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-approval-answer",
+          "markdownDescription": "Denies the os_pc_approval_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_approvals command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-approvals",
+          "markdownDescription": "Denies the os_pc_approvals command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_auto_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-auto-update",
+          "markdownDescription": "Denies the os_pc_auto_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_pair command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-pair",
+          "markdownDescription": "Denies the os_pc_pair command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_pair_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-pair-check",
+          "markdownDescription": "Denies the os_pc_pair_check command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_approvals command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-approvals",
+          "markdownDescription": "Denies the os_pc_repo_approvals command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_device_approve command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-device-approve",
+          "markdownDescription": "Denies the os_pc_repo_device_approve command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-devices",
+          "markdownDescription": "Denies the os_pc_repo_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_notices command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-notices",
+          "markdownDescription": "Denies the os_pc_repo_notices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_pair command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-pair",
+          "markdownDescription": "Denies the os_pc_repo_pair command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_pair_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-pair-cancel",
+          "markdownDescription": "Denies the os_pc_repo_pair_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_reset command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-reset",
+          "markdownDescription": "Denies the os_pc_repo_reset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_revoke command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-revoke",
+          "markdownDescription": "Denies the os_pc_repo_revoke command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-set",
+          "markdownDescription": "Denies the os_pc_repo_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-status",
+          "markdownDescription": "Denies the os_pc_repo_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_repo_test_notice command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-repo-test-notice",
+          "markdownDescription": "Denies the os_pc_repo_test_notice command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_sources command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-sources",
+          "markdownDescription": "Denies the os_pc_sources command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_unpair command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-unpair",
+          "markdownDescription": "Denies the os_pc_unpair command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_personal_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-personal-answer",
+          "markdownDescription": "Denies the os_personal_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_personal_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-personal-requests",
+          "markdownDescription": "Denies the os_personal_requests command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_remove_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-remove-app",
@@ -511,6 +1417,36 @@
           "type": "string",
           "const": "deny-os-rollback-app",
           "markdownDescription": "Denies the os_rollback_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_set_app_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-set-app-channel",
+          "markdownDescription": "Denies the os_set_app_channel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_shell_win command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-shell-win",
+          "markdownDescription": "Denies the os_shell_win command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_shell_win_bounds command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-shell-win-bounds",
+          "markdownDescription": "Denies the os_shell_win_bounds command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_shell_win_main command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-shell-win-main",
+          "markdownDescription": "Denies the os_shell_win_main command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_shell_win_pop_out command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-shell-win-pop-out",
+          "markdownDescription": "Denies the os_shell_win_pop_out command without any pre-configured scope."
         },
         {
           "description": "Denies the os_show_desktop command without any pre-configured scope.",
@@ -531,6 +1467,12 @@
           "markdownDescription": "Denies the os_stop_app command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_switch_app_source command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-switch-app-source",
+          "markdownDescription": "Denies the os_switch_app_source command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_take_first_run_notice command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-take-first-run-notice",
@@ -543,6 +1485,30 @@
           "markdownDescription": "Denies the os_take_open_request command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_term_attach command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-term-attach",
+          "markdownDescription": "Denies the os_term_attach command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-term-resize",
+          "markdownDescription": "Denies the os_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_term_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-term-write",
+          "markdownDescription": "Denies the os_term_write command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_terminal_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-terminal-open",
+          "markdownDescription": "Denies the os_terminal_open command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_update_abort command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-update-abort",
@@ -553,6 +1519,12 @@
           "type": "string",
           "const": "deny-os-update-app",
           "markdownDescription": "Denies the os_update_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_update_app_local command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-update-app-local",
+          "markdownDescription": "Denies the os_update_app_local command without any pre-configured scope."
         },
         {
           "description": "Denies the os_update_check command without any pre-configured scope.",
@@ -573,10 +1545,70 @@
           "markdownDescription": "Denies the os_update_later command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_update_set_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-update-set-channel",
+          "markdownDescription": "Denies the os_update_set_channel command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_update_state command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-update-state",
           "markdownDescription": "Denies the os_update_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-close",
+          "markdownDescription": "Denies the os_win_close command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_focus command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-focus",
+          "markdownDescription": "Denies the os_win_focus command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-list",
+          "markdownDescription": "Denies the os_win_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_maximize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-maximize",
+          "markdownDescription": "Denies the os_win_maximize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_minimize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-minimize",
+          "markdownDescription": "Denies the os_win_minimize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-open",
+          "markdownDescription": "Denies the os_win_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-restore",
+          "markdownDescription": "Denies the os_win_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-set",
+          "markdownDescription": "Denies the os_win_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_win_snap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-win-snap",
+          "markdownDescription": "Denies the os_win_snap command without any pre-configured scope."
         },
         {
           "description": "Denies the os_window_info command without any pre-configured scope.",
