@@ -91,11 +91,13 @@ struct Pkg {
     root_manifest: &'static str,
     /// A manifest that names a program (`exec`) instead of a library.
     use_exec: bool,
+    /// FIX-TOOL-UPDATE-1: a tool-only package (no process part, no page) whose one `cli` tool of this name prints the version.
+    tool: Option<&'static str>,
 }
 
 impl Pkg {
     fn new(id: &'static str, version: &'static str) -> Pkg {
-        Pkg { id, version, mode: "normal", schema: 1, init: false, contract: (1, 1), min_os: None, manifest_id: None, extra: vec![], signer: 7, sha_wrong: false, ready_ms: 5000, display: None, icon: None, on_exit: None, root_manifest: "app.json", use_exec: false }
+        Pkg { id, version, mode: "normal", schema: 1, init: false, contract: (1, 1), min_os: None, manifest_id: None, extra: vec![], signer: 7, sha_wrong: false, ready_ms: 5000, display: None, icon: None, on_exit: None, root_manifest: "app.json", use_exec: false, tool: None }
     }
 }
 
@@ -137,6 +139,13 @@ impl World {
         if p.init {
             manifest["init"] = serde_json::json!({ "exec": exec, "args": ["--init"] });
         }
+        let mut tool_file: Option<(String, String)> = None;
+        if let Some(t) = p.tool {
+            let (file, body) = if cfg!(windows) { (format!("tools/{t}.cmd"), format!("@echo off\r\necho {}\r\n", p.version)) } else { (format!("tools/{t}"), format!("#!/bin/sh\necho {}\n", p.version)) };
+            manifest.as_object_mut().unwrap().remove("process");
+            manifest["cli"] = serde_json::json!([{ "name": t, "files": { platform_key(): file } }]);
+            tool_file = Some((file, body));
+        }
         if let Some(i) = p.icon {
             manifest["icon"] = serde_json::json!(i);
         }
@@ -154,6 +163,10 @@ impl World {
         w.write_all(&std::fs::read(common::demo_lib()).unwrap()).unwrap();
         w.start_file(exec, opts.unix_permissions(0o755)).unwrap(); // as a Unix packer records a program
         w.write_all(&std::fs::read(common::demo_helper()).unwrap()).unwrap();
+        if let Some((file, body)) = &tool_file {
+            w.start_file(file.as_str(), opts.unix_permissions(0o755)).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
         for (name, data) in &p.extra {
             w.start_file(name.as_str(), opts).unwrap();
             w.write_all(data).unwrap();
@@ -493,6 +506,49 @@ fn update_to_a_good_version_keeps_the_state_and_the_previous_version() {
     a.rollback("upd-one").unwrap();
     assert_eq!(w.current("upd-one").unwrap().version, "1.0.0");
     assert_eq!(version_answering(&w, "upd-one"), "1.0.0");
+}
+
+/// FIX-TOOL-UPDATE-1 (QA-E2E-1 item 2: starbase-cli 0.1.0 -> 0.1.1 failed with "no process part"): a tool-only app updates from
+/// its catalog. The version switches, the OS tools folder points at the new version's tool, nothing is started, the journal
+/// holds nothing open, and a manual rollback takes the tool back.
+#[test]
+fn a_tool_only_app_updates_from_the_catalog_and_its_tool_follows() {
+    let w = World::new("tool-update");
+    w.publish(&Pkg { tool: Some("bos-lone"), ..Pkg::new("tool-one", "1.0.0") });
+    let a = w.armory();
+    a.install("tool-one", "stable").unwrap();
+    let tool_text = || std::fs::read_to_string(battalion_host::tools::find(&w.paths, "bos-lone").expect("on the BattalionOS Path").target.unwrap()).unwrap();
+    assert!(tool_text().contains("1.0.0"));
+
+    w.publish(&Pkg { tool: Some("bos-lone"), ..Pkg::new("tool-one", "1.1.0") });
+    assert!(a.check_update("tool-one", None).unwrap().newer);
+    let up = a.update("tool-one", &UpdateOptions::default()).expect("a tool-only update succeeds");
+    assert_eq!((up.from.as_str(), up.to.as_str()), ("1.0.0", "1.1.0"));
+    let cur = w.current("tool-one").unwrap();
+    assert_eq!((cur.version.as_str(), cur.previous.as_deref(), cur.state.clone()), ("1.1.0", Some("1.0.0"), AppState::Stopped));
+    assert_eq!(battalion_host::tools::records(&w.paths)["bos-lone"].version, "1.1.0");
+    assert!(tool_text().contains("1.1.0"), "the bin entry runs the new version");
+    assert!(battalion_host::Journal::open(w.paths.journal()).unwrap().pending().unwrap().is_empty());
+    assert!(matches!(a.update("tool-one", &UpdateOptions::default()), Err(ArmoryError::UpToDate(_))));
+
+    a.rollback("tool-one").unwrap();
+    assert!(tool_text().contains("1.0.0"));
+}
+
+/// FIX-TOOL-UPDATE-1: the rollback stays for an app that does have a process part: a stopped app whose new version does not
+/// start goes back to the old version (files and state), and the new files go.
+#[test]
+fn a_stopped_process_app_whose_new_version_does_not_start_rolls_back() {
+    let w = World::new("stopped-rb");
+    w.publish(&Pkg::new("srb-one", "1.0.0"));
+    let a = w.armory();
+    a.install("srb-one", "stable").unwrap();
+    w.publish(&Pkg { mode: "never-ready", ready_ms: 1000, ..Pkg::new("srb-one", "2.0.0") });
+    let err = a.update("srb-one", &UpdateOptions::default()).unwrap_err();
+    assert!(matches!(err, ArmoryError::UpdateFailed { rolled_back: true, .. }), "{err:?}");
+    let cur = w.current("srb-one").unwrap();
+    assert_eq!((cur.version.as_str(), cur.state.clone()), ("1.0.0", AppState::Stopped));
+    assert!(!w.paths.version_dir("srb-one", "2.0.0").unwrap().exists());
 }
 
 fn process_pid(w: &World, id: &str) -> Option<u32> {

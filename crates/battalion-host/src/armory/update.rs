@@ -216,6 +216,9 @@ impl Armory {
             }
         };
         let new_schema = schema_of(&manifest);
+        // FIX-TOOL-UPDATE-1: a tool-only version (no process part, no page) has nothing to start; its update is the switch and
+        // the OS tools folder (`sync_tools` below).
+        let tool_only = manifest.tool_only(&crate::supervisor::platform_key());
         if was_running && o.wait_ready {
             if let Err(e) = self.wait_ready(id, new, &o.update) {
                 // The staged version is kept for the next try; the journal holds nothing open for it.
@@ -226,7 +229,7 @@ impl Armory {
         if matches!(o.key_policy, KeyPolicy::Replace | KeyPolicy::Rotated) {
             cur.public_key = key;
         }
-        let switched = self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema);
+        let switched = self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema, tool_only);
         self.sync_tools(id); // OS-BIN-1: the version that is current now (the new one, or the old one after a roll back)
         match switched {
             Ok(()) => {
@@ -242,8 +245,10 @@ impl Armory {
         }
     }
 
+    /// `tool_only`: the new version ships tools only ([`battalion_app_api::Manifest::tool_only`]): it is switched to and not
+    /// started (the supervisor would refuse it with "no process part"); the caller points the OS tools folder at it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn switch_and_start(&self, j: &crate::journal::Journal, tx: u64, id: &str, cur: &mut Current, cur_path: &Path, old: &str, new: &str, was_running: bool, meta: &Meta, new_schema: u32) -> Result<()> {
+    pub(crate) fn switch_and_start(&self, j: &crate::journal::Journal, tx: u64, id: &str, cur: &mut Current, cur_path: &Path, old: &str, new: &str, was_running: bool, meta: &Meta, new_schema: u32, tool_only: bool) -> Result<()> {
         let vdir_new = self.paths.version_dir(id, new)?;
         let give_up = |e: ArmoryError| {
             // Nothing switched yet: the old version is intact.
@@ -268,6 +273,10 @@ impl Armory {
         store::write_json(&meta_path(&self.paths, id)?, &new_meta)?;
         cur.transition(cur_path, AppState::Stopped)?;
 
+        if tool_only {
+            self.step(j, tx, "done")?;
+            return Ok(());
+        }
         self.step(j, tx, "start")?;
         match self.sup.start(id) {
             Ok(_) => {

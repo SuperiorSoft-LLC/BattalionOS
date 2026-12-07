@@ -337,6 +337,43 @@ fn os_cli_only_1_a_tool_only_package_installs_resolves_and_uninstalls() {
     assert!(!w.paths.lib_dir("only-tools").unwrap().exists());
 }
 
+/// FIX-TOOL-UPDATE-1: a tool-only package (no process part, no page) at `version` whose `cmd` prints `says`.
+fn only_tools_app(w: &World, id: &str, version: &str, cmd: &str, says: &str) -> PathBuf {
+    let dir = w.root.join(format!("only-{id}-{version}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (file, body) = script(cmd, &format!("echo {says}"), &format!("echo {says}"));
+    write_exec(&dir.join("tools").join(&file), &body);
+    let m = json!({"manifest":1,"id":id,"name":"Only tools","version":version,"contract":{"min":1,"max":1},
+        "cli":[{"name":cmd,"files":{ platform_key(): format!("tools/{file}") }}]});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    dir
+}
+
+/// FIX-TOOL-UPDATE-1 (QA-E2E-1 item 2, starbase-cli 0.1.0 -> 0.1.1): updating a tool-only package switches the version and
+/// points the OS tools folder at the new one; nothing is started (it has nothing to start), so no "no process part" failure.
+#[test]
+fn fix_tool_update_1_a_tool_only_package_updates_and_the_bin_path_follows() {
+    let w = World::new("tool-update");
+    let a = w.armory();
+    a.install_from_path(&only_tools_app(&w, "only-tools", "1.0.0", "lone-tool", "lone-v1"), &yes()).unwrap();
+    assert!(run_like_the_os(&w, "lone-tool").contains("lone-v1"));
+
+    a.install_from_path(&only_tools_app(&w, "only-tools", "1.1.0", "lone-tool", "lone-v2"), &yes()).expect("a tool-only update succeeds");
+    let cur = battalion_host::state::Current::load(&w.paths.current_json("only-tools").unwrap()).unwrap().unwrap();
+    assert_eq!(cur.version, "1.1.0");
+    assert_eq!(cur.previous.as_deref(), Some("1.0.0"));
+    assert_eq!(cur.state.name(), "stopped", "nothing to run, nothing left running");
+    assert_eq!(tools::records(&w.paths)["lone-tool"].version, "1.1.0");
+    assert!(tool_text(&w, "lone-tool").contains("lone-v2"));
+    assert!(run_like_the_os(&w, "lone-tool").contains("lone-v2"), "the bare name runs the new version");
+    let listed = a.installed().unwrap();
+    assert!(listed.len() == 1 && listed[0].version == "1.1.0" && listed[0].tool_only, "{listed:?}");
+
+    // and back again by hand
+    a.rollback("only-tools").unwrap();
+    assert!(run_like_the_os(&w, "lone-tool").contains("lone-v1"));
+}
+
 /// The owner's MCP note: a `cli` entry of `kind: "mcp"` (transport stdio, its args) is placed like any tool; `tools.find` and
 /// `tools.list` say its kind; `tools.list {kind: "mcp"}` answers `command`, `args` and `env`, and a host that starts exactly that
 /// gets a working stdio server (it answers a JSON-RPC line on stdin), started with its args and the BattalionOS Path. On Windows a
