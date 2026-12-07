@@ -22,9 +22,8 @@
 # on NTFS: the Starbase CLI accepts Services' client.json only when it is owner-only, which a FAT/exFAT drive cannot express.
 #
 # NOTE: the dev OS's own windows take the keyboard focus when they open (a terminal window, the Services window, its file
-# dialog): run this when nobody is typing at this PC. Run it from a terminal (an open stdin and console): on this PC, started
-# without them the dev OS's WebView2 opened no debugging port. A new sandbox on NTFS also opened none here (cause not found;
-# the D: exFAT sandbox did from its second start), so route (a)'s 'reaches' check is not yet proven by this script.
+# dialog): run this when nobody is typing at this PC. The debugging port is an explicit free loopback port (BOS-TERM-3): with
+# port 0, WebView2 opened no debugging server on a new NTFS sandbox (the cause of BOS-TERM-2's 'no port on NTFS').
 param(
     [Parameter(Mandatory)][string]$Starbase,
     [string]$Services = '',
@@ -202,20 +201,22 @@ try {
     Get-ChildItem $DevRoot -Force | Where-Object { $_.Name -ne 'results' } | Remove-Item -Recurse -Force
     }
     Get-ChildItem $out -Force | Where-Object { $_.Name -notlike 'bos-dev-*' } | Remove-Item -Recurse -Force
-    # WebView2 opens no debugging port on the very first start of a new web data folder (seen on every fresh sandbox): one more
-    # start then does.
-    $portFile = Join-Path $DevRoot 'os\webview-os\EBWebView\DevToolsActivePort'
-    Remove-Item $portFile -ErrorAction SilentlyContinue   # an earlier run's
-    for ($start = 1; $start -le 2 -and -not (Test-Path $portFile); $start++) {
-        if ($start -gt 1) { Say 'no debugging port on the first start of a new web data folder; starting once more'; [void](Dev @('-Stop')) }
-        $code = Dev (@('-Quiet') + $(if ($OsVersion) { @('-OsVersion', $OsVersion) } else { @() }) + @('-TestUpdateEnv', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=0'))
+    # BOS-TERM-3: an EXPLICIT free loopback port. With `--remote-debugging-port=0` (the browser picks) WebView2 started no
+    # debugging server at all on a new sandbox on C: (NTFS): the flag was on its command line, but no listener and no
+    # DevToolsActivePort, on both starts; the same sandbox with an explicit port listened at once. A port taken between the
+    # pick and the start shows as no listener: one more start on another port.
+    function Test-Cdp([int]$p) { try { [void](Invoke-RestMethod "http://127.0.0.1:$p/json/version" -TimeoutSec 2); $true } catch { $false } }
+    $port = 0
+    for ($start = 1; $start -le 2 -and -not $port; $start++) {
+        if ($start -gt 1) { Say 'no debugging server on the first start; starting once more on another port'; [void](Dev @('-Stop')) }
+        $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $try = $l.LocalEndpoint.Port; $l.Stop()
+        $code = Dev (@('-Quiet') + $(if ($OsVersion) { @('-OsVersion', $OsVersion) } else { @() }) + @('-TestUpdateEnv', "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$try"))
         if ($code) { Fail "the dev OS did not start; see the bos-dev-*.log files in $out" }
-        for ($i = 0; $i -lt 60 -and -not (Test-Path $portFile); $i++) { Start-Sleep -Milliseconds 500 }
+        for ($i = 0; $i -lt 60 -and -not $port; $i++) { if (Test-Cdp $try) { $port = $try } else { Start-Sleep -Milliseconds 500 } }
     }
-    if (-not (Test-Path $portFile)) { Fail "no remote debugging port ($portFile)" }
+    if (-not $port) { Fail 'no remote debugging server on the dev OS''s WebView2' }
     $pids = Get-Content (Join-Path $DevRoot 'pids.json') -Raw | ConvertFrom-Json
     $main = "127\.0\.0\.1:$($pids.uiPort)/(\?.*)?$"
-    $port = [int](Get-Content $portFile -TotalCount 1)
     $osPid = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($pids.os.id) AND Name='battalion-desktop.exe'").ProcessId
     [void](Cdp @('wait', $main, 'return document.readyState === "complete" && !!document.querySelector("button")', '60000'))
     Say "OS pid $osPid, debugging on 127.0.0.1:$port"
@@ -354,6 +355,8 @@ try {
         [void](Cdp @('wait', 'terminal\.html', 'return (document.querySelector(".xterm-rows")?.innerText ?? "").trim().length > 0', '30000'))
         Start-Sleep -Seconds 2
         Check-Window 'a' $title 'tui --target services:this-pc/starbase'
+        # BOS-TERM-3: the argv the CLI got (Services sets BOS_SERVICES_HOME and BOS_SERVICES_TARGET beside it).
+        @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $osPid -and $_.CommandLine -like '*tui --target*' } | ForEach-Object CommandLine) | Set-Content (Join-Path $out 'a-argv.txt')
         Drive-Tui 'a' $title 'starbase'
         $s = Screen
         Check '(a) the TUI reaches Services'' Starbase (its collections, not the picker)' ($s.Contains('Collections') -and -not $s.Contains('Where are your models?')) $(if ($ownerOnly) { '' } else { "(-DevRoot on $fs)" })

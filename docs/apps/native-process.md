@@ -141,10 +141,11 @@ reads Services' `client.json` only when it is owner-only, which a FAT or exFAT d
 0.2.18) is the version the dev OS reports, so a package with that `minOs` installs (`scripts/bos-dev.ps1 -OsVersion`).
 
 **Known limits (BOS-TERM-2).** The dev OS's windows take the keyboard focus when they open: run it when nobody is typing at
-the PC. Run it from a terminal: started with no console or with stdin at NUL, the dev OS's WebView2 opened no debugging port.
-On the PC it was written on, a new sandbox on NTFS opened none at all (cause not found), while a sandbox on an exFAT drive did
-from its second start; there client.json cannot be owner-only, so route (a)'s check that the TUI reaches Services fails. On
-such a drive the script adds check (a2): the same client.json copied to an owner-only folder on NTFS, and
+the PC. The debugging port (BOS-TERM-3): a new sandbox on NTFS used to open none at all. The cause was
+`--remote-debugging-port=0` (the browser picks): WebView2 had the flag on its browser command line but started no debugging
+server (no listener, no `DevToolsActivePort`); the same sandbox with an explicit port listened at once. The drive was not the
+cause. The script now picks a free loopback port itself. On a FAT or exFAT drive, client.json cannot be owner-only, so route
+(a)'s check that the TUI reaches Services fails. On such a drive the script adds check (a2): the same client.json copied to an owner-only folder on NTFS, and
 `starbase tui --target services:this-pc/starbase` with `BOS_SERVICES_HOME` set to it, in a terminal from Settings > Path.
 Both "reaches" checks pass only when the TUI shows the instance's collections, not the picker. A package of another
 version than the one installed is updated (Services) or removed and installed again (a tools-only app, which the OS
