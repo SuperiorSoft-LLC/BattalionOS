@@ -60,11 +60,22 @@ switch ($Command) {
             if (-not $dlg) { Start-Sleep -Milliseconds 250 }
         }
         if (-not $dlg) { Write-Error "no dialog '$Title' of pid $ProcId" }
-        $edit = $dlg.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1148')))
-        $open = $dlg.FindFirst([Windows.Automation.TreeScope]::Children, (New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1')))
-        if (-not $edit -or -not $open) { Write-Error 'not a file dialog (no name box or Open button)' }
-        $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($File)
-        $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        # The dialog's controls show as bare panes until it has loaded: wait until the file name box takes a value and Open is a
+        # button (up to 15 s), then fill and press it.
+        $done = $false
+        for ($i = 0; $i -lt 60 -and -not $done; $i++) {
+            try {
+                $edit = $dlg.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.AndCondition (New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1148')), (New-Object Windows.Automation.PropertyCondition ($A::ControlTypeProperty, [Windows.Automation.ControlType]::Edit))))
+                $open = $dlg.FindFirst([Windows.Automation.TreeScope]::Children, (New-Object Windows.Automation.AndCondition (New-Object Windows.Automation.PropertyCondition ($A::AutomationIdProperty, '1')), (New-Object Windows.Automation.PropertyCondition ($A::ControlTypeProperty, [Windows.Automation.ControlType]::Button))))
+                if ($edit -and $open) {
+                    $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($File)
+                    $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $done = $true
+                }
+            } catch { }
+            if (-not $done) { Start-Sleep -Milliseconds 250 }
+        }
+        if (-not $done) { Write-Error 'the file dialog did not get ready (no file name box or Open button in 15 s)' }
         "picked $File"
     }
 }
