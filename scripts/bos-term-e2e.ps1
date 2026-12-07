@@ -35,12 +35,17 @@ param(
     [string]$Passphrase = '',
     [int]$WaitSec = 300,
     [switch]$Keep,
-    [switch]$Fresh
+    [switch]$Fresh,
+    # Another checkout's scripts/bos-dev.ps1: the dev OS is that checkout's (an older release, e.g. v0.2.18 for the console
+    # fallback). Its bos-dev may lack -OsVersion: give -OsVersion '' then.
+    [string]$BosDev = '',
+    [switch]$SkipPath,          # no route (b) (an OS with no terminal has no Settings > Path terminal)
+    [switch]$ConsoleFallback    # route (a) on an OS without bos.terminal: Services opens the CLI in a console window of its own
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $repo = Split-Path $PSScriptRoot -Parent
-$dev = Join-Path $PSScriptRoot 'bos-dev.ps1'
+$dev = if ($BosDev) { (Resolve-Path $BosDev).Path } else { Join-Path $PSScriptRoot 'bos-dev.ps1' }
 $cdp = Join-Path $PSScriptRoot 'bos-term-e2e\cdp.mjs'
 $win = Join-Path $PSScriptRoot 'bos-term-e2e\win.ps1'
 $out = Join-Path $DevRoot 'results'
@@ -99,6 +104,43 @@ function Shot([string]$match, [string]$name) { [void](Cdp @('shot', $match, (Joi
 $screen = 'return document.querySelector(".xterm-rows")?.innerText ?? ""'
 function Screen { Cdp @('eval', 'terminal\.html', $screen) }
 function Windows { & pwsh -NoProfile -File $win list -ProcId $script:osPid }
+# Every visible top-level window (handle, class, size, title, program) and a PrintWindow capture of one (PW_RENDERFULLCONTENT,
+# so a DirectX window such as Windows Terminal draws too). Used for the console fallback, whose window is not the OS's.
+Add-Type -AssemblyName System.Drawing
+if (-not ('E2eWin' -as [type])) {
+    Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class E2eWin {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+}
+'@
+}
+function Top-Windows {
+    $list = [Collections.Generic.List[object]]::new()
+    [void][E2eWin]::EnumWindows({ param($h, $l)
+        if ([E2eWin]::IsWindowVisible($h)) {
+            $t = [Text.StringBuilder]::new(256); $c = [Text.StringBuilder]::new(256); $r = [E2eWin+RECT]::new(); $wp = [uint32]0
+            [void][E2eWin]::GetWindowText($h, $t, 256); [void][E2eWin]::GetClassName($h, $c, 256); [void][E2eWin]::GetWindowRect($h, [ref]$r)
+            [void][E2eWin]::GetWindowThreadProcessId($h, [ref]$wp)
+            $list.Add([pscustomobject]@{ Handle = [int64]$h; Class = "$c"; Title = "$t"; Width = $r.R - $r.L; Height = $r.B - $r.T; Exe = (Get-Process -Id $wp -ErrorAction SilentlyContinue).ProcessName })
+        }
+        $true }, [IntPtr]::Zero)
+    $list
+}
+function Shot-Window([int64]$handle, [string]$name) {
+    $r = [E2eWin+RECT]::new(); [void][E2eWin]::GetWindowRect([IntPtr]$handle, [ref]$r)
+    $bmp = [Drawing.Bitmap]::new([Math]::Max(1, $r.R - $r.L), [Math]::Max(1, $r.B - $r.T)); $g = [Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+    [void][E2eWin]::PrintWindow([IntPtr]$handle, $dc, 2); $g.ReleaseHdc($dc); $g.Dispose()
+    $bmp.Save((Join-Path $out "$name.png"), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
 
 # The PTY output of the open terminal window (its own session's backlog), raw and without escape codes.
 function Save-Pty([string]$name) {
@@ -166,7 +208,7 @@ try {
     Remove-Item $portFile -ErrorAction SilentlyContinue   # an earlier run's
     for ($start = 1; $start -le 2 -and -not (Test-Path $portFile); $start++) {
         if ($start -gt 1) { Say 'no debugging port on the first start of a new web data folder; starting once more'; [void](Dev @('-Stop')) }
-        $code = Dev @('-Quiet', '-OsVersion', $OsVersion, '-TestUpdateEnv', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=0')
+        $code = Dev (@('-Quiet') + $(if ($OsVersion) { @('-OsVersion', $OsVersion) } else { @() }) + @('-TestUpdateEnv', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=0'))
         if ($code) { Fail "the dev OS did not start; see the bos-dev-*.log files in $out" }
         for ($i = 0; $i -lt 60 -and -not (Test-Path $portFile); $i++) { Start-Sleep -Milliseconds 500 }
     }
@@ -206,6 +248,7 @@ try {
     }
 
     # 3. (b) Settings > Path > "Open starbase in a terminal".
+    if (-not $SkipPath) {
     [void](Main 'const b=t=>[...document.querySelectorAll("button")].find(x=>x.textContent.trim()===t); b("Start").click(); await new Promise(r=>setTimeout(r,500)); b("Settings").click(); await new Promise(r=>setTimeout(r,800)); const o=document.querySelector("[data-path-open=starbase]"); o.scrollIntoView({block:"center"}); return !!o')
     Shot $main 'b-0-settings-path'
     [void](Main 'document.querySelector("[data-path-open=starbase]").click(); return true')
@@ -224,6 +267,7 @@ try {
     Check '(b) q ends the TUI and the shell is back' ([bool]$back)
     Close-Terminal
     [void](Cdp @('key', $main, 'Escape'))   # Settings closes
+    }
 
     # 4. (a) Services > a Starbase service > "Open in Starbase CLI".
     if ($Services) {
@@ -288,7 +332,24 @@ try {
         Check '(a) StarbaseCMS runs in the sandbox namespace' ([bool]($c -and $c[0] -match 'healthy')) "$c"
         [void](Svc "$sbCard [...card.querySelectorAll('button')].find(x=>x.textContent.trim()==='Open').click(); await new Promise(r=>setTimeout(r,1500)); return true")
         Shot $main 'a-1-starbase-service'
+        $before = @(Top-Windows | ForEach-Object { $_.Handle })
         [void](Svc 'const b=[...document.querySelectorAll("button")].find(x=>x.textContent.includes("Open in Starbase CLI")); b.click(); return true')
+        if ($ConsoleFallback) {
+            # No bos.terminal: Services starts `starbase tui --target ...` in a console window of its own (CREATE_NEW_CONSOLE, so a
+            # classic console or the PC's default terminal app), with BOS_SERVICES_HOME set to its channel folder.
+            $sb = $null
+            for ($i = 0; $i -lt 60 -and -not $sb; $i++) {
+                $sb = Get-CimInstance Win32_Process -Filter "Name='starbase.exe'" | Where-Object { $_.CommandLine -like '*tui --target services:this-pc/starbase*' } | Select-Object -First 1
+                if (-not $sb) { Start-Sleep -Milliseconds 500 }
+            }
+            Check '(a) 0.2.18: Services starts the Starbase CLI (no bos.terminal)' ([bool]$sb) $(if ($sb) { "pid $($sb.ProcessId): $($sb.ExecutablePath)" } else { 'no starbase.exe with tui --target in 30 s' })
+            Start-Sleep -Seconds 5
+            $new = @(Top-Windows | Where-Object { $before -notcontains $_.Handle -and $_.Class -ne 'Tauri Window' -and $_.Width -gt 200 })
+            $new | ForEach-Object { "$($_.Handle)`t$($_.Class)`t$($_.Width)x$($_.Height)`t$($_.Title)`t$($_.Exe)" } | Set-Content (Join-Path $out 'a-console-windows.txt')
+            $cw = $new | Where-Object { $_.Class -in 'ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS' } | Select-Object -First 1
+            Check '(a) 0.2.18: it opens in a Windows console window' ([bool]$cw) $(if ($cw) { "$($cw.Class) '$($cw.Title)'" } else { "new windows: $(($new | ForEach-Object { $_.Class }) -join ', ')" })
+            if ($cw) { Shot-Window $cw.Handle 'a-console-1-first-screen' }
+        } else {
         $title = 'Starbase CLI - services:this-pc/starbase (services)'
         [void](Cdp @('wait', 'terminal\.html', 'return (document.querySelector(".xterm-rows")?.innerText ?? "").trim().length > 0', '30000'))
         Start-Sleep -Seconds 2
@@ -320,6 +381,7 @@ try {
             Close-Terminal
             [void](Cdp @('key', $main, 'Escape'))
             Remove-Item -Recurse -Force $cj
+        }
         }
     }
 }

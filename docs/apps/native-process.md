@@ -135,6 +135,12 @@ Both "reaches" checks pass only when the TUI shows the instance's collections, n
 version than the one installed is updated (Services) or removed and installed again (a tools-only app, which the OS
 cannot update in place: its update tries to start the new version, "the app has no process part for this platform").
 
+**An older OS (the console fallback).** `-BosDev <checkout>\scriptsos-dev.ps1` runs another checkout's dev OS (a release tag
+in its own worktree; give that checkout this bos-dev.ps1 when it needs `-OsVersion`), `-SkipPath` leaves out route (b) and
+`-ConsoleFallback` checks route (a) on an OS without bos.terminal: Services starts `starbase tui --target ...` in a console
+window of its own (a classic console or the PC's default terminal app; a screenshot of it is saved). The TUI then shows the
+sandbox's own client.json path, which is how `BOS_SERVICES_HOME` is seen to arrive.
+
 **What the TUI needs to open an instance through Services (BOS-TERM-2).** Each of these stopped it, in this order: the
 Starbase CLI's access in Services (Services > Access; Services 0.4.6 turns it on from "Open in Starbase CLI"); the TUI
 reading the process environment for Services (starbase-cli 0.1.1; before it, "no BattalionOS home is known"); the
