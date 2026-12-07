@@ -61,6 +61,21 @@ it opens the Starbase CLI (its own data folder, where its `client.json` is). A S
 `BOS_SERVICES_HOME`; it then looks at `%LOCALAPPDATA%\SuperiorSoft\BattalionOS\data\services\client.json` (the default home), so
 it finds Services on an installed BattalionOS, but not in a sandbox whose home is elsewhere (`BATTALION_HOME` is never passed on).
 
+### Opening a Services instance in the Starbase CLI (BOS-TERM-3 contract)
+
+Agreed between the Services app and WebServices' Starbase CLI. When Services opens the CLI for one instance ("Open in Starbase
+CLI" on a StarbaseCMS service), the CLI opens straight into that instance's models. It never shows the "Where are your models"
+picker (This folder / Add a server); the picker is only for a bare standalone `starbase tui`.
+
+| What | Value | Who sets it, who reads it |
+|---|---|---|
+| argv (primary) | `starbase tui --target services:<target>/<service>`, e.g. `services:this-pc/starbase` | Services on every start route (`terminal.open`, and the console window of an OS without `bos.terminal`); the CLI reads it first |
+| `BOS_SERVICES_TARGET` (fallback) | `<target>/<service>`; a leading `services:` is accepted | Services sets it on every route as well; the CLI uses it only when there is no `--target`. Argv wins. |
+| `BOS_SERVICES_HOME` | the folder of Services' `client.json` | unchanged (above): how the CLI finds that Services |
+
+If the CLI cannot connect to the named instance (Services not running, `client.json` missing or not owner-only, access refused,
+the instance gone), it shows an error screen that names the target. It never falls back to the picker.
+
 ## 2. OS capabilities and the keystore from native code
 
 **Who can call.** An app's process part, and its page. One loopback HTTP server per OS (`crates/battalion-host/src/caps.rs`):
