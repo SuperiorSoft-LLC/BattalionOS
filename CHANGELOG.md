@@ -4,6 +4,23 @@
 Version numbers are not committed: the release workflows stamp them at build time
 ([Releasing](docs/wiki/contributing/releasing.md)). Each section below is the release notes for that release.
 
+## BattalionOS 0.2.19 (desktop, not released yet)
+
+- **BattalionOS terminal.** Command-line tools open in a BattalionOS window of their own, never an outside console
+  window. Services "Open in Starbase CLI" uses it.
+- **Settings > Path: Open in a terminal.** Runs the tool from your command shell, which stays open after the tool exits.
+- **Tool-only apps update.** An app with only command-line tools now updates from the Armory or a folder: the new
+  version takes over and its tools follow on the Path. Apps with a process part still roll back if the new version does
+  not start.
+- **Services to Starbase CLI contract.** Services opens an instance with `starbase tui --target services:<target>/<service>`;
+  `BOS_SERVICES_TARGET` is the fallback when no `--target` is given, and `BOS_SERVICES_HOME` stays.
+- The built-in Armory is 1.3.4: catalog cards line up and strips no longer clip their first card, and the update list
+  shows a new version without a reload.
+
+## BattalionOS for Android 0.1.23 (versionCode 123, not released yet)
+
+- The built-in Armory is 1.3.4: catalog cards line up, and the update list shows a new version without a reload.
+
 ## BattalionOS 0.2.18 (desktop, not released yet)
 
 - **BattalionOS Path.** The OS has its own search path for command-line tools. Apps can ship CLI tools and MCP (stdio)
