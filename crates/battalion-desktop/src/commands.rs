@@ -865,9 +865,14 @@ pub(crate) fn paint_window_badge(w: &WebviewWindow, badge: Option<&str>) {
         });
         let _ = w.set_overlay_icon(dot);
     }
-    #[cfg(all(desktop, not(windows)))]
+    #[cfg(target_os = "macos")]
     {
         let _ = w.set_badge_label(badge.map(str::to_string));
+    }
+    #[cfg(all(desktop, not(windows), not(target_os = "macos")))]
+    {
+        // Linux has a number only (the launcher's count): "99+" shows 99, a text badge shows 1.
+        let _ = w.set_badge_count(badge.map(|b| b.trim_end_matches('+').parse().unwrap_or(1)));
     }
 }
 

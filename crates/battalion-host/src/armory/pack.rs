@@ -25,7 +25,7 @@ use battalion_app_api::{Feed, Manifest, CONTRACT};
 use std::io::Write;
 
 /// The platforms packed when none are named (what package.mjs packs).
-pub const DEFAULT_PLATFORMS: &[&str] = &["windows-x86_64", "android-aarch64"];
+pub const DEFAULT_PLATFORMS: &[&str] = &["windows-x86_64", "android-aarch64", "linux-x86_64"];
 
 #[derive(Debug, Clone)]
 pub struct PackOptions {

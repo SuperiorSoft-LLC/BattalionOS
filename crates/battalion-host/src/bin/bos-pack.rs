@@ -28,7 +28,7 @@ mod bake;
 mod submit;
 
 fn usage() -> ! {
-    eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64] [--channel stable]\n       bos-pack --new-key <file>
+    eprintln!("usage: bos-pack <app-folder> [--out <dir>] [--key <file>] [--base-url <url>] [--platforms windows-x86_64,android-aarch64,linux-x86_64] [--channel stable]\n       bos-pack --new-key <file>
        bos-pack bake <definition.json> <out-dir> [--views manage,table] [--id <app-id>] [--force] [--embed]
        {}", submit::USAGE);
     std::process::exit(64)

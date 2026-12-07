@@ -2,7 +2,7 @@
   "id": "page-app",
   "name": "Page App",
   "publisher": "BattalionOS",
-  "publicKey": "RWQtL4Umt7kFAyopA1A/U7WPnpc5wHjonMasZGIQ1kTuq+R2Rz1cD0KE",
+  "publicKey": "RWSSZQ9OYiTq/iG0QHfg5ltmz17qbn2IiMqiVIgQoIKuDXvhu2L7kH3l",
   "contract": {
     "min": 1,
     "max": 1
@@ -12,6 +12,7 @@
   },
   "platforms": [
     "windows-x86_64",
-    "android-aarch64"
+    "android-aarch64",
+    "linux-x86_64"
   ]
 }

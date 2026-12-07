@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One group per app worker: on Windows a Job Object with KILL_ON_JOB_CLOSE (the worker is in it from
 //! its first instruction, every process it starts joins it, and when the OS holding the handle ends
-//! for any reason the kernel ends the whole group); on unix the worker's process group.
+//! for any reason the kernel ends the whole group); on unix the worker's process group, with a watchdog that ends the group
+//! when the OS is gone (the unix stand-in for KILL_ON_JOB_CLOSE).
 //!
 //! Ported from the runner crate's `job.rs` in the agenthq-standalone repo (`rust/crates/*-runner/src/job.rs`,
 //! same author, same idea; the OS names no app, so the crate's name is not written here). That file
@@ -15,6 +16,8 @@ pub struct Job {
     handle: *mut std::ffi::c_void,
     #[cfg(unix)]
     pgid: std::sync::atomic::AtomicI32,
+    #[cfg(unix)]
+    watchdog: std::sync::Mutex<Option<std::process::Child>>,
 }
 
 // SAFETY: a job handle is a kernel handle, usable from any thread.
@@ -126,11 +129,12 @@ extern "C" {
 #[cfg(unix)]
 impl Job {
     pub fn new() -> io::Result<Job> {
-        Ok(Job { pgid: std::sync::atomic::AtomicI32::new(0) })
+        Ok(Job { pgid: std::sync::atomic::AtomicI32::new(0), watchdog: Default::default() })
     }
     /// The worker leads its own process group (see `process::spawn_worker`): that group is the job.
     pub fn assign(&self, pid: u32) -> io::Result<()> {
         self.pgid.store(pid as i32, std::sync::atomic::Ordering::SeqCst);
+        *self.watchdog.lock().unwrap_or_else(|p| p.into_inner()) = Some(watchdog(pid)?);
         Ok(())
     }
     pub fn kill(&self) {
@@ -147,5 +151,27 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         self.kill();
+        if let Some(mut w) = self.watchdog.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            // Ended before its stdin closes, so it never signals a group id that may be in use again.
+            let _ = w.kill();
+            let _ = w.wait();
+        }
     }
+}
+
+/// A shell in its own process group that waits on a pipe only the OS holds. The kernel closes the pipe however the OS
+/// ends (a SIGKILL runs no `Drop`), and the shell then ends the worker's whole group, a hung worker included.
+#[cfg(unix)]
+fn watchdog(pgid: u32) -> io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+    Command::new(shell)
+        .args(["-c", "read _; kill -9 \"-$1\"", "bos-job"])
+        .arg(pgid.to_string())
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }

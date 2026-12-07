@@ -72,7 +72,7 @@ describe("package.mjs", () => {
       expect(p.url.startsWith("file:")).toBe(true);
       check(p.signature, bytes, pub);
     }
-    expect(r.entry).toMatchObject({ id: "my-app", publicKey: pub, platforms: ["windows-x86_64", "android-aarch64"] });
+    expect(r.entry).toMatchObject({ id: "my-app", publicKey: pub, platforms: ["windows-x86_64", "android-aarch64", "linux-x86_64"] });
     // APP-COMPAT-1: the feed carries the manifest's requires, so the OS judges the version before any download.
     const m = JSON.parse(readFileSync("app.json", "utf8"));
     expect((r.feed as unknown as { requires: unknown }).requires).toEqual(m.requires);
