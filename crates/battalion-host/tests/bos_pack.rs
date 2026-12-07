@@ -323,3 +323,13 @@ fn a_hybrid_signed_package_installs_pins_the_pq_key_and_then_an_ed25519_only_pac
     assert!(e.to_string().contains("downgrade refused"), "{e}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A tool-only package with Windows files only, packed for the default platforms: the refusal says which option to pass.
+#[test]
+fn a_windows_only_tool_on_the_default_platforms_says_what_to_pass() {
+    let app = tmp("winonly");
+    std::fs::write(app.join("tool.exe"), "x").unwrap();
+    std::fs::write(app.join("app.json"), r#"{"manifest":1,"id":"win-tool","name":"t","version":"0.0.1","contract":{"min":1,"max":1},"cli":[{"name":"tool","files":{"windows-x86_64":"tool.exe"}}]}"#).unwrap();
+    let e = pack(&PackOptions::new(&app, tmp("winonly-out")), &DeviceKey::generate().unwrap()).unwrap_err().to_string();
+    assert!(e.contains("android-aarch64") && e.contains("--platforms windows-x86_64"), "{e}");
+}

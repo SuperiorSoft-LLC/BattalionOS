@@ -341,3 +341,13 @@ fn os_bin_1_cli_kind_mcp_with_transport_and_args() {
     assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "args": ["x"], "exec": "bin/tool"}])), ManifestError::BadCli(_)));
     assert!(matches!(refuse(|v| v["cli"] = json!([{"name": "tool", "kind": "daemon", "exec": "bin/tool"}])), ManifestError::NotJson(_)));
 }
+
+/// The schema says what the manifest check says about a process part: it names a `library`, and `exec` is refused.
+#[test]
+fn schema_process_part_needs_library_and_refuses_exec() {
+    let v: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
+    let part = &v["properties"]["process"]["additionalProperties"];
+    assert_eq!(part["required"], json!(["library"]));
+    assert_eq!(part["properties"]["library"]["type"], "string");
+    assert_eq!(part["properties"]["exec"], json!(false));
+}

@@ -20,7 +20,7 @@
 
 use super::devicekey::DeviceKey;
 use super::*;
-use battalion_app_api::manifest::safe_rel_path;
+use battalion_app_api::manifest::{safe_rel_path, ManifestError};
 use battalion_app_api::{Feed, Manifest, CONTRACT};
 use std::io::Write;
 
@@ -231,7 +231,16 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
     let has = |rel: &str| files.iter().any(|(n, _)| n == rel);
     let mut manifest = None;
     for plat in &o.platforms {
-        let m = Manifest::parse(&text, plat, CONTRACT).map_err(|e| ArmoryError::Manifest(format!("app.json ({plat}): {e}")))?;
+        let m = Manifest::parse(&text, plat, CONTRACT).map_err(|e| {
+            let mut why = format!("app.json ({plat}): {e}");
+            if e == ManifestError::NothingToRun {
+                let fits: Vec<&str> = o.platforms.iter().map(String::as_str).filter(|p| Manifest::parse(&text, p, CONTRACT).is_ok()).collect();
+                if !fits.is_empty() {
+                    why += &format!("; to leave {plat} out, pass --platforms {}", fits.join(","));
+                }
+            }
+            ArmoryError::Manifest(why)
+        })?;
         if let Some(ui) = &m.ui {
             if !has(&ui.entry) {
                 return Err(ArmoryError::Manifest(format!("ui.entry '{}' is not in {}", ui.entry, o.app.display())));

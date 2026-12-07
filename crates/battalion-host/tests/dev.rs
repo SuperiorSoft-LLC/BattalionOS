@@ -195,4 +195,22 @@ mod dev {
         assert_eq!(sup.stop(&id).unwrap().state, "stopped");
         assert!(dev::register(&paths, &write("dev-bare", false), None, &Default::default()).is_err());
     }
+
+    /// A tool-only folder (only `cli` entries) registers like it installs; a tool for another platform only is refused.
+    #[test]
+    fn a_cli_only_folder_registers() {
+        let paths = home("cli-only");
+        let write = |id: &str, plat: &str| {
+            let dir = paths.root().join("src").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let files = std::collections::BTreeMap::from([(plat.to_string(), "tool.bin")]);
+            let m = serde_json::json!({ "manifest": 1, "id": id, "name": id, "version": "0.0.1", "contract": { "min": 1, "max": 1 }, "cli": [{ "name": id, "files": files }] });
+            std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+            dir
+        };
+        let here = battalion_host::supervisor::platform_key();
+        assert_eq!(dev::register(&paths, &write("dev-tool", &here), None, &Default::default()).unwrap(), "dev-tool");
+        assert!(dev::apps(&paths).is_empty(), "a tool-only app has no library to watch");
+        assert!(dev::register(&paths, &write("dev-other", "other-arch"), None, &Default::default()).is_err());
+    }
 }
