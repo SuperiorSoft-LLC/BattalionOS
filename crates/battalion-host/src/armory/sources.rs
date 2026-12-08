@@ -224,7 +224,7 @@ impl Sources {
             // OS-LOCAL-CHANNEL-2: the repo's OS feed (os/latest.json) counts too, so a build published to it reaches the OS row.
             let os_feed = r.dir.join(super::osupdate::OS_LOCAL_FEED);
             if os_feed.is_file() {
-                h.update(b" os");
+                h.update(b"h.update(b" os");os");
                 h.update(stamp(&os_feed).as_bytes());
             }
             out.insert(format!("local:{}", r.name), hex(&h.finalize()));
