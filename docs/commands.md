@@ -825,7 +825,9 @@ No commands; what a start, an update and a crash do, so nobody ever needs a rein
   goes on as the first. A lock held by a BattalionOS in another folder is reported in a message, not ended.
 - **The update helper** is the OS's own program run from a copy in `<home>/staging` (`--bos-os-update`, inputs in `BOS_UPD_*`).
   It ends what is left of the old OS before the installer runs, copies the installed folder to `<home>/staging/rollback`, runs
-  the installer (`/passive`) and starts the new version. A new version that does not start healthy within
+  the installer (`/passive /norestart MSIRESTARTMANAGERCONTROL=Disable MSIDISABLERMRESTART=1 REBOOT=ReallySuppress`) and starts
+  the new version. Restart Manager is off, so the installer never closes or restarts other programs (the user's Explorer); the
+  helper ends BattalionOS's own processes itself, and the package declares no CloseApplication / MsiRMFilesInUse entries. A new version that does not start healthy within
   `launch.updateHealthMs` is rolled back (its tree ended, the folder put back, the old version started) and the next start shows
   a notice. Test builds only (`test-update`): `BATTALION_OS_UPDATE_INSTALLER` names a stand-in installer.
 - **Startup crash guard** (`<home>/boot.json`): a start counts as failed until its desktop page loaded and it ran on for

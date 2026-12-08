@@ -114,6 +114,25 @@ pub trait Ops {
     fn log(&mut self, line: &str);
 }
 
+/// OS-UPDHELPER-RM-1: Windows Installer properties on every helper msiexec run. Restart Manager is off
+/// (`MSIRESTARTMANAGERCONTROL=Disable`, `MSIDISABLERMRESTART=1`), so the installer never closes or restarts other running
+/// programs it thinks hold files (the user's Explorer among them); the helper ends BattalionOS's own processes itself before
+/// it installs. `REBOOT=ReallySuppress` keeps the machine from restarting.
+pub const MSI_NO_RESTART_PROPS: [&str; 3] = ["MSIRESTARTMANAGERCONTROL=Disable", "MSIDISABLERMRESTART=1", "REBOOT=ReallySuppress"];
+
+/// The msiexec arguments of a helper install (`/i`, the quoted package, `INSTALLDIR` when given, the UI level, `/norestart`
+/// and [`MSI_NO_RESTART_PROPS`]), passed raw: msiexec reads its own quoting (a profile path can hold a space).
+pub fn msiexec_args(msi: &Path, install_dir: Option<&Path>) -> Vec<String> {
+    let mut a = vec!["/i".to_string(), format!("\"{}\"", msi.display())];
+    if let Some(d) = install_dir {
+        a.push(format!("INSTALLDIR=\"{}\"", d.display().to_string().trim_end_matches('\\')));
+    }
+    a.push("/passive".into());
+    a.push("/norestart".into());
+    a.extend(MSI_NO_RESTART_PROPS.iter().map(|s| s.to_string()));
+    a
+}
+
 /// msiexec's "done, restart needed" is a success too.
 pub fn installer_ok(code: i32) -> bool {
     code == 0 || code == 3010 || code == 1641
@@ -491,8 +510,9 @@ mod win {
                 return Ok(st.code().unwrap_or(-1));
             }
             let mut c = std::process::Command::new("msiexec.exe");
-            // The path is quoted for msiexec (a profile path can hold a space).
-            c.raw_arg("/i").raw_arg(format!("\"{}\"", msi.display())).raw_arg("/passive").raw_arg("/norestart");
+            for a in super::msiexec_args(msi, None) {
+                c.raw_arg(a);
+            }
             Ok(c.status()?.code().unwrap_or(-1))
         }
         fn start(&mut self, exe: &Path) -> std::io::Result<u32> {
@@ -544,8 +564,9 @@ mod win {
             let mut c = std::process::Command::new("msiexec.exe");
             // The old version's own package over the newer one: a downgrade (the MSI allows it), so the registration names it
             // again. INSTALLDIR keeps the folder (the newer version's remembered folder is the same one).
-            let dir = install_dir.display().to_string();
-            c.raw_arg("/i").raw_arg(format!("\"{}\"", msi.display())).raw_arg(format!("INSTALLDIR=\"{}\"", dir.trim_end_matches('\\'))).raw_arg("/passive").raw_arg("/norestart");
+            for a in super::msiexec_args(msi, Some(install_dir)) {
+                c.raw_arg(a);
+            }
             Ok(c.status()?.code().unwrap_or(-1))
         }
         fn registered_version(&mut self, new_msi: &Path) -> Option<String> {
@@ -565,6 +586,22 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msiexec_turns_restart_manager_off() {
+        // OS-UPDHELPER-RM-1: the installer must never close other running programs (Explorer) or restart the machine.
+        let msi = Path::new(r"D:\BOS home\staging\BattalionOS.msi");
+        let a = msiexec_args(msi, None);
+        assert_eq!(
+            a,
+            ["/i", r#""D:\BOS home\staging\BattalionOS.msi""#, "/passive", "/norestart", "MSIRESTARTMANAGERCONTROL=Disable", "MSIDISABLERMRESTART=1", "REBOOT=ReallySuppress"]
+        );
+        let r = msiexec_args(msi, Some(Path::new(r"C:\Apps\BattalionOS\")));
+        assert_eq!(r[2], r#"INSTALLDIR="C:\Apps\BattalionOS""#, "the folder without its trailing slash");
+        for p in MSI_NO_RESTART_PROPS.iter().chain(["/passive", "/norestart"].iter()) {
+            assert!(r.iter().any(|x| x == p), "the rollback reinstall carries {p} too");
+        }
+    }
 
     /// A fake that records every call and answers from its fields.
     #[derive(Default)]
