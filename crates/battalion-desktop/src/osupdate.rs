@@ -101,8 +101,8 @@ pub fn short_error(text: &str) -> String {
     if one.chars().count() <= MAX_ERROR_CHARS {
         return one;
     }
-    let mut cut: String = one.chars().take(MAX_ERROR_CHARS - 1).collect();
-    cut.push('…');
+    let mut cut: String = one.chars().take(MAX_ERROR_CHARS - 3).collect();
+    cut.push_str("...");
     cut
 }
 
@@ -135,7 +135,7 @@ mod local_channel_2_tests {
         let long = "x".repeat(MAX_ERROR_CHARS + 50);
         let s = short_error(&long);
         assert_eq!(s.chars().count(), MAX_ERROR_CHARS);
-        assert!(s.ends_with('…'));
+        assert!(s.ends_with("..."));
     }
 }
 
