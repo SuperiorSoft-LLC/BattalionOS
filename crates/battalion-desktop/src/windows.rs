@@ -109,7 +109,7 @@ pub struct Window {
     /// WINDOW-MODEL-1: it has a taskbar entry (default true).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub taskbar: bool,
-    /// OS-WINMODE-1: how the shell draws it (docs/apps/windows.md). Not saved: each open takes it from the policy again.
+    /// OS-WINMODE-1: how the shell draws it (docs/apps/windows.md). Not saved: each open takes it from the call or the manifest again.
     #[serde(default, skip_serializing_if = "is_window")]
     pub presentation: Presentation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,7 +117,7 @@ pub struct Window {
     /// OS-WINMODE-1: the wid of the same app's window a modal or sheet blocks (absent: the desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// OS-WINMODE-1: what it may switch to on this device (the app's list under the device policy); empty = window only.
+    /// OS-WINMODE-1: what it may switch to (the app's `ui.window.presentations`); empty = window only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presentations: Vec<Presentation>,
 }
@@ -144,7 +144,7 @@ pub struct OpenSpec {
     pub resizable: Option<bool>,
     pub min_size: Option<Size>,
     pub taskbar: Option<bool>,
-    /// OS-WINMODE-1: decided by `win_calls` (the policy), never taken from the wire as is.
+    /// OS-WINMODE-1: decided by `win_calls` (the call, else the manifest, else window), never taken from the wire as is.
     #[serde(skip)]
     pub presentation: Presentation,
     #[serde(skip)]
@@ -230,26 +230,17 @@ pub struct WindowSettings {
     /// WM-7 `bos.windows.lowMemoryAfterSec` (default 30; 0 = off): a native window minimized or hidden this long is set to
     /// WebView2's LOW memory target, NORMAL again on restore or focus.
     pub low_memory_after_sec: u64,
-    /// OS-WINMODE-1 `bos.windows.formFactor` (`desktop` | `phone` | `tv`; absent = this build's): the device policy of window
-    /// presentations (docs/apps/windows.md). An unknown name is ignored.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub form_factor: Option<String>,
 }
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        WindowSettings { save_debounce_ms: 500, restore_on_start: false, low_memory_after_sec: 30, form_factor: None }
+        WindowSettings { save_debounce_ms: 500, restore_on_start: false, low_memory_after_sec: 30 }
     }
 }
 
 impl WindowSettings {
     pub fn load(paths: &Paths) -> WindowSettings {
         battalion_app_api::settings::section(&paths.os_json(), "windows")
-    }
-
-    /// OS-WINMODE-1: the form factor os.json names, else `build` (this build's own).
-    pub fn form_factor_or(&self, build: battalion_app_api::presentation::FormFactor) -> battalion_app_api::presentation::FormFactor {
-        self.form_factor.as_deref().and_then(battalion_app_api::presentation::FormFactor::parse).unwrap_or(build)
     }
 }
 

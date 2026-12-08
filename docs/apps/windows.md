@@ -1,9 +1,10 @@
 # Window presentations (OS-WINMODE-1)
 
 One OS window, several ways to show it. A window keeps its kind (`inline`, `float`, `native`, `fill`: where it lives,
-WINDOW-MODEL-1) and gains a **presentation**: how the OS draws it. The same page works in every presentation; the OS picks
-one per device, the app may ask for another, and the person can switch from the window's menu. The OS knows nothing about
-any app: it reads only the app's `app.json` and the window's own record.
+WINDOW-MODEL-1) and gains a **presentation**: how the OS draws it. The same page works in every presentation. **The developer
+decides** which one: the `bos.window` call, else the manifest's preference, else `window`. The person can switch from the
+window's menu. The OS never picks a mode by device type, and knows nothing about any app: it reads only the app's `app.json`
+and the window's own record.
 
 | Presentation | Drawn as | Blocks | Closes with |
 |---|---|---|---|
@@ -26,24 +27,25 @@ Only shell-drawn windows (`float`, and a `windowed` main window) take a presenta
 ```
 
 - `presentations`: the ones the app allows (each window of it). Absent = `["window"]`: every existing app stays as it is.
-- `presentation`: the one it prefers. Must be in `presentations`. Refused at install otherwise (`ui.window: ...`).
+- `presentation`: the one a window opens in when the call names none. Must be in `presentations`. Refused at install otherwise
+  (`ui.window: ...`). Absent = `window`.
 
-## Device policy
+## Who decides
 
-A device has a form factor: `desktop`, `phone` or `tv`. The OS build gives it (the desktop is `desktop`); os.json
-`windows.formFactor` (the setting `bos.windows.formFactor`) overrides it, so QA can try the TV rules on a PC.
+1. The call: `os_win_open` / `os_win_set` with `presentation` (or the person's menu). It must be in the app's `presentations`, or
+   it is refused by name (`the app's ui.window.presentations does not list 'modal'`).
+2. Else the manifest's `presentation`.
+3. Else `window`.
 
-| Form factor | Allows | Default order |
-|---|---|---|
-| `desktop` | all five | window, modal, sheet, overlay, fullscreen |
-| `phone` | sheet, fullscreen, modal, overlay | fullscreen, sheet, modal, overlay |
-| `tv` | fullscreen, modal, overlay | fullscreen, modal, overlay |
+No form factor, device type or OS setting changes this. The OS refuses only a mode the device **cannot draw**, and says why:
 
-The presentation of a window opened without one: the app's preferred one if the device allows it, else the first of the
-device's order that the app allows, else `window` (an app that allows nothing the device has keeps its own way). A request
-(`os_win_open` or `os_win_set` with `presentation`) must be allowed by both the app and the device, or it is refused by
-name (`... does not list 'modal'` / `... a tv does not show 'window'`). The policy is one pure function,
-`battalion_app_api::presentation::resolve`; the shell only draws what the window record says.
+- A device that draws no OS windows (a phone today: a window opens as one of its views): `presentation 'modal' cannot be shown on
+  this device: it draws no OS windows (...)`.
+- A window the OS does not draw itself (`inline`, `native`, `fill`): `presentation 'modal' needs a float window (kind "float") ...`.
+
+A manifest preference the device cannot draw opens as `window` (it is a preference, not a request). Both rules live in the
+WM's window calls (`win_calls.rs`, `battalion_app_api::presentation::resolve`); the shell only draws what the window record says.
+A TV or phone build that draws OS windows later states what it can draw the same way, with a reason, never by choosing modes.
 
 ## `bos.window` 1.1 (minor: everything is added)
 
@@ -51,7 +53,7 @@ name (`... does not list 'modal'` / `... a tv does not show 'window'`). The poli
 |---|---|
 | `os_win_open` | `presentation?`, `edge?` (sheet), `parent?` (a wid of the same app: a modal or sheet over that window) |
 | `os_win_set` | `presentation?`, `edge?`: switch an open window |
-| `os_win_list` / `WindowInfo` | `presentation`, `edge?`, `parent?`, `presentations` (what this window may switch to on this device) |
+| `os_win_list` / `WindowInfo` | `presentation`, `edge?`, `parent?`, `presentations` (what this window may switch to: the app's list) |
 | `os_win` event | `{change: "presentation", wid, presentation, edge?}` when the mode changed (the app or the person) |
 
 App-api: `bos.windows.open({..., presentation: "modal", parent})`, `bos.windows.present(wid, "sheet", {edge})`. The kit's
@@ -59,7 +61,7 @@ App-api: `bos.windows.open({..., presentation: "modal", parent})`, `bos.windows.
 `"requires": [{"api": "bos.window", "version": "1.1.0"}]`.
 
 The person switches from the window's menu (the layers icon in its bar), which lists `presentations`. The shell calls
-`os_shell_win` with `os_win_set {wid, presentation, edge?}`: the OS's own call, still under the same policy. That is the only
+`os_shell_win` with `os_win_set {wid, presentation, edge?}`: the OS's own call, under the same rules. That is the only
 `os_win_set` the shell may make (no title, badge or bounds).
 
 ## Focus and D-pad (TV has no mouse)
@@ -79,7 +81,7 @@ Every presentation is usable with arrows, Enter and Back alone.
 
 ## Platform views
 
-The shell draws presentations in `PresentedWindow` (`crates/battalion-desktop/ui/src/PresentedWindow.tsx`). A form factor that draws
+The shell draws presentations in `PresentedWindow` (`crates/battalion-desktop/ui/src/PresentedWindow.tsx`). A platform that draws
 them differently gets a sibling (`PresentedWindow.phone.tsx`, `.tv.tsx`) chosen at the top of `App.tsx` with the other
 platform views, never an `if (tv)` inside a component. A phone has no OS windows yet (WM-2), so there is no phone sibling
 today; it comes with phone windows.

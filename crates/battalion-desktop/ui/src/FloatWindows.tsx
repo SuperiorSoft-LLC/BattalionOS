@@ -192,7 +192,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
   // active, and a press on it raises it. The layer sets no z-index: each float's own z competes with the fill area's (App's window-stack).
   const topWid = topDrawn(m);
   const top = floats.filter(floatShown).find((w) => w.wid === topWid);
-  // OS-WINMODE-1: the window's menu switches its presentation (the OS's own os_win_set, under the same policy).
+  // OS-WINMODE-1: the window's menu switches its presentation (the OS's own os_win_set, under the same rules: the app's list).
   const present = (w: Win, p: Presentation) => void call(w.app, "os_win_set", { wid: w.wid, presentation: p }).catch(() => {});
   const allWins = Object.values(m.wins ?? {}).flat();
   return (

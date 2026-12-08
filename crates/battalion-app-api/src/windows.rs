@@ -97,7 +97,7 @@ pub struct WindowSpec {
     /// WINDOW-MODEL-1: it has a taskbar entry (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar: Option<bool>,
-    /// OS-WINMODE-1 (bos.window 1.1): how the OS draws it (absent: the device policy picks, see docs/apps/windows.md).
+    /// OS-WINMODE-1 (bos.window 1.1): how the OS draws it (absent: the manifest's `ui.window.presentation`, else `window`; docs/apps/windows.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<Presentation>,
     /// OS-WINMODE-1: the edge a `sheet` slides in from (default bottom).
@@ -163,7 +163,7 @@ pub struct WindowInfo {
     pub edge: Option<SheetEdge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// OS-WINMODE-1: what it may switch to on this device (the app's list under the device policy).
+    /// OS-WINMODE-1: what it may switch to (the app's `ui.window.presentations`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presentations: Vec<Presentation>,
 }

@@ -35,7 +35,7 @@ export interface WindowHandle {
   focus(): Promise<WindowState>;
   snap(zone: SnapZone): Promise<{ state: WindowState; bounds: Rect }>;
   set(patch: WindowPatch): Promise<void>;
-  /** OS-WINMODE-1: switch the presentation (the OS may refuse it: the app's list, the device policy). */
+  /** OS-WINMODE-1: switch the presentation (the OS refuses one the app does not list, or one this device cannot draw, with the reason). */
   present(presentation: Presentation, edge?: SheetEdge): Promise<void>;
   close(): Promise<void>;
   on<E extends HandleEvent>(event: E, fn: Listener<E>): () => void;

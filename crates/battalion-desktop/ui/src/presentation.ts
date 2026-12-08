@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // OS-WINMODE-1 (docs/apps/windows.md): how the shell draws a window's presentation. Pure: the box each presentation takes in the work
-// area, what blocks what, which chrome it shows, what Back does. The policy (which presentation a window has) is the WM's; the shell
-// only draws what the window record says. The focus rules are app-api's (one rule for the shell and pages).
+// area, what blocks what, which chrome it shows, what Back does. Which presentation a window has is the app's choice (its call,
+// else its manifest, else window), kept by the WM; the shell only draws what the window record says. The focus rules are app-api's (one rule for the shell and pages).
 import type { Box, Surface } from "../kit/lib/geometry";
 import type { Presentation, SheetEdge } from "../../../../packages/app-api/src/window.gen";
 import { backCloses, blocks, takesFocus } from "../../../../packages/app-api/src/focus";

@@ -186,7 +186,7 @@ pub struct WindowSpec {
     /// Absent = `["window"]` (every app before). Kept as text so an unknown one is refused by name (`BadWindow`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentations: Option<Vec<String>>,
-    /// OS-WINMODE-1: the one it prefers (must be in `presentations`); the device policy may pick another.
+    /// OS-WINMODE-1: the one a window opens in when the call names none (must be in `presentations`; absent: `window`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<String>,
 }

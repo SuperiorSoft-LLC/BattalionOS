@@ -230,7 +230,7 @@ export interface WindowsApi {
   snap(wid: string, zone: SnapZone): Promise<void>;
   set(wid: string, patch: WindowPatch): Promise<void>;
   /** OS-WINMODE-1 (bos.window 1.1): switch window `wid` to `presentation` (`edge` for a sheet). The OS refuses one the app's
-   *  `ui.window.presentations` or the device does not allow (docs/apps/windows.md). */
+   *  `ui.window.presentations` does not list, or one this device cannot draw, with the reason (docs/apps/windows.md). */
   present(wid: string, presentation: Presentation, opts?: { edge?: SheetEdge }): Promise<void>;
   list(): Promise<WindowInfo[]>;
   /** WINDOW-MODEL-1: this app's main window (opened by the OS from app.json `ui.window`), or undefined while it has none. Minimize,

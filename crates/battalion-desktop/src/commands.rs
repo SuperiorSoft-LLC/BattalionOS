@@ -1732,10 +1732,6 @@ pub(crate) fn emit_win(app: &AppHandle, id: &str, ev: Value) {
 /// WM-6: does this OS open windows of its own (`native`)? A phone opens them as a slot view.
 const OS_WINDOWS: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 
-/// OS-WINMODE-1: this build's form factor (os.json `windows.formFactor` overrides it; docs/apps/windows.md).
-const OS_FORM_FACTOR: battalion_app_api::presentation::FormFactor =
-    if OS_WINDOWS { battalion_app_api::presentation::FormFactor::Desktop } else { battalion_app_api::presentation::FormFactor::Phone };
-
 async fn win_run(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args: Value) -> R<Value> {
     win_run_as(app, host, id, cmd, args, false).await
 }
@@ -1745,15 +1741,14 @@ async fn win_run(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args
 async fn win_run_as(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args: Value, os: bool) -> R<Value> {
     use crate::native::{self, NativeWindows, Step};
     crate::access::app_label(id).map_err(|e| e.to_string())?;
-    // OS-WINMODE-1: the presentation policy is read with the permissions (the installed manifest, at every call). The OS's own
-    // calls need no permission; an app the OS cannot read a manifest for gets the default policy (every window a `window`).
+    // OS-WINMODE-1: the app's ui.window presentations are read with the permissions (the installed manifest, at every call). The
+    // OS's own calls need no permission; an app the OS cannot read a manifest for gets none (every window a `window`).
     let (perms, policy) = {
         let (paths, id2) = (host.paths.clone(), id.to_string());
         blocking(move || -> Result<(Vec<String>, crate::win_calls::Policy), String> {
-            let form = crate::windows::WindowSettings::load(&paths).form_factor_or(OS_FORM_FACTOR);
             match crate::host::manifest_of(&paths, &id2) {
-                Ok(m) => Ok((if os { Vec::new() } else { m.granted_permissions() }, crate::win_calls::Policy::of(&m, form))),
-                Err(_) if os => Ok((Vec::new(), crate::win_calls::Policy { form, ..Default::default() })),
+                Ok(m) => Ok((if os { Vec::new() } else { m.granted_permissions() }, crate::win_calls::Policy::of(&m))),
+                Err(_) if os => Ok((Vec::new(), crate::win_calls::Policy::default())),
                 Err(e) => Err(e),
             }
         })

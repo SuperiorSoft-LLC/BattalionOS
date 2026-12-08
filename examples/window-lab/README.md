@@ -19,5 +19,5 @@ install it). Start **Window Lab**; it opens as a window inside the desktop.
    sheet over the lab, a side sheet, a fullscreen view, an overlay (bottom-right, above everything, nothing blocked), a plain window.
 3. **Keys** (no mouse): Tab stays inside a modal or sheet; arrows move focus between buttons; Enter presses; Esc closes a modal or
    sheet (from the page or from its bar), and does nothing to a window, a fullscreen view or an overlay.
-4. **The TV rules on a PC**: set `"windows": {"formFactor": "tv"}` in os.json and restart the OS. New windows open fullscreen;
-   `window` and `sheet` are refused by name ("a tv does not show 'window'"). `phone` works the same way.
+4. **Who decides**: the lab's manifest prefers `window`, so it opens as a window on every device; each child opens in the mode its
+   button asks for. The OS never changes a mode by device type; it refuses only what the device cannot draw, with the reason.
