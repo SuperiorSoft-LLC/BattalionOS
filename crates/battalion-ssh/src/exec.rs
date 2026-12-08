@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use russh::ChannelMsg;
-use tokio::io::AsyncRead;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::{SshConnection, SshError};
 
@@ -101,6 +101,72 @@ impl SshConnection {
         };
         tokio::time::timeout(limits.timeout, run).await.map_err(|_| SshError::Timeout("ssh exec"))?
     }
+
+    /// OS-CAPS-2: run `command`, streaming `stdin` to it and its stdout into `sink` (a file, never memory), at most
+    /// `max_stdout` bytes. Stderr is kept bounded by `limits.max_output_bytes` as in [`SshConnection::exec_with_stdin`]. Past
+    /// `max_stdout` the run stops (the channel is closed) and the answer has `truncated` set. `out.stdout` stays empty; the
+    /// byte count is [`StreamedOutput::stdout_bytes`]. The sink is flushed before this returns.
+    pub async fn exec_streamed<R, W>(&self, command: &str, stdin: Option<R>, sink: &mut W, max_stdout: u64, limits: &ExecLimits) -> Result<StreamedOutput, SshError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send,
+    {
+        let run = async {
+            let channel = self.handle().channel_open_session().await.map_err(|e| SshError::Channel(format!("session: {e}")))?;
+            channel.exec(true, command).await?;
+            let (mut read, write) = channel.split();
+            let writer = tokio::spawn(async move {
+                if let Some(input) = stdin {
+                    write.data(input).await?;
+                }
+                write.eof().await?;
+                Ok::<_, russh::Error>(write)
+            });
+            let mut out = StreamedOutput::default();
+            while let Some(msg) = read.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        let room = max_stdout.saturating_sub(out.stdout_bytes);
+                        if data.len() as u64 > room {
+                            out.output.truncated = true;
+                            sink.write_all(&data[..room as usize]).await.map_err(sink_error)?;
+                            out.stdout_bytes += room;
+                            // The caller drops the connection; the writer half goes with the task.
+                            writer.abort();
+                            break;
+                        }
+                        sink.write_all(&data).await.map_err(sink_error)?;
+                        out.stdout_bytes += data.len() as u64;
+                    }
+                    ChannelMsg::ExtendedData { data, ext: 1 } => keep(&mut out.output.stderr, &data, limits.max_output_bytes, &mut out.output.truncated),
+                    ChannelMsg::ExitStatus { exit_status } => out.output.status = Some(exit_status),
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            sink.flush().await.map_err(sink_error)?;
+            if !out.output.truncated {
+                if let Ok(Err(e)) = writer.await {
+                    if out.output.status.is_none() {
+                        return Err(SshError::from(e));
+                    }
+                }
+            }
+            Ok(out)
+        };
+        tokio::time::timeout(limits.timeout, run).await.map_err(|_| SshError::Timeout("ssh exec"))?
+    }
+}
+
+fn sink_error(e: std::io::Error) -> SshError {
+    SshError::Ssh(format!("writing the command's output failed: {e}"))
+}
+
+/// What [`SshConnection::exec_streamed`] answered: the status and stderr (stdout went to the sink) and how many stdout bytes.
+#[derive(Debug, Clone, Default)]
+pub struct StreamedOutput {
+    pub output: ExecOutput,
+    pub stdout_bytes: u64,
 }
 
 #[cfg(test)]

@@ -38,7 +38,8 @@ pub const APP_HEADER: &str = "X-Battalion-App";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CapsSettings {
-    /// The largest request body (bytes).
+    /// The largest request body (bytes). OS-CAPS-2: 48 MiB by default, so a 32 MiB binary body (`net.fetch` `bodyBase64`) fits as
+    /// base64 in its JSON call; bigger data travels as a file in the app's own folder ([`crate::appfiles`]).
     pub max_body_bytes: usize,
     /// The longest an events request may wait for a new event.
     pub max_wait_ms: u64,
@@ -50,7 +51,7 @@ pub struct CapsSettings {
 
 impl Default for CapsSettings {
     fn default() -> Self {
-        CapsSettings { max_body_bytes: 1024 * 1024, max_wait_ms: 25_000, max_events: 256, max_inflight: 64 }
+        CapsSettings { max_body_bytes: 48 * 1024 * 1024, max_wait_ms: 25_000, max_events: 256, max_inflight: 64 }
     }
 }
 

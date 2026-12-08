@@ -376,6 +376,7 @@ dependencies = [
  "notify",
  "open",
  "rfd",
+ "russh",
  "serde",
  "serde_json",
  "tauri",

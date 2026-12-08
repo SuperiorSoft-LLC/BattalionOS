@@ -25,7 +25,7 @@ serde_json.workspace = true
 tauri = { version = "2.12.6", optional = true, features = ["tray-icon", "image-png", "image-ico"] }
 open = { version = "5", optional = true }
 # SVC-APP-2: rt-multi-thread, net and io-util for the ssh.* runtime and its tunnels.
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "rt-multi-thread", "net", "io-util"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "rt-multi-thread", "net", "io-util", "fs"] }
 
 # AND-1: desktop only (no native file dialog or single-instance plugin on Android; the system owns both there).
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -52,3 +52,5 @@ tauri-build = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# OS-CAPS-2: an in-process SSH server plays the far side of `ssh.upload` / `ssh.download` (tests/ssh_transfer.rs). Same version as battalion-ssh.
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }

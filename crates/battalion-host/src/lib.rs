@@ -4,6 +4,7 @@
 //! Knows no app by name.
 
 pub mod appenv;
+pub mod appfiles;
 pub mod applog;
 pub mod appstore;
 pub mod armory;

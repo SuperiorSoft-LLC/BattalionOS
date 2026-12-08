@@ -66,7 +66,8 @@ fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: 
     schedules.start(waker);
     vec![
         Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
-        Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter))),
+        // OS-CAPS-2: `bodyFile` / `saveTo` stream from and to the app's own folder.
+        Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter)).with_files(paths.clone())),
         Arc::new(ScheduleCap::new(schedules)),
         Arc::new(battalion_host::tools::ToolsCap::new(paths.clone())),
     ]
@@ -81,10 +82,12 @@ fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault:
     use std::sync::Arc;
     let settings = CapsSettings::load(paths);
     let mut caps = page_caps(paths, vault, grants);
-    caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths))));
+    let events = Events::new(settings.max_events);
+    // OS-CAPS-2: transfers tell their app their progress (`ssh.progress`) on the same events.
+    caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths)).with_events(events.clone())));
     // BOS-TERM-1: `terminal.*` (permission `terminal`): an app's CLI or TUI in a BattalionOS terminal window, never an outside console.
     caps.push(Arc::new(crate::terminal_win::capability(paths)));
-    match CapsServer::start(paths.clone(), Dispatch::new(caps, Events::new(settings.max_events)), settings) {
+    match CapsServer::start(paths.clone(), Dispatch::new(caps, events), settings) {
         Ok(s) => {
             sup.set_os_url(Some(s.url().to_string()));
             let d = s.dispatch();
