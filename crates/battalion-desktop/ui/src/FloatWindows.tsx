@@ -12,6 +12,8 @@ import { winTokens } from "../kit/lib/win-tokens";
 import { themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import { answerFloat, floatBox, floatShown, floatsOf, floatUrl } from "./floats";
 import { errText, type AppPage, type Os } from "./os";
+import { PresentationMenu, PresentedWindow } from "./PresentedWindow";
+import { menuOf, parentOf, presentBox, presentationOf, type Presentation } from "./presentation";
 import { topDrawn, type Model, type Win } from "./store";
 import { DRAG_SLOP, domOverlay, edgeCursor, restoreUnder, trackDrag } from "./windowDrag";
 
@@ -190,12 +192,49 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
   // active, and a press on it raises it. The layer sets no z-index: each float's own z competes with the fill area's (App's window-stack).
   const topWid = topDrawn(m);
   const top = floats.filter(floatShown).find((w) => w.wid === topWid);
+  // OS-WINMODE-1: the window's menu switches its presentation (the OS's own os_win_set, under the same rules: the app's list).
+  const present = (w: Win, p: Presentation) => void call(w.app, "os_win_set", { wid: w.wid, presentation: p }).catch(() => {});
+  const allWins = Object.values(m.wins ?? {}).flat();
   return (
     <div ref={root} className="pointer-events-none absolute inset-0 overflow-hidden" data-testid="float-layer">
       {floats.map((w) => {
         const page = pages[w.app];
-        const box = boxOf(w);
         const maximized = w.state === "maximized";
+        const content = (
+          <>
+            {w.main && <div ref={slotRef(w.wid)} data-main-slot={w.wid} className="absolute inset-0" style={{ pointerEvents: dragging ? "none" : undefined }} />}
+            {page && !w.main && (
+              <iframe
+                ref={(el) => onFrame(w, el)}
+                title={w.title || w.app}
+                src={floatUrl(page.origin, w.route, w.app, w.wid)}
+                data-float-frame={w.wid}
+                className="absolute inset-0 size-full border-0 bg-background"
+                style={{ pointerEvents: dragging ? "none" : undefined }}
+                allow="clipboard-read; clipboard-write"
+              />
+            )}
+          </>
+        );
+        if (presentationOf(w) !== "window") {
+          const parent = parentOf(w, allWins);
+          const parentBox = parent?.kind === "float" ? boxOf(parent) : null;
+          return (
+            <PresentedWindow
+              key={w.wid}
+              w={w}
+              box={presentBox(w, work, parentBox)}
+              parentBox={parentBox}
+              active={top?.wid === w.wid}
+              onClose={() => void call(w.app, "os_win_close", { wid: w.wid }).catch(() => {})}
+              onPresent={(p) => present(w, p)}
+              onFocus={() => { if (top?.wid !== w.wid) void call(w.app, "os_win_focus", { wid: w.wid }).catch(() => {}); }}
+            >
+              {content}
+            </PresentedWindow>
+          );
+        }
+        const box = boxOf(w);
         return (
           <div
             key={w.wid}
@@ -213,11 +252,16 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
               controls={w.chrome}
               resizable={w.resizable !== false}
               actions={
-                os.shellWinPopOut && w.chrome?.popOut !== false ? (
-                  <ChromeButton label="Pop out to its own window" onClick={() => void os.shellWinPopOut!(w.app, w.wid).then(() => changed(w.app), (e) => notify?.(errText(e)))}>
-                    <ExternalLink size={14} />
-                  </ChromeButton>
-                ) : undefined
+                menuOf(w).length < 2 && !(os.shellWinPopOut && w.chrome?.popOut !== false) ? undefined : (
+                <>
+                  <PresentationMenu w={w} onPresent={(p) => present(w, p)} />
+                  {os.shellWinPopOut && w.chrome?.popOut !== false && (
+                    <ChromeButton label="Pop out to its own window" onClick={() => void os.shellWinPopOut!(w.app, w.wid).then(() => changed(w.app), (e) => notify?.(errText(e)))}>
+                      <ExternalLink size={14} />
+                    </ChromeButton>
+                  )}
+                </>
+                )
               }
               onFocus={() => { if (top?.wid !== w.wid) void call(w.app, "os_win_focus", { wid: w.wid }).catch(() => {}); }}
               onMinimize={() => void call(w.app, "os_win_minimize", { wid: w.wid }).catch(() => {})}
@@ -253,18 +297,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
                 track(w, e, edgeCursor(ed), 0, (dx, dy) => atLeast(resizeBox(start, ed, dx, dy, work), w.minSize), (b, _px, _py, didMove) => { if (didMove) moved(w, b); });
               }}
             >
-              {w.main && <div ref={slotRef(w.wid)} data-main-slot={w.wid} className="absolute inset-0" style={{ pointerEvents: dragging ? "none" : undefined }} />}
-              {page && !w.main && (
-                <iframe
-                  ref={(el) => onFrame(w, el)}
-                  title={w.title || w.app}
-                  src={floatUrl(page.origin, w.route, w.app, w.wid)}
-                  data-float-frame={w.wid}
-                  className="absolute inset-0 size-full border-0 bg-background"
-                  style={{ pointerEvents: dragging ? "none" : undefined }}
-                  allow="clipboard-read; clipboard-write"
-                />
-              )}
+              {content}
             </WindowFrame>
           </div>
         );

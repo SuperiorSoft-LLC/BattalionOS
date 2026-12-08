@@ -12,6 +12,7 @@ import { frameTransport } from "./transport";
 export * from "./client";
 export * from "./errors";
 export * from "./transport";
+export * from "./focus";
 export { localTransport, type LocalOptions } from "./local";
 export * from "./remote";
 export type * from "./fs.gen";

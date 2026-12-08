@@ -1741,11 +1741,18 @@ async fn win_run(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args
 async fn win_run_as(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, args: Value, os: bool) -> R<Value> {
     use crate::native::{self, NativeWindows, Step};
     crate::access::app_label(id).map_err(|e| e.to_string())?;
-    let perms = if os {
-        Vec::new()
-    } else {
+    // OS-WINMODE-1: the app's ui.window presentations are read with the permissions (the installed manifest, at every call). The
+    // OS's own calls need no permission; an app the OS cannot read a manifest for gets none (every window a `window`).
+    let (perms, policy) = {
         let (paths, id2) = (host.paths.clone(), id.to_string());
-        blocking(move || crate::host::permissions_of(&paths, &id2)).await??
+        blocking(move || -> Result<(Vec<String>, crate::win_calls::Policy), String> {
+            match crate::host::manifest_of(&paths, &id2) {
+                Ok(m) => Ok((if os { Vec::new() } else { m.granted_permissions() }, crate::win_calls::Policy::of(&m))),
+                Err(_) if os => Ok((Vec::new(), crate::win_calls::Policy::default())),
+                Err(e) => Err(e),
+            }
+        })
+        .await??
     };
     let engine = crate::native_tauri::TauriNative(app.clone());
     // A native window lives on a monitor, not in the OS window: its surface is that monitor's work area (the saved one while it is
@@ -1773,9 +1780,9 @@ async fn win_run_as(app: &AppHandle, host: &Host, id: &str, cmd: &'static str, a
         None => None,
     };
     let done = if os {
-        crate::win_calls::call_os(&host.windows, id, cmd, &args, surface, OS_WINDOWS).await?
+        crate::win_calls::call_os_with(&host.windows, id, cmd, &args, surface, OS_WINDOWS, &policy).await?
     } else {
-        crate::win_calls::call_on(&host.windows, id, &perms, cmd, &args, surface, OS_WINDOWS).await?
+        crate::win_calls::call_with(&host.windows, id, &perms, cmd, &args, surface, OS_WINDOWS, &policy).await?
     };
     match native::step(cmd, &args, &done.result, before.as_ref()) {
         Some(Step::Create { wid }) => open_native(&engine, host, id, &wid, monitor).await?,
@@ -2075,10 +2082,14 @@ pub async fn os_shell_win(window: WebviewWindow, app: AppHandle, host: State<'_,
     if !native {
         authorize_shell(window.label(), "os_shell_win").map_err(|e| e.to_string())?;
     }
-    let cmd: &'static str = crate::win_calls::COMMANDS.iter().copied().find(|c| *c == cmd && *c != crate::win_calls::OPEN && *c != crate::win_calls::SET).ok_or_else(|| format!("'{cmd}' is not a window call the OS makes here"))?;
+    let cmd: &'static str = crate::win_calls::COMMANDS.iter().copied().find(|c| *c == cmd && *c != crate::win_calls::OPEN).ok_or_else(|| format!("'{cmd}' is not a window call the OS makes here"))?;
     let mut args = args.filter(|a| a.is_object()).unwrap_or_else(|| json!({}));
     if let Some(o) = args.as_object_mut() {
         o.remove("id");
+    }
+    // OS-WINMODE-1: the window's menu switches its presentation; that is the only os_win_set the OS makes here.
+    if cmd == crate::win_calls::SET && (native || !crate::win_calls::shell_set_ok(&args)) {
+        return Err("os_shell_win: os_win_set is served for a presentation change only".into());
     }
     if native {
         crate::win_calls::own_chrome(window.label(), &id, cmd, &args)?;

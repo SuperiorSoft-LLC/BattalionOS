@@ -126,6 +126,8 @@ export class LocalWindowManager implements WindowsBackend {
       }
       case "os_win_set": {
         const w = this.own(cmd, args);
+        // OS-WINMODE-1: the local manager draws inline windows only, which are always a `window` (as the OS rules).
+        if (args.presentation !== undefined && args.presentation !== "window") throw new Error(`os_win_set: presentation '${String(args.presentation)}' needs a float window`);
         if (typeof args.title === "string") w.title = args.title;
         if (typeof args.icon === "string") w.icon = args.icon;
         if ("badge" in args) {

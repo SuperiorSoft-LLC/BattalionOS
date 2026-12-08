@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod compat;
 pub mod geometry;
 pub mod manifest;
+pub mod presentation;
 pub mod runtime;
 pub mod schemas;
 pub mod settings;
