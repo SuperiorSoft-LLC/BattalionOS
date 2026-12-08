@@ -164,3 +164,44 @@ It writes `<ReleaseRoot>\os\<version>\` and `<ReleaseRoot>\os\latest.json` (defa
 `%USERPROFILE%\BattalionOS Files\Dev\local-os-release`, never the test repo, so the 0.90.x test feed is untouched) and an
 empty `catalog.json` so the folder can be linked: Armory > Local repos > Add folder..., then BattalionOS > Channel: `local`.
 An MSI signed by the local test key is refused.
+
+## Dev builds and the MSI version
+
+INTEG-13. A local QA build of the OS carries the version of the NEXT release with `-dev.<N>`: after 0.2.19 the QA builds
+are `0.2.20-dev.1`, `0.2.20-dev.2`, ..., and the release is `0.2.20`. The OS compares versions with semver precedence
+(`battalion_app_api::Version`, used by `os_newer`): numeric tag parts compare as numbers, and a release comes after every
+pre-release of it. So the local channel offers `0.2.20-dev.1` over an installed 0.2.19, `dev.10` after `dev.9`, the release
+`0.2.20` over every dev build, and never a dev build to the release it leads to (tests: `net.rs`
+`dev_builds_order_between_the_last_release_and_the_next`, `tests/osupdate.rs`
+`the_local_channel_offers_dev_builds_in_order_and_the_release_after_them`).
+
+An MSI ProductVersion is numeric only, and Windows Installer compares only its first three fields (major and minor at most
+255, the third at most 65535); a fourth field is ignored, so it cannot tell dev.1 from dev.2. `packaging/msi-version.ps1`
+maps the OS version into the third field, and `release-os.ps1` sets it as `bundle.windows.wix.version` for every build:
+
+| OS version | MSI ProductVersion |
+|---|---|
+| `<major>.<minor>.<patch>-dev.<N>` (N = 1..98) | `<major>.<minor>.<patch * 100 + N>` |
+| `<major>.<minor>.<patch>` (a release) | `<major>.<minor>.<patch * 100 + 99>` |
+
+| Build | MSI | Upgrades over |
+|---|---|---|
+| 0.2.19 (installed, before the mapping) | 0.2.19 | |
+| 0.2.20-dev.1 | 0.2.2001 | 0.2.19 |
+| 0.2.20-dev.2 | 0.2.2002 | 0.2.20-dev.1, 0.2.19 |
+| 0.2.20 | 0.2.2099 | every 0.2.20 dev build, 0.2.19 |
+| 0.2.21-dev.1 | 0.2.2101 | 0.2.20 |
+| 0.3.0-dev.1 / 0.3.0 | 0.3.1 / 0.3.99 | any 0.2.x |
+
+Each build gets a new ProductCode and the same UpgradeCode, so each one is a major upgrade of the one before
+(`packaging/windows/main.wxs` `MajorUpgrade`); an older one is refused with the downgrade message. The mapping is one way:
+once a release uses it, no later build may go back to a plain `x.y.z` MSI version (0.2.21 as `0.2.21` would be below
+0.2.2099). Limits: patch at most 654, N at most 98. The file name and `latest.json` keep the OS version
+(`BattalionOS_0.2.20-dev.1_x64_en-US.msi`); Apps & features shows the MSI version. The local repo demo compares the installed
+product with the mapped version. Test: `pwsh packaging/tests/msi-version.test.ps1` (also run by the release workflow).
+
+A dev build is built by the release workflow as a dry run only (`os-desktop-release`, `version=0.2.20-dev.1`, `dry_run=true`;
+the workflow refuses a `-dev.N` version that is neither a dry run nor a pre-release), signed with the release key, and staged in
+`%USERPROFILE%\BattalionOS Files\Dev\local-repo-staging\os\<version>\` for QA; after QA it is published to a local repo with
+`scripts/local-os-repo.ps1 publish-release -Msi <staged MSI> -ReleaseRoot <repo>`. A bundled app's package name may carry a
+pre-release too (`armory-1.4.0-dev.1-windows-x86_64.bosapp`).

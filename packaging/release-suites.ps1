@@ -10,7 +10,7 @@
 # The suites are validated first (packaging/check-suites.ps1 against the catalog): a bad suite fails the release before
 # anything is built. Key handling, -Bundled and every other rule are release-os.ps1's; the parameters pass straight through.
 param(
-    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-dev\.\d+)?$')][string]$Version,
     [Parameter(Mandatory)][string]$OutDir,
     [string]$Notes = '',
     [string]$Bundled,

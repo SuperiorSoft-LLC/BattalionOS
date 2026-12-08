@@ -65,6 +65,7 @@ $notesGiven = $PSBoundParameters.ContainsKey('Notes')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $here = Join-Path $PSScriptRoot 'local-repo'
+. (Join-Path $repo 'packaging\msi-version.ps1')   # INTEG-13: the installed product's version is the mapped MSI version
 function Fail([string]$why) { Write-Host "local-os-repo: $why" -ForegroundColor Red; exit 1 }
 function Say([string]$m) { Write-Host "local-os-repo: $m" }
 foreach ($bad in 'battalionos-signing', '.infantry-keys') { if ($Root -like "*$bad*") { Fail "refused: $Root is inside $bad (the real signing keys are the owner's; this repo uses its own test key)" } }
@@ -510,7 +511,7 @@ function Do-Demo {
     $r = Do-Update
     Step 'installer ran and exited 0' ($r.installerExit -eq 0) "msiexec exit $($r.installerExit)"
     Step 'the OS relaunched' $r.relaunched "$($r.seconds) s from the publish"
-    Step "relaunched OS is N+1=$To" ($r.exeVersion -eq $To -and $r.installedVersion -eq $To) "exe $($r.exeVersion), installed $($r.installedVersion)"
+    Step "relaunched OS is N+1=$To" ($r.exeVersion -eq $To -and $r.installedVersion -eq (ConvertTo-MsiVersion $To)) "exe $($r.exeVersion), installed $($r.installedVersion)"
     Step 'relaunched OS healthy after 10 s (same process alive, window up)' ([bool]$r.alive) "pid $($r.pid)"
     $fail = @($steps.Values | Where-Object { -not $_ }).Count
     Write-Json ([ordered]@{ from = $From; to = $To; steps = $steps; update = $r; at = (Get-Date).ToUniversalTime().ToString('o') }) (Join-Path $Root 'demo-result.json')

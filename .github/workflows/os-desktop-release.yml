@@ -68,7 +68,10 @@ jobs:
             git fetch --force origin "refs/tags/$($env:GITHUB_REF_NAME):refs/tags/$($env:GITHUB_REF_NAME)"
             $notes = (git tag -l --format='%(contents)' $env:GITHUB_REF_NAME | Out-String).Trim()
           } else { $v = $env:IN_VERSION; $notes = $env:IN_NOTES }
-          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "version '$v' is not <major>.<minor>.<patch>" }
+          # INTEG-13: <next release>-dev.<N> is a local QA build (packaging/msi-version.ps1 maps its MSI version); it is never
+          # published as a stable release: a dry run or a pre-release only.
+          if ($v -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$') { throw "version '$v' is not <major>.<minor>.<patch>[-dev.<N>]" }
+          if ($v -match '-dev\.' -and $env:IN_DRY_RUN -ne 'true' -and $env:IN_PRERELEASE -ne 'true') { throw "version '$v' is a dev build: run it as dry_run (or prerelease), never as the stable release" }
           if ($env:IN_DRY_RUN -ne 'true' -and (gh release view "v$v" --json tagName 2>$null)) { throw "release v$v already exists" }
           "version=$v" >> $env:GITHUB_OUTPUT
           Set-Content -Path (Join-Path $env:RUNNER_TEMP 'notes.txt') -Value $notes -Encoding utf8
@@ -78,6 +81,7 @@ jobs:
         shell: pwsh
         run: |
           & ./packaging/tests/check-suites.test.ps1; if ($LASTEXITCODE) { throw 'check-suites test failed' }
+          & pwsh -NoProfile -File ./packaging/tests/msi-version.test.ps1; if ($LASTEXITCODE) { throw 'msi-version test failed' }
           & pwsh -NoProfile -File ./packaging/check-suites.ps1; if ($LASTEXITCODE) { throw 'a suite in packaging/suites is invalid' }
       - uses: pnpm/action-setup@v4
         with: { version: 10 }

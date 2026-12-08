@@ -88,7 +88,7 @@ try {
             if ($Route -eq 'release') { throw "$($app.id): $($app.repo) has no release" }
             $how = Get-ByBuild $app $dir
         }
-        $pkgs = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match "^$([regex]::Escape($app.id))-\d+\.\d+\.\d+[^-]*-$plat\.bosapp$" })
+        $pkgs = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match "^$([regex]::Escape($app.id))-\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?-$plat\.bosapp$" })
         if ($pkgs.Count -ne 1) { throw "$($app.id): expected one $plat package, found $($pkgs.Count)" }
         $p = $pkgs[0]
         node (Join-Path $PSScriptRoot 'verify-minisig.mjs') $p.FullName $PublicKey | Out-Null

@@ -32,8 +32,11 @@
 # -NoSign (a -TestBuild only) builds the MSI and stops: no key is read, no .sig or latest.json is written; the caller signs
 # it (scripts/local-os-repo.ps1 signs with its local test key, which has no password, so the Tauri signer refuses it).
 # scripts/local-os-repo.ps1 uses both. A release takes neither, and its BaseUrl must be https.
+#
+# INTEG-13: -Version may be <next release>-dev.<N> (a local QA build); the MSI ProductVersion is mapped by msi-version.ps1 so
+# dev.1 < dev.2 < ... < the release under Windows Installer's numeric compare (docs/local-repo.md).
 param(
-    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-dev\.\d+)?$')][string]$Version,
     [Parameter(Mandatory)][string]$OutDir,
     [string]$Notes = '',
     [string]$KeyFile,
@@ -47,6 +50,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $PSScriptRoot 'msi-version.ps1')
+$msiVersion = ConvertTo-MsiVersion $Version   # INTEG-13: numeric MSI ProductVersion (dev.N < release), see msi-version.ps1
 if ($NoSign -and -not $TestBuild) { throw '-NoSign is for a -TestBuild only: a release is always signed' }
 if (-not $KeyFile -and -not $NoSign) { $KeyFile = $env:BATTALION_UPDATER_KEY_FILE }
 if ($NoSign) { $KeyFile = $null } elseif (-not $KeyFile) { throw 'no signing key: set BATTALION_UPDATER_KEY_FILE (a path) or pass -KeyFile' }
@@ -89,6 +94,7 @@ try {
         # The version is data of the build: a config laid over the committed one, for this build only.
         $msiConf | Add-Member -NotePropertyName version -NotePropertyValue $Version -Force
         $msiConf.bundle | Add-Member -NotePropertyName createUpdaterArtifacts -NotePropertyValue $false -Force
+        $msiConf.bundle.windows.wix | Add-Member -NotePropertyName version -NotePropertyValue $msiVersion -Force
         $conf = Join-Path $OutDir 'build-config.json'
         # BOS-ARMORY-APP-1: the bundled apps go beside the executable as bundled\ (a staging copy, removed after the build).
         $stage = Join-Path $repo 'packaging\.bundled'
@@ -98,7 +104,7 @@ try {
             if (-not $pkgs) { throw "-Bundled: no *-windows-x86_64.bosapp in $Bundled" }
             # BOS-PREINSTALL-1: a release carries every app of packaging/bundled-apps.json (the Armory and Files), or none is built.
             foreach ($want in (Get-Content (Join-Path $repo 'packaging\bundled-apps.json') -Raw | ConvertFrom-Json).apps.id) {
-                if (-not ($pkgs | Where-Object { $_.Name -match "^$([regex]::Escape($want))-\d+\.\d+\.\d+[^-]*-windows-x86_64\.bosapp$" })) {
+                if (-not ($pkgs | Where-Object { $_.Name -match "^$([regex]::Escape($want))-\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?-windows-x86_64\.bosapp$" })) {
                     if ($TestBuild) { Write-Warning "-Bundled: $Bundled has no $want package (allowed for a -TestBuild only)" } else { throw "-Bundled: $Bundled has no $want package; a release carries every app of packaging/bundled-apps.json" }
                 }
             }

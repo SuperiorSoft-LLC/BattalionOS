@@ -640,6 +640,31 @@ fn the_local_channel_is_offered_only_with_a_local_repo_and_picks_the_newest_vers
     a.exit_os();
 }
 
+/// INTEG-13: local QA builds are <next release>-dev.<N>. The local channel offers them in number order (dev.10 after dev.9),
+/// above the installed release, and the release itself above every dev build of it.
+#[test]
+fn the_local_channel_offers_dev_builds_in_order_and_the_release_after_them() {
+    let w = World::new("local-dev");
+    let a = w.armory();
+    w.local_os(&a, "Dev 1", "0.2.20-dev.1", |m| sign(&key(7), m), None);
+    w.local_os(&a, "Dev 10", "0.2.20-dev.10", |m| sign(&key(7), m), None);
+    w.local_os(&a, "Dev 9", "0.2.20-dev.9", |m| sign(&key(7), m), None);
+    a.set_os_channel("local").unwrap();
+    let feed = w.os_feed();
+    let u = a.os_check_local(&feed, "0.2.19").unwrap().expect("a dev build is offered over the release before it");
+    assert_eq!(u.version, "0.2.20-dev.10", "numeric order, not text order");
+    assert_eq!(a.os_check_local(&feed, "0.2.20-dev.10").unwrap(), None, "same is not offered");
+    let u = a.os_check_local(&feed, "0.2.20-dev.9").unwrap().expect("the next dev build is offered");
+    assert_eq!(u.version, "0.2.20-dev.10");
+    w.local_os(&a, "Release", "0.2.20", |m| sign(&key(7), m), None);
+    let u = a.os_check_local(&feed, "0.2.20-dev.10").unwrap().expect("the release is offered over its dev builds");
+    assert_eq!(u.version, "0.2.20");
+    assert_eq!(a.os_check_local(&feed, "0.2.20").unwrap(), None, "a release is never offered its own dev build");
+    let msi = a.os_stage(&feed, &u, &mut |_, _| {}).unwrap();
+    assert_eq!(std::fs::read(&msi).unwrap(), b"pretend installer 0.2.20");
+    a.exit_os();
+}
+
 #[test]
 fn the_local_channel_refuses_a_localtest_key_and_never_takes_a_key_from_the_feed() {
     let w = World::new("local-key");

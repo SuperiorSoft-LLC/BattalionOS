@@ -121,6 +121,19 @@ mod tests {
         assert!(os_newer("0.2.5", "0.2.x").is_err());
     }
 
+    /// INTEG-13: local QA builds are <next release>-dev.<N> (docs/local-repo.md): dev builds come after the last release,
+    /// in number order (dev.10 after dev.9), and the release itself comes after all of them.
+    #[test]
+    fn dev_builds_order_between_the_last_release_and_the_next() {
+        assert!(os_newer("0.2.20-dev.1", "0.2.19").unwrap());
+        assert!(os_newer("0.2.20-dev.2", "0.2.20-dev.1").unwrap());
+        assert!(os_newer("0.2.20-dev.10", "0.2.20-dev.9").unwrap(), "numeric, not text, order");
+        assert!(!os_newer("0.2.20-dev.1", "0.2.20-dev.2").unwrap());
+        assert!(!os_newer("0.2.20-dev.1", "0.2.20-dev.1").unwrap());
+        assert!(os_newer("0.2.20", "0.2.20-dev.98").unwrap());
+        assert!(!os_newer("0.2.20-dev.5", "0.2.20").unwrap(), "a release is never offered its own dev build");
+    }
+
     /// BOS-AND-UPD-OLDER-1: an installed build is never offered an equal or older version.
     #[test]
     fn an_equal_or_older_feed_is_never_offered() {
