@@ -65,6 +65,9 @@ $notesGiven = $PSBoundParameters.ContainsKey('Notes')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $here = Join-Path $PSScriptRoot 'local-repo'
+# QA-GAP-WEBSITE-1 G21: every msiexec here runs with Restart Manager off, so an install or uninstall never closes the user's
+# Explorer or other apps, and never reboots.
+$msiNoRestart = @('MSIRESTARTMANAGERCONTROL=Disable', 'MSIDISABLERMRESTART=1', 'REBOOT=ReallySuppress', '/norestart')
 . (Join-Path $repo 'packaging\msi-version.ps1')   # INTEG-13: the installed product's version is the mapped MSI version
 function Fail([string]$why) { Write-Host "local-os-repo: $why" -ForegroundColor Red; exit 1 }
 function Say([string]$m) { Write-Host "local-os-repo: $m" }
@@ -363,7 +366,7 @@ function Do-Install([string]$v) {
     # The instance's OS settings: the local catalog, and loopback http allowed (AND-2's developer setting) for it and the feed.
     Write-Json ([ordered]@{ armory = [ordered]@{ sources = @("$base/catalog.json"); devAllowLoopbackHttp = $true } }) (Join-Path $inst 'os\os.json')
     Say "installing $product $v into $inst\app (per user, no admin)..."
-    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'INSTALL_INFANTRY=0', "INSTALLDIR=`"$(Join-Path $inst 'app')`"", '/l*v', "`"$(Join-Path $inst "logs\msi-install-$v.log")`"") -Wait -PassThru
+    $p = Start-Process msiexec.exe -ArgumentList (@('/i', "`"$msi`"", '/qn', 'INSTALL_INFANTRY=0') + $msiNoRestart + @("INSTALLDIR=`"$(Join-Path $inst 'app')`"", '/l*v', "`"$(Join-Path $inst "logs\msi-install-$v.log")`"")) -Wait -PassThru
     if ($p.ExitCode) { Fail "msiexec exited $($p.ExitCode); see $inst\logs\msi-install-$v.log" }
     Say "installed $v ($((Inst-Exe).FullName))"
 }
@@ -446,7 +449,7 @@ function Do-Clean {
     $have = Get-Installed
     if ($have) {
         $code = Split-Path $have.PSPath -Leaf
-        $p = Start-Process msiexec.exe -ArgumentList @('/x', $code, '/qn') -Wait -PassThru
+        $p = Start-Process msiexec.exe -ArgumentList (@('/x', $code, '/qn') + $msiNoRestart) -Wait -PassThru
         Say "uninstalled $product $($have.DisplayVersion) (msiexec exit $($p.ExitCode))"
     }
     Remove-Item -Recurse -Force $inst -ErrorAction SilentlyContinue
