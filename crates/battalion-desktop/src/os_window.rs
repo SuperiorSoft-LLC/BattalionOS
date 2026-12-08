@@ -28,5 +28,11 @@ pub fn builder<'a, R: Runtime, M: Manager<R>>(manager: &'a M, label: &str, url: 
     };
     #[cfg(not(desktop))]
     let _ = app_icon;
+    // OS-REFUSED-1 (QA): a test build with BOS_QA_CDP_PORT set opens a WebView2 DevTools port; never in a release build.
+    #[cfg(windows)]
+    let b = match crate::webview2::qa_browser_args() {
+        Some(args) => b.additional_browser_args(&args),
+        None => b,
+    };
     Ok(b)
 }

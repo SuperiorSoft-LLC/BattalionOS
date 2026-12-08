@@ -54,6 +54,10 @@ pub struct OsUpdate {
     /// feed never brings a key), so the installer must verify under the key this device already pins.
     #[serde(skip)]
     pub from_local_repo: bool,
+    /// OS-REFUSED-1: where the offer came from: the local repo's folder when [`OsUpdate::from_local_repo`], else the feed url.
+    /// A stored refusal is dropped once its local repo is gone ([`Armory::os_refused`]).
+    #[serde(skip)]
+    pub source: String,
 }
 
 /// BOS-AND-SELFUPDATE-1: where BattalionOS on Android looks for itself: `bos-android.json` (written by
@@ -187,6 +191,62 @@ pub fn os_skip_version(paths: &Paths, version: &str) -> std::io::Result<()> {
     let drop = list.len().saturating_sub(OS_SKIP_KEEP);
     list.drain(..drop);
     store::write_json(&os_skip_path(paths), &OsSkip { versions: list })
+}
+
+/// OS-REFUSED-1: the OS builds this device refused to install (a wrong signing key, a broken signature, a wrong hash), in
+/// `<home>/os-update-refused.json`, so a refused build stays refused across OS restarts. An entry names the build, not only the
+/// version: a NEW build with the same version (another signature) is offered as usual. An entry is dropped when the OS key it
+/// was refused under is no longer the key this device trusts, when its local repo is gone, and when its repo now holds another
+/// build of that version ([`Armory::os_check_local_detail`]).
+pub const OS_REFUSED_FILE: &str = "os-update-refused.json";
+/// The list keeps the newest this many refusals (older ones name builds the feeds have moved past).
+pub const OS_REFUSED_KEEP: usize = 20;
+
+/// OS-REFUSED-1: one refused build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsRefused {
+    pub version: String,
+    /// The build: sha256 (hex) of its installer signature ([`os_build_id`]).
+    pub build: String,
+    /// [`OsUpdate::source`]: the local repo folder, or the feed url.
+    pub source: String,
+    #[serde(default)]
+    pub from_local_repo: bool,
+    /// sha256 (hex) of the OS key it was refused under ([`os_key`]).
+    pub key: String,
+    /// The real reason, for the log and the person.
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct OsRefusedFile {
+    builds: Vec<OsRefused>,
+}
+
+/// OS-REFUSED-1: the identity of one build: sha256 (hex) of its installer signature (an Android APK has no signature: its
+/// sha256 is the identity). Two builds of the same version have two signatures, so two ids.
+pub fn os_build_id(upd: &OsUpdate) -> String {
+    if upd.signature.trim().is_empty() {
+        return format!("apk:{}", upd.sha256);
+    }
+    sha256_hex(upd.signature.trim().as_bytes())
+}
+
+/// OS-REFUSED-1: is `upd` one of the `refused` builds (same version, same build)?
+pub fn os_is_refused(refused: &[OsRefused], upd: &OsUpdate) -> bool {
+    let id = os_build_id(upd);
+    refused.iter().any(|r| r.version == upd.version && r.build == id)
+}
+
+fn os_refused_path(paths: &Paths) -> PathBuf {
+    paths.root().join(OS_REFUSED_FILE)
+}
+
+/// sha256 (hex) of the OS key this device trusts now; an unreadable pin reads as the build's key (a stored refusal is then
+/// kept only while that key is the one it was refused under).
+fn os_key_id(paths: &Paths, feed: &OsFeed) -> String {
+    sha256_hex(os_key(paths, feed).unwrap_or_else(|_| feed.pubkey.trim().to_string()).trim().as_bytes())
 }
 
 /// SIG-ROT-OS-1: `<home>/os-key.json`: the OS's Ed25519 key (its base64 line) once a rotation moved it away from the key the
@@ -352,6 +412,7 @@ impl Armory {
             rotations: latest.public_key_pq_rotations,
             ed_rotations: latest.public_key_rotations,
             from_local_repo: false,
+            source: feed.url.clone(),
         }))
     }
 
@@ -424,7 +485,9 @@ impl Armory {
     /// OS-LOCAL-CHANNEL-2: [`Armory::os_check_local`] that passes over a bad feed: the repos' feeds are tried newest first and
     /// the first valid offer wins, so one repo with a broken feed or a refused installer url never blocks the others. An offer
     /// whose installer signature is in `refused` (one this OS already refused to install) is passed over too, so the next newest
-    /// valid one is offered instead. An error only when no feed gave a valid answer.
+    /// valid one is offered instead. OS-REFUSED-1: so is a build in the stored refusals ([`Armory::os_refused`], kept across
+    /// restarts); a stored refusal whose repo now holds another build of that version is dropped. An error only when no feed
+    /// gave a valid answer.
     pub fn os_check_local_detail(&self, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
         let mut found: Vec<(Latest, PathBuf, PathBuf, String)> = Vec::new();
         let mut problems: Vec<String> = Vec::new();
@@ -455,6 +518,10 @@ impl Armory {
             _ => std::cmp::Ordering::Equal,
         });
         let skipped = os_skipped_versions(&self.paths);
+        // OS-REFUSED-1: the refusals stored before (kept across restarts), with the ones whose repo now holds another build of
+        // that version dropped as the feeds are read.
+        let mut stored = self.os_refused(feed);
+        let stored_len = stored.len();
         let mut answered = false;
         for (latest, repo, dir, name) in found {
             // Nothing below a version that is not newer can be newer: the OS is up to date on this channel.
@@ -471,7 +538,10 @@ impl Armory {
             });
             match offer {
                 Ok(Some(mut upd)) => {
-                    if refused.iter().any(|s| s == &upd.signature) {
+                    upd.source = repo.display().to_string();
+                    let id = os_build_id(&upd);
+                    stored.retain(|r| !(r.from_local_repo && r.source == upd.source && r.version == upd.version && r.build != id));
+                    if refused.iter().any(|s| s == &upd.signature) || os_is_refused(&stored, &upd) {
                         problems.push(format!("{name}: BattalionOS {} was refused before; passed over", upd.version));
                         continue;
                     }
@@ -479,6 +549,7 @@ impl Armory {
                     upd.rotations.clear();
                     upd.ed_rotations.clear();
                     upd.from_local_repo = true;
+                    self.os_refused_save_if(stored_len, &stored);
                     return Ok(LocalOsCheck { offer: Some(upd), problems });
                 }
                 // A version this OS rolled back from: a lower one may still be newer than the running one.
@@ -486,10 +557,53 @@ impl Armory {
                 Err(e) => problems.push(format!("{name}: {e}")),
             }
         }
+        self.os_refused_save_if(stored_len, &stored);
         if answered || problems.iter().all(|p| p.ends_with("passed over")) {
             return Ok(LocalOsCheck { offer: None, problems });
         }
         Err(ArmoryError::Feed(format!("local OS channel: {}", problems.join("; "))))
+    }
+
+    /// OS-REFUSED-1: the builds this device refused before (stored across restarts), less the ones that no longer apply: refused
+    /// under another OS key than the one trusted now (`feed` names the build's key; the device pin wins), or from a local repo
+    /// that is gone. The dropped ones are removed from the file. An unreadable file reads as none: it never stops a check.
+    pub fn os_refused(&self, feed: &OsFeed) -> Vec<OsRefused> {
+        let all = store::read_json::<OsRefusedFile>(&os_refused_path(&self.paths)).ok().flatten().map(|f| f.builds).unwrap_or_default();
+        if all.is_empty() {
+            return all;
+        }
+        let key = os_key_id(&self.paths, feed);
+        let repos: Vec<String> = self.local_repos().into_iter().map(|r| r.dir.display().to_string()).collect();
+        let kept: Vec<OsRefused> = all.iter().filter(|r| r.key == key && (!r.from_local_repo || repos.contains(&r.source))).cloned().collect();
+        if kept.len() != all.len() {
+            let _ = store::write_json(&os_refused_path(&self.paths), &OsRefusedFile { builds: kept.clone() });
+        }
+        kept
+    }
+
+    /// OS-REFUSED-1: remember that this device refused to install `upd` (its signature, its key or its hash), so no check offers
+    /// that build again, also after a restart. A newer refusal of the same source and version replaces the older one.
+    pub fn os_refuse(&self, feed: &OsFeed, upd: &OsUpdate, reason: &str) -> std::io::Result<()> {
+        let mut list = self.os_refused(feed);
+        list.retain(|r| !(r.source == upd.source && r.version == upd.version));
+        list.push(OsRefused {
+            version: upd.version.clone(),
+            build: os_build_id(upd),
+            source: upd.source.clone(),
+            from_local_repo: upd.from_local_repo,
+            key: os_key_id(&self.paths, feed),
+            reason: reason.to_string(),
+        });
+        let drop = list.len().saturating_sub(OS_REFUSED_KEEP);
+        list.drain(..drop);
+        store::write_json(&os_refused_path(&self.paths), &OsRefusedFile { builds: list })
+    }
+
+    /// Write the stored refusals back when a check dropped some (a build replaced in its repo).
+    fn os_refused_save_if(&self, before: usize, list: &[OsRefused]) {
+        if list.len() != before {
+            let _ = store::write_json(&os_refused_path(&self.paths), &OsRefusedFile { builds: list.to_vec() });
+        }
     }
 
     fn os_channel_path(&self) -> PathBuf {
@@ -646,7 +760,7 @@ impl Armory {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
         }
-        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), from_local_repo: false }))
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), from_local_repo: false, source: feed.url.clone() }))
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a

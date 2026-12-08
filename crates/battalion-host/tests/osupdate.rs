@@ -836,3 +836,86 @@ fn an_offer_this_os_refused_is_passed_over_for_the_next_newest() {
     assert_eq!(a.os_check_local_detail(&feed, "0.2.18", &[top.signature.clone()]).unwrap().offer, None);
     a.exit_os();
 }
+
+// ---- OS-REFUSED-1: a refused build stays refused across restarts; a fixed build of the same version is offered. ------------
+
+/// The QA-INTEG-13 3C case: the local channel's newest build is refused (another key); after the OS restarts (state read again
+/// from disk) that build is still passed over and the next newest valid one is offered.
+#[test]
+fn a_refused_os_build_stays_refused_after_a_restart() {
+    use battalion_host::armory::osupdate::{os_is_refused, OS_REFUSED_FILE};
+    let w = World::new("refused-restart");
+    let a = w.armory();
+    let feed = w.os_feed();
+    w.local_os(&a, "Release", "0.2.20", |m| sign(&key(7), m), None);
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    let top = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    assert_eq!(top.version, "0.2.21");
+    let e = a.os_prepare(&feed, &top, &mut |_, _| {}).unwrap_err();
+    assert!(matches!(e, ArmoryError::BadSignature(_)));
+    a.os_refuse(&feed, &top, &e.to_string()).unwrap();
+    assert!(w.paths.root().join(OS_REFUSED_FILE).is_file());
+    a.exit_os();
+
+    // The restart: a new Armory over the same home, no refusal passed in by the caller.
+    let a = w.armory();
+    let stored = a.os_refused(&feed);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].version, "0.2.21");
+    assert!(!stored[0].reason.is_empty());
+    assert!(os_is_refused(&stored, &top));
+    let c = a.os_check_local_detail(&feed, "0.2.18", &[]).unwrap();
+    assert_eq!(c.offer.map(|u| u.version), Some("0.2.20".into()), "the refused build is not offered again after a restart");
+    assert!(c.problems.iter().any(|p| p.contains("0.2.21") && p.contains("refused")), "{:?}", c.problems);
+    // Only the refused one left: nothing offered, not an error.
+    a.remove_local_repo("Release").unwrap();
+    assert_eq!(w.armory().os_check_local_detail(&feed, "0.2.18", &[]).unwrap().offer, None);
+    a.exit_os();
+}
+
+/// A NEW build with the same version (fixed: signed under the right key) is offered, and the old refusal is dropped.
+#[test]
+fn a_fixed_os_build_of_the_same_version_is_offered() {
+    let w = World::new("refused-fixed");
+    let a = w.armory();
+    let feed = w.os_feed();
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    let bad = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    let e = a.os_prepare(&feed, &bad, &mut |_, _| {}).unwrap_err();
+    a.os_refuse(&feed, &bad, &e.to_string()).unwrap();
+    assert_eq!(a.os_check_local_detail(&feed, "0.2.18", &[]).unwrap().offer, None, "refused");
+    a.exit_os();
+
+    // The repo's 0.2.21 is replaced by a good build of the same version.
+    let a = w.armory();
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign(&key(7), m), None);
+    let good = a.os_check_local_detail(&feed, "0.2.18", &[]).unwrap().offer.expect("a fixed build of the same version is offered");
+    assert_eq!(good.version, "0.2.21");
+    assert_ne!(good.signature, bad.signature);
+    assert!(a.os_refused(&feed).is_empty(), "the replaced build's refusal is dropped");
+    let msi = a.os_stage(&feed, &good, &mut |_, _| {}).unwrap();
+    assert_eq!(std::fs::read(&msi).unwrap(), b"pretend installer 0.2.21");
+    a.exit_os();
+}
+
+/// A refusal no longer applies once the OS key changes or its local repo is gone.
+#[test]
+fn a_stored_os_refusal_is_cleared_when_the_key_or_the_repo_changes() {
+    let w = World::new("refused-clear");
+    let a = w.armory();
+    let feed = w.os_feed();
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    let bad = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    a.os_refuse(&feed, &bad, "wrong key").unwrap();
+    assert_eq!(a.os_refused(&feed).len(), 1);
+    // Another OS key (a build with another pinned key): the refusal was made under the old one.
+    let other = OsFeed { pubkey: pubkey(&key(9)), ..feed.clone() };
+    assert!(a.os_refused(&other).is_empty(), "a key change clears it");
+    assert!(a.os_refused(&feed).is_empty(), "and it is gone from the file");
+    // The repo removed: cleared.
+    a.os_refuse(&feed, &bad, "wrong key").unwrap();
+    assert_eq!(a.os_refused(&feed).len(), 1);
+    a.remove_local_repo("LocalTest").unwrap();
+    assert!(a.os_refused(&feed).is_empty(), "its repo is gone");
+    a.exit_os();
+}

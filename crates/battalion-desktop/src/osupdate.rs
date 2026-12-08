@@ -80,7 +80,8 @@ pub struct OsUpdateState {
     pub installing: bool,
     /// OS-LOCAL-CHANNEL-2: the installer signatures of offers this OS refused to install (a wrong signing key, a broken
     /// signature) since it started. A refused offer is cleared at once and a check never offers it again; the local channel
-    /// offers the next newest valid build instead.
+    /// offers the next newest valid build instead. OS-REFUSED-1: each refusal is also stored in `<home>/os-update-refused.json`
+    /// (`Armory::os_refuse`), so it holds after a restart too; this list covers a store that could not be written.
     pub refused: Vec<String>,
     /// OS-LOCAL-CHANNEL-2: the last refusal, for the person: the version and the real reason.
     pub refused_note: Option<(String, String)>,
