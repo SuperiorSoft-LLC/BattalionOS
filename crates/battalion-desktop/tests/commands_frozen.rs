@@ -476,7 +476,7 @@ fn an_app_notice_shows_inside_the_os_never_as_a_host_toast() {
 #[test]
 fn no_host_toast_api_anywhere() {
     // OS-NOTIFY-2: the OS's own "recovered" notice is an in-OS one too, so no host code (any crate's sources or manifest) may
-    // name a host toast API, through WinRT, a plugin, a crate or the tray icon's balloon.
+    // name a host toast API, through WinRT, a Tauri notification crate, another crate or the tray icon's balloon.
     const BANNED: &[&str] = &["ToastNotification", "UI_Notifications", "toast::", "tauri-plugin-notification", "tauri_plugin_notification", "notify-rust", "notify_rust", "winrt-notification", "winrt_notification", "tauri-winrt", "NIF_INFO"];
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
