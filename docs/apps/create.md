@@ -55,6 +55,8 @@ else is refused ("<field> path '...' leaves the package").
 | `category` | string | no | The store shelf the app is listed under (`Productivity`, `Developer`). Not read by the OS at install: `bos-pack` copies it into the catalog entry. |
 | `description` | string | no | The longer text of the app's store page. Copied into the catalog entry by `bos-pack`, like `category`. |
 | `screenshots` | list | no | Store pictures: `https://` urls, or image files of the app folder by relative path (`shots/main.png`). `bos-pack` copies each file beside the feed and lists its url in the catalog entry. |
+| `keywords` | list | no | Store search words (at most 16, each at most 40 characters, none repeated). `bos-pack` copies them into the catalog entry and refuses a list that breaks the rule. |
+| `docs` | text | no | The app's documentation page, an `https://` url. `bos-pack` copies it into the catalog entry and refuses any other url. |
 | `contract` | `{min, max}` | yes | The contract versions the app speaks. `min` ≥ 1 and `min` ≤ `max`; the OS's contract (today `1`) must be in the range, or the app is refused ("app needs contract min..max, this OS speaks N"). |
 | `minOs` | string | no | The lowest BattalionOS version, `major.minor.patch`. |
 | `process` | map | no | One entry per platform key: `windows-x86_64`, `macos-aarch64`, `linux-x86_64`, ... (see below). No entry for the platform = no process part there. |

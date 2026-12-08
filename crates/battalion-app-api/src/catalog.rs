@@ -48,6 +48,14 @@ pub struct CatalogApp {
     /// CATALOG-FIELDS-1, optional: picture urls, https or a plain path relative to the catalog (resolved like its channels).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshots: Option<Vec<String>>,
+    /// OS-CATALOG-META-1, optional: search words a store matches besides the name and summary. At most [`MAX_KEYWORDS`], each
+    /// at most [`MAX_KEYWORD_LEN`] characters: a writer is refused past that ([`Catalog::parse`]); a reader shows only what
+    /// [`catalog_keywords`] keeps, never refusing the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keywords: Option<Vec<String>>,
+    /// OS-CATALOG-META-1, optional: the app's documentation page, https only (see [`catalog_docs`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
     /// PQ-SIG-1, optional: the publisher's ML-DSA key, introduced by (signed with) `publicKey`. A device that checks it
     /// pins it beside the Ed25519 key; from then on every package of that key must carry a valid `signaturePq`.
     #[serde(default, rename = "publicKeyPq", skip_serializing_if = "Option::is_none")]
@@ -224,6 +232,8 @@ pub enum CatalogError {
     InsecureUrl { id: String, url: String },
     /// The entry says it is another kind of thing (`kind` is set and is not `app`).
     NotAnApp { id: String, kind: String },
+    /// OS-CATALOG-META-1: a store field (`keywords`, `docs`) breaks its rule. Refused for a writer only ([`Catalog::parse`]).
+    BadMeta { id: String, reason: String },
 }
 impl std::fmt::Display for CatalogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -237,6 +247,7 @@ impl std::fmt::Display for CatalogError {
             NoChannel(i) => write!(f, "app '{i}' has no channel"),
             InsecureUrl { id, url } => write!(f, "app '{id}' channel url '{url}' is not https, file or loopback http"),
             NotAnApp { id, kind } => write!(f, "'{id}' is not an app (its kind is '{kind}'); the Armory lists apps only, so it is skipped"),
+            BadMeta { id, reason } => write!(f, "app '{id}': {reason}"),
         }
     }
 }
@@ -284,6 +295,7 @@ impl Catalog {
         let mut seen = std::collections::BTreeSet::new();
         for a in &c.apps {
             a.check()?;
+            a.check_meta()?;
             if !seen.insert(a.id.clone()) {
                 return Err(CatalogError::DuplicateId(a.id.clone()));
             }
@@ -320,7 +332,52 @@ impl Catalog {
     }
 }
 
+/// OS-CATALOG-META-1: the most `keywords` one catalog entry may carry (the schema's `maxItems`).
+pub const MAX_KEYWORDS: usize = 16;
+/// OS-CATALOG-META-1: the most characters of one keyword (the schema's `maxLength`).
+pub const MAX_KEYWORD_LEN: usize = 40;
+
+/// OS-CATALOG-META-1: the keywords a reader passes to a page: trimmed, non-empty, at most [`MAX_KEYWORD_LEN`] characters,
+/// a repeat (ignoring case) dropped, the first [`MAX_KEYWORDS`]. One that breaks a rule is left out, never the entry.
+pub fn catalog_keywords(words: Option<&[String]>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    words
+        .unwrap_or_default()
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty() && w.chars().count() <= MAX_KEYWORD_LEN && !w.chars().any(char::is_control))
+        .filter(|w| seen.insert(w.to_lowercase()))
+        .take(MAX_KEYWORDS)
+        .map(str::to_string)
+        .collect()
+}
+
+/// OS-CATALOG-META-1: a docs url a page may link to (https only, with a host); `None` otherwise.
+pub fn catalog_docs(url: Option<&str>) -> Option<String> {
+    url.map(str::trim).filter(|u| u.strip_prefix("https://").is_some_and(|r| !r.is_empty() && !r.starts_with('/') && !u.chars().any(|c| c.is_whitespace() || c.is_control()))).map(str::to_string)
+}
+
 impl CatalogApp {
+    /// OS-CATALOG-META-1: the writer's rule for `keywords` and `docs`: everything in them must pass, as [`catalog_keywords`] and
+    /// [`catalog_docs`] would keep it. A reader does not call this (one bad keyword never hides an app).
+    pub fn check_meta(&self) -> Result<(), CatalogError> {
+        let bad = |reason: String| Err(CatalogError::BadMeta { id: self.id.clone(), reason });
+        if let Some(k) = &self.keywords {
+            if k.len() > MAX_KEYWORDS {
+                return bad(format!("{} keywords, at most {MAX_KEYWORDS}", k.len()));
+            }
+            if catalog_keywords(Some(k)).len() != k.len() || k.iter().any(|w| w.trim() != w) {
+                return bad(format!("keywords: each is a trimmed, non-empty word of at most {MAX_KEYWORD_LEN} characters, none repeated"));
+            }
+        }
+        if let Some(d) = &self.docs {
+            if catalog_docs(Some(d)).as_deref() != Some(d.as_str()) {
+                return bad(format!("docs '{d}' is not an https url"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn check(&self) -> Result<(), CatalogError> {
         if !valid_id(&self.id) {
             return Err(CatalogError::BadId(self.id.clone()));

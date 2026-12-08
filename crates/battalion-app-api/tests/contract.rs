@@ -135,6 +135,67 @@ fn catalog_v2_refusals_and_lenient_reading() {
 }
 
 #[test]
+fn os_catalog_meta_1_keywords_and_docs_round_trip_and_the_schema_states_the_limits() {
+    use battalion_app_api::catalog::{catalog_docs, catalog_keywords, MAX_KEYWORDS, MAX_KEYWORD_LEN};
+    let mut full = entry("meta-app");
+    full["keywords"] = json!(["notes", "markdown", "écrire"]);
+    full["docs"] = json!("https://docs.example.org/meta-app");
+    let c = Catalog::parse(&json!({"schema": 2, "apps": [full]}).to_string()).unwrap();
+    let a = &c.apps[0];
+    assert_eq!(a.keywords.as_deref().unwrap(), ["notes", "markdown", "écrire"]);
+    assert_eq!(a.docs.as_deref(), Some("https://docs.example.org/meta-app"));
+    assert_eq!(Catalog::parse(&serde_json::to_string(&c).unwrap()).unwrap(), c, "round trip");
+    // An old entry: none, and none written back.
+    let old = Catalog::parse(&json!({"schema": 2, "apps": [entry("old-app")]}).to_string()).unwrap();
+    assert!(old.apps[0].keywords.is_none() && old.apps[0].docs.is_none());
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("keywords") && !text.contains("docs"), "{text}");
+    // The schema states the same limits as the code.
+    let s: Value = serde_json::from_str(schemas::CATALOG_JSON).unwrap();
+    let k = &s["$defs"]["CatalogApp"]["properties"]["keywords"];
+    assert_eq!(k["maxItems"].as_u64(), Some(MAX_KEYWORDS as u64));
+    assert_eq!(k["items"]["maxLength"].as_u64(), Some(MAX_KEYWORD_LEN as u64));
+    assert!(s["$defs"]["CatalogApp"]["properties"]["docs"]["pattern"].as_str().unwrap().starts_with("^https://"));
+    // The reader's rules.
+    let long = "x".repeat(MAX_KEYWORD_LEN + 1);
+    let words: Vec<String> = [" notes ", "", "Notes", &long, "a\u{7}b", "ok"].map(String::from).into();
+    assert_eq!(catalog_keywords(Some(&words)), ["notes", "ok"], "trimmed, repeats and bad words left out");
+    let many: Vec<String> = (0..MAX_KEYWORDS + 5).map(|i| format!("w{i}")).collect();
+    assert_eq!(catalog_keywords(Some(&many)).len(), MAX_KEYWORDS, "capped");
+    assert!(catalog_keywords(None).is_empty());
+    assert_eq!(catalog_docs(Some(" https://x.example/d ")).as_deref(), Some("https://x.example/d"));
+    for bad in ["http://x.example/d", "javascript:alert(1)", "https://", "https:///x", "https://x.example/a b", "file:///c:/d.html"] {
+        assert!(catalog_docs(Some(bad)).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn os_catalog_meta_1_a_writer_is_refused_bad_keywords_or_docs_and_a_reader_still_lists_the_app() {
+    use battalion_app_api::catalog::MAX_KEYWORDS;
+    let cases = [
+        ("too-many", json!({"keywords": (0..=MAX_KEYWORDS).map(|i| format!("w{i}")).collect::<Vec<_>>()})),
+        ("too-long", json!({"keywords": ["x".repeat(41)]})),
+        ("repeated", json!({"keywords": ["notes", "NOTES"]})),
+        ("blank-word", json!({"keywords": [" "]})),
+        ("untrimmed", json!({"keywords": [" notes"]})),
+        ("plain-http", json!({"docs": "http://x.example/d"})),
+        ("script-url", json!({"docs": "javascript:alert(1)"})),
+    ];
+    for (id, extra) in cases {
+        let mut e = entry(id);
+        e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let text = json!({"schema": 2, "apps": [e]}).to_string();
+        assert!(matches!(Catalog::parse(&text), Err(CatalogError::BadMeta { .. })), "{id}: the writer's parse refuses it");
+        let (ok, bad) = Catalog::parse_lenient(&text).unwrap();
+        assert_eq!((ok.len(), bad.len()), (1, 0), "{id}: one bad store field never hides an app");
+    }
+    // Not a list of strings at all: the entry's shape is wrong, as for any other field.
+    let mut e = entry("not-a-list");
+    e["keywords"] = json!("notes");
+    assert!(Catalog::parse(&json!({"schema": 2, "apps": [e]}).to_string()).is_err());
+}
+
+#[test]
 fn catalog_store_fields_round_trip_and_an_old_catalog_still_parses() {
     // CATALOG-FIELDS-1: category, description and screenshots are optional; an entry with them survives a write and a read.
     let mut full = entry("full-app");

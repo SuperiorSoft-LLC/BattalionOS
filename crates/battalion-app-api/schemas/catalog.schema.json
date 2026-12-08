@@ -30,6 +30,8 @@
         "category": { "type": "string" },
         "description": { "type": "string" },
         "screenshots": { "type": "array", "items": { "type": "string" } },
+        "keywords": { "description": "OS-CATALOG-META-1, optional: search words a store matches besides the name and summary.", "type": "array", "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 40 } },
+        "docs": { "description": "OS-CATALOG-META-1, optional: the app's documentation page, https only.", "type": "string", "pattern": "^https://[^/ ]" },
         "publicKeyPq": { "$ref": "#/$defs/KeyIntro" },
         "publicKeyPqRotations": { "type": "array", "items": { "$ref": "#/$defs/KeyRotation" } },
         "publicKeyRotations": { "type": "array", "items": { "$ref": "#/$defs/EdKeyRotation" } }

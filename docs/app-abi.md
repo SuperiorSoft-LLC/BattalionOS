@@ -128,7 +128,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.ssh` | `ssh.*` | `ssh` |
 | `bos.terminal` | `terminal.*`: a CLI or TUI in a BattalionOS terminal window (BOS-TERM-1) | `terminal` |
 | `bos.tools` | `tools.*`: the BattalionOS Path (find a tool by name, list them); manifest `cli` tools in the OS tools folder (OS-BIN-1) | none |
-| `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes | `armory.manage`, `armory.pc` |
+| `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes; 1.2 (OS-CATALOG-META-1): `os_catalog` entries carry `keywords` and `docs` | `armory.manage`, `armory.pc` |
 | `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
 
 - **Compatible** = every required version lies in `[oldest, current]` of an API this OS has, and `engines.battalionos` (a

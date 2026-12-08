@@ -6,7 +6,7 @@
 //! <out>/<id>-<version>-<platform>.bosapp (+ .minisig)   one per platform; the same zip for each (a page app is the same everywhere)
 //! <out>/feed.json                                        version, contract, stateSchema, per platform: url, signature, sha256, size
 //! <out>/catalog-entry.json                               id, name, publisher, publicKey, contract, channels, platforms
-//!                                                        (+ category, description, screenshots when app.json has them)
+//!                                                        (+ category, description, screenshots, keywords, docs when app.json has them)
 //! <out>/<screenshot path>                                each screenshot file app.json names, served beside the feed
 //! <out>/public.key                                       the base64 line of the signing key's .pub
 //! ```
@@ -103,6 +103,27 @@ struct EntryOut<'a> {
     description: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     screenshots: Vec<String>,
+    /// OS-CATALOG-META-1: from app.json when it has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keywords: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    docs: Option<String>,
+}
+
+/// OS-CATALOG-META-1: app.json's optional `keywords` (an array of strings) and `docs` (a string), as written. Their rules
+/// (count, length, https) are the catalog's own [`battalion_app_api::CatalogApp::check_meta`], which the written entry is
+/// parsed with, so a pack that breaks them is refused with that reason.
+fn meta_fields(text: &str) -> Result<(Option<Vec<String>>, Option<String>)> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
+    let keywords = match v.get("keywords") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(k) => Some(serde_json::from_value::<Vec<String>>(k.clone()).map_err(|_| ArmoryError::Manifest("keywords: an array of strings".into()))?),
+    };
+    let docs = match v.get("docs") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(d) => Some(d.as_str().ok_or_else(|| ArmoryError::Manifest("docs: an https url".into()))?.to_string()),
+    };
+    Ok((keywords, docs))
 }
 
 /// CATALOG-FIELDS-1: app.json's optional store fields: `category`, `description` and `screenshots` (each an https url, or an
@@ -300,7 +321,8 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
     let mut channels = serde_json::Map::new();
     channels.insert(o.channel.clone(), format!("{base}feed.json").into());
     let (category, description, screenshots) = store_fields(&text, &o.app, &out_dir, &base)?;
-    let entry = EntryOut { id: &manifest.id, name: &manifest.name, publisher: manifest.publisher.as_deref(), public_key: &pub_line, contract: &manifest.contract, channels, platforms: &o.platforms, category, description, screenshots };
+    let (keywords, docs) = meta_fields(&text)?;
+    let entry = EntryOut { id: &manifest.id, name: &manifest.name, publisher: manifest.publisher.as_deref(), public_key: &pub_line, contract: &manifest.contract, channels, platforms: &o.platforms, category, description, screenshots, keywords, docs };
     let entry_text = serde_json::to_string_pretty(&entry).map_err(|e| ArmoryError::Io(e.to_string()))? + "\n";
     // The reader checks the writer: what the Armory would refuse is never written.
     let parsed = Feed::parse(&feed_text).map_err(|e| ArmoryError::Io(format!("the written feed does not parse: {e}")))?;

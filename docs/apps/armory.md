@@ -62,6 +62,8 @@ A source that cannot be read is served from its last good copy in `<home>/catalo
 | `category` | no | The shelf a store lists the app under (`Productivity`, `Developer`). |
 | `description` | no | The longer text of the app's detail page (`summary` is the one line of a card). |
 | `screenshots` | no | Picture urls: `https:`, or a plain path relative to the catalog (resolved like its channels; a local repo's file is inlined as a `data:` image, up to `maxScreenshotBytes`). Shown only when it ends up an `https:` or `data:image/` url, at most `maxScreenshots`. |
+| `keywords` | no | Search words the store matches besides the name and summary: at most 16, each at most 40 characters (OS-CATALOG-META-1). A packer refuses more; the OS passes only the words that keep the rule (trimmed, no repeats), `[]` when none. |
+| `docs` | no | The app's documentation page, `https:` only. Passed to the page only when it is one, else `null`. |
 
 Unknown fields are ignored, so an older OS reads a catalog with these fields, and a catalog without them still reads.
 
