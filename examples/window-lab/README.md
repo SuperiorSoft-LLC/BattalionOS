@@ -10,7 +10,7 @@ pnpm test         # the lab's choices (no OS needed)
 pnpm build        # dist-app/ = app.json + ui/
 ```
 
-QA in BattalionOS: Armory > Installed > **Install from folder…**, pick `examples/window-lab/dist-app` (it is unsigned: agree to
+QA in BattalionOS: Armory > Installed > **Install from folder...**, pick `examples/window-lab/dist-app` (it is unsigned: agree to
 install it). Start **Window Lab**; it opens as a window inside the desktop.
 
 1. **Show this window as**: each button switches the lab's own window. The layers button in the window's bar (the window's

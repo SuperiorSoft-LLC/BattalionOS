@@ -92,7 +92,7 @@ function Lab() {
     <main className="lab">
       <header>
         <h1>Window Lab</h1>
-        <span className="muted" data-own-presentation>{me ? `${me.wid}: ${me.presentation ?? "window"}` : "…"}</span>
+        <span className="muted" data-own-presentation>{me ? `${me.wid}: ${me.presentation ?? "window"}` : "..."}</span>
       </header>
       {error && <p className="error" role="alert">{error}</p>}
       {me && <PresentPicker me={me} onError={setError} />}
@@ -137,7 +137,7 @@ function ChildView({ child }: { child: Child | null }) {
   return (
     <main className={`child child-${me?.presentation ?? "window"}`}>
       <h1>{child?.label ?? "Child"}</h1>
-      <p className="muted" data-own-presentation>{me ? `${me.wid}: ${me.presentation ?? "window"}${me.edge ? ` (${me.edge})` : ""}` : "…"}</p>
+      <p className="muted" data-own-presentation>{me ? `${me.wid}: ${me.presentation ?? "window"}${me.edge ? ` (${me.edge})` : ""}` : "..."}</p>
       {error && <p className="error" role="alert">{error}</p>}
       {me && <PresentPicker me={me} onError={setError} />}
       <div className="grid small" aria-label="D-pad grid">
