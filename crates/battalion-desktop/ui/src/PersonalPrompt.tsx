@@ -6,12 +6,13 @@ import { useState } from "react";
 import { AppDialog, Button, Chip, RefusalBanner } from "../kit";
 import { AppIcon } from "./AppIcon";
 import type { PersonalOffer } from "./os";
-import { installLabel, otherAgentNote, permissionLines, PRIVATE_LINE, promptLine, promptTitle } from "./personal";
+import { exportLines, installLabel, otherAgentNote, permissionLines, PRIVATE_LINE, promptLine, promptTitle } from "./personal";
 
 export function PersonalPrompt({ offer, answer, later }: { offer: PersonalOffer; answer: (approve: boolean) => Promise<void>; later: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const perms = permissionLines(offer);
+  const exportsList = exportLines(offer);
   const other = otherAgentNote(offer);
   const click = (approve: boolean) => {
     setBusy(true);
@@ -75,6 +76,18 @@ export function PersonalPrompt({ offer, answer, later }: { offer: PersonalOffer;
           )}
           <span className="text-xs text-muted-foreground">The OS enforces these exactly as for apps from the Armory catalog.</span>
         </div>
+        {exportsList.length > 0 && (
+          <div className="flex flex-col gap-1 rounded-lg border bg-card p-3">
+            <span className="font-medium">Variables it gives every terminal and program</span>
+            <ul className="flex flex-col gap-1" aria-label="Exported variables">
+              {exportsList.map((x) => (
+                <li key={x.name}>
+                  <span className="font-mono text-xs">{x.name}</span> <span className="text-muted-foreground">· {x.text}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">{PRIVATE_LINE}</p>
         {error && <RefusalBanner text={`Not installed: ${error}`} onDismiss={() => setError(null)} />}
       </div>

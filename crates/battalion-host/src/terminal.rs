@@ -5,13 +5,15 @@
 //!
 //! ```text
 //! open {command, args, cwd?, title?, env?, cols, rows}   command: a bare name (found on the BattalionOS Path, then the PATH) or a
-//!   -> session id                                         full path; BOS_PATH set and first on PATH; BATTALION_* never passed on
+//!   -> session id                                         full path; BOS_PATH set and first on PATH; BATTALION_* never passed on;
+//!                                                         OS-ENV-1: BOS_APP_DATA, XDG_CONFIG_HOME / XDG_DATA_HOME and the installed
+//!                                                         apps' exports.env ([`crate::appenv`])
 //! attach(id, sink) -> what it printed so far              from then on every chunk goes to the sink, then Exit once
 //! write(id, bytes)   resize(id, cols, rows)   kill(id)    kill ends the program and everything it started (its job / group)
 //! ```
 //!
 //! Apps: `terminal.open {command, args?, cwd?, title?, env?}` -> `{terminal}` and `terminal.close {terminal}` (their own sessions
-//! only), behind the manifest permission `terminal` (bos.terminal 1.0.0), from the process part and the page. Numbers are os.json
+//! only), behind the manifest permission `terminal` (bos.terminal 1.1.0), from the process part and the page. Numbers are os.json
 //! `terminal` settings ([`TerminalSettings`]).
 
 use crate::caps::{Caller, CapError, Capability};
@@ -69,8 +71,12 @@ pub struct OpenSpec {
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub title: Option<String>,
-    /// Variables set on top of the OS's (never `BATTALION_*`, `BOS_PATH` or `PATH`).
+    /// Variables set on top of the OS's (never `BATTALION_*`, `BOS_PATH`, `BOS_APP_DATA` or `PATH`).
     pub env: BTreeMap<String, String>,
+    /// OS-ENV-1, the OS's own callers only (never read from an app's call): the tool the session runs when `command` is a shell
+    /// around it (Settings > Path), so the session gets that tool's data folder. See [`data_dir_for`].
+    #[serde(skip)]
+    pub tool: Option<String>,
 }
 
 /// What a session tells its view.
@@ -191,6 +197,7 @@ impl Terminals {
         let mut env: Vec<(String, String)> = vec![("TERM".into(), "xterm-256color".into()), ("COLORTERM".into(), "truecolor".into())];
         env.extend(spec.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         crate::tools::apply_to_env(&self.paths, &mut env);
+        crate::appenv::apply(&self.paths, &data_dir_for(&self.paths, owner, spec), &mut env);
         for (k, v) in &env {
             cmd.env(k, v);
         }
@@ -250,8 +257,8 @@ impl Terminals {
         for (k, v) in &spec.env {
             let u = k.to_ascii_uppercase();
             let name_ok = !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !k.as_bytes()[0].is_ascii_digit();
-            if !name_ok || too_long(v) || u.starts_with("BATTALION_") || u == battalion_app_api::env::BOS_PATH || u == "PATH" {
-                return Err(TermError::new("bad-args", format!("variable '{k}' may not be set (a name of letters, digits and _, never BATTALION_*, BOS_PATH or PATH)")));
+            if !name_ok || too_long(v) || u.starts_with("BATTALION_") || u == battalion_app_api::env::BOS_PATH || u == battalion_app_api::env::BOS_APP_DATA || u == "PATH" {
+                return Err(TermError::new("bad-args", format!("variable '{k}' may not be set (a name of letters, digits and _, never BATTALION_*, BOS_PATH, BOS_APP_DATA or PATH)")));
             }
         }
         Ok(())
@@ -337,6 +344,26 @@ fn pump(mut reader: Box<dyn Read + Send>, shared: Arc<Mutex<Shared>>, writer: Ar
 }
 
 /// Where a terminal starts when nobody names a folder: the person's home folder, else the OS's own.
+/// OS-ENV-1: the data folder (`BOS_APP_DATA`) of a session `owner` opens: the folder of the app that placed the tool it runs
+/// (`spec.tool`, else `command` as a bare name, found on the BattalionOS Path); else the opening app's own; else, opened by the OS,
+/// a folder of the command's own (`<home>/data/_tools/<name>`).
+pub fn data_dir_for(paths: &Paths, owner: &str, spec: &OpenSpec) -> PathBuf {
+    let tool = spec.tool.as_deref().filter(|t| !t.trim().is_empty());
+    let named = tool.unwrap_or(&spec.command);
+    if let Some(dir) = crate::tools::find(paths, named).and_then(|t| t.app).and_then(|a| crate::appenv::app_data_dir(paths, &a)) {
+        return dir;
+    }
+    if owner != OS_OWNER {
+        if let Some(dir) = crate::appenv::app_data_dir(paths, owner) {
+            return dir;
+        }
+    }
+    crate::appenv::tool_data_dir(paths, named)
+}
+
+/// The owner name of a session the OS itself opens.
+pub const OS_OWNER: &str = "os";
+
 fn default_cwd(paths: &Paths) -> PathBuf {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| paths.root().to_path_buf())
@@ -404,7 +431,7 @@ fn search_path(name: &str) -> Option<PathBuf> {
 /// The shell's half of `terminal.open`: show session `info` in an OS window of its own. An `Err` ends the session again.
 pub type Opener = dyn Fn(&SessionInfo) -> Result<(), String> + Send + Sync;
 
-/// `terminal.*` (bos.terminal 1.0.0, permission `terminal`): `terminal.open {command, args?, cwd?, title?, env?}` starts the
+/// `terminal.*` (bos.terminal 1.1.0, permission `terminal`): `terminal.open {command, args?, cwd?, title?, env?}` starts the
 /// program in a BattalionOS terminal window and answers `{terminal}`; `terminal.close {terminal}` ends one of the app's own.
 pub struct TerminalCap {
     terminals: Arc<Terminals>,
@@ -611,7 +638,7 @@ mod tests {
         assert_eq!(code(OpenSpec::default()), "bad-args");
         assert_eq!(code(OpenSpec { command: "no-such-tool-bos-term".into(), ..Default::default() }), "not_found");
         let with_env = |k: &str| OpenSpec { env: BTreeMap::from([(k.to_string(), "x".to_string())]), ..shell("echo") };
-        for k in ["BATTALION_HOME", "PATH", "Path", "BOS_PATH", "A=B", "1X", ""] {
+        for k in ["BATTALION_HOME", "PATH", "Path", "BOS_PATH", "BOS_APP_DATA", "bos_app_data", "A=B", "1X", ""] {
             assert_eq!(code(with_env(k)), "bad-args", "{k}");
         }
         assert_eq!(code(OpenSpec { cwd: Some("/no/such/folder/bos".into()), ..shell("echo") }), "bad-args");
@@ -619,6 +646,70 @@ mod tests {
         let first = t.open("app", &shell(script)).unwrap();
         assert_eq!(code(shell("echo")), "busy", "terminal.maxSessions");
         t.kill(first.id).unwrap();
+    }
+
+    /// OS-ENV-1: app `id` installed (version 1.0.0) with `exports.env`.
+    fn install(p: &Paths, id: &str, exports: Value) {
+        let dir = p.version_dir(id, "1.0.0").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = json!({"manifest": 1, "id": id, "name": id, "version": "1.0.0", "contract": {"min": 1, "max": 1}, "ui": {"entry": "index.html"}, "exports": {"env": exports}});
+        std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+        std::fs::write(p.current_json(id).unwrap(), r#"{"version":"1.0.0","state":"stopped"}"#).unwrap();
+    }
+
+    /// OS-ENV-1: a tool app `app` placed in the OS tools folder (its entry and its tools.json record), printing `body`.
+    fn place_tool(p: &Paths, name: &str, app: &str, posix: &str, cmd: &str) {
+        let (file, body) = if cfg!(windows) { (format!("{name}.cmd"), format!("@echo off\r\n{cmd}\r\n")) } else { (name.to_string(), format!("#!/bin/sh\n{posix}\n")) };
+        let f = p.bin().join(&file);
+        std::fs::write(&f, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::create_dir_all(p.etc()).unwrap();
+        let rec = json!({name: {"app": app, "version": "1.0.0", "file": file, "target": "missing/so-the-entry-runs"}});
+        std::fs::write(p.etc().join("tools.json"), rec.to_string()).unwrap();
+    }
+
+    /// OS-ENV-1: a tool in a terminal gets its app's data folder (created, XDG under it) and every installed app's exports.
+    #[test]
+    fn a_tool_gets_its_apps_data_folder_xdg_and_the_installed_exports() {
+        let (_d, p) = home();
+        install(&p, "svcx", json!({"BOS_SVCX_HOME": "."}));
+        install(&p, "starx", json!({}));
+        place_tool(&p, "bos-term-env", "starx", "echo D=$BOS_APP_DATA; echo C=$XDG_CONFIG_HOME; echo S=$BOS_SVCX_HOME", "echo D=%BOS_APP_DATA%& echo C=%XDG_CONFIG_HOME%& echo S=%BOS_SVCX_HOME%");
+        let t = Terminals::new(p.clone(), TerminalSettings::default());
+        let i = t.open("os", &OpenSpec { command: "bos-term-env".into(), ..Default::default() }).unwrap();
+        let (out, exit) = collect(&t, i.id);
+        assert!(until(|| exit.lock().unwrap().is_some()));
+        assert!(until(|| String::from_utf8_lossy(&out.lock().unwrap()).contains("S=")));
+        // ConPTY may wrap a long line: compare with the line breaks taken out.
+        let text: String = String::from_utf8_lossy(&out.lock().unwrap()).chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        let data = p.data_dir("starx").unwrap();
+        assert!(text.contains(&format!("D={}", data.display())), "BOS_APP_DATA is the tool's app's folder: {text}");
+        assert!(text.contains(&format!("C={}", data.join("config").display())), "XDG_CONFIG_HOME under it: {text}");
+        assert!(text.contains(&format!("S={}", p.data_dir("svcx").unwrap().display())), "the export: {text}");
+        assert!(data.join("config").is_dir() && data.join("data").is_dir(), "created on first use");
+    }
+
+    /// OS-ENV-1: which data folder a session gets; an app's call can never name the tool.
+    #[test]
+    fn the_data_folder_follows_the_tool_then_the_opener() {
+        let (_d, p) = home();
+        install(&p, "starx", json!({}));
+        place_tool(&p, "bos-term-env", "starx", "true", "rem");
+        let shell_around = |tool: Option<&str>| OpenSpec { command: "cmd-or-sh".into(), tool: tool.map(String::from), ..Default::default() };
+        // Settings > Path: the shell around the tool gets the tool's app's folder.
+        assert_eq!(data_dir_for(&p, OS_OWNER, &shell_around(Some("bos-term-env"))), p.data_dir("starx").unwrap());
+        // The tool by its bare name, whoever opens it.
+        assert_eq!(data_dir_for(&p, "other-app", &OpenSpec { command: "bos-term-env".into(), ..Default::default() }), p.data_dir("starx").unwrap());
+        // Another command an app opens: the app's own folder.
+        assert_eq!(data_dir_for(&p, "other-app", &shell_around(None)), p.data_dir("other-app").unwrap());
+        // A command no app placed, opened by the OS: a folder of its own.
+        assert_eq!(data_dir_for(&p, OS_OWNER, &shell_around(Some("plain-tool"))), p.root().join("data").join("_tools").join("plain-tool"));
+        let from_app: OpenSpec = serde_json::from_value(json!({"command": "x", "tool": "bos-term-env"})).unwrap();
+        assert_eq!(from_app.tool, None, "`tool` is the OS's own field");
     }
 
     #[test]

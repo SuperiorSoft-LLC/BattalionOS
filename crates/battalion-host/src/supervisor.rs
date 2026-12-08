@@ -511,6 +511,8 @@ impl Supervisor {
         }
         // OS-BIN-1: the BattalionOS Path in front of its PATH (read now, so a Settings change applies to the next start).
         crate::tools::apply_to_env(paths, &mut envs);
+        // OS-ENV-1: BOS_APP_DATA (its state folder), XDG_* under it, and the installed apps' exports.
+        crate::appenv::apply(paths, &state_dir, &mut envs);
         let context = battalion_app_api::abi::Context {
             contract: CONTRACT,
             abi: battalion_app_api::abi::ABI_VERSION,

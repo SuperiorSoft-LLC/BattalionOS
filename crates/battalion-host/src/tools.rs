@@ -82,6 +82,8 @@ impl PathSettings {
 pub enum ToolError {
     /// Another app already ships a tool of this name.
     Clash { name: String, owner: String },
+    /// OS-ENV-1: another installed app already exports a variable of this name (`exports.env`).
+    ExportClash { name: String, owner: String },
     /// A folder the person gave is not usable (the text says why).
     BadFolder(String),
     /// The OS tools folder is not the person's to remove or move.
@@ -94,6 +96,7 @@ impl std::fmt::Display for ToolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ToolError::Clash { name, owner } => write!(f, "the command '{name}' is already provided by app '{owner}'; remove that app first, or ask the app's maker to rename its command"),
+            ToolError::ExportClash { name, owner } => write!(f, "the variable '{name}' is already exported by app '{owner}'; remove that app first, or ask the app's maker to rename its variable"),
             ToolError::BadFolder(m) => write!(f, "{m}"),
             ToolError::OsFolder => write!(f, "the OS tools folder is always on the BattalionOS Path; it cannot be removed or moved"),
             ToolError::Settings(m) => write!(f, "{m}"),
@@ -239,8 +242,12 @@ pub fn launcher(file: &str) -> Option<Launcher> {
     }
 }
 
-/// Refuse `manifest` when one of its tools has a name another installed app already ships. Asked before anything is placed.
+/// Refuse `manifest` when one of its tools has a name another installed app already ships, or (OS-ENV-1) it exports a variable
+/// another installed app already exports. Asked before anything is placed.
 pub fn check_clash(paths: &Paths, manifest: &Manifest, platform: &str) -> Result<(), ToolError> {
+    if let Some((name, owner)) = crate::appenv::export_clash(paths, manifest) {
+        return Err(ToolError::ExportClash { name, owner });
+    }
     let recs = records(paths);
     for (name, _) in planned(manifest, platform) {
         if let Some(r) = recs.get(&name).filter(|r| r.app != manifest.id) {

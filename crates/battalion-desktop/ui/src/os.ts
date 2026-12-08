@@ -34,7 +34,7 @@ export interface InstalledApp {
   armoryPc?: boolean;
 }
 /** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
-export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string }
+export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string; /** OS-ENV-1: `exports.env` (name -> path in its data folder). */ envExports?: Record<string, string> }
 /** CAL-AGENT-1: a write action an agent asked an app for, waiting for the person (`os_action_requests`): the exact arguments. */
 export interface ActionOffer {
   rid: string; id: string; name: string; icon?: string | null; action: string; title: string; write: boolean; agent: string; args: unknown;

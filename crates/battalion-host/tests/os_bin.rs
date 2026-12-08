@@ -456,3 +456,62 @@ fn bos_linux_exec_1_an_installed_package_keeps_its_execute_bits_only() {
     assert_eq!(mode("bin/run") & 0o100, 0o100, "executable");
     assert_eq!(mode("ui/index.html") & 0o111, 0, "a page is not a program");
 }
+
+/// OS-ENV-1: a page-only app `id` that exports `env` (`exports.env`).
+fn exporter_app(w: &World, id: &str, env: serde_json::Value) -> PathBuf {
+    let dir = w.root.join(format!("exporter-{id}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::write(dir.join("ui/index.html"), "<h1>exporter</h1>").unwrap();
+    let m = json!({"manifest":1,"id":id,"name":"Exporter","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"exports":{"env": env}});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    dir
+}
+
+/// OS-ENV-1: a process the OS starts (an install's init) gets BOS_APP_DATA (its state folder), XDG_* under it and every installed
+/// app's exports; a name another app exports refuses the install, and is free again once that app is removed.
+#[test]
+fn os_env_1_processes_get_app_data_xdg_and_exports_and_a_clash_is_refused() {
+    let w = World::new("env");
+    let a = w.armory();
+    a.install_from_path(&exporter_app(&w, "svcx", json!({"BOS_SVCX_HOME": ".", "BOS_SVCX_CLIENT": "client.json"})), &yes()).unwrap();
+
+    let dir = w.root.join("env-runner");
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::write(dir.join("ui/index.html"), "<h1>runner</h1>").unwrap();
+    let (file, body) = script(
+        "run",
+        "(echo D=%BOS_APP_DATA%& echo C=%XDG_CONFIG_HOME%& echo X=%XDG_DATA_HOME%& echo S=%BOS_SVCX_HOME%& echo J=%BOS_SVCX_CLIENT%) > \"%BATTALION_STATE_DIR%\\env.txt\"",
+        "printf 'D=%s\nC=%s\nX=%s\nS=%s\nJ=%s\n' \"$BOS_APP_DATA\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$BOS_SVCX_HOME\" \"$BOS_SVCX_CLIENT\" > \"$BATTALION_STATE_DIR/env.txt\"",
+    );
+    write_exec(&dir.join("bin").join(&file), &body);
+    let m = json!({"manifest":1,"id":"env-runner","name":"Runner","version":"1.0.0","contract":{"min":1,"max":1},"ui":{"entry":"ui/index.html"},"state":{"schema":1},
+        "init":{"exec": format!("bin/{file}")}});
+    std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+    a.install_from_path(&dir, &yes()).unwrap();
+
+    let data = w.paths.data_dir("env-runner").unwrap();
+    let svc = w.paths.data_dir("svcx").unwrap();
+    let text = std::fs::read_to_string(data.join("env.txt")).unwrap();
+    let line = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim().to_string()).unwrap_or_default();
+    assert_eq!(line("D"), data.display().to_string(), "{text}");
+    assert_eq!(line("C"), data.join("config").display().to_string(), "{text}");
+    assert_eq!(line("X"), data.join("data").display().to_string(), "{text}");
+    assert_eq!(line("S"), svc.display().to_string(), "{text}");
+    assert_eq!(line("J"), svc.join("client.json").display().to_string(), "{text}");
+    assert!(data.join("config").is_dir() && data.join("data").is_dir());
+
+    // `my` may export BOS_MY_APP_HOME (its prefix is BOS_MY_), and so may `my-app`: whoever comes second is refused.
+    a.install_from_path(&exporter_app(&w, "my", json!({"BOS_MY_APP_HOME": "."})), &yes()).unwrap();
+    let e = a.install_from_path(&exporter_app(&w, "my-app", json!({"BOS_MY_APP_HOME": "."})), &yes()).unwrap_err();
+    assert!(matches!(&e, ArmoryError::Tools(t) if t.contains("BOS_MY_APP_HOME") && t.contains("'my'")), "{e}");
+    assert!(a.installed().unwrap().iter().all(|i| i.id != "my-app"), "nothing placed");
+    a.remove("my", &RemoveOptions::default()).unwrap();
+    a.install_from_path(&exporter_app(&w, "my-app", json!({"BOS_MY_APP_HOME": "."})), &yes()).unwrap();
+    let exported = battalion_host::appenv::exports(&w.paths);
+    assert!(exported.iter().any(|x| x.name == "BOS_MY_APP_HOME" && x.app == "my-app"), "{exported:?}");
+
+    // A reserved name never gets in: the manifest is refused.
+    let e = a.install_from_path(&exporter_app(&w, "app", json!({"BOS_APP_DATA": "."})), &yes()).unwrap_err();
+    assert!(e.to_string().contains("exports.env"), "{e}");
+}
