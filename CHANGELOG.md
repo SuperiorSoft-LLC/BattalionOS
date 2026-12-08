@@ -18,6 +18,7 @@ Version numbers are not committed: the release workflows stamp them at build tim
   shows a new version without a reload, and a raised Armory window reads the update list again.
 - **Notifications inside BattalionOS.** An app's notification shows as a card at the bottom right of the BattalionOS
   desktop and in a new bell list in the taskbar tray, never as a Windows toast. Clicking one opens the app, as before.
+  The "BattalionOS recovered" notice shows there too.
 - **App rollback.** An app update that rolls back now waits for the new version's process to finish exiting before its
   files are removed.
 

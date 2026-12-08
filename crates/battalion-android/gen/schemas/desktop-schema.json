@@ -771,6 +771,12 @@
           "markdownDescription": "Enables the os_take_open_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_take_os_notices command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-take-os-notices",
+          "markdownDescription": "Enables the os_take_os_notices command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_term_attach command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-term-attach",
@@ -1495,6 +1501,12 @@
           "type": "string",
           "const": "deny-os-take-open-request",
           "markdownDescription": "Denies the os_take_open_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_take_os_notices command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-take-os-notices",
+          "markdownDescription": "Denies the os_take_os_notices command without any pre-configured scope."
         },
         {
           "description": "Denies the os_term_attach command without any pre-configured scope.",
