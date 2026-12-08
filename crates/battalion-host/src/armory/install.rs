@@ -292,6 +292,7 @@ impl Armory {
             (env::STATE_DIR.into(), state_dir.display().to_string()),
         ];
         crate::tools::apply_to_env(&self.paths, &mut env); // OS-BIN-1
+        crate::appenv::apply(&self.paths, &state_dir, &mut env); // OS-ENV-1
         let rotate = crate::applog::Settings::load(&self.paths);
         // BOS-LINUX-EXEC-1: a package zipped on Windows records no execute bit; the manifest says this file is a program.
         #[cfg(unix)]

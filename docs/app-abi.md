@@ -73,7 +73,7 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     `default`; setting a name again replaces it) -> `{name, minutes}`; `schedule.cancel {name?}` -> `{cancelled}`;
     `schedule.list` -> `{schedules: [{name, minutes, nextInMs}]}`. A schedule lives while the OS runs (set it again when the app
     starts); a wake missed while the machine slept is one wake; a wake while the app's page is closed is not queued.
-  - **`terminal.*`** (permission `terminal`; BOS-TERM-1, `bos.terminal` 1.0.0): a command-line program (a CLI or a TUI) in a
+  - **`terminal.*`** (permission `terminal`; BOS-TERM-1, `bos.terminal` 1.1.0: 1.1, OS-ENV-1, gives every session `BOS_APP_DATA`, `XDG_*` and the apps' `exports.env`, see [native-process.md](apps/native-process.md)): a command-line program (a CLI or a TUI) in a
     BattalionOS terminal window: the OS runs it on its own pseudo terminal (ConPTY on Windows, openpty on Linux and macOS) and
     draws it with xterm.js, so no outside console window opens. `terminal.open {command, args?, cwd?, title?, env?}` ->
     `{terminal, title}`: `command` is a bare name (found on the BattalionOS Path, then the PATH) or a full path; it gets

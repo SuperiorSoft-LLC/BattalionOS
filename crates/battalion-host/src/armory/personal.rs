@@ -109,6 +109,9 @@ pub struct PersonalOffer {
     /// REMOTE-APPROVE-1: an update: the installed version's permissions (the phone is shown only the difference).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_permissions: Option<Vec<String>>,
+    /// OS-ENV-1: the variables the app exports to every terminal and process (`exports.env`: name -> path in its data folder).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env_exports: std::collections::BTreeMap<String, String>,
 }
 
 impl PersonalOffer {
@@ -446,6 +449,7 @@ impl Armory {
             icon,
             sha256: sha,
             previous_permissions,
+            env_exports: m.exports.env.clone(),
         };
         store::write_json(&staged.join("offer.json"), &offer)?;
         let what = if offer.kind == "update" { "update" } else { "install" };

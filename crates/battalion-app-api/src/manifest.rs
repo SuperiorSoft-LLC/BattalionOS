@@ -60,6 +60,55 @@ pub struct Manifest {
     /// person approves the exact request. Empty = the app offers none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub actions: BTreeMap<String, ActionSpec>,
+    /// OS-ENV-1: what the app gives every BattalionOS terminal and every tool the OS starts (`{"env": {"BOS_<ID>_HOME": "."}}`).
+    /// Empty = it exports nothing. See [`Exports`].
+    #[serde(default, skip_serializing_if = "Exports::is_empty")]
+    pub exports: Exports,
+}
+
+/// OS-ENV-1: a package's exports. `env`: variable name -> a path relative to the app's own OS-given data folder (its state
+/// folder, `BOS_APP_DATA`; `.` is the folder itself). The OS sets each one, as an absolute path, in every BattalionOS terminal
+/// session and every process it starts, while the app is installed. A name is scoped to the app ([`export_env_prefix`]), never
+/// one the OS reserves ([`reserved_env`]); a name another installed app exports refuses the install.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Exports {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl Exports {
+    pub fn is_empty(&self) -> bool {
+        self.env.is_empty()
+    }
+}
+
+/// OS-ENV-1: the prefix every variable app `id` exports starts with: `BOS_`, the id upper case with `-` as `_`, then `_`
+/// (`my-app` -> `BOS_MY_APP_`).
+pub fn export_env_prefix(id: &str) -> String {
+    format!("BOS_{}_", id.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// OS-ENV-1: names the OS sets itself, so no app may export them: `BATTALION_*`, `BOS_PATH`, `BOS_APP_*` (`BOS_APP_DATA` and
+/// what follows it), `BOS_OS_*`, `PATH` and `XDG_*`. Case-insensitive, as Windows reads names.
+pub fn reserved_env(name: &str) -> bool {
+    let u = name.to_ascii_uppercase();
+    u == "PATH" || u == crate::env::BOS_PATH || u.starts_with("BATTALION_") || u.starts_with("BOS_APP_") || u.starts_with("BOS_OS_") || u.starts_with("XDG_")
+}
+
+/// OS-ENV-1: why export `name = value` of app `id` is refused, or `None` when it is fine.
+pub fn export_env_problem(id: &str, name: &str, value: &str) -> Option<String> {
+    let prefix = export_env_prefix(id);
+    if reserved_env(name) {
+        return Some(format!("'{name}' is a name the OS sets itself (BATTALION_*, BOS_PATH, BOS_APP_*, BOS_OS_*, PATH, XDG_*)"));
+    }
+    let tail_ok = name.len() > prefix.len() && name.starts_with(&prefix) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if !tail_ok {
+        return Some(format!("'{name}' is not a name of this app: it must be {prefix}<NAME> (upper case A-Z, 0-9, '_')"));
+    }
+    if value != "." && !safe_rel_path(value) {
+        return Some(format!("the value of '{name}' ('{value}') must be a path inside the app's data folder ('.' or a relative path, no '..')"));
+    }
+    None
 }
 
 /// CAL-AGENT-1: one action an app offers to agents. `title` is what the person reads on the approval ("Add events");
@@ -363,6 +412,8 @@ pub enum ManifestError {
     BadAction(String),
     /// WINDOW-MODEL-1: `ui.window` asks for something the OS cannot do; the reason says which field.
     BadWindow(String),
+    /// OS-ENV-1: an `exports.env` entry is not the app's to export, or its value leaves the app's data folder; the reason says which.
+    BadExport(String),
     /// No process part for this platform, no UI part and no `cli` tool for this platform: nothing to run or show.
     NothingToRun,
 }
@@ -390,6 +441,7 @@ impl std::fmt::Display for ManifestError {
             BadFileType(r) => write!(f, "fileTypes: {r}"),
             BadAction(r) => write!(f, "actions: {r}"),
             BadWindow(r) => write!(f, "ui.window: {r}"),
+            BadExport(r) => write!(f, "exports.env: {r}"),
             NothingToRun => write!(f, "app has no UI part, and no process part or command-line tool for this platform"),
         }
     }
@@ -640,6 +692,11 @@ impl Manifest {
                     Some(_) => return Err(BadAction(format!("the preview of '{name}' ('{p}') must be a read action, not a write"))),
                     None => return Err(BadAction(format!("the preview of '{name}' names '{p}', which the app does not declare"))),
                 }
+            }
+        }
+        for (name, value) in &self.exports.env {
+            if let Some(why) = export_env_problem(&self.id, name, value) {
+                return Err(BadExport(why));
             }
         }
         if !self.actions.is_empty() && self.ui.is_none() {

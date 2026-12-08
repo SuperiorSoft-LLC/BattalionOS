@@ -12,6 +12,10 @@ Version numbers are not committed: the release workflows stamp them at build tim
 - **Tool-only apps update.** An app with only command-line tools now updates from the Armory or a folder: the new
   version takes over and its tools follow on the Path. Apps with a process part still roll back if the new version does
   not start.
+- **Apps' tools get a writable folder and find each other.** Every program BattalionOS starts, including a tool opened from
+  Settings > Path, gets `BOS_APP_DATA` (its app's own data folder, with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` under it), so a
+  command-line tool can save its drafts and settings. An app may export variables to every terminal and program
+  (`exports.env` in app.json, named after the app); Services uses it so the Starbase CLI from Settings > Path finds Services.
 - **Services to Starbase CLI contract.** Services opens an instance with `starbase tui --target services:<target>/<service>`;
   `BOS_SERVICES_TARGET` is the fallback when no `--target` is given, and `BOS_SERVICES_HOME` stays.
 - The built-in Armory is 1.3.5: catalog cards line up and strips no longer clip their first card, the update list

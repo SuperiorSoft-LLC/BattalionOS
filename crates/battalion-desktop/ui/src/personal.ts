@@ -23,6 +23,11 @@ export function permissionLines(o: Pick<PersonalOffer, "permissions">): { name: 
   return o.permissions.map((name) => ({ name, text: PERMISSION_TEXT[name] ?? "a permission this OS checks like any other" }));
 }
 
+/** OS-ENV-1: each variable the app exports to every terminal and program the OS starts, with where it points. */
+export function exportLines(o: Pick<PersonalOffer, "envExports">): { name: string; text: string }[] {
+  return Object.entries(o.envExports ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, value]) => ({ name, text: value === "." ? "its data folder" : `${value} in its data folder` }));
+}
+
 export function promptTitle(o: PersonalOffer): string {
   return o.kind === "update" ? `Update ${o.name}?` : `Install ${o.name}?`;
 }

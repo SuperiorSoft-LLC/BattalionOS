@@ -20,6 +20,15 @@ pub mod env {
     /// OS-BIN-1: the BattalionOS Path (PATH syntax: `:` on Unix, `;` on Windows). Every process the OS starts gets it, and it is
     /// also in front of that process's `PATH`.
     pub const BOS_PATH: &str = "BOS_PATH";
+    /// OS-ENV-1 (bos.terminal 1.1): the writable data folder of the app a process belongs to: its state folder (the same folder
+    /// as `BATTALION_STATE_DIR` for its process part), created by the OS before the start. Every process the OS starts gets it: a
+    /// process part, an install's init, a tool in a BattalionOS terminal (the folder of the app that placed the tool; a command no
+    /// app placed gets `<home>/data/_tools/<name>`). Apps may not set it.
+    pub const BOS_APP_DATA: &str = "BOS_APP_DATA";
+    /// OS-ENV-1: set to `$BOS_APP_DATA/config` and `$BOS_APP_DATA/data` (both created), unless the process is already given its
+    /// own value, so standard config libraries find a writable folder. On Windows `APPDATA` / `LOCALAPPDATA` are left alone.
+    pub const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
+    pub const XDG_DATA_HOME: &str = "XDG_DATA_HOME";
 }
 
 /// `{contract, pid, url, health, stop, prepare?}` written by the process when it is ready.

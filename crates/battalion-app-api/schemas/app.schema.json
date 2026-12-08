@@ -94,6 +94,17 @@
         "required": ["title"],
         "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 80 }, "write": { "type": "boolean" }, "description": { "type": "string" } }
       }
+    },
+    "exports": {
+      "description": "OS-ENV-1: what the app gives every BattalionOS terminal and every tool the OS starts. env: NAME -> a path relative to the app's own OS-given data folder ('.' = the folder itself). NAME is BOS_<ID>_* (the id upper case, '-' as '_').",
+      "type": "object",
+      "properties": {
+        "env": {
+          "type": "object",
+          "propertyNames": { "pattern": "^BOS_[A-Z0-9_]+$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
     }
   }
 }

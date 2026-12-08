@@ -351,3 +351,46 @@ fn schema_process_part_needs_library_and_refuses_exec() {
     assert_eq!(part["properties"]["library"]["type"], "string");
     assert_eq!(part["properties"]["exec"], json!(false));
 }
+
+/// OS-ENV-1: `exports.env`: names scoped to the app, never one the OS sets, values inside the app's data folder.
+#[test]
+fn os_env_1_exports_env_scoped_reserved_and_safe() {
+    let mut v = good();
+    v["id"] = json!("my-app");
+    v["exports"] = json!({"env": {"BOS_MY_APP_HOME": ".", "BOS_MY_APP_CACHE": "cache/x"}});
+    let m = Manifest::parse(&v.to_string(), P, CONTRACT).unwrap();
+    assert_eq!(m.exports.env.get("BOS_MY_APP_HOME").map(String::as_str), Some("."));
+    assert!(Manifest::parse(&good().to_string(), P, CONTRACT).unwrap().exports.is_empty(), "optional");
+    assert_eq!(battalion_app_api::manifest::export_env_prefix("my-app"), "BOS_MY_APP_");
+    let bad = |name: &str, value: &str| {
+        let mut v = good();
+        v["exports"] = json!({"env": {name: value}});
+        matches!(Manifest::parse(&v.to_string(), P, CONTRACT), Err(ManifestError::BadExport(_)))
+    };
+    // Reserved: what the OS sets itself, even when it would fit the prefix of an app called `app` or `os`.
+    for name in ["PATH", "Path", "BOS_PATH", "BOS_APP_DATA", "BATTALION_HOME", "XDG_CONFIG_HOME", "BOS_OS_X"] {
+        assert!(bad(name, "."), "{name} is reserved");
+    }
+    for id in ["app", "os"] {
+        let mut v = good();
+        v["id"] = json!(id);
+        v["exports"] = json!({"env": {format!("BOS_{}_DATA", id.to_uppercase()): "."}});
+        assert!(matches!(Manifest::parse(&v.to_string(), P, CONTRACT), Err(ManifestError::BadExport(_))), "{id}");
+    }
+    // Not the app's own prefix, the bare prefix, lower case.
+    for name in ["BOS_OTHER_HOME", "BOS_EXAMPLE_", "BOS_EXAMPLE", "bos_example_home", "BOS_EXAMPLE_a", "HOME"] {
+        assert!(bad(name, "."), "{name} is not example's");
+    }
+    // A value that leaves the data folder.
+    for value in ["", "..", "../x", "/abs", "C:/x", "a//b"] {
+        assert!(bad("BOS_EXAMPLE_HOME", value), "{value:?}");
+    }
+    assert!(!bad("BOS_EXAMPLE_HOME", "a/b"));
+    assert!(ManifestError::BadExport("x".into()).to_string().starts_with("exports.env"));
+}
+
+#[test]
+fn os_env_1_schema_knows_exports() {
+    let s: Value = serde_json::from_str(schemas::APP_JSON).unwrap();
+    assert!(s["properties"]["exports"]["properties"]["env"].is_object());
+}

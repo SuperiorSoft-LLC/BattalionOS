@@ -7,10 +7,44 @@ Facts come from the code named in each section; where this page and the code dis
 ## 1. The environment, by kind of start
 
 Every start removes the OS's own `BATTALION_*` variables first (`os_env_remove`, `crates/battalion-host/src/process.rs`), then
-sets its own. Everything else the OS inherited (the person's PATH, `USERPROFILE`/`HOME`, `TEMP`, ...) passes through: the OS
-sets no separate home folder and no config folder for a process. `BOS_PATH` is the BattalionOS Path (see [path.md](path.md)):
-`<home>/bin` then the person's own folders, PATH syntax (`;` on Windows, `:` elsewhere); it is also put in front of `PATH`
-(under the name the OS uses, `Path` on Windows) by `apply_to_env` (`crates/battalion-host/src/tools.rs`).
+sets its own. Everything else the OS inherited (the person's PATH, `USERPROFILE`/`HOME`, `TEMP`, ...) passes through.
+`BOS_PATH` is the BattalionOS Path (see [path.md](path.md)): `<home>/bin` then the person's own folders, PATH syntax (`;` on
+Windows, `:` elsewhere); it is also put in front of `PATH` (under the name the OS uses, `Path` on Windows) by `apply_to_env`
+(`crates/battalion-host/src/tools.rs`). Every start also gets the OS-ENV-1 variables below (`appenv::apply`,
+`crates/battalion-host/src/appenv.rs`).
+
+### Every start: a writable data folder and the apps' exports (OS-ENV-1, bos.terminal 1.1)
+
+The process part, an install's `init` and every program in a BattalionOS terminal get, on top of the rest:
+
+| Variable | Value |
+|---|---|
+| `BOS_APP_DATA` | the writable data folder of the app the process belongs to: that app's state folder (the same folder as its process part's `BATTALION_STATE_DIR`: the manifest's `state.dir.<os>`, else `<home>/data/<id>`). Created before the start. Always the OS's value: an app may not set it (`terminal.open {env}` refuses it). |
+| `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | `$BOS_APP_DATA/config` and `$BOS_APP_DATA/data`, both created, so standard config libraries find a writable folder. A value the start already has (the manifest's `process.<platform>.env`, `terminal.open {env}`) wins. On Windows `APPDATA` / `LOCALAPPDATA` are left alone. |
+| each installed app's `exports.env` | `NAME` = that app's data folder joined with the value (below). A value the start already has wins (an app may still pass its own). |
+
+Whose data folder a terminal program gets (`terminal::data_dir_for`): the app that placed the tool it runs (Settings > Path
+passes the tool's name; an app's `terminal.open` with a tool's bare name as `command`), else the app that opened the terminal,
+else (a command no app placed, opened by the OS) `<home>/data/_tools/<command>`. The folder is the app's own, shared by its
+process part and its tools: a tool that keeps a draft or a config writes it under `$BOS_APP_DATA` (or `$XDG_CONFIG_HOME`).
+
+**`exports.env` in `app.json`.** A package declares variables the OS gives every terminal session and every process it starts
+while the package is installed:
+
+```json
+"exports": { "env": { "BOS_SERVICES_HOME": "." } }
+```
+
+- The value is a path inside the app's own data folder (`.` is the folder itself; a relative path with no `..`, no drive, no
+  leading `/`). The OS sets the absolute path; it does not create it.
+- The name is scoped to the app: `BOS_<ID>_<NAME>`, the id upper case with `-` as `_` (`my-app` exports `BOS_MY_APP_*`), upper
+  case A-Z, 0-9 and `_`. A name the OS sets itself is refused at any id: `BATTALION_*`, `BOS_PATH`, `BOS_APP_*`, `BOS_OS_*`,
+  `PATH`, `XDG_*` (`manifest::reserved_env`). The manifest check refuses the package (`exports.env: ...`).
+- A name another installed app already exports (`my` may export `BOS_MY_APP_HOME`, and so may `my-app`) refuses the install,
+  the update or the dev registration before anything is placed (`tools::check_clash`, like a tool name). Removing the other app
+  frees the name.
+- The person sees the exports with the permissions on the install prompt of a personal app (`PersonalOffer.envExports`), and
+  `appenv::exports` lists them (by app). Read at each start: an install, update or removal applies to the next start, no restart.
 
 ### An app's process part (the worker)
 
@@ -34,8 +68,8 @@ Built in `crates/battalion-host/src/supervisor.rs` (names in `crates/battalion-a
 | `BOS_PATH`, `PATH` | the BattalionOS Path, and the Path in front of `PATH` |
 
 The same values reach the library in the context JSON of `battalion_app_run` (`crates/battalion-app-api/src/abi.rs`). An install
-`init` step gets `CONTRACT`, `APP_ID`, `APP_VERSION`, `APP_DIR`, `STATE_DIR`, `BOS_PATH`/`PATH` only
-(`crates/battalion-host/src/armory/install.rs`). There is no `TERM` for a worker: it has no terminal.
+`init` step gets `CONTRACT`, `APP_ID`, `APP_VERSION`, `APP_DIR`, `STATE_DIR`, `BOS_PATH`/`PATH` and the OS-ENV-1 variables only
+(`crates/battalion-host/src/armory/install.rs`). The process part gets the OS-ENV-1 variables too (above). There is no `TERM` for a worker: it has no terminal.
 
 ### A tool found through `bos.tools`
 
@@ -49,17 +83,22 @@ part starts itself inherits the worker's environment (above, including `BATTALIO
 
 1. Removed: every `BATTALION_*` (so neither `BATTALION_HOME` nor the app's token reaches the program).
 2. Set: `TERM=xterm-256color`, `COLORTERM=truecolor`.
-3. The caller's `env` (an app's `terminal.open {env}`); refused with `bad-args`: any `BATTALION_*` name, `BOS_PATH`, `PATH` in
-   any case, a name that is not letters, digits and `_` (or starts with a digit), a value with NUL or over the size limit.
+3. The caller's `env` (an app's `terminal.open {env}`); refused with `bad-args`: any `BATTALION_*` name, `BOS_PATH`,
+   `BOS_APP_DATA`, `PATH` in any case, a name that is not letters, digits and `_` (or starts with a digit), a value with NUL or
+   over the size limit.
 4. `BOS_PATH` and the Path in front of `PATH`.
+5. OS-ENV-1: `BOS_APP_DATA`, `XDG_CONFIG_HOME` / `XDG_DATA_HOME` and the installed apps' `exports.env` (above).
 
 It starts in `cwd`, default the person's home folder. Settings > Path passes no `env`: the tool runs from the person's command
 shell (`%ComSpec% /d /k <tool>` on Windows; `sh`, then an interactive `$SHELL`, elsewhere), which stays open after it ends.
 
-**`BOS_SERVICES_HOME`** is not an OS variable: the OS core names no app. The Services app passes it in `terminal.open {env}` when
-it opens the Starbase CLI (its own data folder, where its `client.json` is). A Starbase CLI started from Settings > Path gets no
-`BOS_SERVICES_HOME`; it then looks at `%LOCALAPPDATA%\SuperiorSoft\BattalionOS\data\services\client.json` (the default home), so
-it finds Services on an installed BattalionOS, but not in a sandbox whose home is elsewhere (`BATTALION_HOME` is never passed on).
+**`BOS_SERVICES_HOME`** is not an OS variable: the OS core names no app. The Services app declares it in its own manifest
+(`"exports": {"env": {"BOS_SERVICES_HOME": "."}}`: its data folder, where its `client.json` is), so every terminal session and
+every tool the OS starts gets it while Services is installed, including a Starbase CLI started from Settings > Path (in a sandbox
+too: the value is the sandbox home's Services folder). Services also still passes it in `terminal.open {env}` when it opens the
+Starbase CLI itself; that value wins. Without a Services that exports it (an older Services), a Starbase CLI from Settings >
+Path gets no `BOS_SERVICES_HOME` and looks at `%LOCALAPPDATA%\SuperiorSoft\BattalionOS\data\services\client.json` (the default
+home).
 
 ### Opening a Services instance in the Starbase CLI (BOS-TERM-3 contract)
 
@@ -100,7 +139,7 @@ There is no in-process function API: the library's ABI is `battalion_abi_version
 | `bos.net` | 1.1.0 | `network`, `login.window`, `net.user-origins` | `net.*` |
 | `bos.schedule` | 1.0.0 | `schedule` | `schedule.*` |
 | `bos.tools` | 1.0.0 | none | `tools.find {name}`, `tools.list` |
-| `bos.terminal` | 1.0.0 | `terminal` | `terminal.open {command, args?, cwd?, title?, env?}` -> `{terminal, title}`, `terminal.close {terminal}` |
+| `bos.terminal` | 1.1.0 (1.0.0 still served) | `terminal` | `terminal.open {command, args?, cwd?, title?, env?}` -> `{terminal, title}`, `terminal.close {terminal}`; 1.1 (OS-ENV-1): `BOS_APP_DATA`, `XDG_*` and the apps' `exports.env` in every session (section 1) |
 
 Keystore names are scoped to the calling app; it never sees the passphrase or a private key. Details: [app-abi.md](../app-abi.md).
 

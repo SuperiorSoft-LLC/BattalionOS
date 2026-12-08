@@ -3093,7 +3093,8 @@ pub async fn os_terminal_open(window: WebviewWindow, host: State<'_, Host>, comm
     {
         let terminals = crate::terminal_win::terminals(&host.paths);
         let (shell, args) = battalion_host::terminal::in_shell(&command, &args.unwrap_or_default())?;
-        let spec = battalion_host::terminal::OpenSpec { command: shell, args, title: Some(title.unwrap_or(command)), ..Default::default() };
+        // OS-ENV-1: the session gets the data folder (BOS_APP_DATA) of the app that placed the tool, not one of the shell's.
+        let spec = battalion_host::terminal::OpenSpec { command: shell, args, title: Some(title.unwrap_or(command.clone())), tool: Some(command), ..Default::default() };
         let info = blocking(move || terminals.open("os", &spec).map_err(|e| e.to_string())).await??;
         if let Err(e) = crate::terminal_win::open_window(&info) {
             if let Some(t) = crate::terminal_win::started() {
