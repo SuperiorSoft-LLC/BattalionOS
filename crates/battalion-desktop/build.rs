@@ -67,6 +67,7 @@ const COMMANDS: &[&str] = &[
     "os_fs_info",
     "os_frame_fs_close",
     "os_take_open_request",
+    "os_take_os_notices",
     "os_update_state",
     "os_update_check",
     "os_update_set_channel",

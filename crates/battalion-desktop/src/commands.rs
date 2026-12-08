@@ -1039,6 +1039,16 @@ pub async fn os_take_open_request(window: WebviewWindow, host: State<'_, Host>) 
     Ok(host.open_request.lock().unwrap_or_else(|p| p.into_inner()).take())
 }
 
+/// (OS-NOTIFY-2) The OS's own notices waiting for the shell (the "recovered" ones: safe mode, an OS update rolled back), once,
+/// in the shape of `os://os-notice`. `id` is empty: no app is behind them, so there is nothing to open. The shell calls this
+/// when it has started listening for notices.
+#[tauri::command]
+pub async fn os_take_os_notices(window: WebviewWindow, host: State<'_, Host>) -> R<Vec<Value>> {
+    authorize_shell(window.label(), "os_take_os_notices").map_err(|e| e.to_string())?;
+    let texts = std::mem::take(&mut *host.own_notices.lock().unwrap_or_else(|p| p.into_inner()));
+    Ok(texts.into_iter().map(|text| json!({"id": "", "app": "BattalionOS", "title": "BattalionOS recovered", "text": text, "tag": null, "route": null})).collect())
+}
+
 /// Keep the Start menu in step with the installed apps (one shortcut each). A failure is logged, never an install failure.
 pub async fn sync_shortcuts(host: &Host) {
     let (p, a) = (host.paths.clone(), host.armory.clone());

@@ -6,7 +6,7 @@ import { Bell, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ago, Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, NoticeCard } from "../kit";
 import { addNotice, dropNotice, hideToast, noticeLine, toastsOf, trayLabel, TOAST_MS, type OsNotice } from "./osNotices";
-import type { Os } from "./os";
+import type { Os, OsNoticeIn } from "./os";
 
 export type OsNotices = {
   list: OsNotice[];
@@ -19,7 +19,7 @@ export type OsNotices = {
 };
 
 /** The one owner of the in-OS notices: hears `os://os-notice`, hides each toast after `TOAST_MS`. `on` false (a phone) hears nothing. */
-export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick">, on: boolean, fail?: (text: string) => void): OsNotices {
+export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick" | "takeOsNotices">, on: boolean, fail?: (text: string) => void): OsNotices {
   const [list, setList] = useState<OsNotice[]>([]);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const seq = useRef(0);
@@ -30,18 +30,22 @@ export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick">, on: boo
   }, []);
   useEffect(() => {
     if (!on || !os.onOsNotice) return;
-    const off = os.onOsNotice((n) => {
+    const add = (n: OsNoticeIn) => {
       const key = `n${++seq.current}`;
       setList((l) => addNotice(l, n, key, Date.now()));
       timers.current.set(key, setTimeout(() => hide(key), TOAST_MS));
-    });
+    };
+    const off = os.onOsNotice(add);
+    // OS-NOTIFY-2: what the OS queued before this shell was up. The host hands each one out once, so it is added even if
+    // this effect was re-run meanwhile.
+    void os.takeOsNotices?.().then((own) => own.forEach(add)).catch((e) => fail?.(`Could not read the BattalionOS notices: ${e instanceof Error ? e.message : String(e)}`));
     const t = timers.current;
     return () => {
       off();
       t.forEach(clearTimeout);
       t.clear();
     };
-  }, [os, on, hide]);
+  }, [os, on, hide, fail]);
   const dismiss = useCallback((key: string) => {
     clearTimeout(timers.current.get(key));
     timers.current.delete(key);
@@ -50,7 +54,7 @@ export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick">, on: boo
   const open = useCallback((key: string) => {
     const n = list.find((x) => x.key === key);
     dismiss(key);
-    if (n && os.noticeClick) void os.noticeClick(n.id, n.tag, n.route).catch((e) => fail?.(`Could not open ${n.app}: ${e instanceof Error ? e.message : String(e)}`));
+    if (n?.id && os.noticeClick) void os.noticeClick(n.id, n.tag, n.route).catch((e) => fail?.(`Could not open ${n.app}: ${e instanceof Error ? e.message : String(e)}`));
   }, [list, os, dismiss, fail]);
   const clear = useCallback(() => {
     timers.current.forEach(clearTimeout);
@@ -70,7 +74,7 @@ export function OsNoticeToasts({ n }: { n: OsNotices }) {
         <NoticeCard key={x.key} stacked className="pointer-events-auto m-0 shadow-lg" label={noticeLine(x)} data-os-toast={x.id}
           text={<><span className="block text-xs text-muted-foreground">{x.app}</span><span className="block font-medium">{x.title}</span>{x.text && <span className="block text-muted-foreground">{x.text}</span>}</>}
           actions={<>
-            <Button size="sm" onClick={() => n.open(x.key)}>Open</Button>
+            {x.id && <Button size="sm" onClick={() => n.open(x.key)}>Open</Button>}
             <Button size="sm" variant="ghost" aria-label={`Dismiss ${noticeLine(x)}`} onClick={() => n.hide(x.key)}><X /> Close</Button>
           </>} />
       ))}
@@ -94,7 +98,7 @@ export function OsNoticeTray({ n }: { n: OsNotices }) {
         <DropdownMenuLabel>Notifications</DropdownMenuLabel>
         {count === 0 && <div className="px-1.5 py-2 text-xs text-muted-foreground" data-os-notice-empty>No notifications.</div>}
         {n.list.map((x) => (
-          <DropdownMenuItem key={x.key} className="items-start" onSelect={() => n.open(x.key)} aria-label={`Open ${noticeLine(x)}`} data-os-notice={x.id}>
+          <DropdownMenuItem key={x.key} className="items-start" onSelect={() => n.open(x.key)} aria-label={`${x.id ? "Open" : "Dismiss"} ${noticeLine(x)}`} data-os-notice={x.id}>
             <span className="min-w-0 flex-1">
               <span className="flex gap-2 text-xs text-muted-foreground"><span className="truncate">{x.app}</span><span className="ml-auto shrink-0">{ago(x.at)}</span></span>
               <span className="block truncate font-medium">{x.title}</span>

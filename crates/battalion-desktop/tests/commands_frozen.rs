@@ -472,3 +472,36 @@ fn an_app_notice_shows_inside_the_os_never_as_a_host_toast() {
     assert!(main.contains("\"allow-os-notice-click\""));
     assert!(!app.contains("os-notice-click") && !native.contains("os-notice-click"), "an app window cannot fake a notice click");
 }
+
+#[test]
+fn no_host_toast_api_anywhere() {
+    // OS-NOTIFY-2: the OS's own "recovered" notice is an in-OS one too, so no host code (any crate's sources or manifest) may
+    // name a host toast API, through WinRT, a plugin, a crate or the tray icon's balloon.
+    const BANNED: &[&str] = &["ToastNotification", "UI_Notifications", "toast::", "tauri-plugin-notification", "tauri_plugin_notification", "notify-rust", "notify_rust", "winrt-notification", "winrt_notification", "tauri-winrt", "NIF_INFO"];
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if p.is_dir() {
+                if !["target", "node_modules", "gen", "tests", "ui", "dist"].contains(&name.as_str()) {
+                    walk(&p, out);
+                }
+            } else if name.ends_with(".rs") || name == "Cargo.toml" {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."), &mut files);
+    assert!(files.iter().any(|f| f.ends_with("src/main.rs")), "the walk found no sources");
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for api in BANNED {
+            assert!(!text.contains(api), "{} names '{api}': notices show inside BattalionOS, never as a host OS toast", f.display());
+        }
+    }
+    let src = read("src/commands.rs");
+    let take = src.split("pub async fn os_take_os_notices(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    assert!(take.contains("authorize_shell("), "os_take_os_notices is the shell's only");
+    assert!(read("capabilities/main.json").contains("\"allow-os-take-os-notices\""));
+    assert!(!read("capabilities/app.json").contains("os-take-os-notices") && !read("capabilities/native.json").contains("os-take-os-notices"));
+}
