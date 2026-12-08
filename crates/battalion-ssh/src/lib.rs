@@ -17,6 +17,7 @@
 //! - [`SshConnection::http`]: one HTTP/1.1 request spoken over a fresh channel ([`HttpRequest`], [`HttpResponse`]).
 //! - [`SshConnection::exec`] / [`SshConnection::exec_with_stdin`] (CM-B4): one command over a `session` channel, stdin
 //!   streamed, output bounded ([`ExecLimits`]): the "Add server" checks and the manager install.
+//!   [`SshConnection::exec_streamed`] (OS-CAPS-2): the same with stdout streamed into a writer (a file), for file transfer.
 //! - [`TunnelPool`]: one connection per target, connect on first use, idle close, reconnect with backoff.
 
 mod client;
@@ -29,7 +30,7 @@ mod signer;
 
 pub use client::{ConnectOptions, SshAuth, SshConnection, SshPassword, SshTarget};
 pub use error::SshError;
-pub use exec::{ExecLimits, ExecOutput};
+pub use exec::{ExecLimits, ExecOutput, StreamedOutput};
 pub use http::{HttpRequest, HttpResponse};
 pub use known_hosts::{fingerprint_of_openssh, HostKeyConfirm, HostKeyPolicy, KnownHosts, TofuPrompt};
 pub use pool::{AuthSource, PoolSettings, PoolTarget, TunnelPool};

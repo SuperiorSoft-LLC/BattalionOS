@@ -58,14 +58,25 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
     -> `{id, localPort}`; `ssh.tunnel_close {id}`; `ssh.tunnels`. Without `hostKey`, an unknown host key is refused with
     `host-key-unknown` and its fingerprint (show it, then call again with `hostKey`); the app's `known_hosts` is
     `<root>/ssh/<appId>/known_hosts`.
+    **Files** (OS-CAPS-2, `bos.ssh` 1.1): `ssh.upload {..., file, path, mode?, timeoutMs?, id?}` -> `{path, bytes, id}` and
+    `ssh.download {..., path, file, timeoutMs?, id?}` -> `{file, bytes, id}` stream a file between the server and the app's OWN
+    folder (`file` is a relative path there: no drive, no `..`; never another app's or the person's file), never through memory
+    or the call. The upload lands in `<path>.bos-part` (folders made), takes `mode` (`"600"`), is renamed over `<path>` and the
+    server's byte count is checked; the download lands in `<file>.bos-part` and is renamed only when every byte came. The
+    server needs a POSIX `sh` with `cat`, `wc`, `mkdir`, `mv` (no SFTP subsystem). `ssh.exec` takes `stdinFile` (a file of the
+    app's folder streamed as stdin) instead of inline `stdin` (base64, `maxStdinBytes` 512 KiB). While bytes move, the app hears
+    `ssh.progress` events `{id, op: "upload"|"download"|"exec", bytes, total, done, ok?}` (its own only).
   - **`net.*`** (permission `net.user-origins`): HTTP(S) requests the OS makes for the app, to origins the PERSON allowed at run
     time, so a server address someone types while using the app works without the server sending CORS headers and without the
     page's `connect-src` naming it. `net.request_origin {url, reason?}` -> `{origin, granted, localNet, insecure, asked}`: the OS
     shows its own prompt ("<app> wants to connect to <origin>"); a local network address (loopback, a private range, `localhost`,
     `*.local`, a one-label name) or a plain `http` origin carries a warning the person must tick before Allow works; the answer is
     kept per app until the person revokes it in Settings (or the app calls `net.forget_origin {origin}`); `net.origins` lists the
-    app's own. `net.fetch {url, method?, headers?, body? | bodyBase64?, timeoutMs?, as?: "text"|"base64"}` -> `{status,
-    statusText, headers (lowercase names), body | bodyBase64, url}`: only to a granted origin (else `origin`); any status is an
+    app's own. `net.fetch {url, method?, headers?, body? | bodyBase64? | bodyFile?, timeoutMs?, as?: "text"|"base64", saveTo?}` ->
+    `{status, statusText, headers (lowercase names), body | bodyBase64 | file + size, url}`: bytes go both ways as base64 (up to
+    `maxRequestBytes` / `maxResponseBytes`, 32 MiB each); bigger bodies are files in the app's own folder, streamed (OS-CAPS-2,
+    `bos.net` 1.2): `bodyFile` sends one as the request body, `saveTo` writes a 2xx answer's body to one (a non-2xx answer comes
+    back as a body and leaves the file alone), each up to `maxFileBytes` (1 GiB); only to a granted origin (else `origin`); any status is an
     answer (a 412 too); redirects are not followed; no cookies are kept; `host`, `content-length` and hop-by-hop headers are
     refused; the OS resolves the name itself and refuses a local address for an origin granted as public (`local-address`, so a
     DNS answer cannot open the person's network). Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS.
@@ -92,8 +103,10 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
   - **`optionalPermissions`** in the manifest: permissions the app uses when the OS offers them. An OS grants the ones it knows
     and ignores the rest (an OS from before SVC-APP-2 ignores the field and gives no `osUrl`), so one package installs on both;
     the app checks `osUrl` and falls back to its own way when it is absent.
-  Numbers are os.json settings: `caps` (`maxBodyBytes`, `maxWaitMs`, `maxEvents`, `maxInflight`), `keystore`, `ssh`, `net`
-  (`maxRequestBytes` 1 MiB, `maxResponseBytes` 4 MiB, `timeoutMs` 30000, `maxTimeoutMs` 120000, `promptTimeoutMs` 120000,
+  Numbers are os.json settings: `caps` (`maxBodyBytes` 48 MiB, `maxWaitMs`, `maxEvents`, `maxInflight`), `keystore`, `ssh`
+  (`connectTimeoutMs`, `execTimeoutMs`, `maxExecTimeoutMs`, `maxOutputBytes`, `maxStdinBytes` 512 KiB, `maxTunnelsPerApp`,
+  `maxTransferBytes` 4 GiB, `transferTimeoutMs` 1800000, `maxTransferTimeoutMs` 21600000, `progressEveryBytes` 1 MiB), `net`
+  (`maxRequestBytes` 32 MiB, `maxResponseBytes` 32 MiB, `maxFileBytes` 1 GiB, `timeoutMs` 30000, `maxTimeoutMs` 120000, `promptTimeoutMs` 120000,
   `maxOriginsPerApp` 32, `denyCooldownMs` 60000, `maxInflightPerApp` 8), `schedule` (`minMinutes` 5, `maxMinutes` 1440,
   `maxPerApp` 8).
 - **Ownership.** The worker is the OS's child. On Windows it is in a Job Object with KILL_ON_JOB_CLOSE: if the OS is killed,
@@ -119,13 +132,13 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.process` | run a program | `process.spawn` |
 | `bos.window` | the app's own windows | `window` |
 | `bos.files` | pickers and file calls | `files.user`, `files.read`, `files.write` |
-| `bos.net` | network, links, sign-in windows; 1.1: allowed origins, OS fetch, network changes | `network`, `login.window`, `net.user-origins` |
+| `bos.net` | network, links, sign-in windows; 1.1: allowed origins, OS fetch, network changes; 1.2: binary and file bodies, 32 MiB default caps | `network`, `login.window`, `net.user-origins` |
 | `bos.notify` | notices | `notifications` |
 | `bos.scan` | QR scan | `scan.code` |
 | `bos.phone` | phone calls | `phone.call` |
 | `bos.keystore` | `keystore.*`; 1.1: also from the page | `keystore` |
 | `bos.schedule` | `schedule.*`, `os_schedule` events: the OS timer wakes the app | `schedule` |
-| `bos.ssh` | `ssh.*` | `ssh` |
+| `bos.ssh` | `ssh.*`; 1.1: `ssh.upload` / `ssh.download`, `ssh.exec` `stdinFile`, `ssh.progress` events | `ssh` |
 | `bos.terminal` | `terminal.*`: a CLI or TUI in a BattalionOS terminal window (BOS-TERM-1) | `terminal` |
 | `bos.tools` | `tools.*`: the BattalionOS Path (find a tool by name, list them); manifest `cli` tools in the OS tools folder (OS-BIN-1) | none |
 | `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes | `armory.manage`, `armory.pc` |

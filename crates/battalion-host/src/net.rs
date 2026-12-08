@@ -13,6 +13,10 @@
 //!   granted as public that resolves to a local address is refused (`local-address`), so a DNS answer cannot turn a grant into a
 //!   way into the person's network. Redirects are not followed (the 3xx and its `location` go back to the app). No cookies are
 //!   kept. Hop-by-hop headers and `host` are refused.
+//! - **Large and binary bodies** (OS-CAPS-2, bos.net 1.2): `bodyBase64` / `as: "base64"` carry bytes in the call, up to
+//!   `maxRequestBytes` / `maxResponseBytes` (32 MiB each by default). Bigger ones travel as files in the app's own folder
+//!   ([`crate::appfiles`]), streamed and never held in memory: `bodyFile` sends a file as the request body, `saveTo` writes a 2xx
+//!   answer's body to a file (`{..., file, size}`, no `body`), both up to `maxFileBytes` (1 GiB by default).
 //! - **Limits** are os.json `net` settings ([`NetSettings`]): request and response size, timeouts, the prompt's wait, origins per
 //!   app, the quiet time after a refusal, requests at once per app.
 //!
@@ -49,19 +53,22 @@ pub struct NetSettings {
     pub deny_cooldown_ms: u64,
     /// Requests one app may have running at once.
     pub max_inflight_per_app: usize,
+    /// OS-CAPS-2: the largest `bodyFile` or `saveTo` file (bytes); streamed, never held in memory.
+    pub max_file_bytes: u64,
 }
 
 impl Default for NetSettings {
     fn default() -> Self {
         NetSettings {
-            max_request_bytes: 1024 * 1024,
-            max_response_bytes: 4 * 1024 * 1024,
+            max_request_bytes: 32 * 1024 * 1024,
+            max_response_bytes: 32 * 1024 * 1024,
             timeout_ms: 30_000,
             max_timeout_ms: 120_000,
             prompt_timeout_ms: 120_000,
             max_origins_per_app: 32,
             deny_cooldown_ms: 60_000,
             max_inflight_per_app: 8,
+            max_file_bytes: 1024 * 1024 * 1024,
         }
     }
 }
@@ -298,7 +305,7 @@ pub type OriginPrompter = dyn Fn(&OriginAsk, Duration) -> bool + Send + Sync;
 /// | `net.request_origin` | `url`, `reason`? | `{origin, granted, localNet, insecure, asked}`: the OS prompt unless already granted |
 /// | `net.origins` | | `{origins: [{origin, localNet, insecure, grantedAt}]}` |
 /// | `net.forget_origin` | `origin` (or a url) | `{removed}` |
-/// | `net.fetch` | `url`, `method`?, `headers`?, `body`? or `bodyBase64`?, `timeoutMs`?, `as`? (`text` or `base64`) | `{status, statusText, headers, body` or `bodyBase64, url}` |
+/// | `net.fetch` | `url`, `method`?, `headers`?, `body`? or `bodyBase64`? or `bodyFile`?, `timeoutMs`?, `as`? (`text` or `base64`), `saveTo`? | `{status, statusText, headers, body` or `bodyBase64` or `file, size, url}` |
 pub struct NetCap {
     grants: Arc<Grants>,
     settings: NetSettings,
@@ -306,6 +313,8 @@ pub struct NetCap {
     asking: Mutex<HashSet<String>>,
     denied: Mutex<HashMap<(String, String), Instant>>,
     inflight: Mutex<HashMap<String, usize>>,
+    /// OS-CAPS-2: where `bodyFile` and `saveTo` are found; `None` = those are refused (`unavailable`).
+    files: Option<Paths>,
 }
 
 /// Methods an app may send.
@@ -344,7 +353,17 @@ impl Drop for Slot<'_> {
 
 impl NetCap {
     pub fn new(grants: Arc<Grants>, settings: NetSettings, prompter: Option<Arc<OriginPrompter>>) -> NetCap {
-        NetCap { grants, settings, prompter, asking: Mutex::default(), denied: Mutex::default(), inflight: Mutex::default() }
+        NetCap { grants, settings, prompter, asking: Mutex::default(), denied: Mutex::default(), inflight: Mutex::default(), files: None }
+    }
+
+    /// OS-CAPS-2: serve `bodyFile` and `saveTo` from the apps' own folders under `paths`.
+    pub fn with_files(mut self, paths: Paths) -> NetCap {
+        self.files = Some(paths);
+        self
+    }
+
+    fn files(&self) -> Result<&Paths, CapError> {
+        self.files.as_ref().ok_or_else(|| CapError::new("unavailable", "this OS does not stream net.fetch bodies from files here"))
     }
 
     fn request_origin(&self, caller: &Caller, args: &Value) -> Result<Value, CapError> {
@@ -415,15 +434,39 @@ impl NetCap {
             }
             Some(_) => return Err(CapError::bad_args("headers is an object of strings")),
         }
+        let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+        if [given("body"), given("bodyBase64"), given("bodyFile")].iter().filter(|g| **g).count() > 1 {
+            return Err(CapError::bad_args("give one of body (text), bodyBase64 or bodyFile"));
+        }
         let body: Option<Vec<u8>> = match (args.get("body"), args.get("bodyBase64")) {
-            (Some(Value::String(s)), None) => Some(s.as_bytes().to_vec()),
-            (None, Some(Value::String(s))) => Some(b64.decode(s).map_err(|_| CapError::bad_args("bodyBase64 must be base64"))?),
+            (Some(Value::String(s)), _) => Some(s.as_bytes().to_vec()),
+            (_, Some(Value::String(s))) => Some(b64.decode(s).map_err(|_| CapError::bad_args("bodyBase64 must be base64"))?),
             (None | Some(Value::Null), None | Some(Value::Null)) => None,
-            _ => return Err(CapError::bad_args("give body (text) or bodyBase64, not both")),
+            _ => return Err(CapError::bad_args("body is text and bodyBase64 is base64 text")),
         };
         if body.as_ref().is_some_and(|b| b.len() > self.settings.max_request_bytes) {
-            return Err(CapError::new("too-large", format!("a request body is at most {} bytes", self.settings.max_request_bytes)));
+            return Err(CapError::new("too-large", format!("a request body is at most {} bytes (net.maxRequestBytes); send a bigger one as bodyFile", self.settings.max_request_bytes)));
         }
+        let body_file = match args.get("bodyFile") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(rel)) => {
+                let (path, size) = crate::appfiles::for_read(self.files()?, &caller.id, rel, "bodyFile")?;
+                if size > self.settings.max_file_bytes {
+                    return Err(CapError::new("too-large", format!("a bodyFile is at most {} bytes (net.maxFileBytes)", self.settings.max_file_bytes)));
+                }
+                Some((path, size))
+            }
+            Some(_) => return Err(CapError::bad_args("bodyFile is a path in the app's own folder")),
+        };
+        let save_to = match args.get("saveTo") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(rel)) => {
+                crate::appfiles::check_name(rel, "saveTo")?;
+                self.files()?;
+                Some(rel.clone())
+            }
+            Some(_) => return Err(CapError::bad_args("saveTo is a path in the app's own folder")),
+        };
         let as_b64 = match args.get("as").and_then(Value::as_str) {
             None | Some("text") => false,
             Some("base64") => true,
@@ -443,9 +486,13 @@ impl NetCap {
         for (k, v) in &headers {
             req = req.set(k, v);
         }
-        let sent = match &body {
-            Some(b) => req.send_bytes(b),
-            None => req.call(),
+        let sent = match (&body, &body_file) {
+            (Some(b), _) => req.send_bytes(b),
+            (None, Some((path, size))) => {
+                let f = std::fs::File::open(path).map_err(|e| CapError::new("failed", format!("bodyFile: {e}")))?;
+                req.set("Content-Length", &size.to_string()).send(f.take(*size))
+            }
+            (None, None) => req.call(),
         };
         let res = match sent {
             Ok(r) => r,
@@ -462,11 +509,24 @@ impl NetCap {
             }
             hs.insert(lower, Value::String(res.all(&name).join(", ")));
         }
+        if let Some(rel) = save_to.filter(|_| (200..300).contains(&status)) {
+            let max = self.settings.max_file_bytes;
+            let part = crate::appfiles::for_write(self.files()?, &caller.id, &rel, "saveTo")?;
+            let mut out = std::fs::File::create(&part.part).map_err(|e| CapError::new("failed", format!("saveTo: {e}")))?;
+            let size = std::io::copy(&mut res.into_reader().take(max + 1), &mut out).map_err(|e| CapError::new("failed", format!("reading the answer of {} failed: {e}", o.text)))?;
+            if size > max {
+                return Err(CapError::new("too-large", format!("the answer of {} is over {max} bytes (net.maxFileBytes)", o.text)));
+            }
+            out.sync_all().map_err(|e| CapError::new("failed", format!("saveTo: {e}")))?;
+            drop(out);
+            part.commit()?;
+            return Ok(json!({"status": status, "statusText": status_text, "headers": hs, "url": u.as_str(), "file": rel, "size": size}));
+        }
         let mut bytes = Vec::new();
         let max = self.settings.max_response_bytes;
         res.into_reader().take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| CapError::new("failed", format!("reading the answer of {} failed: {e}", o.text)))?;
         if bytes.len() > max {
-            return Err(CapError::new("too-large", format!("the answer of {} is over {max} bytes", o.text)));
+            return Err(CapError::new("too-large", format!("the answer of {} is over {max} bytes (net.maxResponseBytes); take a bigger one with saveTo", o.text)));
         }
         let mut out = json!({"status": status, "statusText": status_text, "headers": hs, "url": u.as_str()});
         if as_b64 {
@@ -693,5 +753,58 @@ mod tests {
         let g = Grants::open(&Paths::new(dir.path()));
         g.add("bb", Grant { origin: base.clone(), local_net: false, insecure: true, granted_at: 1 }, 8).unwrap();
         assert_eq!(c.call(&caller("bb"), "net.fetch", &json!({"url": format!("{base}/p")})).unwrap_err().code, "local-address");
+    }
+
+    /// OS-CAPS-2: binary bodies past the old 1 MiB cap both ways (base64 in the call), and bigger ones streamed from and to
+    /// files in the app's own folder (`bodyFile`, `saveTo`); a non-2xx answer is never saved over the file.
+    #[test]
+    fn binary_and_file_bodies_go_both_ways() {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for mut req in server.incoming_requests() {
+                let mut body = Vec::new();
+                let _ = req.as_reader().read_to_end(&mut body);
+                let status = if req.url() == "/missing" { 404 } else { 200 };
+                let _ = req.respond(tiny_http::Response::from_data(body).with_status_code(status));
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = cap(dir.path(), true);
+        let c = c.with_files(Paths::new(dir.path()));
+        let a = caller("aa");
+        let base = format!("http://127.0.0.1:{port}");
+        c.call(&a, "net.request_origin", &json!({"url": base})).unwrap();
+        let bytes: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let r = c.call(&a, "net.fetch", &json!({"url": format!("{base}/echo"), "method": "POST", "bodyBase64": b64.encode(&bytes), "as": "base64"})).unwrap();
+        assert_eq!(b64.decode(r["bodyBase64"].as_str().unwrap()).unwrap(), bytes, "3 MiB of bytes both ways, unchanged");
+        // A file body, saved to a file.
+        let data = dir.path().join("data").join("aa");
+        std::fs::create_dir_all(data.join("in")).unwrap();
+        std::fs::write(data.join("in/upload.bin"), &bytes).unwrap();
+        let r = c.call(&a, "net.fetch", &json!({"url": format!("{base}/echo"), "method": "PUT", "bodyFile": "in/upload.bin", "saveTo": "out/answer.bin"})).unwrap();
+        assert_eq!((r["status"].clone(), r["file"].clone(), r["size"].clone()), (json!(200), json!("out/answer.bin"), json!(bytes.len())));
+        assert!(r.get("body").is_none());
+        assert_eq!(std::fs::read(data.join("out/answer.bin")).unwrap(), bytes);
+        // An error answer comes back as a body and leaves the file alone.
+        let r = c.call(&a, "net.fetch", &json!({"url": format!("{base}/missing"), "method": "POST", "body": "nope", "saveTo": "out/answer.bin"})).unwrap();
+        assert_eq!((r["status"].clone(), r["body"].clone()), (json!(404), json!("nope")));
+        assert_eq!(std::fs::read(data.join("out/answer.bin")).unwrap(), bytes);
+        let bad = |args: Value| c.call(&a, "net.fetch", &args).unwrap_err().code;
+        assert_eq!(bad(json!({"url": base, "bodyFile": "../bb/x"})), "bad-args");
+        assert_eq!(bad(json!({"url": base, "saveTo": "/etc/x"})), "bad-args");
+        assert_eq!(bad(json!({"url": base, "bodyFile": "none.bin"})), "not-found");
+        assert_eq!(bad(json!({"url": base, "body": "a", "bodyFile": "in/upload.bin"})), "bad-args");
+        // The caps are settings.
+        let small = NetCap::new(Arc::new(Grants::open(&Paths::new(dir.path()))), NetSettings { max_file_bytes: 1024, ..NetSettings::default() }, None).with_files(Paths::new(dir.path()));
+        assert_eq!(small.call(&a, "net.fetch", &json!({"url": base, "method": "POST", "bodyFile": "in/upload.bin"})).unwrap_err().code, "too-large");
+        assert_eq!(small.call(&a, "net.fetch", &json!({"url": format!("{base}/echo"), "method": "POST", "body": "x".repeat(2048), "saveTo": "out/small.bin"})).unwrap_err().code, "too-large");
+        assert!(!data.join("out/small.bin").exists() && !data.join("out/small.bin.bos-part").exists());
+        // No files without the OS's folders.
+        let (plain, _) = cap(dir.path(), true);
+        assert_eq!(plain.call(&a, "net.fetch", &json!({"url": base, "bodyFile": "in/upload.bin"})).unwrap_err().code, "unavailable");
+        assert!(NetSettings::default().max_request_bytes >= 32 * 1024 * 1024 && NetSettings::default().max_response_bytes >= 32 * 1024 * 1024);
     }
 }

@@ -96,8 +96,8 @@ There is no in-process function API: the library's ABI is `battalion_abi_version
 |---|---|---|---|
 | `bos.sidecar` | 1.0.0 | none | the process part, this server and its events |
 | `bos.keystore` | 1.1.0 (1.0.0 still served) | `keystore` | `keystore.status`, `key {name, use: sign\|ssh}`, `public {name}`, `sign {name, data, comment}`, `ssh_sign {name, data}`, `value_put {name, value}`, `value_get {name}`, `remove {name}`, `list`, `unlock_prompt {reason?}` |
-| `bos.ssh` | 1.0.0 | `ssh` | `ssh.key`, `ssh.exec`, ... ([app-abi.md](../app-abi.md)) |
-| `bos.net` | 1.1.0 | `network`, `login.window`, `net.user-origins` | `net.*` |
+| `bos.ssh` | 1.1.0 | `ssh` | `ssh.key`, `ssh.exec`, `ssh.upload`, `ssh.download`, ... ([app-abi.md](../app-abi.md)) |
+| `bos.net` | 1.2.0 | `network`, `login.window`, `net.user-origins` | `net.*` (1.2: `bodyFile`, `saveTo`) |
 | `bos.schedule` | 1.0.0 | `schedule` | `schedule.*` |
 | `bos.tools` | 1.0.0 | none | `tools.find {name}`, `tools.list` |
 | `bos.terminal` | 1.0.0 | `terminal` | `terminal.open {command, args?, cwd?, title?, env?}` -> `{terminal, title}`, `terminal.close {terminal}` |

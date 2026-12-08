@@ -87,12 +87,16 @@ export interface NetRequest {
   url: string;
   method?: string;
   headers?: Record<string, string>;
-  /** A text body; or `bodyBase64` for bytes. */
+  /** A text body; or `bodyBase64` for bytes (up to net.maxRequestBytes, 32 MiB); or `bodyFile` (bos.net 1.2). */
   body?: string;
   bodyBase64?: string;
+  /** bos.net 1.2: a file in the app's own folder (relative path), streamed as the body (up to net.maxFileBytes). */
+  bodyFile?: string;
   timeoutMs?: number;
   /** `text` (default) or `base64` for the response body. */
   as?: "text" | "base64";
+  /** bos.net 1.2: write a 2xx answer's body to this file in the app's own folder instead of returning it. */
+  saveTo?: string;
 }
 export interface NetResponse {
   status: number;
@@ -101,6 +105,9 @@ export interface NetResponse {
   headers: Record<string, string>;
   body?: string;
   bodyBase64?: string;
+  /** bos.net 1.2: with `saveTo`, the file written and its size; no body then. */
+  file?: string;
+  size?: number;
   url: string;
 }
 export interface NetApi {
