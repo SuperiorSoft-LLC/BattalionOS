@@ -576,3 +576,161 @@ fn an_os_rollback_after_a_rotated_update_keeps_the_new_key() {
     assert_eq!(ed_pin(&w.paths, &line(8)).unwrap().version, 2);
     old_build.exit_os();
 }
+
+// ---- OS-LOCAL-CHANNEL-1: the `local` channel reads os/latest.json from the local repos; the pinned key still decides. ------
+
+/// A `.minisig` (base64 of it, as `latest.json` holds it) by `sk` under the key id `id`: the local repo's LocalTest key has its
+/// own id, so the refusal can name it.
+fn sign_id(sk: &SigningKey, id: [u8; 8], data: &[u8]) -> String {
+    let hash = Blake2b512::digest(data);
+    let sig = sk.sign(&hash).to_bytes();
+    let mut bin = b"ED".to_vec();
+    bin.extend_from_slice(&id);
+    bin.extend_from_slice(&sig);
+    let mut g = sig.to_vec();
+    g.extend_from_slice(b"t");
+    let global = sk.sign(&g).to_bytes();
+    b64(format!("untrusted comment: test\n{}\ntrusted comment: t\n{}\n", b64(&bin), b64(&global)).as_bytes())
+}
+
+impl World {
+    /// A local repo named `name` (the Armory's Local repos list) with `os/latest.json` offering `ver`; its installer at
+    /// `os/<ver>/BattalionOS.msi`, the feed naming it as `url` (`None`: the relative path `<ver>/BattalionOS.msi`).
+    fn local_os(&self, a: &Armory, name: &str, ver: &str, sig: impl Fn(&[u8]) -> String, url: Option<String>) -> PathBuf {
+        let dir = match a.local_repos().into_iter().find(|r| r.name == name) {
+            Some(r) => r.dir,
+            None => a.add_local_repo(name).unwrap().dir,
+        };
+        let os = dir.join("os");
+        std::fs::create_dir_all(os.join(ver)).unwrap();
+        let msi = format!("pretend installer {ver}").into_bytes();
+        std::fs::write(os.join(ver).join("BattalionOS.msi"), &msi).unwrap();
+        let latest = serde_json::json!({ "version": ver, "notes": name,
+            "platforms": { "windows-x86_64": { "signature": sig(&msi), "url": url.unwrap_or(format!("{ver}/BattalionOS.msi")) } } });
+        std::fs::write(os.join("latest.json"), latest.to_string()).unwrap();
+        dir
+    }
+    fn os_feed(&self) -> OsFeed {
+        // The release feed itself is never read by the local channel: it only carries the build's key.
+        OsFeed { url: file_url(&self.root.join("no-release-feed.json")), pubkey: pubkey(&key(7)), platform: "windows-x86_64".into() }
+    }
+}
+
+#[test]
+fn the_local_channel_is_offered_only_with_a_local_repo_and_picks_the_newest_version() {
+    let w = World::new("local-pick");
+    let a = w.armory();
+    assert_eq!(a.os_channels(), ["stable", "prerelease"], "no local repo: no local channel");
+    assert!(matches!(a.set_os_channel("local"), Err(ArmoryError::NoChannel { .. })));
+    w.local_os(&a, "Builds A", "0.2.19", |m| sign(&key(7), m), None);
+    w.local_os(&a, "Builds B", "0.2.21", |m| sign(&key(7), m), None);
+    w.local_os(&a, "Builds C", "0.2.20", |m| sign(&key(7), m), None);
+    a.add_local_repo("No OS here").unwrap();
+    assert_eq!(a.os_channels(), ["stable", "prerelease", "local"]);
+    a.set_os_channel("local").unwrap();
+    assert_eq!(w.armory().os_channel(), "local", "kept across starts");
+    let feed = w.os_feed();
+    let u = a.os_check_local(&feed, "0.2.18").unwrap().expect("a newer local build is offered");
+    assert_eq!(u.version, "0.2.21", "the newest of every repo's os/latest.json");
+    assert!(u.local && u.url.starts_with("file:"), "{}", u.url);
+    assert_eq!(a.os_check_local(&feed, "0.2.21").unwrap(), None, "same is not offered");
+    // The installer verifies under the pinned key and is staged.
+    let msi = a.os_stage(&feed, &u, &mut |_, _| {}).unwrap();
+    assert_eq!(std::fs::read(&msi).unwrap(), b"pretend installer 0.2.21");
+    a.exit_os();
+}
+
+#[test]
+fn the_local_channel_refuses_a_localtest_key_and_never_takes_a_key_from_the_feed() {
+    let w = World::new("local-key");
+    let a = w.armory();
+    w.running_app("alpha", &a.supervisor());
+    let pid = a.supervisor().status("alpha").unwrap().pid.unwrap();
+    let feed = w.os_feed();
+    // A LocalTest build: another key, another key id.
+    let test_id = [1, 2, 3, 4, 5, 6, 7, 8];
+    let dir = w.local_os(&a, "Local", "0.90.1", |m| sign_id(&key(8), test_id, m), None);
+    let u = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    let e = a.os_prepare(&feed, &u, &mut |_, _| {}).unwrap_err().to_string();
+    assert!(e.contains("0807060504030201") && e.contains(&format!("{:016X}", u64::from_le_bytes(KEY_ID))), "names both key ids: {e}");
+    assert!(e.contains("never brings its own key") && e.contains("LocalTest"), "says why: {e}");
+    assert_eq!(a.supervisor().status("alpha").unwrap().pid, Some(pid), "the app was not touched");
+    assert_eq!(std::fs::read_dir(w.paths.staging()).map(|d| d.count()).unwrap_or(0), 0, "no installer left");
+    // The same key id but a wrong key (a forged id) still fails the signature itself.
+    w.local_os(&a, "Local", "0.90.2", |m| sign(&key(8), m), None);
+    let u = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    assert!(matches!(a.os_prepare(&feed, &u, &mut |_, _| {}).unwrap_err(), ArmoryError::BadSignature(_)));
+    // A feed that carries a key rotation to its own key: the record is dropped, so the install is still refused.
+    let mut l: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("os/latest.json")).unwrap()).unwrap();
+    l["publicKeyRotations"] = serde_json::json!([{ "alg": "minisign-ed25519", "key": "y", "version": 2, "prevAlg": "minisign-ed25519", "prevKey": "x", "signature": "z" }]);
+    std::fs::write(dir.join("os/latest.json"), l.to_string()).unwrap();
+    let u = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    assert!(u.ed_rotations.is_empty() && u.rotations.is_empty() && u.intro.is_none(), "a local feed never brings a key");
+    assert!(a.os_prepare(&feed, &u, &mut |_, _| {}).is_err());
+    assert!(!w.paths.root().join("os-key.json").exists(), "the pin never moved");
+    assert_eq!(a.supervisor().status("alpha").unwrap().pid, Some(pid));
+    a.exit_os();
+}
+
+#[test]
+fn the_local_channel_refuses_a_non_loopback_http_or_a_file_outside_the_repo() {
+    use battalion_host::armory::osupdate::is_strict_loopback_http;
+    for ok in ["http://127.0.0.1:18000/os/0.2.19/x.msi", "http://127.0.0.1/x", "http://[::1]:8080/x"] {
+        assert!(is_strict_loopback_http(ok), "{ok}");
+    }
+    // LAN hosts, built here so the publish scan's private-address rule does not read them as a leaked address.
+    let lan = [format!("http://{}.168.1.20:18000/x.msi", 192), format!("http://{}.0.0.5/x", 10)];
+    for bad in lan.iter().map(String::as_str).chain([
+        "http://localhost:18000/x",
+        "http://127.0.0.1.evil.example/x",
+        "http://user@127.0.0.1/x",
+        "http://127.0.0.1:/x",
+        "http://127.0.0.1:80x/x",
+        "http://[::1]x/x",
+        "https://127.0.0.1/x",
+        "http://example.com/x",
+    ]) {
+        assert!(!is_strict_loopback_http(bad), "{bad}");
+    }
+    let w = World::new("local-url");
+    let a = w.armory();
+    let feed = w.os_feed();
+    let outside = w.root.join("outside.msi");
+    std::fs::write(&outside, b"x").unwrap();
+    for url in [format!("http://{}.168.1.20:18000/os/0.2.19/BattalionOS.msi", 192), "https://example.com/BattalionOS.msi".into(), "http://localhost:18000/a.msi".into(), file_url(&outside), "../../../outside.msi".into(), "ftp://127.0.0.1/a.msi".into()] {
+        w.local_os(&a, "Local", "0.2.19", |m| sign(&key(7), m), Some(url.clone()));
+        assert!(matches!(a.os_check_local(&feed, "0.2.18"), Err(ArmoryError::Feed(_))), "{url} is refused");
+    }
+    // A loopback url is kept as it is (the download itself goes through the local channel's own fetcher).
+    w.local_os(&a, "Local", "0.2.19", |m| sign(&key(7), m), Some("http://127.0.0.1:1/os/0.2.19/BattalionOS.msi".into()));
+    assert_eq!(a.os_check_local(&feed, "0.2.18").unwrap().unwrap().url, "http://127.0.0.1:1/os/0.2.19/BattalionOS.msi");
+    // No local repo with an OS feed: an error the caller keeps quiet about, as on stable.
+    let w2 = World::new("local-none");
+    let a2 = w2.armory();
+    a2.add_local_repo("Apps only").unwrap();
+    assert!(matches!(a2.os_check_local(&w2.os_feed(), "0.2.18"), Err(ArmoryError::Feed(_))));
+    a.exit_os();
+    a2.exit_os();
+}
+
+#[test]
+fn stable_and_prerelease_are_unchanged_by_a_local_repo() {
+    let w = World::new("local-stable");
+    let a = w.armory();
+    w.local_os(&a, "Local", "0.9.0", |m| sign(&key(7), m), None);
+    let feed = w.publish("0.2.0", 7, false);
+    assert_eq!(a.os_channel(), "stable", "a local repo does not move the channel");
+    let u = a.os_check(&feed, "0.1.0").unwrap().unwrap();
+    assert_eq!(u.version, "0.2.0", "stable reads the release feed only");
+    assert!(!u.local);
+    let p5 = w.latest_at("p5.json", "0.2.5", 7);
+    let list = w.releases(&[("v0.2.5", true, false, Some(&p5))]);
+    assert_eq!(a.os_check_prerelease(&feed, &list, "0.1.0").unwrap().unwrap().version, "0.2.5", "prerelease ignores the local feed");
+    // A device left on `local` reads as stable once its last local repo is gone.
+    a.set_os_channel("local").unwrap();
+    for r in a.local_repos() {
+        a.remove_local_repo(&r.name).unwrap();
+    }
+    assert_eq!(a.os_channel(), "stable");
+    a.exit_os();
+}

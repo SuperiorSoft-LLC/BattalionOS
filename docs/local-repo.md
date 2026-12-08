@@ -127,3 +127,26 @@ pwsh scripts/bos-dev.ps1 -LocalRepo [-App <folder>]
 `-LocalRepo` passes the local feed and key as `-TestUpdateEnv` (so the dev OS builds with `test-update`) and writes the
 local catalog and the loopback-http setting into `<DevRoot>\os\os.json`. The Armory of that dev OS lists the local apps and
 checks the local feed. The full install, update and relaunch needs an installed MSI: use `demo` (or `install` + `update`).
+
+## A release BattalionOS takes a release build from a local repo (the `local` OS channel)
+
+OS-LOCAL-CHANNEL-1. A release BattalionOS has a third OS update channel, `local`, offered in the Armory's BattalionOS row only
+while at least one local repo is added (Armory > Local repos). It reads `os/latest.json` from every local repo and offers the
+newest version. Nothing about trust changes:
+
+- the installer must verify under the OS release key this device pins (`os-key.json`, else the build's); a local feed never
+  brings a key (its `publicKeyPq`, `publicKeyPqRotations` and `publicKeyRotations` are dropped);
+- an installer signed by any other key (the LocalTest key above) is refused before it is read, with a message naming both keys;
+- the installer url is a path relative to the feed or a `file:` url inside the repo, or loopback http on `127.0.0.1` / `[::1]`
+  with no redirect. A LAN or remote http host, https, `localhost` and anything outside the repo folder are refused.
+
+To publish a CI-signed release MSI for it (the MSI, its `.msi.sig`, and the CI `latest.json` when it is beside them):
+
+```powershell
+scripts/local-os-repo.ps1 publish-release -Msi <folder>\BattalionOS_0.2.19_x64_en-US.msi
+```
+
+It writes `<ReleaseRoot>\os\<version>\` and `<ReleaseRoot>\os\latest.json` (default `ReleaseRoot`:
+`%USERPROFILE%\BattalionOS Files\Dev\local-os-release`, never the test repo, so the 0.90.x test feed is untouched) and an
+empty `catalog.json` so the folder can be linked: Armory > Local repos > Add folder..., then BattalionOS > Channel: `local`.
+An MSI signed by the local test key is refused.

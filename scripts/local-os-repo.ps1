@@ -7,6 +7,12 @@
 #   scripts/local-os-repo.ps1 build -Version 0.90.1 [-Ref <branch|commit>] [-NoPublish] [-Notes '...']
 #                                                                    build the OS MSI from a ref, sign it, write os\<v>\latest.json
 #   scripts/local-os-repo.ps1 publish -Version 0.90.1                os\latest.json now offers that build
+#   scripts/local-os-repo.ps1 publish-release -Msi <CI-signed .msi> [-Sig <.msi.sig>] [-Feed <CI latest.json>] [-Version v]
+#                             [-ReleaseRoot <folder>]                OS-LOCAL-CHANNEL-1: place a CI-signed RELEASE MSI in a local repo
+#                                                                    and write its os\latest.json for the `local` OS channel (a release
+#                                                                    BattalionOS: Armory > Local repos, then Channel: local). Its own
+#                                                                    folder (default ...\Dev\local-os-release), never the 0.90.x test
+#                                                                    feed's, so the two never collide. The LOCAL TEST key is refused.
 #   scripts/local-os-repo.ps1 catalog [-BuildApps] [-Linkable]       pack the apps of apps.json, sign them, write catalog.json
 #                                                                    -Linkable: relative urls only, so a release BattalionOS can
 #                                                                    link this folder (Armory > Local repos > Add folder...)
@@ -30,7 +36,7 @@
 # build (cargo feature `test-update`) reads the local feed and trusts the local key; a release build has no such door
 # (crates/battalion-desktop/tests/local_repo_guard.rs). Loopback only. Processes are stopped by pid, never by image name.
 param(
-    [Parameter(Position = 0, Mandatory)][ValidateSet('keys', 'build', 'publish', 'catalog', 'serve', 'stop', 'install', 'start', 'update', 'check', 'demo', 'status', 'clean')][string]$Command,
+    [Parameter(Position = 0, Mandatory)][ValidateSet('keys', 'build', 'publish', 'publish-release', 'catalog', 'serve', 'stop', 'install', 'start', 'update', 'check', 'demo', 'status', 'clean')][string]$Command,
     [string]$Root = (Join-Path $env:USERPROFILE 'BattalionOS Files\Dev\local-repo'),
     [int]$Port = 18981,
     [int]$PollSec = 5,
@@ -49,8 +55,13 @@ param(
     [switch]$Build,
     [switch]$Everything,
     [int]$MinFreeGb = 10,
-    [int]$WaitSec = 240
+    [int]$WaitSec = 240,
+    [string]$Msi,
+    [string]$Sig,
+    [string]$Feed,
+    [string]$ReleaseRoot = (Join-Path $env:USERPROFILE 'BattalionOS Files\Dev\local-os-release')
 )
+$notesGiven = $PSBoundParameters.ContainsKey('Notes')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $here = Join-Path $PSScriptRoot 'local-repo'
@@ -114,6 +125,63 @@ function Do-Publish([string]$v) {
     if (-not (Test-Path $l)) { Fail "no build $v in $osDir (build it first)" }
     Copy-Item -LiteralPath $l "$osDir\latest.json.tmp" -Force; Move-Item "$osDir\latest.json.tmp" (Join-Path $osDir 'latest.json') -Force
     Say "published $v : $base/os/latest.json now offers it"
+}
+
+# OS-LOCAL-CHANNEL-1: the minisign key id (16 upper-case hex digits, as minisign prints it) of a .pub or .minisig text.
+function Key-Id([string]$text) {
+    $line = @($text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(untrusted|trusted) comment' })[0]
+    if (-not $line) { return $null }
+    try { $b = [Convert]::FromBase64String($line) } catch { return $null }
+    if ($b.Length -lt 10) { return $null }
+    $id = $b[2..9]; [array]::Reverse($id)
+    ($id | ForEach-Object { $_.ToString('X2') }) -join ''
+}
+
+# OS-LOCAL-CHANNEL-1: a CI-signed release MSI into <ReleaseRoot>\os\<v>\ and <ReleaseRoot>\os\latest.json naming it by a path
+# relative to the feed (what a release BattalionOS's `local` channel reads: a file inside the repo, verified under the release key
+# it pins). The signature is the CI's .sig as is; a feed never carries a key. The 0.90.x test flow (build/publish, $Root) is not
+# touched: this writes only under -ReleaseRoot, which must be another folder.
+function Do-PublishRelease {
+    foreach ($bad in 'battalionos-signing', '.infantry-keys') { if ($ReleaseRoot -like "*$bad*") { Fail "refused: $ReleaseRoot is inside $bad" } }
+    if (-not $Msi) { Fail 'publish-release needs -Msi <the CI-signed BattalionOS MSI> (its .sig beside it, or -Sig)' }
+    if (-not (Test-Path -LiteralPath $Msi -PathType Leaf)) { Fail "no MSI at $Msi" }
+    $m = (Resolve-Path -LiteralPath $Msi).Path
+    $sigPath = if ($Sig) { $Sig } else { "$m.sig" }
+    if (-not (Test-Path -LiteralPath $sigPath -PathType Leaf)) { Fail "no signature at $sigPath (the CI release writes <msi>.sig beside the MSI; pass -Sig)" }
+    $sigB64 = (Get-Content -LiteralPath $sigPath -Raw).Trim()
+    try { $sigText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sigB64)) } catch { $sigText = '' }
+    $sigId = Key-Id $sigText
+    if (-not $sigId) { Fail "$sigPath is not a minisign signature (base64 of a .minisig, as the CI release writes it)" }
+    if ((Test-Path $pub) -and (Key-Id (Get-Content $pub -Raw)) -eq $sigId) { Fail "refused: $m is signed by the LOCAL TEST key ($sigId). publish-release takes a CI-signed release MSI; a 0.90.x test build uses build/publish" }
+    New-Item -ItemType Directory -Force $ReleaseRoot | Out-Null
+    $rr = (Resolve-Path $ReleaseRoot).Path
+    if ($rr.TrimEnd('\') -ieq $Root.TrimEnd('\')) { Fail "refused: -ReleaseRoot is the test repo ($Root); its os\latest.json is the 0.90.x test feed. Use another folder" }
+    # What the CI feed says (version, notes, the PQ signature of THIS installer), when its latest.json is given or beside the MSI.
+    $ver = $Version; $n = $Notes; $extra = [ordered]@{}
+    $ci = if ($Feed) { $Feed } else { Join-Path (Split-Path $m) 'latest.json' }
+    if (Test-Path -LiteralPath $ci -PathType Leaf) {
+        $l = Get-Content -LiteralPath $ci -Raw | ConvertFrom-Json
+        if (-not $ver) { $ver = $l.version }
+        if ($l.notes -and -not $notesGiven) { $n = $l.notes }
+        $p = $l.platforms.'windows-x86_64-msi'; if (-not $p) { $p = $l.platforms.'windows-x86_64' }
+        if ($p -and "$($p.signature)".Trim() -eq $sigB64) { foreach ($k in 'sigAlg', 'signaturePq') { if ($p.$k) { $extra[$k] = $p.$k } } }
+        elseif ($Feed) { Fail "$ci does not carry the signature in $sigPath (another build's feed?)" }
+    }
+    if (-not $ver) { Fail 'publish-release needs -Version (no CI latest.json beside the MSI to read it from)' }
+    $ver = $ver.TrimStart('v')
+    if ($ver -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { Fail "-Version '$ver' is not major.minor.patch[-pre]" }
+    $osR = Join-Path $rr 'os'; $dir = Join-Path $osR $ver; $name = Split-Path $m -Leaf
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item -LiteralPath $m (Join-Path $dir $name) -Force
+    [IO.File]::WriteAllText((Join-Path $dir "$name.sig"), $sigB64)
+    $plat = [ordered]@{ signature = $sigB64; url = "$ver/$name" }
+    foreach ($k in $extra.Keys) { $plat[$k] = $extra[$k] }
+    Write-Json ([ordered]@{ version = $ver; notes = $n; pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); platforms = [ordered]@{ 'windows-x86_64' = $plat } }) (Join-Path $dir 'latest.json')
+    Copy-Item -LiteralPath (Join-Path $dir 'latest.json') "$osR\latest.json.tmp" -Force; Move-Item "$osR\latest.json.tmp" (Join-Path $osR 'latest.json') -Force
+    # A folder Armory > Local repos > Add folder... accepts holds a catalog.json; an empty one lists no app.
+    if (-not (Test-Path (Join-Path $rr 'catalog.json'))) { Write-Json ([ordered]@{ schema = 2; apps = @() }) (Join-Path $rr 'catalog.json') }
+    Say "published release $ver (signed by key $sigId) : $osR\latest.json now offers it to the local OS channel"
+    Say "on the release BattalionOS: Armory > Local repos > Add folder... $rr, then BattalionOS > Channel: local"
 }
 
 function Do-Build([string]$v) {
@@ -455,6 +523,7 @@ switch ($Command) {
     'keys' { Do-Keys }
     'build' { if (-not $Version) { Fail 'build needs -Version' }; Do-Build $Version }
     'publish' { if (-not $Version) { Fail 'publish needs -Version' }; Do-Publish $Version }
+    'publish-release' { Do-PublishRelease }
     'catalog' { Do-Catalog }
     'serve' { Do-Serve }
     'stop' { Do-Stop }

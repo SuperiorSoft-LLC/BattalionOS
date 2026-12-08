@@ -1429,8 +1429,7 @@ pub(crate) async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
     let a = host.armory.clone();
     let (busy, running) = blocking(move || (a.os_busy_apps(), a.os_running_apps())).await.unwrap_or_default();
     let a = host.armory.clone();
-    let channel = blocking(move || a.os_channel()).await.unwrap_or_else(|_| "stable".into());
-    let channels = battalion_host::armory::osupdate::OS_CHANNELS;
+    let (channel, channels) = blocking(move || (a.os_channel(), a.os_channels())).await.unwrap_or_else(|_| ("stable".into(), battalion_host::armory::osupdate::OS_CHANNELS.to_vec()));
     json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running, "channel": channel, "channels": channels})
 }
 
@@ -1455,10 +1454,12 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
     let Some(feed) = crate::osupdate::feed() else { return };
     let (a, cur) = (host.armory.clone(), os_version(app));
     // BOS-NIGHTLY-CHANNEL-1: the prerelease channel also reads the newest pre-release; stable reads the feed alone, as before.
+    // OS-LOCAL-CHANNEL-1: the local channel reads os/latest.json from the local repos; the installer still needs the pinned key.
     let list = crate::osupdate::prerelease_list();
     // Only a real read changes what is known: "nothing newer" clears it, an error (no feed, 404, offline) keeps it.
-    match blocking(move || match list {
-        Some(l) if a.os_channel() == "prerelease" => a.os_check_prerelease(&feed, &l, &cur),
+    match blocking(move || match (a.os_channel().as_str(), list) {
+        (battalion_host::armory::osupdate::OS_LOCAL_CHANNEL, _) => a.os_check_local(&feed, &cur),
+        ("prerelease", Some(l)) => a.os_check_prerelease(&feed, &l, &cur),
         _ => a.os_check(&feed, &cur),
     })
     .await
@@ -1472,7 +1473,7 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
 }
 
 /// BOS-NIGHTLY-CHANNEL-1: put the OS on another update channel (`stable` or `prerelease`, the names an app's channel picker
-/// uses), then check again at once. What the old channel offered is dropped first, so a stable OS never keeps a pre-release
+/// uses; OS-LOCAL-CHANNEL-1: or `local` while a local repo is added), then check again at once. What the old channel offered is dropped first, so a stable OS never keeps a pre-release
 /// offer. Nothing is installed here; the update itself still needs the person's confirm and the pinned key.
 #[tauri::command]
 pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, channel: String) -> R<Value> {

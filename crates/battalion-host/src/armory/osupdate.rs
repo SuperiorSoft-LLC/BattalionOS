@@ -49,6 +49,11 @@ pub struct OsUpdate {
     /// SIG-ROT-OS-1: the feed's `publicKeyRotations`, the rotation chain of the OS's Ed25519 key.
     #[serde(skip)]
     pub ed_rotations: Vec<battalion_app_api::KeyRotation>,
+    /// OS-LOCAL-CHANNEL-1: offered by the `local` channel ([`Armory::os_check_local`]): `url` is a file inside a local repo or a
+    /// loopback (127.0.0.1, ::1) `http:` url, read by the local channel's own fetcher; the key fields above are empty (a local
+    /// feed never brings a key), so the installer must verify under the key this device already pins.
+    #[serde(skip)]
+    pub local: bool,
 }
 
 /// BOS-AND-SELFUPDATE-1: where BattalionOS on Android looks for itself: `bos-android.json` (written by
@@ -124,6 +129,12 @@ const MAX_OS_RELEASE_LIST: u64 = 2 << 20;
 /// BOS-NIGHTLY-CHANNEL-1: the channels the OS row offers; the first is the default.
 pub const OS_CHANNELS: [&str; 2] = ["stable", "prerelease"];
 
+/// OS-LOCAL-CHANNEL-1: the channel that reads [`OS_LOCAL_FEED`] from the local repos (the Armory's Local repos list). Offered
+/// only while at least one local repo is added ([`Armory::os_channels`]).
+pub const OS_LOCAL_CHANNEL: &str = "local";
+/// The OS feed's place inside a local repo folder (the `latest.json` format of the release feed).
+pub const OS_LOCAL_FEED: &str = "os/latest.json";
+
 #[derive(Serialize, Deserialize)]
 struct OsChannel {
     channel: String,
@@ -188,6 +199,105 @@ fn pin_os_key(paths: &Paths, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// OS-LOCAL-CHANNEL-1: an `http:` url whose host is exactly `127.0.0.1` or `[::1]` (any port). Stricter than
+/// [`is_loopback_http`]: no `localhost` (a name, resolved by whatever the machine's resolver says), no user info, never a LAN
+/// address. The only plain-http url the `local` channel reads, in every build.
+pub fn is_strict_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.contains('@') {
+        return false;
+    }
+    let (host, port) = match auth.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, p)) if p.is_empty() => (h, None),
+            Some((h, p)) => match p.strip_prefix(':') {
+                Some(p) => (h, Some(p)),
+                None => return false,
+            },
+            None => return false,
+        },
+        None => match auth.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (auth, None),
+        },
+    };
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    port_ok && matches!(host, "127.0.0.1" | "::1")
+}
+
+/// OS-LOCAL-CHANNEL-1: what the `local` channel downloads with: a `file:` url, or a strict loopback `http:` url
+/// ([`is_strict_loopback_http`]) with no redirect followed (a loopback server cannot send the OS anywhere else). Anything else
+/// is refused, whatever the developer setting says.
+struct LocalOsFetcher {
+    timeout_ms: u64,
+}
+
+impl Fetcher for LocalOsFetcher {
+    fn open(&self, url: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.open_sized(url).map(|(r, _)| r)
+    }
+
+    fn open_sized(&self, url: &str) -> std::io::Result<(Box<dyn std::io::Read + Send>, u64)> {
+        if let Some(p) = file_url_path(url) {
+            let f = std::fs::File::open(p)?;
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            return Ok((Box::new(f), len));
+        }
+        if !is_strict_loopback_http(url) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the local OS channel reads only files in a local repo and loopback http (127.0.0.1, ::1)"));
+        }
+        let t = std::time::Duration::from_millis(self.timeout_ms);
+        let agent = crate::tls::agent_builder().timeout_connect(t).timeout_read(t).redirects(0).build();
+        let resp = agent.get(url).call().map_err(|e| std::io::Error::other(e.to_string()))?;
+        if resp.status() != 200 {
+            return Err(std::io::Error::other(format!("{url} answered {} (the local OS channel follows no redirect)", resp.status())));
+        }
+        let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        Ok((Box::new(resp.into_reader()), len))
+    }
+}
+
+/// OS-LOCAL-CHANNEL-1: the installer url of a local feed as the local channel reads it. A path relative to the feed's folder or a
+/// `file:` url must name a file inside the repo folder (no `..` way out); a strict loopback `http:` url is kept as is. Anything
+/// else (https, a LAN or remote http host, another scheme, an absolute path) is refused.
+fn local_package_url(repo: &Path, feed_dir: &Path, url: &str) -> Result<String> {
+    let url = url.trim();
+    if is_strict_loopback_http(url) {
+        return Ok(url.to_string());
+    }
+    let refuse = |why: &str| ArmoryError::Feed(format!("local OS feed: installer url '{url}' {why}"));
+    let path = match file_url_path(url) {
+        Some(p) => p,
+        None if url.contains("://") || url.starts_with("http:") || url.starts_with("https:") => {
+            return Err(refuse("is not a file in the local repo or a loopback (127.0.0.1, ::1) http url"));
+        }
+        None => {
+            let rel = Path::new(url);
+            if url.is_empty() || rel.is_absolute() || rel.has_root() {
+                return Err(refuse("must be a path relative to the feed, a file: url in the repo, or loopback http"));
+            }
+            feed_dir.join(rel)
+        }
+    };
+    let root = std::fs::canonicalize(repo).map_err(|e| refuse(&format!("cannot be checked: the repo folder: {e}")))?;
+    let file = std::fs::canonicalize(&path).map_err(|e| refuse(&format!("names no readable file: {e}")))?;
+    if !file.starts_with(&root) || !file.is_file() {
+        return Err(refuse("is not a file inside the local repo"));
+    }
+    Ok(file_url(&file))
+}
+
+/// The minisign key id (as minisign prints it: 16 upper-case hex digits) of a `.pub` text or key line, or of a signature's
+/// `.minisig` text: bytes 2..10 of the first base64 line that is not a comment.
+fn minisign_key_id(text: &str) -> Option<String> {
+    use base64::Engine;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("untrusted comment") && !l.starts_with("trusted comment"))?;
+    let raw = base64::engine::general_purpose::STANDARD.decode(line).ok()?;
+    let id: [u8; 8] = raw.get(2..10)?.try_into().ok()?;
+    Some(format!("{:016X}", u64::from_le_bytes(id)))
+}
+
 fn decode_text(b64: &str, what: &str) -> Result<String> {
     use base64::Engine;
     let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| ArmoryError::BadSignature(format!("{what} is not base64: {e}")))?;
@@ -228,6 +338,7 @@ impl Armory {
             intro: latest.public_key_pq,
             rotations: latest.public_key_pq_rotations,
             ed_rotations: latest.public_key_rotations,
+            local: false,
         }))
     }
 
@@ -288,6 +399,49 @@ impl Armory {
         best.map(|(_, u)| u).ok_or_else(|| ArmoryError::Feed("OS release list: no pre-release with a latest.json".into()))
     }
 
+    /// OS-LOCAL-CHANNEL-1: the check on the `local` channel. Every local repo's [`OS_LOCAL_FEED`] is read (from disk; a repo
+    /// without one is skipped) and the newest version is the one offered, by the same compare and skip list as stable. Its
+    /// installer url must be a file inside that repo or a strict loopback http url ([`local_package_url`]). The feed's key
+    /// records (`publicKeyPq`, `publicKeyPqRotations`, `publicKeyRotations`) are dropped: a local feed never brings a key, so
+    /// the installer must verify under the OS key this device already pins (`os-key.json`, else the build's).
+    pub fn os_check_local(&self, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
+        let mut best: Option<(Latest, PathBuf, PathBuf)> = None;
+        let mut errors: Vec<String> = Vec::new();
+        for r in self.local_repos() {
+            let path = r.dir.join(OS_LOCAL_FEED);
+            if !path.is_file() {
+                continue;
+            }
+            let read = net::fetch_small(&LocalOsFetcher { timeout_ms: self.settings.http_timeout_ms }, &file_url(&path), MAX_OS_FEED, "OS feed")
+                .and_then(|b| serde_json::from_slice::<Latest>(&b).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}"))))
+                .and_then(|l| net::os_newer(&l.version, "0.0.0").map(|_| l));
+            match read {
+                Ok(l) => {
+                    let newer = match &best {
+                        None => true,
+                        Some((b, _, _)) => net::os_newer(&l.version, &b.version).unwrap_or(false),
+                    };
+                    if newer {
+                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| r.dir.clone());
+                        best = Some((l, r.dir.clone(), dir));
+                    }
+                }
+                Err(e) => errors.push(format!("{}: {e}", r.name)),
+            }
+        }
+        let Some((latest, repo, dir)) = best else {
+            let why = if errors.is_empty() { format!("no local repo holds {OS_LOCAL_FEED}") } else { errors.join("; ") };
+            return Err(ArmoryError::Feed(format!("local OS channel: {why}")));
+        };
+        let Some(mut upd) = Self::os_offer(latest, feed, current, &os_skipped_versions(&self.paths))? else { return Ok(None) };
+        upd.url = local_package_url(&repo, &dir, &upd.url)?;
+        upd.intro = None;
+        upd.rotations.clear();
+        upd.ed_rotations.clear();
+        upd.local = true;
+        Ok(Some(upd))
+    }
+
     fn os_channel_path(&self) -> PathBuf {
         self.paths.root().join("os-channel.json")
     }
@@ -296,13 +450,23 @@ impl Armory {
     /// unless the person picked another.
     pub fn os_channel(&self) -> String {
         match store::read_json::<OsChannel>(&self.os_channel_path()) {
-            Ok(Some(c)) if OS_CHANNELS.contains(&c.channel.as_str()) => c.channel,
+            Ok(Some(c)) if self.os_channels().contains(&c.channel.as_str()) => c.channel,
             _ => OS_CHANNELS[0].to_string(),
         }
     }
 
+    /// OS-LOCAL-CHANNEL-1: the channels the OS row offers now: [`OS_CHANNELS`], then [`OS_LOCAL_CHANNEL`] while at least one local
+    /// repo is added. A device whose last local repo was removed reads as `stable` again ([`Armory::os_channel`]).
+    pub fn os_channels(&self) -> Vec<&'static str> {
+        let mut v = OS_CHANNELS.to_vec();
+        if !self.local_repos().is_empty() {
+            v.push(OS_LOCAL_CHANNEL);
+        }
+        v
+    }
+
     pub fn set_os_channel(&self, channel: &str) -> Result<()> {
-        if !OS_CHANNELS.contains(&channel) {
+        if !self.os_channels().contains(&channel) {
             return Err(ArmoryError::NoChannel { id: "battalionos".into(), channel: channel.into() });
         }
         store::write_json(&self.os_channel_path(), &OsChannel { channel: channel.into() })?;
@@ -330,7 +494,39 @@ impl Armory {
     }
 
     fn os_download(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
+        if upd.local {
+            return self.os_download_local(feed, upd, dest, on_bytes);
+        }
         self.os_fetch_to(&*self.fetcher, &upd.url, dest, "installer", on_bytes)?;
+        self.os_verify(feed, upd, dest)
+    }
+
+    /// OS-LOCAL-CHANNEL-1: the `local` channel's download. Before a byte is read, the signature must name the key this device
+    /// pins: one made by any other key (the local repo's LocalTest key) is refused with a message that says so. Then the
+    /// installer comes through [`LocalOsFetcher`] (a file, or loopback http with no redirect) and is verified as on stable.
+    fn os_download_local(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
+        if upd.intro.is_some() || !upd.rotations.is_empty() || !upd.ed_rotations.is_empty() {
+            return Err(ArmoryError::BadSignature("a local OS feed never brings a key".into()));
+        }
+        if file_url_path(&upd.url).is_none() && !is_strict_loopback_http(&upd.url) {
+            return Err(ArmoryError::Feed(format!("local OS feed: installer url '{}' is not a file in the local repo or a loopback (127.0.0.1, ::1) http url", upd.url)));
+        }
+        let sig_text = decode_text(&upd.signature, "the installer signature")?;
+        let pinned = os_key(&self.paths, feed)?;
+        if let (Some(signed), Some(trusted)) = (minisign_key_id(&sig_text), minisign_key_id(&pinned)) {
+            if signed != trusted {
+                return Err(ArmoryError::BadSignature(format!(
+                    "BattalionOS {} from the local repo is signed by key {signed}, not by the BattalionOS release key this OS trusts ({trusted}). A local repo never brings its own key, so a LocalTest build cannot update this BattalionOS: publish a release-signed installer.",
+                    upd.version
+                )));
+            }
+        }
+        let fetcher = LocalOsFetcher { timeout_ms: self.settings.http_timeout_ms };
+        self.os_fetch_to(&fetcher, &upd.url, dest, "installer", on_bytes)?;
+        self.os_verify(feed, upd, dest)
+    }
+
+    fn os_verify(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path) -> Result<()> {
         let sig_text = decode_text(&upd.signature, "the installer signature")?;
         // SIG-ROT-OS-1: the installer is checked under the end of the Ed25519 rotation chain from the OS key this device trusts
         // (that key itself when no record continues it). Any other key fails the signature check.
@@ -372,7 +568,7 @@ impl Armory {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
         }
-        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new() }))
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), local: false }))
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a
