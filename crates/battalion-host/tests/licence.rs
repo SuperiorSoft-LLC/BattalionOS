@@ -20,7 +20,9 @@ const USER_APP_GENERATORS: &[&str] = &["crates/battalion-host/src/bin/bake/mod.r
 /// LICENSE-FIX-1 (owner 2026-12-06): "The land is MPL, everything on it is Apache-2". The templates a new app is copied
 /// from are Apache-2.0, so the app made from them is too.
 fn licence_of(rel: &str) -> &'static str {
-    if rel.starts_with("templates/") {
+    // LICENSE-FIX-1 (owner 2026-12-06): apps are Apache-2.0, only the OS core is MPL-2.0. App templates and example apps
+    // (OS-WINMODE-1 examples/window-lab) are apps.
+    if rel.starts_with("templates/") || rel.starts_with("examples/") {
         "Apache-2.0"
     } else {
         "MPL-2.0"
