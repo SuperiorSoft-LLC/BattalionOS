@@ -525,6 +525,12 @@
           "markdownDescription": "Enables the os_net_origin_answer command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_notice_click command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-notice-click",
+          "markdownDescription": "Enables the os_notice_click command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_open_app_window command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-open-app-window",
@@ -1243,6 +1249,12 @@
           "type": "string",
           "const": "deny-os-net-origin-answer",
           "markdownDescription": "Denies the os_net_origin_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_notice_click command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-notice-click",
+          "markdownDescription": "Denies the os_notice_click command without any pre-configured scope."
         },
         {
           "description": "Denies the os_open_app_window command without any pre-configured scope.",

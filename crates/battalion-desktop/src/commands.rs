@@ -342,6 +342,7 @@ pub fn os_notice(id: &str, name: &str, n: &crate::frame_calls::Notice) -> Value 
 pub async fn os_notice_click(window: WebviewWindow, app: AppHandle, id: String, tag: Option<String>, route: Option<String>) -> R<()> {
     authorize_shell(window.label(), "os_notice_click").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
     crate::front::bring_main_to_front(&app);
     let _ = app.emit(crate::events::APP_OPEN, id.as_str());
     app.emit(crate::events::FRAME_NOTIFY_CLICK, json!({"id": id, "tag": tag, "route": route})).map_err(|e| e.to_string())
