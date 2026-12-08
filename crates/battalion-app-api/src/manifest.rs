@@ -182,6 +182,13 @@ pub struct WindowSpec {
     /// The main window has a taskbar entry (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar: Option<bool>,
+    /// OS-WINMODE-1: the presentations every window of the app allows (`window`, `modal`, `sheet`, `fullscreen`, `overlay`).
+    /// Absent = `["window"]` (every app before). Kept as text so an unknown one is refused by name (`BadWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentations: Option<Vec<String>>,
+    /// OS-WINMODE-1: the one it prefers (must be in `presentations`); the device policy may pick another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
 }
 
 /// WINDOW-MODEL-1: how an app's main window launches (`ui.window.mode`).
@@ -216,7 +223,36 @@ impl WindowSpec {
         self.mode.as_deref().and_then(LaunchMode::parse).unwrap_or_default()
     }
 
+    /// OS-WINMODE-1: what the app allows and prefers (unknown names never get here: refused at validation).
+    pub fn app_presentations(&self) -> crate::presentation::AppPresentations {
+        use crate::presentation::Presentation;
+        crate::presentation::AppPresentations {
+            allowed: self.presentations.iter().flatten().filter_map(|p| Presentation::parse(p)).collect(),
+            preferred: self.presentation.as_deref().and_then(Presentation::parse),
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
+        use crate::presentation::Presentation;
+        if let Some(list) = &self.presentations {
+            if list.is_empty() {
+                return Err("presentations is empty (leave it out for a plain window)".into());
+            }
+            for p in list {
+                if Presentation::parse(p).is_none() {
+                    return Err(format!("presentation '{p}' is not window, modal, sheet, fullscreen or overlay"));
+                }
+            }
+        }
+        if let Some(p) = &self.presentation {
+            if Presentation::parse(p).is_none() {
+                return Err(format!("presentation '{p}' is not window, modal, sheet, fullscreen or overlay"));
+            }
+            let allowed = self.presentations.as_ref().map_or(p == "window", |l| l.iter().any(|x| x == p));
+            if !allowed {
+                return Err(format!("presentation '{p}' is not in presentations"));
+            }
+        }
         if let Some(m) = &self.mode {
             if LaunchMode::parse(m).is_none() {
                 return Err(format!("mode '{m}' is not fill, windowed or external"));

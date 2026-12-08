@@ -52,7 +52,7 @@ pub const OS_APIS: &[OsApi] = &[
     OsApi { name: "bos.actions", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "The actions an app offers to agents (manifest actions, os_app_action_*)." },
     OsApi { name: "bos.sidecar", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "The process part: a library on the OS worker, ready file, health, prepare, the capability server and its events." },
     OsApi { name: "bos.process", version: "1.0.0", oldest: "1.0.0", permissions: &["process.spawn"], summary: "Run a program on this device." },
-    OsApi { name: "bos.window", version: "1.0.0", oldest: "1.0.0", permissions: &["window"], summary: "The app's own windows (os_window_*)." },
+    OsApi { name: "bos.window", version: "1.1.0", oldest: "1.0.0", permissions: &["window"], summary: "The app's own windows (os_window_*); 1.1 (OS-WINMODE-1): presentations (window, modal, sheet, fullscreen, overlay), a parent window, the presentation event." },
     OsApi { name: "bos.files", version: "1.0.0", oldest: "1.0.0", permissions: &["files.user", "files.read", "files.write"], summary: "The pickers and the file calls under the OS root." },
     OsApi { name: "bos.net", version: "1.1.0", oldest: "1.0.0", permissions: &["network", "login.window", "net.user-origins"], summary: "The network, links in the browser and sign-in windows; 1.1 (OS-GAP-NET-1): origins the person allows, the OS fetch, network changes." },
     OsApi { name: "bos.notify", version: "1.0.0", oldest: "1.0.0", permissions: &["notifications"], summary: "Notices on the app's own channel." },

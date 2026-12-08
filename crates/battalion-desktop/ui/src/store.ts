@@ -42,7 +42,9 @@ export interface WinChrome { minimize?: boolean; maximize?: boolean; close?: boo
 /** WM-3: one window row as the WM lists it (the fields the taskbar reads). */
 export interface Win { wid: string; app: string; title: string; icon?: string | null; badge?: { count?: number; text?: string } | null; attention?: boolean; state: unknown; z?: number; /** WM-8: `inline` | `float` | `native` | `fill` (WINDOW-MODEL-1), the route and bounds the WM keeps. */ kind?: string; route?: string; bounds?: { x: number; y: number; w: number; h: number }; /** WM-7: a native window's own memory, when the runtime tells it. */ memoryMb?: number;
   /** WINDOW-MODEL-1: the app's main window (key `bos:main`), its controls, resize, minimum size and taskbar entry (default true). */
-  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean }
+  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean;
+  /** OS-WINMODE-1: how the shell draws it (absent: `window`), a sheet's edge, the window a modal or sheet blocks, what it may switch to. */
+  presentation?: string; edge?: string; parent?: string; presentations?: string[] }
 
 /** WINDOW-MODEL-1: app `id`'s main window, if it has one open. */
 export const mainOf = (m: Model, id: string): Win | undefined => (m.wins?.[id] ?? []).find((w) => w.main === true);

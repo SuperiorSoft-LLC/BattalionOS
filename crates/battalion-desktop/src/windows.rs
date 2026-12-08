@@ -39,7 +39,12 @@ pub fn closing_exits_app(cmd: &str, before: Option<&Window>) -> bool {
     cmd == crate::win_calls::CLOSE && before.is_some_and(|w| w.main)
 }
 
+pub use battalion_app_api::presentation::{Presentation, SheetEdge};
 pub use battalion_app_api::windows::{Size, WindowChrome as Chrome};
+
+fn is_window(p: &Presentation) -> bool {
+    *p == Presentation::Window
+}
 
 /// WINDOW-MODEL-1: every control of `c` resolved against a default (`on`): what the chrome draws.
 pub fn chrome_resolved(c: Option<Chrome>, on: bool) -> Chrome {
@@ -104,6 +109,17 @@ pub struct Window {
     /// WINDOW-MODEL-1: it has a taskbar entry (default true).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub taskbar: bool,
+    /// OS-WINMODE-1: how the shell draws it (docs/apps/windows.md). Not saved: each open takes it from the policy again.
+    #[serde(default, skip_serializing_if = "is_window")]
+    pub presentation: Presentation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<SheetEdge>,
+    /// OS-WINMODE-1: the wid of the same app's window a modal or sheet blocks (absent: the desktop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// OS-WINMODE-1: what it may switch to on this device (the app's list under the device policy); empty = window only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presentations: Vec<Presentation>,
 }
 
 /// What an app asks for when it opens a window. The app id comes from the caller's identity, never from here.
@@ -128,6 +144,15 @@ pub struct OpenSpec {
     pub resizable: Option<bool>,
     pub min_size: Option<Size>,
     pub taskbar: Option<bool>,
+    /// OS-WINMODE-1: decided by `win_calls` (the policy), never taken from the wire as is.
+    #[serde(skip)]
+    pub presentation: Presentation,
+    #[serde(skip)]
+    pub edge: Option<SheetEdge>,
+    #[serde(skip)]
+    pub parent: Option<String>,
+    #[serde(skip)]
+    pub presentations: Vec<Presentation>,
 }
 
 /// A change to an open window. Absent fields stay as they are.
@@ -141,6 +166,9 @@ pub struct Patch {
     pub state: Option<WinState>,
     pub bounds: Option<Rect>,
     pub monitor: Option<String>,
+    /// OS-WINMODE-1: a new presentation (checked by `win_calls` first) and its sheet edge.
+    #[serde(skip)]
+    pub presentation: Option<(Presentation, Option<SheetEdge>)>,
 }
 
 /// What is kept per `(app, key)` across runs.
@@ -202,17 +230,26 @@ pub struct WindowSettings {
     /// WM-7 `bos.windows.lowMemoryAfterSec` (default 30; 0 = off): a native window minimized or hidden this long is set to
     /// WebView2's LOW memory target, NORMAL again on restore or focus.
     pub low_memory_after_sec: u64,
+    /// OS-WINMODE-1 `bos.windows.formFactor` (`desktop` | `phone` | `tv`; absent = this build's): the device policy of window
+    /// presentations (docs/apps/windows.md). An unknown name is ignored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form_factor: Option<String>,
 }
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        WindowSettings { save_debounce_ms: 500, restore_on_start: false, low_memory_after_sec: 30 }
+        WindowSettings { save_debounce_ms: 500, restore_on_start: false, low_memory_after_sec: 30, form_factor: None }
     }
 }
 
 impl WindowSettings {
     pub fn load(paths: &Paths) -> WindowSettings {
         battalion_app_api::settings::section(&paths.os_json(), "windows")
+    }
+
+    /// OS-WINMODE-1: the form factor os.json names, else `build` (this build's own).
+    pub fn form_factor_or(&self, build: battalion_app_api::presentation::FormFactor) -> battalion_app_api::presentation::FormFactor {
+        self.form_factor.as_deref().and_then(battalion_app_api::presentation::FormFactor::parse).unwrap_or(build)
     }
 }
 
@@ -473,6 +510,10 @@ impl WindowManager {
             resizable: spec.resizable.unwrap_or(true),
             min_size: spec.min_size,
             taskbar: spec.taskbar.unwrap_or(true),
+            presentation: spec.presentation,
+            edge: if spec.presentation == Presentation::Sheet { Some(spec.edge.unwrap_or_default()) } else { None },
+            parent: spec.parent,
+            presentations: if spec.presentations.len() > 1 { spec.presentations } else { Vec::new() },
         };
         self.table.insert(w.wid.clone(), w.clone());
         self.remember(&w, spec.monitor);
@@ -489,6 +530,10 @@ impl WindowManager {
         if let Some(a) = p.attention { w.attention = a }
         if let Some(s) = p.state { w.state = s }
         if let Some(b) = p.bounds { w.bounds = b }
+        if let Some((pr, edge)) = p.presentation {
+            w.presentation = pr;
+            w.edge = if pr == Presentation::Sheet { Some(edge.or(w.edge).unwrap_or_default()) } else { None };
+        }
         let w = w.clone();
         if geometry || p.monitor.is_some() {
             self.remember(&w, p.monitor);

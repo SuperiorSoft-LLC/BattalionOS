@@ -269,6 +269,35 @@ fn ui_window_mode_and_options() {
     }
 }
 
+/// OS-WINMODE-1: `ui.window.presentations` / `presentation`. Absent = a plain window (every app before); unknown or unlisted refused.
+#[test]
+fn ui_window_presentations() {
+    use battalion_app_api::presentation::Presentation;
+    let with = |w: Value| -> Result<Manifest, ManifestError> {
+        let mut v = good();
+        v["ui"] = json!({"entry": "ui/index.html", "window": w});
+        Manifest::parse(&v.to_string(), P, CONTRACT)
+    };
+    let none = with(json!({"mode": "windowed"})).unwrap().ui.unwrap().window.unwrap().app_presentations();
+    assert!(none.allowed.is_empty() && none.preferred.is_none() && none.allows(Presentation::Window) && !none.allows(Presentation::Modal));
+    let w = with(json!({"mode": "windowed", "presentations": ["window", "modal", "sheet"], "presentation": "sheet"})).unwrap().ui.unwrap().window.unwrap().app_presentations();
+    assert_eq!((w.allowed.len(), w.preferred), (3, Some(Presentation::Sheet)));
+    assert!(with(json!({"presentation": "window"})).is_ok(), "window needs no list");
+    for bad in [json!({"presentations": []}), json!({"presentations": ["popup"]}), json!({"presentation": "modal"}), json!({"presentations": ["window"], "presentation": "overlay"}), json!({"presentation": "tv"})] {
+        assert!(matches!(with(bad.clone()), Err(ManifestError::BadWindow(_))), "{bad}");
+    }
+}
+
+/// OS-WINMODE-1: the test app (examples/window-lab, in no catalog) is a valid manifest that allows all five presentations.
+#[test]
+fn window_lab_manifest_is_valid() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/window-lab/app.json")).unwrap();
+    let m = Manifest::parse(&text, P, CONTRACT).unwrap();
+    let p = m.ui.unwrap().window.unwrap().app_presentations();
+    assert_eq!(p.allowed, battalion_app_api::presentation::ALL.to_vec());
+    assert_eq!(p.preferred, Some(battalion_app_api::presentation::Presentation::Window));
+}
+
 /// REF-PERM-1 (guard): the `permissions` enum of app.schema.json equals `manifest::PERMISSIONS`, so a manifest the OS
 /// accepts also passes a catalog repo's CI. Fails today: the schema lists 5 of the 9 (no `notifications`, `scan.code`,
 /// `files.read`, `files.write`). Fix: the rest of REF-PERM-1 (add the 4 names to app.schema.json).

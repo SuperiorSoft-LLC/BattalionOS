@@ -7,14 +7,16 @@
 import type { WindowsBackend } from "./backend";
 import { LocalWindowManager, type LocalOptions } from "./local-backend";
 import { frameTransport, osBackend } from "./os-backend";
-import type { Opened, Rect, SnapZone, WinEvent, WindowInfo, WindowKind, WindowPatch, WindowSpec, WindowState } from "./types.gen";
+import type { Opened, Presentation, Rect, SheetEdge, SnapZone, WinEvent, WindowInfo, WindowKind, WindowPatch, WindowSpec, WindowState } from "./types.gen";
 
-export type HandleEvent = "state" | "closed" | "focus";
+export type HandleEvent = "state" | "closed" | "focus" | "presentation";
 type Listener<E extends HandleEvent> = E extends "state"
   ? (s: { state: WindowState; bounds: Rect }) => void
   : E extends "focus"
     ? (f: { z: number; state?: WindowState }) => void
-    : () => void;
+    : E extends "presentation"
+      ? (p: { presentation: Presentation; edge?: SheetEdge }) => void
+      : () => void;
 
 export interface WindowHandle {
   readonly wid: string;
@@ -25,12 +27,16 @@ export interface WindowHandle {
   readonly state: WindowState;
   readonly bounds: Rect;
   readonly closed: boolean;
+  /** OS-WINMODE-1: how the OS draws it (`window` from an OS before bos.window 1.1). */
+  readonly presentation: Presentation;
   minimize(): Promise<WindowState>;
   restore(): Promise<WindowState>;
   maximize(): Promise<WindowState>;
   focus(): Promise<WindowState>;
   snap(zone: SnapZone): Promise<{ state: WindowState; bounds: Rect }>;
   set(patch: WindowPatch): Promise<void>;
+  /** OS-WINMODE-1: switch the presentation (the OS may refuse it: the app's list, the device policy). */
+  present(presentation: Presentation, edge?: SheetEdge): Promise<void>;
   close(): Promise<void>;
   on<E extends HandleEvent>(event: E, fn: Listener<E>): () => void;
 }
@@ -49,13 +55,15 @@ export function createWindows(backend: WindowsBackend): Windows {
     state: WindowState;
     bounds: Rect;
     closed = false;
-    private ls = { state: new Set<Function>(), closed: new Set<Function>(), focus: new Set<Function>() };
+    presentation: Presentation;
+    private ls = { state: new Set<Function>(), closed: new Set<Function>(), focus: new Set<Function>(), presentation: new Set<Function>() };
     constructor(
       readonly key: string,
       private o: Opened,
     ) {
       this.state = o.state;
       this.bounds = o.bounds;
+      this.presentation = o.presentation ?? "window";
     }
     get wid() {
       return this.o.wid;
@@ -74,6 +82,9 @@ export function createWindows(backend: WindowsBackend): Windows {
       } else if (e.change === "focus") {
         if (e.state) this.state = e.state;
         for (const l of this.ls.focus) l({ z: e.z, state: e.state });
+      } else if (e.change === "presentation") {
+        this.presentation = e.presentation;
+        for (const l of this.ls.presentation) l({ presentation: e.presentation, edge: e.edge });
       } else {
         this.closed = true;
         handles.delete(this.wid);
@@ -106,6 +117,10 @@ export function createWindows(backend: WindowsBackend): Windows {
     async set(patch: WindowPatch) {
       await backend.call("os_win_set", { ...patch, wid: this.wid });
       if (patch.bounds) this.bounds = patch.bounds;
+    }
+    async present(presentation: Presentation, edge?: SheetEdge) {
+      await backend.call("os_win_set", edge ? { wid: this.wid, presentation, edge } : { wid: this.wid, presentation });
+      this.presentation = presentation;
     }
     async close() {
       await backend.call("os_win_close", { wid: this.wid });

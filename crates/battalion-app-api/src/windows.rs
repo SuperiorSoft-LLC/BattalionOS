@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::geometry::{Rect, Snap as SnapZone};
+pub use crate::presentation::{Presentation, SheetEdge};
 
 /// Where and how a window is drawn (design 2.2). An OS without `float`/`native` answers `inline`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -83,7 +84,8 @@ pub struct WindowSpec {
     pub bounds: Option<Rect>,
     /// Used when nothing is saved for `(app, key)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<WindowState>,    /// WINDOW-MODEL-1: which title-bar controls show (absent: all).
+    pub state: Option<WindowState>,
+    /// WINDOW-MODEL-1: which title-bar controls show (absent: all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<WindowChrome>,
     /// WINDOW-MODEL-1: the person may resize it (default true).
@@ -95,6 +97,15 @@ pub struct WindowSpec {
     /// WINDOW-MODEL-1: it has a taskbar entry (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar: Option<bool>,
+    /// OS-WINMODE-1 (bos.window 1.1): how the OS draws it (absent: the device policy picks, see docs/apps/windows.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
+    /// OS-WINMODE-1: the edge a `sheet` slides in from (default bottom).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<SheetEdge>,
+    /// OS-WINMODE-1: a wid of the same app: a modal or sheet over that window (absent: over the desktop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// The answer of `os_win_open`.
@@ -107,6 +118,9 @@ pub struct Opened {
     pub bounds: Rect,
     /// True when the OS used saved state for `(app, key)`.
     pub restored: bool,
+    /// OS-WINMODE-1: the presentation the OS used (absent from an OS before bos.window 1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
 }
 
 /// One row of `os_win_list` (the caller's own windows, z order).
@@ -142,6 +156,16 @@ pub struct WindowInfo {
     /// WINDOW-MODEL-1: it has a taskbar entry (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar: Option<bool>,
+    /// OS-WINMODE-1: how the OS draws it now (absent: `window`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<SheetEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// OS-WINMODE-1: what it may switch to on this device (the app's list under the device policy).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presentations: Vec<Presentation>,
 }
 
 /// The `os_win_set` arguments besides `wid`. Absent fields stay; `badge: null` clears the badge.
@@ -158,6 +182,11 @@ pub struct WindowPatch {
     /// Only for `inline` (the app moved it; the OS saves it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Rect>,
+    /// OS-WINMODE-1: switch the presentation (allowed by the app and the device, or refused).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<SheetEdge>,
 }
 
 /// The `os_win` event as an app's frame receives it (`{bos: 1, event: "os_win", wid, change, ...}`).
@@ -175,12 +204,19 @@ pub enum WinEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<WindowState>,
     },
+    /// OS-WINMODE-1: the presentation changed (the app asked, or the person used the window's menu).
+    Presentation {
+        wid: String,
+        presentation: Presentation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<SheetEdge>,
+    },
 }
 
 impl WinEvent {
     pub fn wid(&self) -> &str {
         match self {
-            WinEvent::State { wid, .. } | WinEvent::Closed { wid } | WinEvent::Focus { wid, .. } => wid,
+            WinEvent::State { wid, .. } | WinEvent::Closed { wid } | WinEvent::Focus { wid, .. } | WinEvent::Presentation { wid, .. } => wid,
         }
     }
 }
@@ -245,7 +281,11 @@ mod tests {
         let states: Vec<String> = [WindowState::Normal, WindowState::Minimized, WindowState::Maximized].map(|s| wire(serde_json::to_value(s).unwrap())).into();
         assert_eq!(names(&defs["WindowState"]["oneOf"][0]["enum"]), states);
         let changes: Vec<&str> = defs["WinEvent"]["oneOf"].as_array().unwrap().iter().map(|o| o["properties"]["change"]["const"].as_str().unwrap()).collect();
-        assert_eq!(changes, ["state", "closed", "focus"]);
+        assert_eq!(changes, ["state", "closed", "focus", "presentation"]);
+        let ps: Vec<String> = crate::presentation::ALL.map(|p| wire(serde_json::to_value(p).unwrap())).into();
+        assert_eq!(names(&defs["Presentation"]["enum"]), ps);
+        let edges: Vec<String> = [SheetEdge::Bottom, SheetEdge::Top, SheetEdge::Left, SheetEdge::Right].map(|e| wire(serde_json::to_value(e).unwrap())).into();
+        assert_eq!(names(&defs["SheetEdge"]["enum"]), edges);
         for (def, required) in [("WindowSpec", vec!["key"]), ("Opened", vec!["wid", "kind", "state", "bounds", "restored"])] {
             assert_eq!(names(&defs[def]["required"]), required, "{def}");
         }

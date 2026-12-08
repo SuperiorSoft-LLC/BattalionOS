@@ -13,6 +13,8 @@
       }
     },
     "WindowKind": { "enum": ["inline", "float", "native", "fill"] },
+    "Presentation": { "enum": ["window", "modal", "sheet", "fullscreen", "overlay"] },
+    "SheetEdge": { "enum": ["bottom", "top", "left", "right"] },
     "WindowChrome": {
       "type": "object",
       "properties": {
@@ -62,7 +64,10 @@
         "chrome": { "$ref": "#/$defs/WindowChrome" },
         "resizable": { "type": "boolean" },
         "minSize": { "$ref": "#/$defs/Size" },
-        "taskbar": { "type": "boolean" }
+        "taskbar": { "type": "boolean" },
+        "presentation": { "$ref": "#/$defs/Presentation" },
+        "edge": { "$ref": "#/$defs/SheetEdge" },
+        "parent": { "type": "string" }
       }
     },
     "Opened": {
@@ -73,7 +78,8 @@
         "kind": { "$ref": "#/$defs/WindowKind" },
         "state": { "$ref": "#/$defs/WindowState" },
         "bounds": { "$ref": "#/$defs/Rect" },
-        "restored": { "type": "boolean" }
+        "restored": { "type": "boolean" },
+        "presentation": { "$ref": "#/$defs/Presentation" }
       }
     },
     "WindowInfo": {
@@ -95,7 +101,11 @@
         "chrome": { "$ref": "#/$defs/WindowChrome" },
         "resizable": { "type": "boolean" },
         "minSize": { "$ref": "#/$defs/Size" },
-        "taskbar": { "type": "boolean" }
+        "taskbar": { "type": "boolean" },
+        "presentation": { "$ref": "#/$defs/Presentation" },
+        "edge": { "$ref": "#/$defs/SheetEdge" },
+        "parent": { "type": "string" },
+        "presentations": { "type": "array", "items": { "$ref": "#/$defs/Presentation" } }
       }
     },
     "WindowPatch": {
@@ -105,7 +115,9 @@
         "icon": { "type": "string" },
         "badge": { "oneOf": [{ "$ref": "#/$defs/WindowBadge" }, { "type": "null" }] },
         "attention": { "type": "boolean" },
-        "bounds": { "$ref": "#/$defs/Rect" }
+        "bounds": { "$ref": "#/$defs/Rect" },
+        "presentation": { "$ref": "#/$defs/Presentation" },
+        "edge": { "$ref": "#/$defs/SheetEdge" }
       }
     },
     "WinEvent": {
@@ -136,6 +148,16 @@
             "wid": { "type": "string" },
             "z": { "type": "integer", "minimum": 0 },
             "state": { "$ref": "#/$defs/WindowState" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["change", "wid", "presentation"],
+          "properties": {
+            "change": { "const": "presentation" },
+            "wid": { "type": "string" },
+            "presentation": { "$ref": "#/$defs/Presentation" },
+            "edge": { "$ref": "#/$defs/SheetEdge" }
           }
         }
       ]

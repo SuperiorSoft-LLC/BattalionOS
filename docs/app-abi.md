@@ -117,7 +117,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.actions` | actions offered to agents (`os_app_action_*`) | none |
 | `bos.sidecar` | the process part: worker, ready file, health, prepare, capability server, events | none |
 | `bos.process` | run a program | `process.spawn` |
-| `bos.window` | the app's own windows | `window` |
+| `bos.window` | the app's own windows; 1.1 (OS-WINMODE-1): presentations, a parent window, the presentation event ([apps/windows.md](apps/windows.md)) | `window` |
 | `bos.files` | pickers and file calls | `files.user`, `files.read`, `files.write` |
 | `bos.net` | network, links, sign-in windows; 1.1: allowed origins, OS fetch, network changes | `network`, `login.window`, `net.user-origins` |
 | `bos.notify` | notices | `notifications` |

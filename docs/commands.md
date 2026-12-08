@@ -87,6 +87,14 @@ names only its own wids (`access::authorize_wid`): a wid of another app is refus
 | `os_win_set` | `wid`, `title?`, `icon?`, `badge?` (`{count?, text?}`, `null` clears), `attention?`, `bounds?` | nothing. `bounds` only for `inline` (the app moved it; the OS saves it) |
 | `os_win_list` | | the caller's own windows (`Window[]`, z order; native windows carry `memoryMb` where known) |
 
+OS-WINMODE-1 (`bos.window` 1.1, [apps/windows.md](apps/windows.md)): `os_win_open` also takes `presentation?` (`window`, `modal`,
+`sheet`, `fullscreen`, `overlay`), `edge?` (a sheet's: `bottom` default, `top`, `left`, `right`) and `parent?` (a wid of the same app,
+for a modal or sheet), and answers `presentation`. `os_win_set` takes `presentation?` and `edge?` to switch an open window; the app's
+frames then get `{change: "presentation", wid, presentation, edge?}`. A presentation other than `window` needs `kind: "float"`, must be
+in the app's `ui.window.presentations` (absent: `window` only) and shown by the device's form factor (`bos.windows.formFactor`), or the
+call is refused by name. `Window` rows carry `presentation`, `edge`, `parent` and `presentations` (what it may switch to here) when
+they are not a plain window. `os_shell_win` serves `os_win_set` for the window's menu: `{wid, presentation, edge?}` and nothing else.
+
 The SDK (WM-5) wraps these calls: Rust types in `battalion-app-api::windows` (`WindowSpec`, `WindowKind`, `WindowState`, `SnapZone`,
 `WinEvent`; schema `schemas/window.schema.json`), and the TS `windows` client in the kit (`kit/lib/windows`, types generated from the
 schema): `osBackend` over these calls, `localBackend` (standalone Tauri, browser) with the same rules in the page, `localStorage`, `inline`

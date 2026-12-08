@@ -6,7 +6,7 @@ import type { FsChangedEvent, FsCopy, FsEncoding, FsProgressEvent, FsEntry, FsLi
 import type { ActionCall } from "./actions.gen";
 import type { OpenWithResult } from "./open.gen";
 import type { Transport } from "./transport";
-import type { Opened, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
+import type { Opened, Presentation, SheetEdge, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
 
 /** Which backend a client runs on. */
 export type BackendKind = "os" | "local" | "remote";
@@ -229,6 +229,9 @@ export interface WindowsApi {
   focus(wid: string): Promise<void>;
   snap(wid: string, zone: SnapZone): Promise<void>;
   set(wid: string, patch: WindowPatch): Promise<void>;
+  /** OS-WINMODE-1 (bos.window 1.1): switch window `wid` to `presentation` (`edge` for a sheet). The OS refuses one the app's
+   *  `ui.window.presentations` or the device does not allow (docs/apps/windows.md). */
+  present(wid: string, presentation: Presentation, opts?: { edge?: SheetEdge }): Promise<void>;
   list(): Promise<WindowInfo[]>;
   /** WINDOW-MODEL-1: this app's main window (opened by the OS from app.json `ui.window`), or undefined while it has none. Minimize,
    *  restore and close it with its wid like any window. */
@@ -374,6 +377,7 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
     focus: (wid) => nothing("os_win_focus", { wid }),
     snap: (wid, zone) => nothing("os_win_snap", { wid, zone }),
     set: (wid, patch) => nothing("os_win_set", { wid, ...patch }),
+    present: (wid, presentation, opts = {}) => nothing("os_win_set", opt({ wid, presentation, edge: opts.edge })),
     list: () => call<WindowInfo[]>("os_win_list", {}),
     main: async () => (await call<WindowInfo[]>("os_win_list", {})).find((w) => w.main === true),
     onEvent: (fn) =>

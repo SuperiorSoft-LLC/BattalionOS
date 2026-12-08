@@ -6,7 +6,8 @@
 //! owning app's frames get (`{bos:1, event:"os_win", wid, change, ...}`; the host adds the envelope).
 //! There is no cap on the number of windows (`bos.windows.max` stays unset).
 
-use crate::windows::{Badge, Chrome, Kind, OpenSpec, Patch, Size, WinState, Window, Windows, MAIN_KEY, OS_KEY_PREFIX};
+use crate::windows::{Badge, Chrome, Kind, OpenSpec, Patch, Presentation, SheetEdge, Size, WinState, Window, Windows, MAIN_KEY, OS_KEY_PREFIX};
+use battalion_app_api::presentation::{resolve, AppPresentations, FormFactor};
 use battalion_app_api::geometry::{snap_box, Rect, Snap, Surface};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -39,6 +40,31 @@ pub fn own_chrome(label: &str, id: &str, cmd: &str, args: &Value) -> Result<(), 
         return Err(format!("'{cmd}' is not a call of a window's bar"));
     }
     Ok(())
+}
+
+/// OS-WINMODE-1: the presentation policy of one call: this device's form factor and what the app's `ui.window` allows (read with
+/// its permissions at every call). The default is a desktop and an app that declares nothing: every window is a `window`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Policy {
+    pub form: FormFactor,
+    pub app: AppPresentations,
+}
+
+impl Policy {
+    /// The policy for app manifest `m` on form factor `form`.
+    pub fn of(m: &battalion_app_api::Manifest, form: FormFactor) -> Policy {
+        Policy { form, app: m.ui.as_ref().and_then(|u| u.window.as_ref()).map(|w| w.app_presentations()).unwrap_or_default() }
+    }
+}
+
+/// OS-WINMODE-1: only a window the shell draws (`float`, a windowed main window) takes a presentation other than `window`.
+fn presents(kind: Option<Kind>) -> bool {
+    kind == Some(Kind::Float)
+}
+
+/// OS-WINMODE-1: the one `os_win_set` the shell may make as the OS (the window's menu): a presentation change and nothing else.
+pub fn shell_set_ok(args: &Value) -> bool {
+    args.as_object().is_some_and(|o| o.contains_key("presentation") && o.keys().all(|k| matches!(k.as_str(), "wid" | "presentation" | "edge")))
 }
 
 /// The answer of one call and the event it causes (to the owning app's frames only).
@@ -78,6 +104,10 @@ struct OpenArgs {
     /// The main window flag: honoured only on an OS-owned open (`call_os`), refused from an app.
     #[serde(default)]
     main: bool,
+    /// OS-WINMODE-1 (bos.window 1.1).
+    presentation: Option<Presentation>,
+    edge: Option<SheetEdge>,
+    parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +119,9 @@ struct SetArgs {
     badge: Option<Option<Badge>>,
     attention: Option<bool>,
     bounds: Option<Rect>,
+    /// OS-WINMODE-1 (bos.window 1.1).
+    presentation: Option<Presentation>,
+    edge: Option<SheetEdge>,
 }
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Badge>>, D::Error> {
     Option::<Badge>::deserialize(d).map(Some)
@@ -129,20 +162,31 @@ pub fn kind_used(asked: Option<Kind>, os_windows: bool) -> Option<Kind> {
 
 /// `call` on an OS that has (`os_windows`) or has not (a phone) windows of its own.
 pub async fn call_on(wm: &Windows, app: &str, permissions: &[String], cmd: &str, args: &Value, surface: Surface, os_windows: bool) -> Result<Done, String> {
+    call_with(wm, app, permissions, cmd, args, surface, os_windows, &Policy::default()).await
+}
+
+/// `call_on` under presentation policy `policy` (OS-WINMODE-1).
+#[allow(clippy::too_many_arguments)]
+pub async fn call_with(wm: &Windows, app: &str, permissions: &[String], cmd: &str, args: &Value, surface: Surface, os_windows: bool, policy: &Policy) -> Result<Done, String> {
     if !COMMANDS.contains(&cmd) {
         return Err(format!("'{cmd}' is not a window call"));
     }
     crate::frame_calls::require(app, permissions, cmd)?;
-    call_inner(wm, app, cmd, args, surface, os_windows, false).await
+    call_inner(wm, app, cmd, args, surface, os_windows, false, policy).await
 }
 
 /// WINDOW-MODEL-1: a window call the OS makes for app `app` (its main window: open, focus, minimize, close, pop out). Every app
 /// has a main window, so no `window` permission is asked; `bos:` keys and `main` are allowed here only.
 pub async fn call_os(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool) -> Result<Done, String> {
+    call_os_with(wm, app, cmd, args, surface, os_windows, &Policy::default()).await
+}
+
+/// `call_os` under presentation policy `policy` (OS-WINMODE-1): the OS too stays inside what the app and the device allow.
+pub async fn call_os_with(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool, policy: &Policy) -> Result<Done, String> {
     if !COMMANDS.contains(&cmd) {
         return Err(format!("'{cmd}' is not a window call"));
     }
-    call_inner(wm, app, cmd, args, surface, os_windows, true).await
+    call_inner(wm, app, cmd, args, surface, os_windows, true, policy).await
 }
 
 /// The size of a windowed or external main window whose app names none (the `app-<id>` window's default).
@@ -183,7 +227,8 @@ pub fn main_open_args(ui: &battalion_app_api::manifest::UiSpec, name: &str) -> V
     a
 }
 
-async fn call_inner(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool, os: bool) -> Result<Done, String> {
+#[allow(clippy::too_many_arguments)]
+async fn call_inner(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: Surface, os_windows: bool, os: bool, policy: &Policy) -> Result<Done, String> {
     let e = |e: crate::windows::WinError| e.to_string();
     let empty = json!({});
     let args = if args.is_null() { &empty } else { args };
@@ -205,9 +250,26 @@ async fn call_inner(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: S
                 }
             }
             let route = a.route.as_deref().map(route).transpose()?;
-            let spec = OpenSpec { key: a.key, kind: kind_used(a.kind, os_windows), title: a.title, icon: a.icon, route, bounds: a.bounds, state: a.state, monitor: None, main: os && a.main, chrome: a.chrome, resizable: a.resizable, min_size: a.min_size, taskbar: a.taskbar };
+            let kind = kind_used(a.kind, os_windows);
+            // OS-WINMODE-1: the presentation. A saved kind may make it a float (`kind` absent); that is decided by the WM, so a
+            // window opened without a kind is checked as the kind it asked for (inline): a presentation needs `kind: "float"`.
+            let (presentation, presentations) = if presents(kind) {
+                (resolve(policy.form, &policy.app, a.presentation)?, policy.app.available(policy.form))
+            } else if a.presentation.is_some_and(|p| p != Presentation::Window) {
+                return Err(format!("os_win_open: presentation '{}' needs a float window", a.presentation.unwrap().name()));
+            } else {
+                (Presentation::Window, Vec::new())
+            };
+            if let Some(parent) = &a.parent {
+                if !presentation.blocks() {
+                    return Err(format!("os_win_open: a parent is for a modal or sheet, not a {}", presentation.name()));
+                }
+                crate::access::authorize_wid(app, parent).map_err(|e| e.to_string())?;
+                find(wm, app, parent).await?.ok_or_else(|| format!("os_win_open: no parent window {parent}"))?;
+            }
+            let spec = OpenSpec { key: a.key, kind, title: a.title, icon: a.icon, route, bounds: a.bounds, state: a.state, monitor: None, main: os && a.main, chrome: a.chrome, resizable: a.resizable, min_size: a.min_size, taskbar: a.taskbar, presentation, edge: a.edge, parent: a.parent, presentations };
             let (w, restored) = wm.open_restored(app, spec, surface).await.map_err(e)?;
-            Ok(Done { result: json!({"wid": w.wid, "kind": w.kind, "state": w.state, "bounds": w.bounds, "restored": restored}), event: None })
+            Ok(Done { result: json!({"wid": w.wid, "kind": w.kind, "state": w.state, "bounds": w.bounds, "restored": restored, "presentation": w.presentation}), event: None })
         }
         CLOSE => {
             let wid = wid_of(cmd, app, args)?;
@@ -246,12 +308,34 @@ async fn call_inner(wm: &Windows, app: &str, cmd: &str, args: &Value, surface: S
         SET => {
             let wid = wid_of(cmd, app, args)?;
             let a: SetArgs = arg(cmd, args)?;
-            if a.bounds.is_some() && find(wm, app, &wid).await?.is_some_and(|w| w.kind != Kind::Inline) {
+            let before = find(wm, app, &wid).await?;
+            if a.bounds.is_some() && before.as_ref().is_some_and(|w| w.kind != Kind::Inline) {
                 return Err("os_win_set: bounds are only for an inline window (the OS moves the others)".into());
             }
+            // OS-WINMODE-1: a presentation switch, inside the app's list and the device policy.
+            let presentation = match a.presentation {
+                Some(p) => {
+                    let w = before.as_ref().ok_or_else(|| format!("no window {wid}"))?;
+                    if !presents(Some(w.kind)) && p != Presentation::Window {
+                        return Err(format!("os_win_set: presentation '{}' needs a float window", p.name()));
+                    }
+                    Some((resolve(policy.form, &policy.app, Some(p))?, a.edge))
+                }
+                None if a.edge.is_some() => return Err("os_win_set: edge goes with presentation 'sheet'".into()),
+                None => None,
+            };
             let moved = a.bounds.is_some();
-            let w = wm.update(app, &wid, Patch { title: a.title, icon: a.icon, badge: a.badge, attention: a.attention, bounds: a.bounds, ..Default::default() }).await.map_err(e)?;
-            Ok(Done { result: Value::Null, event: moved.then(|| state_event(&w)) })
+            let w = wm.update(app, &wid, Patch { title: a.title, icon: a.icon, badge: a.badge, attention: a.attention, bounds: a.bounds, presentation, ..Default::default() }).await.map_err(e)?;
+            let event = if presentation.is_some() {
+                let mut ev = json!({"wid": w.wid, "change": "presentation", "presentation": w.presentation});
+                if let Some(edge) = w.edge {
+                    ev["edge"] = json!(edge);
+                }
+                Some(ev)
+            } else {
+                moved.then(|| state_event(&w))
+            };
+            Ok(Done { result: Value::Null, event })
         }
         LIST => {
             let v = wm.list(Some(app)).await.map_err(e)?;
@@ -331,6 +415,106 @@ mod tests {
     }
     async fn open(wm: &Windows, app: &str, key: &str) -> Value {
         call(wm, app, &win(), OPEN, &json!({"key": key, "title": "Chat", "bounds": {"x": 50, "y": 60, "w": 700, "h": 500}}), BIG).await.unwrap().result
+    }
+
+    fn lab(form: FormFactor) -> Policy {
+        use battalion_app_api::presentation::ALL;
+        Policy { form, app: AppPresentations { allowed: ALL.to_vec(), preferred: None } }
+    }
+    async fn open_as(wm: &Windows, policy: &Policy, args: Value) -> Result<Value, String> {
+        call_with(wm, "aa", &win(), OPEN, &args, BIG, true, policy).await.map(|d| d.result)
+    }
+    async fn set_as(wm: &Windows, policy: &Policy, args: Value) -> Result<Done, String> {
+        call_with(wm, "aa", &win(), SET, &args, BIG, true, policy).await
+    }
+
+    /// OS-WINMODE-1: an app that declares no presentations keeps today's window; asking for another is refused by name.
+    #[tokio::test]
+    async fn winmode_an_app_without_presentations_stays_a_window() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let r = call(&wm, "aa", &win(), OPEN, &json!({"key": "f", "kind": "float"}), BIG).await.unwrap().result;
+        assert_eq!(r["presentation"], "window");
+        let err = call(&wm, "aa", &win(), OPEN, &json!({"key": "m", "kind": "float", "presentation": "modal"}), BIG).await.unwrap_err();
+        assert!(err.contains("does not list 'modal'"), "{err}");
+        let wid = r["wid"].as_str().unwrap();
+        let err = call(&wm, "aa", &win(), SET, &json!({"wid": wid, "presentation": "sheet"}), BIG).await.unwrap_err();
+        assert!(err.contains("does not list 'sheet'"), "{err}");
+        let listed = serde_json::to_value(wm.list(Some("aa")).await.unwrap()).unwrap();
+        assert!(listed[0].get("presentation").is_none() && listed[0].get("presentations").is_none(), "nothing new on the wire: {listed}");
+    }
+
+    /// OS-WINMODE-1: switching modes: the window record follows, the app's frames get a `presentation` event.
+    #[tokio::test]
+    async fn winmode_switching_presentation_updates_the_window_and_tells_the_app() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let p = lab(FormFactor::Desktop);
+        let r = open_as(&wm, &p, json!({"key": "lab", "kind": "float"})).await.unwrap();
+        assert_eq!(r["presentation"], "window", "the desktop default");
+        let wid = r["wid"].as_str().unwrap();
+        for (mode, edge) in [("modal", None), ("sheet", Some("left")), ("fullscreen", None), ("overlay", None), ("window", None)] {
+            let mut a = json!({"wid": wid, "presentation": mode});
+            if let Some(e) = edge {
+                a["edge"] = json!(e);
+            }
+            let done = set_as(&wm, &p, a).await.unwrap();
+            let ev = done.event.unwrap();
+            assert_eq!((ev["change"].as_str(), ev["presentation"].as_str()), (Some("presentation"), Some(mode)));
+            assert_eq!(ev.get("edge").and_then(Value::as_str), edge);
+            let w = wm.list(Some("aa")).await.unwrap().into_iter().find(|w| w.wid == wid).unwrap();
+            assert_eq!(w.presentation.name(), mode);
+            assert_eq!(w.presentations.len(), 5);
+        }
+        // A sheet without an edge slides in from the bottom; an edge alone is refused.
+        set_as(&wm, &p, json!({"wid": wid, "presentation": "sheet"})).await.unwrap();
+        assert_eq!(wm.list(Some("aa")).await.unwrap()[0].edge, Some(SheetEdge::Bottom));
+        assert!(set_as(&wm, &p, json!({"wid": wid, "edge": "top"})).await.unwrap_err().contains("edge goes with"));
+    }
+
+    /// OS-WINMODE-1: the device policy picks the default and refuses what the device does not show.
+    #[tokio::test]
+    async fn winmode_the_device_policy_decides() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let tv = lab(FormFactor::Tv);
+        let r = open_as(&wm, &tv, json!({"key": "tv", "kind": "float"})).await.unwrap();
+        assert_eq!(r["presentation"], "fullscreen");
+        let err = set_as(&wm, &tv, json!({"wid": r["wid"], "presentation": "window"})).await.unwrap_err();
+        assert!(err.contains("a tv does not show 'window'"), "{err}");
+        let w = wm.list(Some("aa")).await.unwrap().into_iter().next().unwrap();
+        assert_eq!(w.presentations, vec![Presentation::Fullscreen, Presentation::Modal, Presentation::Overlay]);
+        // The app's preference wins where the device shows it.
+        let pref = Policy { form: FormFactor::Desktop, app: AppPresentations { allowed: vec![Presentation::Window, Presentation::Overlay], preferred: Some(Presentation::Overlay) } };
+        assert_eq!(open_as(&wm, &pref, json!({"key": "o", "kind": "float"})).await.unwrap()["presentation"], "overlay");
+    }
+
+    /// OS-WINMODE-1: a modal over a window of the same app; never over another app's, never for a plain window, never inline.
+    #[tokio::test]
+    async fn winmode_a_modal_opens_over_its_parent_window() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let p = lab(FormFactor::Desktop);
+        let parent = open_as(&wm, &p, json!({"key": "main", "kind": "float"})).await.unwrap()["wid"].as_str().unwrap().to_string();
+        let m = open_as(&wm, &p, json!({"key": "dlg", "kind": "float", "presentation": "modal", "parent": parent})).await.unwrap();
+        assert_eq!(m["presentation"], "modal");
+        let w = wm.list(Some("aa")).await.unwrap().into_iter().find(|w| w.key == "dlg").unwrap();
+        assert_eq!(w.parent.as_deref(), Some(parent.as_str()));
+        let theirs = call(&wm, "bb", &win(), OPEN, &json!({"key": "x", "kind": "float"}), BIG).await.unwrap().result["wid"].as_str().unwrap().to_string();
+        assert!(open_as(&wm, &p, json!({"key": "d2", "kind": "float", "presentation": "modal", "parent": theirs})).await.unwrap_err().contains("may not act"));
+        assert!(open_as(&wm, &p, json!({"key": "d3", "kind": "float", "presentation": "overlay", "parent": parent})).await.unwrap_err().contains("a parent is for a modal or sheet"));
+        assert!(open_as(&wm, &p, json!({"key": "d4", "kind": "float", "presentation": "modal", "parent": "w-aa-99"})).await.unwrap_err().contains("no parent window"));
+        assert!(open_as(&wm, &p, json!({"key": "d5", "presentation": "modal"})).await.unwrap_err().contains("needs a float window"));
+    }
+
+    /// OS-WINMODE-1: the shell's os_win_set is a presentation change only.
+    #[test]
+    fn winmode_the_shell_sets_only_a_presentation() {
+        assert!(shell_set_ok(&json!({"wid": "w-aa-1", "presentation": "modal"})));
+        assert!(shell_set_ok(&json!({"wid": "w-aa-1", "presentation": "sheet", "edge": "left"})));
+        assert!(!shell_set_ok(&json!({"wid": "w-aa-1", "presentation": "modal", "title": "x"})));
+        assert!(!shell_set_ok(&json!({"wid": "w-aa-1", "badge": null})));
+        assert!(!shell_set_ok(&json!(null)));
     }
 
     #[tokio::test]
