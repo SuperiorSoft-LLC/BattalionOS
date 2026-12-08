@@ -632,7 +632,7 @@ fn the_local_channel_is_offered_only_with_a_local_repo_and_picks_the_newest_vers
     let feed = w.os_feed();
     let u = a.os_check_local(&feed, "0.2.18").unwrap().expect("a newer local build is offered");
     assert_eq!(u.version, "0.2.21", "the newest of every repo's os/latest.json");
-    assert!(u.local && u.url.starts_with("file:"), "{}", u.url);
+    assert!(u.from_local_repo && u.url.starts_with("file:"), "{}", u.url);
     assert_eq!(a.os_check_local(&feed, "0.2.21").unwrap(), None, "same is not offered");
     // The installer verifies under the pinned key and is staged.
     let msi = a.os_stage(&feed, &u, &mut |_, _| {}).unwrap();
@@ -722,7 +722,7 @@ fn stable_and_prerelease_are_unchanged_by_a_local_repo() {
     assert_eq!(a.os_channel(), "stable", "a local repo does not move the channel");
     let u = a.os_check(&feed, "0.1.0").unwrap().unwrap();
     assert_eq!(u.version, "0.2.0", "stable reads the release feed only");
-    assert!(!u.local);
+    assert!(!u.from_local_repo);
     let p5 = w.latest_at("p5.json", "0.2.5", 7);
     let list = w.releases(&[("v0.2.5", true, false, Some(&p5))]);
     assert_eq!(a.os_check_prerelease(&feed, &list, "0.1.0").unwrap().unwrap().version, "0.2.5", "prerelease ignores the local feed");

@@ -53,7 +53,7 @@ pub struct OsUpdate {
     /// loopback (127.0.0.1, ::1) `http:` url, read by the local channel's own fetcher; the key fields above are empty (a local
     /// feed never brings a key), so the installer must verify under the key this device already pins.
     #[serde(skip)]
-    pub local: bool,
+    pub from_local_repo: bool,
 }
 
 /// BOS-AND-SELFUPDATE-1: where BattalionOS on Android looks for itself: `bos-android.json` (written by
@@ -338,7 +338,7 @@ impl Armory {
             intro: latest.public_key_pq,
             rotations: latest.public_key_pq_rotations,
             ed_rotations: latest.public_key_rotations,
-            local: false,
+            from_local_repo: false,
         }))
     }
 
@@ -438,7 +438,7 @@ impl Armory {
         upd.intro = None;
         upd.rotations.clear();
         upd.ed_rotations.clear();
-        upd.local = true;
+        upd.from_local_repo = true;
         Ok(Some(upd))
     }
 
@@ -494,7 +494,7 @@ impl Armory {
     }
 
     fn os_download(&self, feed: &OsFeed, upd: &OsUpdate, dest: &Path, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
-        if upd.local {
+        if upd.from_local_repo {
             return self.os_download_local(feed, upd, dest, on_bytes);
         }
         self.os_fetch_to(&*self.fetcher, &upd.url, dest, "installer", on_bytes)?;
@@ -568,7 +568,7 @@ impl Armory {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
         }
-        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), local: false }))
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), from_local_repo: false }))
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a
