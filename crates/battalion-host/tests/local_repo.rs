@@ -273,6 +273,24 @@ fn a_repo_dropped_in_by_hand_and_a_republished_version_are_noticed() {
 }
 
 #[test]
+fn os_local_channel_2_an_os_build_published_to_a_local_repo_or_a_repo_added_or_removed_is_a_local_change() {
+    // The OS row re-reads its channel list and the local channel's offer on a `local` change: adding or removing a repo, and
+    // writing the repo's os/latest.json, must each be one.
+    let w = World::new("live-osfeed");
+    let s = live(&w, vec![], false);
+    s.prime();
+    let dir = s.armory().add_local_repo("Builds").unwrap().dir;
+    assert!(s.check_local().expect("the added repo is seen").sources.contains(&"local:Builds".to_string()));
+    assert!(s.check_local().is_none());
+    std::fs::create_dir_all(dir.join("os")).unwrap();
+    std::fs::write(dir.join("os/latest.json"), r#"{"version":"0.91.2","platforms":{}}"#).unwrap();
+    let c = s.check_local().expect("the published OS feed is seen");
+    assert!(c.has("local") && c.sources.contains(&"local:Builds".to_string()), "{c:?}");
+    s.armory().remove_local_repo("Builds").unwrap();
+    assert!(s.check_local().expect("the removal is seen").has("local"));
+}
+
+#[test]
 fn an_os_json_edit_changes_the_sources_without_a_restart() {
     let w = World::new("live-osjson");
     let cat = w.root.join("remote-catalog.json");

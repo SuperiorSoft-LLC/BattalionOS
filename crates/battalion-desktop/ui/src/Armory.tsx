@@ -12,7 +12,7 @@ import { tabSwitched } from "./pcNotices";
 import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { offerOf, pairConfirmText } from "./pairLink";
 import { INSTALL_FROM_FILE, INSTALL_FROM_FILE_HINT } from "./packageIn";
-import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
+import { confirmText, isRefusal, osRowActions, withoutCode, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, sourceLabel, switchConfirmText, switchesOf, testOfferOf, waitText, type Model } from "./store";
 
 export interface ArmoryActions {
@@ -408,8 +408,9 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
       {os.setChannel && (info.channels ?? []).length > 1 && <ChannelPicker id={OS_ROW} channels={info.channels!} channel={info.channel ?? "stable"} note={null} disabled={working} onPick={(c) => os.setChannel!(c)} />}
       {working && <Progress m={m} id={OS_ROW} fallback="Updating" />}
       {os.phase.kind === "failed" && (
-        <RefusalBanner text={`Update failed: ${os.phase.error}`} onDismiss={os.dismiss} />
+        <RefusalBanner text={`${isRefusal(os.phase.error) ? "Update refused" : "Update failed"}: ${withoutCode(os.phase.error)}`} onDismiss={os.dismiss} />
       )}
+      {info.error && !working && <p className="px-1 text-xs text-muted-foreground" data-os-check-error>{info.error}</p>}
     </div>
   );
 }

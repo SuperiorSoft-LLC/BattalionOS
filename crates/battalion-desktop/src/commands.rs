@@ -1422,15 +1422,17 @@ fn os_version(app: &AppHandle) -> String {
 /// What the Armory shows about the OS: the version, a newer one if the last check found it, and what the confirm needs to name
 /// (apps that report work in flight, apps that will be stopped). Never reads the network.
 pub(crate) async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
-    let (available, installing) = {
+    let (available, installing, error, refused) = {
         let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-        (s.available.clone(), s.installing)
+        (s.available.clone(), s.installing, s.error.clone(), s.refused_note.clone())
     };
     let a = host.armory.clone();
     let (busy, running) = blocking(move || (a.os_busy_apps(), a.os_running_apps())).await.unwrap_or_default();
     let a = host.armory.clone();
     let (channel, channels) = blocking(move || (a.os_channel(), a.os_channels())).await.unwrap_or_else(|_| ("stable".into(), battalion_host::armory::osupdate::OS_CHANNELS.to_vec()));
-    json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running, "channel": channel, "channels": channels})
+    json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running, "channel": channel, "channels": channels,
+        // OS-LOCAL-CHANNEL-2: what the last check could not read, and the last refused installer (version and the real reason).
+        "error": error, "refused": refused.map(|(version, reason)| json!({"version": version, "reason": reason}))})
 }
 
 /// What the OS knows about its own update now. No network.
@@ -1453,23 +1455,73 @@ pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<
 pub async fn check_os_update(app: &AppHandle, host: &Host) {
     let Some(feed) = crate::osupdate::feed() else { return };
     let (a, cur) = (host.armory.clone(), os_version(app));
+    let refused = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).refused.clone();
     // BOS-NIGHTLY-CHANNEL-1: the prerelease channel also reads the newest pre-release; stable reads the feed alone, as before.
     // OS-LOCAL-CHANNEL-1: the local channel reads os/latest.json from the local repos; the installer still needs the pinned key.
+    // OS-LOCAL-CHANNEL-2: the local channel passes over a bad feed (and an offer refused before) for the next newest valid one,
+    // and says what it passed over.
     let list = crate::osupdate::prerelease_list();
-    // Only a real read changes what is known: "nothing newer" clears it, an error (no feed, 404, offline) keeps it.
-    match blocking(move || match (a.os_channel().as_str(), list) {
-        (battalion_host::armory::osupdate::OS_LOCAL_CHANNEL, _) => a.os_check_local(&feed, &cur),
-        ("prerelease", Some(l)) => a.os_check_prerelease(&feed, &l, &cur),
-        _ => a.os_check(&feed, &cur),
+    let refused2 = refused.clone();
+    let r = blocking(move || {
+        let channel = a.os_channel();
+        let r = match (channel.as_str(), list) {
+            (battalion_host::armory::osupdate::OS_LOCAL_CHANNEL, _) => a.os_check_local_detail(&feed, &cur, &refused2).map(|c| (c.offer, c.problems)),
+            ("prerelease", Some(l)) => a.os_check_prerelease(&feed, &l, &cur).map(|o| (o, Vec::new())),
+            _ => a.os_check(&feed, &cur).map(|o| (o, Vec::new())),
+        };
+        (channel, r)
     })
-    .await
+    .await;
+    // Only a real read changes what is known: "nothing newer" clears it, an error (no feed, 404, offline) keeps it.
     {
-        Ok(Ok(found)) => host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = found,
-        Ok(Err(e)) => eprintln!("os update check: {e}"),
-        Err(e) => eprintln!("os update check: {e}"),
+        let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+        match r {
+            Ok((channel, Ok((found, problems)))) => {
+                // A refused offer is never offered again (stable and prerelease have no other one to fall back to).
+                s.available = found.filter(|u| !refused.contains(&u.signature));
+                s.error = if problems.is_empty() { None } else { Some(crate::osupdate::short_error(&problems.join("; "))) };
+                s.checked_channel = Some(channel);
+            }
+            Ok((channel, Err(e))) => {
+                eprintln!("os update check: {e}");
+                s.error = Some(crate::osupdate::short_error(&format!("Could not check for updates: {e}")));
+                if s.checked_channel.as_deref() != Some(channel.as_str()) {
+                    // What another channel offered is not this channel's.
+                    s.available = None;
+                }
+                s.checked_channel = Some(channel);
+            }
+            Err(e) => eprintln!("os update check: {e}"),
+        }
     }
     let state = os_update_json(app, host).await;
     let _ = app.emit(crate::events::OS_UPDATE, state);
+}
+
+/// OS-LOCAL-CHANNEL-2: the OS sources changed (a local repo added, removed, linked, or its files): the channel list the OS row
+/// shows may have changed, and so may the effective channel (the last local repo removed puts the OS back on its fallback). On
+/// the `local` channel, or when the effective channel is not the one last checked, the OS checks again (the local channel reads
+/// only files and loopback); otherwise it only tells the shell and the Armory the new state. No network for an unchanged
+/// stable or prerelease channel.
+pub async fn os_sources_changed(app: &AppHandle, host: &Host) {
+    let a = host.armory.clone();
+    let channel = blocking(move || a.os_channel()).await.unwrap_or_default();
+    let (checked, installing) = {
+        let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+        (s.checked_channel.clone(), s.installing)
+    };
+    if installing {
+        return;
+    }
+    if channel == battalion_host::armory::osupdate::OS_LOCAL_CHANNEL || checked.as_deref().is_some_and(|c| c != channel) {
+        if checked.as_deref() != Some(channel.as_str()) {
+            host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = None;
+        }
+        check_os_update(app, host).await;
+    } else {
+        let state = os_update_json(app, host).await;
+        let _ = app.emit(crate::events::OS_UPDATE, state);
+    }
 }
 
 /// BOS-NIGHTLY-CHANNEL-1: put the OS on another update channel (`stable` or `prerelease`, the names an app's channel picker
@@ -1539,8 +1591,36 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
     let (msi, stopped) = match r {
         Ok(x) => x,
         Err(e) => {
-            finish_err(host);
-            return Err(e.to_string());
+            // OS-LOCAL-CHANNEL-2: a refused installer (wrong key, broken signature) clears its offer at once (the "is ready"
+            // notice goes), is never offered again, and its real reason is kept for the person. The error ends with a code
+            // (`update_refused` / `update_failed`) so the shell never reads the update's own outcome as an Armory that cannot
+            // reach the OS.
+            let code = crate::osupdate::update_error_code(&e);
+            {
+                let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+                s.installing = false;
+                if code == "update_refused" {
+                    if !s.refused.contains(&upd.signature) {
+                        s.refused.push(upd.signature.clone());
+                    }
+                    s.refused_note = Some((upd.version.clone(), e.to_string()));
+                    if s.available.as_ref().is_some_and(|a| a.signature == upd.signature) {
+                        s.available = None;
+                    }
+                }
+            }
+            if code == "update_refused" {
+                // The local channel may hold an older valid build: look again (files only); elsewhere just tell the new state.
+                let a = host.armory.clone();
+                let local = blocking(move || a.os_channel()).await.is_ok_and(|c| c == battalion_host::armory::osupdate::OS_LOCAL_CHANNEL);
+                if local {
+                    check_os_update(app, host).await;
+                } else {
+                    let state = os_update_json(app, host).await;
+                    let _ = app.emit(crate::events::OS_UPDATE, state);
+                }
+            }
+            return Err(format!("{e} [{code}]"));
         }
     };
     // Every app is stopped. Hand over: a hidden helper outlives this process, waits for it to end, runs the installer and

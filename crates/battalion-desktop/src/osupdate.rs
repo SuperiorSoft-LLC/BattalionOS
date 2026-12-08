@@ -78,6 +78,65 @@ pub struct OsUpdateState {
     pub available: Option<OsUpdate>,
     /// An install is running: a second one is refused.
     pub installing: bool,
+    /// OS-LOCAL-CHANNEL-2: the installer signatures of offers this OS refused to install (a wrong signing key, a broken
+    /// signature) since it started. A refused offer is cleared at once and a check never offers it again; the local channel
+    /// offers the next newest valid build instead.
+    pub refused: Vec<String>,
+    /// OS-LOCAL-CHANNEL-2: the last refusal, for the person: the version and the real reason.
+    pub refused_note: Option<(String, String)>,
+    /// OS-LOCAL-CHANNEL-2: what the last check could not read, in short words (a refused feed url, a broken or unreachable
+    /// feed); `None` after a clean check.
+    pub error: Option<String>,
+    /// OS-LOCAL-CHANNEL-2: the channel the last check read, so a change of the effective channel (the last local repo removed)
+    /// is checked again.
+    pub checked_channel: Option<String>,
+}
+
+/// OS-LOCAL-CHANNEL-2: the longest problem text the OS row shows (the full text goes to the log).
+pub const MAX_ERROR_CHARS: usize = 400;
+
+/// OS-LOCAL-CHANNEL-2: a check's problem text as the OS row shows it: one line, at most [`MAX_ERROR_CHARS`] characters.
+pub fn short_error(text: &str) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= MAX_ERROR_CHARS {
+        return one;
+    }
+    let mut cut: String = one.chars().take(MAX_ERROR_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// OS-LOCAL-CHANNEL-2: the stable code a failed OS update ends with. `update_refused`: the installer was refused (its signature,
+/// its key, its hash), so the offer is dropped; `update_failed`: anything else the update met (a download, an app that would not
+/// stop). Either is the update's outcome, never a sign that the caller (the Armory app) cannot reach the OS.
+pub fn update_error_code(e: &battalion_host::armory::ArmoryError) -> &'static str {
+    use battalion_host::armory::ArmoryError as E;
+    match e {
+        E::BadSignature(_) | E::ShaMismatch | E::KeyChanged => "update_refused",
+        _ => "update_failed",
+    }
+}
+
+#[cfg(test)]
+mod local_channel_2_tests {
+    use super::*;
+    use battalion_host::armory::ArmoryError;
+
+    #[test]
+    fn a_refused_installer_and_a_failed_download_carry_their_own_codes() {
+        assert_eq!(update_error_code(&ArmoryError::BadSignature("signed by key X".into())), "update_refused");
+        assert_eq!(update_error_code(&ArmoryError::ShaMismatch), "update_refused");
+        assert_eq!(update_error_code(&ArmoryError::Feed("down".into())), "update_failed");
+    }
+
+    #[test]
+    fn a_problem_is_one_short_line() {
+        assert_eq!(short_error("a\n  b\tc"), "a b c");
+        let long = "x".repeat(MAX_ERROR_CHARS + 50);
+        let s = short_error(&long);
+        assert_eq!(s.chars().count(), MAX_ERROR_CHARS);
+        assert!(s.ends_with('…'));
+    }
 }
 
 /// How long the OS waits for the installer helper to say it is running before it gives up, starts its apps again and shows the

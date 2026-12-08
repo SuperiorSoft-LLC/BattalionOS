@@ -140,6 +140,20 @@ newest version. Nothing about trust changes:
 - the installer url is a path relative to the feed or a `file:` url inside the repo, or loopback http on `127.0.0.1` / `[::1]`
   with no redirect. A LAN or remote http host, https, `localhost` and anything outside the repo folder are refused.
 
+OS-LOCAL-CHANNEL-2:
+
+- the feeds are tried newest first and the first valid one is offered: a repo whose feed is broken, names a refused installer
+  url or has no entry for this platform never blocks the others. What was passed over, and why a check failed, is the OS
+  state's `error` (`os_update_state` / `os_armory_os_state`), shown under the BattalionOS row;
+- an installer the OS refused (wrong signing key, broken signature) clears its offer at once (the "is ready" notice goes), is
+  never offered again while the OS runs, and the next newest valid build is offered instead. The refusal is the state's
+  `refused` (`{version, reason}`); the failed call ends with `[update_refused]` (a download or an app that would not stop:
+  `[update_failed]`), so it is never read as an Armory app that cannot reach the OS;
+- adding, removing or linking a local repo, or publishing its `os/latest.json`, is a source change: the OS sends its update
+  state again (`os://os-update`, the Armory's `os_armory_os_update`), so an open BattalionOS row shows the new channel list;
+- when the last local repo goes, a device on `local` is put back on the channel it was on before (else `stable`), stored in
+  `os-channel.json`, so a repo added later does not move it back to `local`.
+
 To publish a CI-signed release MSI for it (the MSI, its `.msi.sig`, and the CI `latest.json` when it is beside them):
 
 ```powershell

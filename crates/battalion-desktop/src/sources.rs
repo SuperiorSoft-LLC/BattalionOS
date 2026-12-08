@@ -136,6 +136,15 @@ fn tell(app: &AppHandle, c: &SourcesChange, started: Instant) {
     if let Some(d) = app.state::<Host>().cap_dispatch() {
         d.events().publish("sources", v);
     }
+    // OS-LOCAL-CHANNEL-2: a local source changed (a repo added, removed, linked, renamed, or its files): the OS row's channels
+    // and the local channel's offer are read again and told to the shell and the Armory (`os://os-update`).
+    if c.has("local") || c.has("settings") {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let host = app2.state::<Host>();
+            crate::commands::os_sources_changed(&app2, &host).await;
+        });
+    }
     let ups: Vec<String> = c.updates.iter().map(|u| format!("{} {}->{}", u.id, u.installed, u.available)).collect();
     oslog::line(format!("sources: changed {:?} {:?} updates {:?} ({} ms)", c.what, c.sources, ups, started.elapsed().as_millis()));
 }

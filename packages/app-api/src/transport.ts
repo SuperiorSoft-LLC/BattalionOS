@@ -32,8 +32,9 @@ export interface FrameTransportOptions {
 }
 
 /** PHONE-1: calls that wait for the person's answer on an OS sheet, so `timeoutMs` does not apply to them (a person may
- *  take longer than any timeout to tap Call or Cancel). */
-export const WAITS_FOR_PERSON: ReadonlySet<string> = new Set(["os_phone_call"]);
+ *  take longer than any timeout to tap Call or Cancel). OS-LOCAL-CHANNEL-2: the OS's folder and file pickers too: the call
+ *  waits as long as its dialog is open, and a pick made after any timeout still answers. */
+export const WAITS_FOR_PERSON: ReadonlySet<string> = new Set(["os_phone_call", "os_pick_folder", "os_pick_file"]);
 /** OS-GAP-NET-1: the OS capability calls (`os_cap_call` `{cmd}`) that wait for the person on an OS sheet. */
 export const CAPS_WAITING_FOR_PERSON: ReadonlySet<string> = new Set(["net.request_origin"]);
 const waitsForPerson = (cmd: string, args: Record<string, unknown>) => WAITS_FOR_PERSON.has(cmd) || (cmd === "os_cap_call" && typeof args.cmd === "string" && CAPS_WAITING_FOR_PERSON.has(args.cmd));

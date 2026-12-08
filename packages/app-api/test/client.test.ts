@@ -73,6 +73,25 @@ describe("the frame bridge", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(settled).toBe(false);
   });
+  it("OS-LOCAL-CHANNEL-2: a folder or file pick waits as long as its dialog is open, and a late pick still answers", async () => {
+    let onMessage: ((e: { source?: unknown; data: unknown }) => void) | null = null;
+    const sent: { id: string; cmd: string }[] = [];
+    const parent = { postMessage: (m: unknown) => void sent.push(m as { id: string; cmd: string }) };
+    const self = { addEventListener: (_: "message", fn: (e: { source?: unknown; data: unknown }) => void) => void (onMessage = fn), removeEventListener: () => undefined };
+    const t = frameTransport(parent, self, { timeoutMs: 5 });
+    const folder = t.send("os_pick_folder", { title: "Choose a local repo folder" });
+    const file = t.send("os_pick_file", {});
+    let settled = false;
+    void Promise.allSettled([folder, file]).then(() => (settled = true));
+    // Well past the timeout, the dialogs are still open: no "no answer from the OS".
+    await new Promise((r) => setTimeout(r, 30));
+    expect(settled).toBe(false);
+    // The person picks late: the answers still arrive.
+    onMessage!({ source: parent, data: { bos: 1, id: sent[0]!.id, ok: true, result: "C:\repos\local" } });
+    onMessage!({ source: parent, data: { bos: 1, id: sent[1]!.id, ok: true, result: null } });
+    await expect(folder).resolves.toBe("C:\repos\local");
+    await expect(file).resolves.toBeNull();
+  });
   it("ignores messages from any window but the parent, and times out", async () => {
     const s = fakeShell(() => {
       throw new Error("never");

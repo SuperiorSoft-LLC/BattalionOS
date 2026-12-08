@@ -4,7 +4,7 @@
 // (the "ready" notice installs through os_update_install, and "Check for OS updates" in Start and Settings calls os_update_check),
 // and a broken Armory app sends "Open Armory" to the built-in panel, which has the OS row.
 import { ARMORY_COMMANDS } from "./frames";
-import type { OsUpdateInfo } from "./osUpdate";
+import { UPDATE_OUTCOME, type OsUpdateInfo } from "./osUpdate";
 
 /** The host's own OS update calls (os_update_check / os_update_install). The Armory app is never in this path. */
 export interface ShellOsUpdate {
@@ -29,14 +29,17 @@ export type NoticeStep = "ready" | "confirm";
 
 const ARMORY = new Set<string>(ARMORY_COMMANDS);
 
-/** Whether a failed Armory call of the Armory app means the app cannot do its work here: any OS call of it (os_armory_os_*), or
+/** Whether a failed Armory call of the Armory app means the app cannot do its work here: any OS call of it (os_armory_os_*) that
+ *  did not end with an update outcome code (OS-LOCAL-CHANNEL-2), or
  *  a call the shell or host refused as not available on this device (the 0.1.17 case). An ordinary failure (a download that
  *  failed, a refused install) is the app's own business and does not count. */
 export function armoryCallBreaks(cmd: string, error: string): boolean {
   if (!ARMORY.has(cmd)) return false;
   // ARMORY-PC-1: Your PC's calls fail when the PC is away or a code is wrong; that is never a broken Armory.
   if (cmd.startsWith("os_armory_pc_") || cmd === "os_armory_developer_installs") return false;
-  if (cmd.startsWith("os_armory_os_")) return true;
+  // OS-LOCAL-CHANNEL-2: an OS update that was refused (wrong signing key) or failed (a download) reached the OS: the outcome is
+  // the update's, shown as such, never "the Armory app could not reach BattalionOS".
+  if (cmd.startsWith("os_armory_os_")) return !UPDATE_OUTCOME.test(error);
   return /not available/i.test(error);
 }
 

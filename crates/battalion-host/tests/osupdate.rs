@@ -734,3 +734,80 @@ fn stable_and_prerelease_are_unchanged_by_a_local_repo() {
     assert_eq!(a.os_channel(), "stable");
     a.exit_os();
 }
+
+// ---- OS-LOCAL-CHANNEL-2: the stored fallback channel, and a bad local feed never blocks the others. ----------------------
+
+#[test]
+fn removing_the_last_local_repo_stores_the_fallback_channel_so_a_new_repo_does_not_move_the_os_back_to_local() {
+    let w = World::new("local-fallback");
+    let a = w.armory();
+    a.set_os_channel("prerelease").unwrap();
+    w.local_os(&a, "Local", "0.9.0", |m| sign(&key(7), m), None);
+    a.set_os_channel("local").unwrap();
+    a.remove_local_repo("Local").unwrap();
+    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(w.paths.root().join("os-channel.json")).unwrap()).unwrap();
+    assert_eq!(stored["channel"], "prerelease", "the channel it was on before local is stored, not `local`: {stored}");
+    // Adding a repo later offers `local` again, but the OS stays where it was until the person picks it.
+    w.local_os(&a, "Again", "0.9.1", |m| sign(&key(7), m), None);
+    assert_eq!(a.os_channels(), ["stable", "prerelease", "local"]);
+    assert_eq!(a.os_channel(), "prerelease");
+    // No channel before local: the default.
+    a.set_os_channel("stable").unwrap();
+    a.set_os_channel("local").unwrap();
+    a.set_os_channel("local").unwrap();
+    a.remove_local_repo("Again").unwrap();
+    w.local_os(&a, "Third", "0.9.2", |m| sign(&key(7), m), None);
+    assert_eq!(a.os_channel(), "stable");
+    a.exit_os();
+}
+
+#[test]
+fn an_os_channel_file_left_on_local_falls_back_and_is_rewritten_when_read() {
+    let w = World::new("local-stale-file");
+    let a = w.armory();
+    // A file written before OS-LOCAL-CHANNEL-2 (no `before`), its repo gone some other way.
+    std::fs::write(w.paths.root().join("os-channel.json"), r#"{"channel":"local"}"#).unwrap();
+    assert_eq!(a.os_channel(), "stable");
+    w.local_os(&a, "Later", "0.9.0", |m| sign(&key(7), m), None);
+    assert_eq!(a.os_channel(), "stable", "the fallback was stored at the read");
+    a.exit_os();
+}
+
+#[test]
+fn a_bad_feed_in_one_local_repo_falls_back_to_the_next_newest_valid_offer_and_says_why() {
+    let w = World::new("local-fallback-offer");
+    let a = w.armory();
+    let feed = w.os_feed();
+    w.local_os(&a, "Good", "0.2.20", |m| sign(&key(7), m), None);
+    w.local_os(&a, "Bad url", "0.2.22", |m| sign(&key(7), m), Some("https://example.com/BattalionOS.msi".into()));
+    let broken = a.add_local_repo("Broken").unwrap().dir;
+    std::fs::create_dir_all(broken.join("os")).unwrap();
+    std::fs::write(broken.join("os/latest.json"), "{ not json").unwrap();
+    let c = a.os_check_local_detail(&feed, "0.2.18", &[]).unwrap();
+    assert_eq!(c.offer.as_ref().map(|u| u.version.as_str()), Some("0.2.20"), "the newest VALID offer");
+    assert!(c.problems.iter().any(|p| p.starts_with("Bad url:") && p.contains("example.com")), "{:?}", c.problems);
+    assert!(c.problems.iter().any(|p| p.starts_with("Broken:")), "{:?}", c.problems);
+    assert_eq!(a.os_check_local(&feed, "0.2.18").unwrap().unwrap().version, "0.2.20");
+    // Up to date on the newest valid one: nothing offered, no error.
+    assert_eq!(a.os_check_local(&feed, "0.2.20").unwrap(), None);
+    a.exit_os();
+}
+
+#[test]
+fn an_offer_this_os_refused_is_passed_over_for_the_next_newest() {
+    let w = World::new("local-refused");
+    let a = w.armory();
+    let feed = w.os_feed();
+    w.local_os(&a, "Release", "0.2.20", |m| sign(&key(7), m), None);
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    let top = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
+    assert_eq!(top.version, "0.2.21");
+    assert!(matches!(a.os_prepare(&feed, &top, &mut |_, _| {}), Err(ArmoryError::BadSignature(_))));
+    let c = a.os_check_local_detail(&feed, "0.2.18", std::slice::from_ref(&top.signature)).unwrap();
+    assert_eq!(c.offer.unwrap().version, "0.2.20");
+    assert!(c.problems.iter().any(|p| p.contains("0.2.21") && p.contains("refused")), "{:?}", c.problems);
+    // Only the refused one: nothing offered, and not an error.
+    a.remove_local_repo("Release").unwrap();
+    assert_eq!(a.os_check_local_detail(&feed, "0.2.18", &[top.signature.clone()]).unwrap().offer, None);
+    a.exit_os();
+}

@@ -200,7 +200,8 @@ impl Sources {
         json && (path.starts_with(&repos) || self.armory.local_repos().iter().any(|r| path.starts_with(&r.dir)))
     }
 
-    /// Each local repo's fingerprint: its folder, its catalog.json and the size and time of each feed file its channels name.
+    /// Each local repo's fingerprint: its folder, its catalog.json, the size and time of each feed file its channels name and of
+    /// its OS feed (OS-LOCAL-CHANNEL-2).
     fn local_prints(&self) -> Prints {
         let max = self.armory.settings.max_catalog_bytes;
         let mut out = Prints::new();
@@ -219,6 +220,12 @@ impl Sources {
                 }
                 Ok(m) => h.update(format!("\0large {}", stamp_of(&m)).as_bytes()),
                 Err(_) => h.update(b"\0none"),
+            }
+            // OS-LOCAL-CHANNEL-2: the repo's OS feed (os/latest.json) counts too, so a build published to it reaches the OS row.
+            let os_feed = r.dir.join(super::osupdate::OS_LOCAL_FEED);
+            if os_feed.is_file() {
+                h.update(b" os");
+                h.update(stamp(&os_feed).as_bytes());
             }
             out.insert(format!("local:{}", r.name), hex(&h.finalize()));
         }

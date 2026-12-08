@@ -138,6 +138,19 @@ pub const OS_LOCAL_FEED: &str = "os/latest.json";
 #[derive(Serialize, Deserialize)]
 struct OsChannel {
     channel: String,
+    /// OS-LOCAL-CHANNEL-2: the channel the device was on before it moved to [`OS_LOCAL_CHANNEL`]; it goes back to it (stored, so a
+    /// repo added later does not move it back to `local`) once the last local repo is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
+}
+
+/// OS-LOCAL-CHANNEL-2: what a check of the `local` channel found: the offer (the newest valid one) and, in plain words, every
+/// local OS feed it had to pass over (unreadable, a refused installer url, no entry for this platform). The caller shows the
+/// problems even when another repo's offer was taken.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LocalOsCheck {
+    pub offer: Option<OsUpdate>,
+    pub problems: Vec<String>,
 }
 const MAX_OS_PACKAGE: u64 = 1 << 30;
 
@@ -405,8 +418,16 @@ impl Armory {
     /// records (`publicKeyPq`, `publicKeyPqRotations`, `publicKeyRotations`) are dropped: a local feed never brings a key, so
     /// the installer must verify under the OS key this device already pins (`os-key.json`, else the build's).
     pub fn os_check_local(&self, feed: &OsFeed, current: &str) -> Result<Option<OsUpdate>> {
-        let mut best: Option<(Latest, PathBuf, PathBuf)> = None;
-        let mut errors: Vec<String> = Vec::new();
+        self.os_check_local_detail(feed, current, &[]).map(|c| c.offer)
+    }
+
+    /// OS-LOCAL-CHANNEL-2: [`Armory::os_check_local`] that passes over a bad feed: the repos' feeds are tried newest first and
+    /// the first valid offer wins, so one repo with a broken feed or a refused installer url never blocks the others. An offer
+    /// whose installer signature is in `refused` (one this OS already refused to install) is passed over too, so the next newest
+    /// valid one is offered instead. An error only when no feed gave a valid answer.
+    pub fn os_check_local_detail(&self, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
+        let mut found: Vec<(Latest, PathBuf, PathBuf, String)> = Vec::new();
+        let mut problems: Vec<String> = Vec::new();
         for r in self.local_repos() {
             let path = r.dir.join(OS_LOCAL_FEED);
             if !path.is_file() {
@@ -417,29 +438,58 @@ impl Armory {
                 .and_then(|l| net::os_newer(&l.version, "0.0.0").map(|_| l));
             match read {
                 Ok(l) => {
-                    let newer = match &best {
-                        None => true,
-                        Some((b, _, _)) => net::os_newer(&l.version, &b.version).unwrap_or(false),
-                    };
-                    if newer {
-                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| r.dir.clone());
-                        best = Some((l, r.dir.clone(), dir));
-                    }
+                    let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| r.dir.clone());
+                    found.push((l, r.dir.clone(), dir, r.name.clone()));
                 }
-                Err(e) => errors.push(format!("{}: {e}", r.name)),
+                Err(e) => problems.push(format!("{}: {e}", r.name)),
             }
         }
-        let Some((latest, repo, dir)) = best else {
-            let why = if errors.is_empty() { format!("no local repo holds {OS_LOCAL_FEED}") } else { errors.join("; ") };
+        if found.is_empty() {
+            let why = if problems.is_empty() { format!("no local repo holds {OS_LOCAL_FEED}") } else { problems.join("; ") };
             return Err(ArmoryError::Feed(format!("local OS channel: {why}")));
-        };
-        let Some(mut upd) = Self::os_offer(latest, feed, current, &os_skipped_versions(&self.paths))? else { return Ok(None) };
-        upd.url = local_package_url(&repo, &dir, &upd.url)?;
-        upd.intro = None;
-        upd.rotations.clear();
-        upd.ed_rotations.clear();
-        upd.from_local_repo = true;
-        Ok(Some(upd))
+        }
+        // Newest first (a stable sort: two repos with the same version keep the list's order).
+        found.sort_by(|a, b| match (net::os_newer(&a.0.version, &b.0.version), net::os_newer(&b.0.version, &a.0.version)) {
+            (Ok(true), _) => std::cmp::Ordering::Less,
+            (_, Ok(true)) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        });
+        let skipped = os_skipped_versions(&self.paths);
+        let mut answered = false;
+        for (latest, repo, dir, name) in found {
+            // Nothing below a version that is not newer can be newer: the OS is up to date on this channel.
+            if !net::os_newer(&latest.version, current)? {
+                answered = true;
+                break;
+            }
+            let offer = Self::os_offer(latest, feed, current, &skipped).and_then(|o| match o {
+                Some(mut upd) => {
+                    upd.url = local_package_url(&repo, &dir, &upd.url)?;
+                    Ok(Some(upd))
+                }
+                None => Ok(None),
+            });
+            match offer {
+                Ok(Some(mut upd)) => {
+                    if refused.iter().any(|s| s == &upd.signature) {
+                        problems.push(format!("{name}: BattalionOS {} was refused before; passed over", upd.version));
+                        continue;
+                    }
+                    upd.intro = None;
+                    upd.rotations.clear();
+                    upd.ed_rotations.clear();
+                    upd.from_local_repo = true;
+                    return Ok(LocalOsCheck { offer: Some(upd), problems });
+                }
+                // A version this OS rolled back from: a lower one may still be newer than the running one.
+                Ok(None) => answered = true,
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+        }
+        if answered || problems.iter().all(|p| p.ends_with("passed over")) {
+            return Ok(LocalOsCheck { offer: None, problems });
+        }
+        Err(ArmoryError::Feed(format!("local OS channel: {}", problems.join("; "))))
     }
 
     fn os_channel_path(&self) -> PathBuf {
@@ -451,8 +501,27 @@ impl Armory {
     pub fn os_channel(&self) -> String {
         match store::read_json::<OsChannel>(&self.os_channel_path()) {
             Ok(Some(c)) if self.os_channels().contains(&c.channel.as_str()) => c.channel,
+            // OS-LOCAL-CHANNEL-2: left on `local` with no local repo now: the fallback is stored, so a repo added later never
+            // moves the device back to `local` without the person picking it.
+            Ok(Some(c)) if c.channel == OS_LOCAL_CHANNEL => self.os_channel_fall_back(c.before),
             _ => OS_CHANNELS[0].to_string(),
         }
+    }
+
+    /// OS-LOCAL-CHANNEL-2: the channel a device left on `local` goes back to once its last local repo is gone (the one it was on
+    /// before, else the default), written to `os-channel.json`. Called when a local repo is removed and when the channel is read.
+    pub fn os_channel_settle(&self) {
+        if let Ok(Some(c)) = store::read_json::<OsChannel>(&self.os_channel_path()) {
+            if c.channel == OS_LOCAL_CHANNEL && self.local_repos().is_empty() {
+                self.os_channel_fall_back(c.before);
+            }
+        }
+    }
+
+    fn os_channel_fall_back(&self, before: Option<String>) -> String {
+        let to = before.filter(|b| OS_CHANNELS.contains(&b.as_str())).unwrap_or_else(|| OS_CHANNELS[0].to_string());
+        let _ = store::write_json(&self.os_channel_path(), &OsChannel { channel: to.clone(), before: None });
+        to
     }
 
     /// OS-LOCAL-CHANNEL-1: the channels the OS row offers now: [`OS_CHANNELS`], then [`OS_LOCAL_CHANNEL`] while at least one local
@@ -469,7 +538,16 @@ impl Armory {
         if !self.os_channels().contains(&channel) {
             return Err(ArmoryError::NoChannel { id: "battalionos".into(), channel: channel.into() });
         }
-        store::write_json(&self.os_channel_path(), &OsChannel { channel: channel.into() })?;
+        // OS-LOCAL-CHANNEL-2: moving to `local` remembers where the device came from (its fallback when the last repo goes).
+        let before = if channel == OS_LOCAL_CHANNEL {
+            match store::read_json::<OsChannel>(&self.os_channel_path()) {
+                Ok(Some(c)) if c.channel == OS_LOCAL_CHANNEL => c.before,
+                _ => Some(self.os_channel()).filter(|c| c != OS_LOCAL_CHANNEL),
+            }
+        } else {
+            None
+        };
+        store::write_json(&self.os_channel_path(), &OsChannel { channel: channel.into(), before })?;
         Ok(())
     }
 

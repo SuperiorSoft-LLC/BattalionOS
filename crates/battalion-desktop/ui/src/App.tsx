@@ -21,7 +21,7 @@ import { send, slotChannel } from "./slots";
 import { FirstRun } from "./FirstRun";
 import { errText, hostPlatform, taskbarGroupWindows, type ArmoryOp, type Os } from "./os";
 import { backStep, layoutFor, useBackGesture, type Layout } from "./phone";
-import { armoryHasUpdate, confirmText, osReadyText, runOsUpdate, type OsPhase, type OsUpdateInfo } from "./osUpdate";
+import { armoryHasUpdate, confirmText, isRefusal, osReadyText, refusedNotice, runOsUpdate, withoutCode, type OsPhase, type OsUpdateInfo } from "./osUpdate";
 import { armoryCallBreaks, armoryLoadFailed, armoryOpenTarget, checkOsNow, pcRouteTarget, type NoticeStep } from "./osUpdateSafe";
 import { appView, barItems, mainOf, needsStart, openableIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, managerOf, homeIcons, reduce, runAppOp, showFirstRun, topDrawn, winListIds, type Win } from "./store";
 import { frameOwner, watchFrameFocus } from "./frameFocus";
@@ -527,7 +527,20 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       else setNotice(r.text, "ok");
     });
   }, [os, setNotice]);
-  const installOs = useCallback(() => { setOsStep("ready"); void runOsUpdate(os, setOsPhase, errText); }, [os]);
+  // OS-LOCAL-CHANNEL-2: a refused installer leaves no "Try again": the ready notice goes (the host cleared the offer) and the
+  // refusal, with its real reason, is the one-line notice below.
+  const installOs = useCallback(() => {
+    setOsStep("ready");
+    void runOsUpdate(os, (p) => setOsPhase(p.kind === "failed" && isRefusal(p.error) ? { kind: "idle" } : p.kind === "failed" ? { kind: "failed", error: withoutCode(p.error) } : p), errText);
+  }, [os]);
+  // OS-LOCAL-CHANNEL-2: the OS refused an installer (from here or from the Armory app): say so once, with the real reason.
+  const refusedShown = useRef<string | null>(null);
+  useEffect(() => {
+    const r = refusedNotice(osInfo);
+    if (!r || r.key === refusedShown.current) return;
+    refusedShown.current = r.key;
+    setNotice(r.text);
+  }, [osInfo, setNotice]);
   const openPanelRef = useRef(openPanel);
   openPanelRef.current = openPanel;
   const openArmoryRef = useRef(openArmory);

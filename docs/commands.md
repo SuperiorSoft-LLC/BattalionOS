@@ -288,7 +288,7 @@ the permission's name. Nothing else is added: files and the clipboard are the fr
 
 | Page message `cmd` | Args | Permission | Result |
 |---|---|---|---|
-| `os_pick_folder` | `title?` | `files.user` | the chosen folder path, or null when cancelled |
+| `os_pick_folder` | `title?` | `files.user` | the chosen folder path, or null when cancelled. The app-api client waits as long as the dialog is open (no call timeout, like `os_pick_file` and `os_phone_call`; OS-LOCAL-CHANNEL-2) |
 | `os_pick_file` | `title?` | `files.user` | the chosen file path, or null when cancelled |
 | `os_open_external` | `url` | `network` | nothing; opens the system browser. Only `http`, `https` and `mailto` (no spaces or control characters, up to 2048 bytes); any other is refused |
 | `os_login_window_open` | `url` | `login.window` | nothing; the OS opens a window (no capability, its own data folder `webview/<id>-login`) showing `url` (`http`/`https` only). A second call replaces it |

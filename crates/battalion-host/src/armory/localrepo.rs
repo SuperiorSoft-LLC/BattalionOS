@@ -171,8 +171,15 @@ impl Armory {
         Ok(LocalRepo { name: new_name, ..r })
     }
 
-    /// Deletes the repo's folder (its packages). Apps installed from it stay installed.
+    /// Deletes the repo's folder (its packages). Apps installed from it stay installed. OS-LOCAL-CHANNEL-2: when it was the last
+    /// local repo, an OS left on the `local` channel is put back on its fallback channel ([`Armory::os_channel_settle`]).
     pub fn remove_local_repo(&self, name: &str) -> Result<()> {
+        let r = self.remove_local_repo_dir(name);
+        self.os_channel_settle();
+        r
+    }
+
+    fn remove_local_repo_dir(&self, name: &str) -> Result<()> {
         let r = self.local_repo(name)?;
         if r.registered {
             return Err(ArmoryError::LocalRepo(format!("\"{}\" is listed in os.json (armory.localRepos); remove it there", r.name)));
