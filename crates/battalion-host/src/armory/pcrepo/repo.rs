@@ -15,8 +15,12 @@
 //! repos are served too, each at `repos/<slug>/` ([`served`], [`catalog_of`]): the same feed and package rules, files only from
 //! that repo's folder. A linked repo's entries carry their own publisher key, as in the PC's own Armory; the phone lists them
 //! only with its own "Developer installs" switch on.
+//!
+//! PHONE-CAL-1: an id two served repos list is served once, the earlier repo's, unless a later repo's feeds offer a strictly
+//! newer version: a stale copy left in "My apps" (say, built for the PC only) no longer hides a newer phone build.
 
 use crate::armory::file_url_path;
+use battalion_app_api::Version;
 use crate::paths::Paths;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,13 +154,16 @@ pub fn catalog(dir: Option<&Path>, key: Option<&str>, max_bytes: u64) -> io::Res
     catalog_of(&repos, key, max_bytes)
 }
 
-/// DEV-INSTALL-1: one catalog over every served repo, in order (an id listed by an earlier repo wins). Channel urls are
-/// relative to `/v1/` (`<prefix>apps/<id>/<file>.json`); an entry of another local repo also carries `"repo": <its name>`.
+/// DEV-INSTALL-1: one catalog over every served repo, in order. An id listed by more than one repo is served once: the earlier
+/// repo's entry, unless a later repo's feeds offer a strictly newer version (PHONE-CAL-1: a stale copy left in "My apps" must
+/// not hide the newer build of a linked repo from the phone). Channel urls are relative to `/v1/`
+/// (`<prefix>apps/<id>/<file>.json`); an entry of another local repo also carries `"repo": <its name>`.
 /// The trust rule of each repo is the Armory's: the device key, except a linked repo whose entries carry their own key.
 pub fn catalog_of(repos: &[Served], key: Option<&str>, max_bytes: u64) -> io::Result<CatalogView> {
-    let mut apps = Vec::new();
+    let mut apps: Vec<serde_json::Value> = Vec::new();
     let mut feeds = BTreeMap::new();
-    let mut ids = BTreeSet::new();
+    // id -> (its index in `apps`, its key in `feeds`, the newest version its feeds offer)
+    let mut chosen: BTreeMap<String, (usize, String, Option<Version>)> = BTreeMap::new();
     for r in repos {
         let dir = r.dir.as_path();
         let path = dir.join("catalog.json");
@@ -176,7 +183,7 @@ pub fn catalog_of(repos: &[Served], key: Option<&str>, max_bytes: u64) -> io::Re
             let Some(id) = e.get("id").and_then(|i| i.as_str()).map(str::to_string).filter(|i| safe_name(i)) else { continue };
             let entry_key = e.get("publicKey").and_then(|k| k.as_str()).map(str::trim).unwrap_or_default();
             let trusted = if r.linked { !entry_key.is_empty() } else { key.is_some_and(|k| k.trim() == entry_key) };
-            if !trusted || ids.contains(&id) {
+            if !trusted {
                 continue;
             }
             let Some(chans) = e.get_mut("channels").and_then(|c| c.as_object_mut()) else { continue };
@@ -192,19 +199,48 @@ pub fn catalog_of(repos: &[Served], key: Option<&str>, max_bytes: u64) -> io::Re
                     _ => ok = false,
                 }
             }
-            if ok {
-                if !r.prefix.is_empty() {
-                    e["repo"] = r.name.clone().into();
-                }
-                feeds.insert(format!("{}{id}", r.prefix), files);
-                ids.insert(id);
-                apps.push(e);
+            if !ok {
+                continue;
             }
+            let version = files.iter().filter_map(|f| feed_version(dir, &id, f, max_bytes)).max();
+            if let Some((_, _, best)) = chosen.get(&id) {
+                // An equal, older or unreadable copy never displaces the earlier repo's entry.
+                if version.is_none() || version <= *best {
+                    continue;
+                }
+            }
+            if !r.prefix.is_empty() {
+                e["repo"] = r.name.clone().into();
+            }
+            let feed_key = format!("{}{id}", r.prefix);
+            match chosen.get_mut(&id) {
+                Some(c) => {
+                    feeds.remove(&c.1);
+                    apps[c.0] = e;
+                    c.1 = feed_key.clone();
+                    c.2 = version;
+                }
+                None => {
+                    chosen.insert(id, (apps.len(), feed_key.clone(), version));
+                    apps.push(e);
+                }
+            }
+            feeds.insert(feed_key, files);
         }
     }
     let body = (serde_json::to_string_pretty(&serde_json::json!({"schema": 2, "apps": apps})).unwrap() + "\n").into_bytes();
     let etag = format!("\"{}\"", Sha256::digest(&body).iter().take(16).map(|b| format!("{b:02x}")).collect::<String>());
     Ok(CatalogView { body, etag, feeds })
+}
+
+/// The version the feed `apps/<id>/<file>` of `dir` offers; `None` when it cannot be read or names no valid version.
+fn feed_version(dir: &Path, id: &str, file: &str, max_bytes: u64) -> Option<Version> {
+    let path = inside(dir, id, file)?;
+    if std::fs::metadata(&path).ok()?.len() > max_bytes {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    Version::parse(v.get("version")?.as_str()?)
 }
 
 /// The feed `apps/<id>/<file>` with its package urls as bare file names (a platform whose package is elsewhere is dropped).
@@ -262,5 +298,53 @@ mod tests {
         assert_eq!(relative(base, "https://example.com/apps/x/stable.json"), None);
         assert_eq!(relative(base, "apps/x/stable.json").as_deref(), Some("apps/x/stable.json"));
         assert_eq!(relative(base, "/etc/passwd"), None);
+    }
+
+    /// A repo folder holding `apps` as `(id, version)`, each with a stable feed, signed (catalog key) with `key`.
+    fn repo(dir: &Path, key: &str, apps: &[(&str, &str)]) {
+        let mut list = Vec::new();
+        for (id, version) in apps {
+            let app = dir.join("apps").join(id);
+            std::fs::create_dir_all(&app).unwrap();
+            std::fs::write(app.join("stable.json"), serde_json::json!({"version": version, "contract": 1, "platforms": {}}).to_string()).unwrap();
+            list.push(serde_json::json!({"id": id, "publicKey": key, "channels": {"stable": format!("apps/{id}/stable.json")}}));
+        }
+        std::fs::write(dir.join("catalog.json"), serde_json::json!({"schema": 2, "apps": list}).to_string()).unwrap();
+    }
+
+    fn listed(view: &CatalogView) -> Vec<(String, String)> {
+        let v: serde_json::Value = serde_json::from_slice(&view.body).unwrap();
+        v["apps"].as_array().unwrap().iter().map(|e| (e["id"].as_str().unwrap().to_string(), e["channels"]["stable"].as_str().unwrap().to_string())).collect()
+    }
+
+    #[test]
+    fn a_later_repo_wins_an_id_only_with_a_strictly_newer_version() {
+        let root = std::env::temp_dir().join(format!("bos-pcrepo-shadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mine, dev) = (root.join("my-apps"), root.join("dev"));
+        repo(&mine, "DEVICE", &[("cal", "0.2.1"), ("same", "1.0.0"), ("older", "2.0.0"), ("only-mine", "1.0.0")]);
+        repo(&dev, "TEST", &[("cal", "0.3.1"), ("same", "1.0.0"), ("older", "1.9.0"), ("only-dev", "0.1.0")]);
+        let repos = vec![
+            Served { prefix: String::new(), name: "My apps".into(), dir: mine.clone(), linked: false },
+            Served { prefix: format!("{REPOS_PREFIX}dev/"), name: "Dev".into(), dir: dev.clone(), linked: true },
+        ];
+        let view = catalog_of(&repos, Some("DEVICE"), 1 << 20).unwrap();
+        let got = listed(&view);
+        let url = |id: &str| got.iter().find(|(i, _)| i == id).map(|(_, u)| u.clone());
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert_eq!(url("cal").as_deref(), Some("repos/dev/apps/cal/stable.json"), "the newer copy is served");
+        assert_eq!(url("same").as_deref(), Some("apps/same/stable.json"), "a tie keeps the earlier repo's");
+        assert_eq!(url("older").as_deref(), Some("apps/older/stable.json"), "an older copy never wins");
+        assert!(url("only-mine").is_some() && url("only-dev").is_some());
+        // Only the served copy's feeds may be fetched.
+        assert!(view.feeds.contains_key("repos/dev/cal") && !view.feeds.contains_key("cal"), "{:?}", view.feeds);
+        assert!(view.feeds.contains_key("same") && !view.feeds.contains_key("repos/dev/same"));
+        // An unreadable feed in the later repo does not displace the earlier entry.
+        std::fs::write(dev.join("apps").join("older").join("stable.json"), b"not json").unwrap();
+        repo(&dev, "TEST", &[("cal", "0.3.1")]);
+        std::fs::write(dev.join("apps").join("cal").join("stable.json"), b"{").unwrap();
+        let got = listed(&catalog_of(&repos, Some("DEVICE"), 1 << 20).unwrap());
+        assert!(got.iter().any(|(i, u)| i == "cal" && u == "apps/cal/stable.json"), "{got:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

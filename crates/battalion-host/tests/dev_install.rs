@@ -127,3 +127,64 @@ fn a_paired_phone_installs_and_updates_a_test_app_from_the_pcs_linked_local_repo
     share.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// PHONE-CAL-1: the PC's "My apps" still holds an old copy of an app (built for another platform only), and a linked local
+/// repo holds a newer one this phone can run. The phone must be offered the newer copy, not the stale one that says "Not
+/// available on phones yet". An equal or older copy in a later repo never displaces the shared repo's.
+#[test]
+fn a_newer_copy_in_a_linked_repo_is_served_over_a_stale_copy_in_my_apps() {
+    let root = std::env::temp_dir().join(format!("bos-devinstall-shadow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (pc, phone) = (side(&root, "pc"), side(&root, "phone"));
+    let platform = platform_key();
+
+    let test_key = SigningKey::from_bytes(&[7; 32]);
+    let checkout = root.join("dev-local-repo");
+    publish(&checkout, "calendar", "Calendar", "0.3.1", &platform, &zip("calendar", "0.3.1"), &test_key, &test_key);
+    publish(&checkout, "notes", "Notes", "1.0.0", &platform, &zip("notes", "1.0.0"), &test_key, &test_key);
+    armory(&pc).link_local_repo("Dev local repo", &checkout).unwrap();
+
+    let share = PcRepo::with_settings(pc.clone(), PcSettings { port: 0, notice_scan_ms: 3_600_000, ..PcSettings::default() });
+    share.set_sharing(true, false).unwrap();
+    let a = armory(&phone);
+    let src = a.pc_pair(&share.pair().unwrap().payload, "Pixel").unwrap();
+
+    // "My apps", signed with the PC's own key: Calendar 0.2.1 for another platform only, and Notes at the same version as the
+    // linked repo's.
+    let my_apps = pc.root().join("local-repos").join("my-apps");
+    std::fs::create_dir_all(&my_apps).unwrap();
+    if !my_apps.join("repo.json").is_file() {
+        std::fs::write(my_apps.join("repo.json"), serde_json::json!({"schema":1,"name":battalion_host::armory::DEFAULT_REPO}).to_string()).unwrap();
+    }
+    for (id, name, version, plat) in [("calendar", "Calendar", "0.2.1", "other-arch"), ("notes", "Notes", "1.0.0", platform.as_str())] {
+        let dir = my_apps.join("apps").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = format!("{id}-{version}-{plat}.bosapp");
+        std::fs::write(dir.join(&file), zip(id, version)).unwrap();
+        std::fs::write(dir.join("stable.json"), serde_json::json!({"version":version,"contract":1,"stateSchema":1,"platforms":{plat:{"url":file,"signature":"x","sha256":"0","size":1}}}).to_string()).unwrap();
+    }
+    let entry = |id: &str, name: &str, plat: &str| serde_json::json!({"id":id,"name":name,"publisher":"me","publicKey":src.key,"contract":{"min":1,"max":1},"channels":{"stable":format!("apps/{id}/stable.json")},"platforms":[plat]});
+    std::fs::write(my_apps.join("catalog.json"), serde_json::json!({"schema":2,"apps":[entry("calendar", "Calendar", "other-arch"), entry("notes", "Notes", &platform)]}).to_string()).unwrap();
+
+    // My apps only: the stale copy is what the phone sees, and it cannot install it here.
+    let l = a.catalog().unwrap();
+    let e = l.apps.iter().find(|e| e.app.id == "calendar").expect("listed from My apps");
+    assert!(a.offer(e, "stable").unavailable.is_some(), "the stale copy is not for this platform");
+
+    // The PC shares its local repos and the phone has Developer installs on: the newer copy wins.
+    share.set_local_repos(true).unwrap();
+    a.set_developer_installs(true).unwrap();
+    let l = a.catalog().unwrap();
+    let e = l.apps.iter().find(|e| e.app.id == "calendar").expect("listed");
+    assert!(e.app.channels["stable"].starts_with(&format!("pc://{}/v1/repos/dev-local-repo/apps/calendar/", src.id)), "{:?}", e.app.channels);
+    let offer = a.offer(e, "stable");
+    assert_eq!((offer.version.as_deref(), offer.unavailable.as_deref()), (Some("0.3.1"), None));
+    a.install("calendar", "stable").unwrap();
+    assert_eq!(version(&phone, "calendar").as_deref(), Some("0.3.1"));
+
+    // The same version in both: the shared repo's copy stays.
+    let n = l.apps.iter().find(|e| e.app.id == "notes").expect("listed");
+    assert!(n.app.channels["stable"].starts_with(&format!("pc://{}/v1/apps/notes/", src.id)), "{:?}", n.app.channels);
+    share.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
