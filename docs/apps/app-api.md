@@ -61,9 +61,13 @@ FS-REMOTE-3: `bos.fs.root("nas").copy("a", "b", {toRoot: "local", onProgress})` 
 [commands.md](../commands.md#copy-and-move-between-roots-append-fs-remote-3).
 The full argument and result tables: [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1).
 
-On an Android phone (FS-API-AND-1) the file calls, `os_store_*` and open-with work the same; the root is the OS app's own
-storage (`<app data>/BattalionOS`), `os_fs_trash` is refused (use `os_fs_delete`), and a remote root must be reachable from the
-phone. See the Android table in [commands.md](../commands.md).
+On an Android phone (FS-API-AND-1, scoped by COLL-SYNC-6) a page's file calls reach **only its declared collections**
+(`Collections/<slug>/` of the slugs in its `collections`, read or readwrite as declared), under the OS app's own storage
+(`<app data>/BattalionOS`). `files.read` / `files.write` do not widen that on a phone, and a file handed over by open-with is
+not readable through its one-file grant there (the call answers `[permission]`); an app that declares no collection gets
+`files are not available on this device yet [permission]`. Whether the phone should honour the whole root or the open-with
+grant waits for an owner decision (AUDIT-FIX-1). `os_store_*` works the same as on the desktop; `os_fs_trash` is refused (use
+`os_fs_delete`). See the Android table in [commands.md](../commands.md).
 
 OS-GAP-NET-1: declare `keystore`, `net.user-origins` and `schedule` in `optionalPermissions` to keep installing on an older OS
 (it ignores them); the calls then answer `not_available` (or `permission`) and the app falls back to its own way. In a plain

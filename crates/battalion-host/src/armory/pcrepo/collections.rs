@@ -367,6 +367,8 @@ impl Shared {
 
     /// The same request on each paired phone whose "Approve app requests from this phone" switch is on: a `collection.sync`
     /// request through the one approval seam ([`Shared::offer_approval`], OS-APPROVE-REMOTE-1).
+    /// PM decision, owner intent 12-08 (AUDIT-FIX-1, CODE-AUDIT-1 finding 2; design section 11 Q2 = yes): kept on purpose: the
+    /// requesting phone is NOT left out of the offer, so a phone may allow its own sync request.
     #[allow(clippy::too_many_arguments)]
     fn offer_collection(&self, device: &str, name: &str, slug: &str, title: &str, app_id: &str, records: u64, rid: &str, now: u64) -> io::Result<usize> {
         let request = approvals::ApprovalRequest {
@@ -418,6 +420,9 @@ impl Shared {
     }
 
     /// A signed phone answer to a `collection.sync` request (verified already). `false` when `rid` is not such a request.
+    /// PM decision, owner intent 12-08 (AUDIT-FIX-1, CODE-AUDIT-1 finding 2): kept on purpose (design section 11 Q2 =
+    /// yes): the answering phone may be the one that asked, so it is not checked against the requester; and its first allow turns
+    /// the PC's "Sync app data with my phone" on (`answer_collection`).
     pub(crate) fn apply_collection_answer(&self, rid: &str, allow: bool, by_device: &str) -> bool {
         let Some((device, slug)) = self.consent.lock().unwrap().by_rid(rid) else { return false };
         self.answer_collection(&device, &slug, allow, &format!("phone:{by_device}")).is_ok()

@@ -83,8 +83,10 @@ fn escape_on_either_end_is_refused() {
         }
     }
     // Through a junction out: writing, making, renaming into and copying out of it are all refused.
-    // TEST-HYGIENE-1: only where this host can make AND follow a junction (else the probe prints why it is skipped).
-    if common::dir_links_work() && dir_link(&fs.root().join("out"), &outside) {
+    // TEST-HYGIENE-1: only where this host can make AND follow a junction. AUDIT-FIX-1: fails where links must work (NTFS, CI,
+    // BOS_REQUIRE_LINK_TESTS=1); elsewhere the skip is printed past the test harness's capture.
+    if common::dir_links_or_skip("fs_write: writes through a junction out are refused") {
+        assert!(dir_link(&fs.root().join("out"), &outside), "the probe made a link; this one must be made too");
         for (cmd, args) in [
             ("os_fs_write", json!({"path": "out/new.txt", "data": "x"})),
             ("os_fs_mkdir", json!({"path": "out/d"})),
@@ -115,10 +117,11 @@ fn deleting_a_junction_leaves_its_target_intact() {
     let outside = t.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("keep.txt"), "k").unwrap();
-    if !dir_link(&fs.root().join("link"), &target) {
-        eprintln!("no junction here; skipped");
+    // AUDIT-FIX-1: no silent skip: fails where links must work, prints SKIPPED past the capture elsewhere.
+    if !common::dir_links_or_skip("deleting_a_junction_leaves_its_target_intact") {
         return;
     }
+    assert!(dir_link(&fs.root().join("link"), &target), "the probe made a link; this one must be made too");
     fs.call("os_fs_delete", &json!({"path": "link", "recursive": true})).unwrap();
     assert!(!fs.root().join("link").exists());
     assert!(target.join("keep.txt").is_file(), "the target of the deleted junction is intact");

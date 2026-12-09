@@ -153,6 +153,8 @@ fn default_true() -> bool {
 
 impl Device {
     /// OS-APPROVE-REMOTE-1: the device's switch for `gate`.
+    /// PM decision, owner intent 12-08 (AUDIT-FIX-1, CODE-AUDIT-1 finding 2): kept on purpose: a phone paired before the switch existed (no
+    /// `approve_installs_set`) approves installs too; this is the intended default, not a missed opt-in.
     pub fn gate(&self, gate: super::approvals::Gate) -> bool {
         match gate {
             super::approvals::Gate::Installs => self.approve_installs || !self.approve_installs_set,
@@ -229,6 +231,8 @@ impl Devices {
             id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
         }
         let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
+        // PM decision, owner intent 12-08 (AUDIT-FIX-1, CODE-AUDIT-1 finding 2): kept on purpose: a newly paired phone approves installs and
+        // app requests by default (the person turns either off per phone in Settings).
         self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: true, approve_installs_set: false, approve_key: None, approve_requests: true });
         self.save()?;
         Ok((id, secret))

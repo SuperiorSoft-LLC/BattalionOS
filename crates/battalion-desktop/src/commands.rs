@@ -214,11 +214,13 @@ pub async fn os_open_app_window(window: WebviewWindow, app: AppHandle, host: Sta
 
 /// The page of app `id` for a frame in the OS window: `{id, version, origin, url}`. The origin is the app's one kept page origin.
 #[tauri::command]
-pub async fn os_app_page(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+pub async fn os_app_page(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_app_page").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let (paths, sup, pages) = (host.paths.clone(), host.sup.clone(), host.pages.clone());
+    // AUDIT-FIX-1: page_of runs the COLL-SYNC-8 migration before the frame gets the url (desktop frame and phone slot alike).
     let r = blocking(move || crate::host::page_of(&paths, &sup, &pages, &id)).await??;
+    crate::host::emit_migration_notices(&app, &r.migrated);
     let mut v = json!({"id": r.id, "version": r.version, "origin": r.origin, "url": r.url});
     if let Some(f) = r.files {
         v["files"] = json!({"root": f.root, "pageDir": f.page_dir, "csp": f.csp});

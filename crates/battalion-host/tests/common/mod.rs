@@ -167,6 +167,51 @@ pub fn dir_link(link: &Path, target: &Path) -> bool {
 /// points, a policy that blocks junction traversal) make the junction but cannot open a file through it; a test that
 /// proves links are refused would then fail for the wrong reason. Probes in a scratch folder of its own; when the answer
 /// is no it prints why, so the caller's skip is visible in the test output.
+/// AUDIT-FIX-1 (CODE-AUDIT-1 finding 7): the gate of a junction-escape security test. Links work: run it (`true`). They do not:
+/// FAIL (panic) when this host must run it: the env flag `BOS_REQUIRE_LINK_TESTS=1`, any `CI` run, or a temp folder on NTFS/ReFS
+/// (which makes and follows junctions, so a failure there is a real fault, not the filesystem). Anywhere else (an exFAT or FAT
+/// TMP, a sandbox) the skip is printed to the real stderr, past the test harness's capture, so `cargo test` shows
+/// `SKIPPED (not run)` for it instead of a silent "ok".
+pub fn dir_links_or_skip(test: &str) -> bool {
+    if dir_links_work() {
+        return true;
+    }
+    let fs = tmp_filesystem();
+    let flag = std::env::var("BOS_REQUIRE_LINK_TESTS").is_ok_and(|v| v == "1") || std::env::var_os("CI").is_some();
+    let ntfs = fs.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("NTFS") || f.eq_ignore_ascii_case("ReFS"));
+    if flag || ntfs {
+        panic!("{test}: directory links do not work on this host (TMP filesystem {fs:?}); this security test must run here (BOS_REQUIRE_LINK_TESTS/CI/NTFS)");
+    }
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "SKIPPED (not run): {test}: this host cannot make or follow a directory link (TMP filesystem {fs:?}); set TMP to an NTFS folder to run it");
+    false
+}
+
+/// The filesystem name of the volume that holds the temp folder (`NTFS`, `exFAT`, …), where the host can tell.
+#[cfg(windows)]
+pub fn tmp_filesystem() -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    let tmp: Vec<u16> = std::env::temp_dir().as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut vol = [0u16; 512];
+    // SAFETY: both buffers are valid for the lengths given; the strings are NUL terminated.
+    if unsafe { GetVolumePathNameW(tmp.as_ptr(), vol.as_mut_ptr(), vol.len() as u32) } == 0 {
+        return None;
+    }
+    let mut name = [0u16; 64];
+    let ok = unsafe { GetVolumeInformationW(vol.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32) };
+    if ok == 0 {
+        return None;
+    }
+    let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    Some(String::from_utf16_lossy(&name[..n]))
+}
+
+#[cfg(not(windows))]
+pub fn tmp_filesystem() -> Option<String> {
+    None
+}
+
 pub fn dir_links_work() -> bool {
     let t = TestDir::new("bos-linkprobe");
     let target = t.join("target");

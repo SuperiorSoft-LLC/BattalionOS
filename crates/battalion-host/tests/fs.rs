@@ -104,8 +104,8 @@ fn read_is_capped_by_the_setting_and_chunks_on_a_character_boundary() {
 
 #[test]
 fn a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed() {
-    // TEST-HYGIENE-1: a host that cannot make or follow a directory link skips (with the reason printed), never fails.
-    if !common::dir_links_work() {
+    // AUDIT-FIX-1: fails where links must work (NTFS, CI, BOS_REQUIRE_LINK_TESTS=1); elsewhere the skip is printed past the capture.
+    if !common::dir_links_or_skip("a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed") {
         return;
     }
     let t = tempfile::tempdir().unwrap();
@@ -115,10 +115,8 @@ fn a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed() {
     std::fs::write(outside.join("secret.txt"), "no").unwrap();
     std::fs::create_dir_all(fs.root().join("inner")).unwrap();
     std::fs::write(fs.root().join("inner/ok.txt"), "yes").unwrap();
-    if !dir_link(&fs.root().join("out"), &outside) || !dir_link(&fs.root().join("in"), &fs.root().join("inner")) {
-        eprintln!("skipped: cannot make a directory link here");
-        return;
-    }
+    // The probe made and followed a link: a link that cannot be made now is a fault, not a skip.
+    assert!(dir_link(&fs.root().join("out"), &outside) && dir_link(&fs.root().join("in"), &fs.root().join("inner")), "cannot make a directory link here");
     assert_eq!(fs.list("out", None, None), Err(FsError::LeavesRoot));
     assert_eq!(fs.stat("out/secret.txt"), Err(FsError::LeavesRoot));
     assert_eq!(fs.read("out/secret.txt", 0, None, true), Err(FsError::LeavesRoot));
@@ -145,8 +143,8 @@ fn a_file_symlink_pointing_out_is_refused() {
 
 #[test]
 fn a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open() {
-    // TEST-HYGIENE-1: a host that cannot make or follow a directory link skips (with the reason printed), never fails.
-    if !common::dir_links_work() {
+    // AUDIT-FIX-1: fails where links must work (NTFS, CI, BOS_REQUIRE_LINK_TESTS=1); elsewhere the skip is printed past the capture.
+    if !common::dir_links_or_skip("a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open") {
         return;
     }
     let t = tempfile::tempdir().unwrap();
@@ -163,10 +161,7 @@ fn a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open() {
     ws.add(&fs, "aa", "d").unwrap();
     // Swap the folder for a link out.
     std::fs::remove_dir_all(fs.root().join("d")).unwrap();
-    if !dir_link(&fs.root().join("d"), &outside) {
-        eprintln!("skipped: cannot make a directory link here");
-        return;
-    }
+    assert!(dir_link(&fs.root().join("d"), &outside), "the probe made a link; this one must be made too");
     assert_eq!(fs.read("d/x.txt", 0, None, true), Err(FsError::LeavesRoot));
     // A watch on it reports the path gone, never the outside folder's entries.
     let changes = ws.poll(&fs);
