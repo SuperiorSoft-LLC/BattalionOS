@@ -35,6 +35,10 @@ export interface InstalledApp {
 }
 /** PERSONAL-APPS-1: what the approval prompt of a personal app shows (`os_personal_requests`). */
 export interface PersonalOffer { rid: string; id: string; name: string; version: string; builtVersion: string; agent: string; permissions: string[]; kind: "new" | "update"; from?: string | null; previousAgent?: string | null; summary?: string | null; icon?: string | null; sha256: string; /** OS-ENV-1: `exports.env` (name -> path in its data folder). */ envExports?: Record<string, string>; /** COLL-SYNC-2: titles of its declared collections. */ uses?: string[] }
+/** COLL-SYNC-4: a paired phone's request to sync a collection, waiting for the person (`os_pc_collection_requests`). */
+export interface CollectionRequest { rid: string; deviceId: string; deviceName: string; slug: string; title: string; appId: string; records: number; at: number; /** "<device> wants to sync your <title> (N records)". */ prompt: string }
+/** COLL-SYNC-4: a collection request was answered (`os://collection-answered`), on a phone or here. */
+export interface CollectionAnswered { deviceId: string; slug: string; state: string; by: string }
 /** CAL-AGENT-1: a write action an agent asked an app for, waiting for the person (`os_action_requests`): the exact arguments. */
 export interface ActionOffer {
   rid: string; id: string; name: string; icon?: string | null; action: string; title: string; write: boolean; agent: string; args: unknown;
@@ -132,6 +136,11 @@ export interface Os {
   onPersonalRequest?(cb: () => void): () => void;
   /** REMOTE-APPROVE-1: a paired phone answered a prompt (`os://personal-answered`); returns the unsubscribe. */
   onPersonalAnswered?(cb: (e: RemoteAnswered) => void): () => void;
+  /** COLL-SYNC-4 (PC): the phones' requests to sync a collection, the click, and the two events. Optional: an older host has none. */
+  collectionRequests?(): Promise<CollectionRequest[]>;
+  collectionAnswer?(deviceId: string, slug: string, allow: boolean): Promise<{ state: string }>;
+  onCollectionRequest?(cb: () => void): () => void;
+  onCollectionAnswered?(cb: (e: CollectionAnswered) => void): () => void;
   /** REMOTE-APPROVE-1 (phone): the install requests of the paired PCs, and the signed Approve / Decline. */
   pcApprovals?(): Promise<PcApprovals>;
   pcApprovalAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean; name: string; pcName: string }>;
@@ -362,6 +371,16 @@ export const hostOs: Os = {
   personalAnswer: (rid, approve) => call<PersonalAnswer>("os_personal_answer", { rid, approve }),
   onPersonalRequest(cb) {
     const sub = tauri().event.listen("os://personal-request", () => cb());
+    return () => void sub.then((off) => off());
+  },
+  collectionRequests: () => call<CollectionRequest[]>("os_pc_collection_requests"),
+  collectionAnswer: (deviceId, slug, allow) => call<{ state: string }>("os_pc_collection_answer", { deviceId, slug, allow }),
+  onCollectionRequest(cb) {
+    const sub = tauri().event.listen("os://collection-request", () => cb());
+    return () => void sub.then((off) => off());
+  },
+  onCollectionAnswered(cb) {
+    const sub = tauri().event.listen("os://collection-answered", (e) => cb(e.payload as CollectionAnswered));
     return () => void sub.then((off) => off());
   },
   actionRequests: () => call<ActionOffer[]>("os_action_requests"),

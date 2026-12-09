@@ -36,6 +36,11 @@ pub const AUDIT_FILE: &str = "approvals-audit.jsonl";
 /// The notice kinds of an approval (the phone shows the first, and dismisses the shown one on the second).
 pub const KIND_APPROVAL: &str = "pc.approval";
 pub const KIND_APPROVAL_CLOSED: &str = "pc.approvalClosed";
+/// COLL-SYNC-4: the request kind of "<device> wants to sync your <collection>" (beside `new` and `update`). Its answer sets the
+/// collection consent (`collections.rs`) and is never handed to the host's installer queue. The signed fields carry: `appId` the
+/// requesting app, `version` the collection slug, `sha256` [`super::collections::binding`] (device and slug), so a signature
+/// answers exactly that device's request for that collection.
+pub const KIND_COLLECTION_SYNC: &str = "collection.sync";
 /// The first line of every signed message (a signature for anything else never passes).
 pub const DOMAIN: &str = "battalionos-approval-v1";
 pub const APPROVE: &str = "approve";
@@ -67,6 +72,9 @@ pub struct ApprovalRequest {
     /// COLL-SYNC-2: the titles of the collections this version declares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
+    /// COLL-SYNC-4: a `collection.sync` request: the records the PC holds in that collection now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<u64>,
     /// The package's sha256 (what the PC installs on approve).
     pub sha256: String,
     /// When it was offered (ms since the epoch).
@@ -85,7 +93,7 @@ impl ApprovalRequest {
                 b.iter().filter(|p| !permissions.contains(p)).cloned().collect(),
             ),
         };
-        ApprovalRequest { rid: rid.into(), app_id: app_id.into(), name: name.into(), agent: agent.into(), version: version.into(), kind: kind.into(), from: from.map(str::to_string), permissions: perms, added_permissions: added, removed_permissions: removed, uses: Vec::new(), sha256: sha256.into(), at }
+        ApprovalRequest { rid: rid.into(), app_id: app_id.into(), name: name.into(), agent: agent.into(), version: version.into(), kind: kind.into(), from: from.map(str::to_string), permissions: perms, added_permissions: added, removed_permissions: removed, uses: Vec::new(), records: None, sha256: sha256.into(), at }
     }
 }
 
@@ -361,7 +369,10 @@ impl Approvals {
         self.pending.retain(|p| p.request.rid != a.rid);
         let _ = self.save();
         let ans = RemoteAnswer { rid: a.rid.clone(), app_id: a.app_id.clone(), version: a.version.clone(), approve: a.decision == APPROVE, device_id: device.into(), device_name: device_name.into(), at: now };
-        self.answers.push(ans.clone());
+        // COLL-SYNC-4: a collection consent is applied by pcrepo itself, never by the installer.
+        if pending.as_ref().is_none_or(|p| p.kind != KIND_COLLECTION_SYNC) {
+            self.answers.push(ans.clone());
+        }
         self.audit(&entry("accepted".into()));
         Ok(ans)
     }

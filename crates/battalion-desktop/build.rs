@@ -114,6 +114,8 @@ const COMMANDS: &[&str] = &[
     "os_pc_repo_test_notice",
     "os_pc_repo_device_approve",
     "os_pc_repo_approvals",
+    "os_pc_collection_requests",
+    "os_pc_collection_answer",
     "os_pc_approvals",
     "os_pc_approval_answer",
     "os_pc_sources",

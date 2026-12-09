@@ -17,6 +17,7 @@ mod file;
 mod keep;
 mod memory;
 mod rev;
+pub mod serve;
 #[cfg(test)]
 mod tests;
 

@@ -132,7 +132,7 @@ Collection sync between paired devices, `crates/battalion-host/src/collsync/` (C
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Off switch: `false` and no sync round runs |
+| `enabled` | `true` | Off switch: `false` and no sync round runs; on the PC (COLL-SYNC-4) also no collection is served (`404`) |
 | `maxRecordBytes` | 256 KiB | Largest record a replica keeps or takes |
 | `maxRecordsPerCollection` | 20000 | Most records in one collection; a new record past it is refused |
 | `pageSize` | 200 | Changes asked for per page, items per push batch |
@@ -146,7 +146,7 @@ Collection sync between paired devices, `crates/battalion-host/src/collsync/` (C
 |---|---|---|
 | `logs` | `maxBytes` (10 MiB; 0 = off) and `files` (5): app and OS log rotation | `crates/battalion-host/src/applog.rs` |
 | `launch` | Start hand-off, safe mode and update health timings (`safeModeAfter` 2, `updateHealthMs` 120000, ...) | `crates/battalion-host/src/boot.rs` |
-| `pcRepo` | Sharing My apps with paired phones: port (18994), limits, allowed peer ranges, approval window | `crates/battalion-host/src/armory/pcrepo/mod.rs` |
+| `pcRepo` | Sharing My apps with paired phones: port (18994), limits, allowed peer ranges, approval window; COLL-SYNC-4: `maxBodyBytes` (4 MiB, the largest `/v1/collections` request body) and `collectionScanMs` (60000, how often granted collections are scanned for a `pc.collection` notice) | `crates/battalion-host/src/armory/pcrepo/mod.rs` |
 | `taskbar` | `groupWindows` (default `true`): group an app's windows under its button | [docs/commands.md](../../commands.md) |
 
 Most sections are read at start. The `armory` source intervals and `sources` / `localRepos` follow the file while the

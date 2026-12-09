@@ -38,6 +38,11 @@ pub const OPEN_REQUEST: &str = "os://open-request";
 pub const PERSONAL_REQUEST: &str = "os://personal-request";
 /// (REMOTE-APPROVE-1) `{rid, id, state, by, message}`: a paired phone answered a personal app prompt; the shell closes it.
 pub const PERSONAL_ANSWERED: &str = "os://personal-answered";
+/// (COLL-SYNC-4) `{deviceId, slug}`: a paired phone asked to sync a collection; the shell reads `os_pc_collection_requests` and
+/// shows the prompt.
+pub const COLLECTION_REQUEST: &str = "os://collection-request";
+/// (COLL-SYNC-4) `{deviceId, slug, state, by}`: a collection request was answered (on a phone, or on the PC); the prompt closes.
+pub const COLLECTION_ANSWERED: &str = "os://collection-answered";
 /// (CAL-AGENT-1) `{rid, id}`: an agent asked an app for a write action; the shell reads `os_action_requests` and shows the prompt.
 pub const ACTION_REQUEST: &str = "os://action-request";
 /// (CAL-AGENT-1) `{id}`: an action call waits for app `id`; the shell tells that app's frame (`os_app_action`).

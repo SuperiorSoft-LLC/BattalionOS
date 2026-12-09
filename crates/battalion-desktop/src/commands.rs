@@ -2637,6 +2637,7 @@ pub async fn ensure_bundled(app: &AppHandle, host: &Host) {
 pub async fn process_inbox(app: &AppHandle, host: &Host) {
     use battalion_host::armory::InboxEvent;
     remote_answers(app, host).await;
+    collection_events(app, host).await;
     let a = host.armory.clone();
     let Ok(events) = blocking(move || a.process_inbox()).await else { return };
     for ev in events {
@@ -2700,6 +2701,42 @@ async fn remote_answers(app: &AppHandle, host: &Host) {
             }
         }
     }
+}
+
+/// COLL-SYNC-4: a paired phone asked to sync a collection (the window comes forward with the prompt), or a request was answered
+/// (on a phone with a signed decision, or here): the shell reads the list again.
+async fn collection_events(app: &AppHandle, host: &Host) {
+    let pc = host.pc_repo.clone();
+    let Ok(events) = blocking(move || pc.take_collection_events()).await else { return };
+    for e in events {
+        if e.kind == "requested" {
+            #[cfg(not(target_os = "android"))]
+            crate::front::bring_main_to_front(app);
+            let _ = app.emit(crate::events::COLLECTION_REQUEST, json!({"deviceId": e.device_id, "slug": e.slug}));
+        } else {
+            let _ = app.emit(crate::events::COLLECTION_ANSWERED, json!({"deviceId": e.device_id, "slug": e.slug, "state": e.state, "by": e.by}));
+        }
+    }
+}
+
+/// COLL-SYNC-4: the phones' requests to sync a collection, waiting for the person's Allow / Decline: `[{rid, deviceId, deviceName,
+/// slug, title, appId, records, at, prompt}]`, `prompt` = "<device> wants to sync your <title> (N records)". Main only.
+#[tauri::command]
+pub async fn os_pc_collection_requests(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_collection_requests").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    Ok(json!(blocking(move || pc.collection_prompts()).await?))
+}
+
+/// COLL-SYNC-4: the person's Allow / Decline on a phone's request to sync collection `slug`. Only the shell window may call this;
+/// no phone, app or agent can (a phone answers only with a decision signed by its own key, `POST /v1/approvals/answer`).
+#[tauri::command]
+pub async fn os_pc_collection_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, device_id: String, slug: String, allow: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_pc_collection_answer").map_err(|e| e.to_string())?;
+    let pc = host.pc_repo.clone();
+    let state = blocking(move || pc.answer_collection(&device_id, &slug, allow)).await?.map_err(|e| e.to_string())?;
+    collection_events(&app, &host).await;
+    Ok(json!({"state": state}))
 }
 
 // ---- CAL-AGENT-1: app actions agents call. A write waits for the person's Allow / Decline; the app's own page runs it ---------

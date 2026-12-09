@@ -140,6 +140,9 @@ impl Host {
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
         let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
+        // COLL-SYNC-4: the collections the installed apps declare, read fresh whenever the share server needs them.
+        let reg = armory.clone();
+        pc_repo.set_collections_source(std::sync::Arc::new(move || reg.collections().unwrap_or_default()));
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &sup, &vault, &net_grants);

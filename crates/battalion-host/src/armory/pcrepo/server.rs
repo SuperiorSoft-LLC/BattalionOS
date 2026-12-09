@@ -77,37 +77,39 @@ impl Running {
     }
 }
 
-struct Request {
-    method: String,
-    path: String,
+pub(super) struct Request {
+    pub(super) method: String,
+    pub(super) path: String,
+    /// The text after `?` (COLL-SYNC-4: `cursor`, `limit`, `after`), without the `#` part.
+    pub(super) query: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub(super) body: Vec<u8>,
     keep_alive: bool,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
-enum Body {
+pub(super) enum Body {
     Bytes(Vec<u8>),
     File(std::fs::File, u64),
 }
 
-struct Response {
-    status: u16,
-    content_type: &'static str,
-    etag: Option<String>,
-    body: Body,
+pub(super) struct Response {
+    pub(super) status: u16,
+    pub(super) content_type: &'static str,
+    pub(super) etag: Option<String>,
+    pub(super) body: Body,
 }
 
-fn json(status: u16, v: serde_json::Value) -> Response {
+pub(super) fn json(status: u16, v: serde_json::Value) -> Response {
     Response { status, content_type: "application/json", etag: None, body: Body::Bytes((v.to_string() + "\n").into_bytes()) }
 }
 
-fn error(status: u16, msg: &str) -> Response {
+pub(super) fn error(status: u16, msg: &str) -> Response {
     json(status, serde_json::json!({"error": msg}))
 }
 
@@ -138,7 +140,7 @@ fn connection(shared: &Arc<Shared>, stream: TcpStream) {
     if let Ok(conn) = rustls::ServerConnection::new(cfg) {
         let mut tls = rustls::StreamOwned::new(conn, stream);
         let mut pending = Vec::new();
-        while let Ok(Some(req)) = read_request(&mut tls, &mut pending, shared.settings.max_header_bytes) {
+        while let Ok(Some(req)) = read_request(&mut tls, &mut pending, shared.settings.max_header_bytes, shared.settings.max_body_bytes) {
             let keep = req.keep_alive;
             let resp = route(shared, id, &req);
             if write_response(&mut tls, resp, keep).is_err() || !keep {
@@ -152,8 +154,9 @@ fn connection(shared: &Arc<Shared>, stream: TcpStream) {
     shared.unregister(id);
 }
 
-/// One request, or `None` when the peer closed between requests.
-fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> io::Result<Option<Request>> {
+/// One request, or `None` when the peer closed between requests. A body may be `max_body` bytes on a `/v1/collections` route
+/// (COLL-SYNC-4: a push of records) and 4 KiB everywhere else.
+fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize, max_body: usize) -> io::Result<Option<Request>> {
     let mut chunk = [0u8; 4096];
     let end = loop {
         if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -179,7 +182,9 @@ fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> 
         Some(v) => v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad length"))?,
         None => 0,
     };
-    if len > MAX_PAIR_BODY || find("transfer-encoding").is_some() {
+    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
+    let cap = if path.starts_with(super::collections::PREFIX) { max_body.max(MAX_PAIR_BODY) } else { MAX_PAIR_BODY };
+    if len > cap || find("transfer-encoding").is_some() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
     }
     while pending.len() < len {
@@ -192,8 +197,8 @@ fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> 
     let body: Vec<u8> = pending.drain(..len).collect();
     let conn = find("connection").unwrap_or_default().to_ascii_lowercase();
     let keep_alive = if version == "HTTP/1.0" { conn == "keep-alive" } else { conn != "close" };
-    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
-    Ok(Some(Request { method, path, headers, body, keep_alive }))
+    let query = target.split('#').next().unwrap_or("").split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
+    Ok(Some(Request { method, path, query, headers, body, keep_alive }))
 }
 
 fn write_response(w: &mut impl Write, resp: Response, keep: bool) -> io::Result<()> {
@@ -244,6 +249,10 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     if req.path == "/v1/approvals/answer" {
         return if req.method == "POST" { approval_answer(shared, &device, req) } else { error(405, "use POST") };
     }
+    // COLL-SYNC-4: the collections the person allowed this device (reads and the record writes of a sync).
+    if req.path == super::collections::PREFIX || req.path.starts_with(&format!("{}/", super::collections::PREFIX)) {
+        return shared.collection_route(&device, req);
+    }
     if req.method != "GET" {
         return error(405, "read-only: use GET");
     }
@@ -266,7 +275,7 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
         // came up after pairing, a new LAN address) whenever it reaches the PC at any one of them.
         "/v1/hello" => {
             let endpoints = shared.listening_port().map(|p| shared.endpoints(p)).unwrap_or_default();
-            json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "localRepos": local_repos, "serverTime": now, "endpoints": endpoints}))
+            json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "localRepos": local_repos, "serverTime": now, "endpoints": endpoints, "collections": 1}))
         }
         "/v1/catalog.json" => match repo::catalog_of(&repos, key.as_deref(), armory.max_catalog_bytes) {
             Ok(view) => {
@@ -402,12 +411,18 @@ mod tests {
         let raw = b"POST /v1/pair?x=1 HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}GET /v1/hello HTTP/1.1\r\nConnection: close\r\n\r\n";
         let mut r = &raw[..];
         let mut pending = Vec::new();
-        let a = read_request(&mut r, &mut pending, 1024).unwrap().unwrap();
+        let a = read_request(&mut r, &mut pending, 1024, 1 << 20).unwrap().unwrap();
         assert_eq!((a.method.as_str(), a.path.as_str(), a.body.as_slice(), a.keep_alive), ("POST", "/v1/pair", &b"{}"[..], true));
-        let b = read_request(&mut r, &mut pending, 1024).unwrap().unwrap();
+        let b = read_request(&mut r, &mut pending, 1024, 1 << 20).unwrap().unwrap();
         assert_eq!((b.path.as_str(), b.keep_alive), ("/v1/hello", false));
-        assert!(read_request(&mut r, &mut pending, 1024).unwrap().is_none());
+        assert!(read_request(&mut r, &mut pending, 1024, 1 << 20).unwrap().is_none());
         let big = format!("GET / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_PAIR_BODY + 1);
-        assert!(read_request(&mut big.as_bytes(), &mut Vec::new(), 1024).is_err());
+        assert!(read_request(&mut big.as_bytes(), &mut Vec::new(), 1024, 1 << 20).is_err());
+        // COLL-SYNC-4: a collections route takes a larger body (up to pcRepo.maxBodyBytes), and keeps its query.
+        let body = "x".repeat(MAX_PAIR_BODY + 1);
+        let push = format!("POST /v1/collections/things/push?a=1 HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let p = read_request(&mut push.as_bytes(), &mut Vec::new(), 1024, 1 << 20).unwrap().unwrap();
+        assert_eq!((p.path.as_str(), p.query.as_str(), p.body.len()), ("/v1/collections/things/push", "a=1", MAX_PAIR_BODY + 1));
+        assert!(read_request(&mut push.as_bytes(), &mut Vec::new(), 1024, MAX_PAIR_BODY).is_err());
     }
 }

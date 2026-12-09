@@ -32,9 +32,10 @@ import { appAt, takeEarlyTap } from "./earlyTaps";
 import { ResizeEdges, TitleBar } from "./TitleBar";
 import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
 import { PersonalPrompt } from "./PersonalPrompt";
+import { CollectionPrompt } from "./CollectionPrompt";
 import { ActionPrompt } from "./ActionPrompt";
 import { ActionPromptPhone } from "./ActionPrompt.phone";
-import type { ActionOffer, PersonalOffer } from "./os";
+import type { ActionOffer, CollectionRequest, PersonalOffer } from "./os";
 import { answerTone, PERSONAL_RECHECK_MS } from "./personal";
 import { remoteAnswerText } from "./remoteApprove";
 import { PcApprovalSheet } from "./PcApprovalSheet";
@@ -285,10 +286,43 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [os, loadActions],
   );
+  // COLL-SYNC-4 (PC): a paired phone asks to sync a collection; the first waiting request is shown (after any app prompt).
+  const [collReqs, setCollReqs] = useState<CollectionRequest[]>([]);
+  const loadCollReqs = useCallback(async () => {
+    if (phone || !os.collectionRequests) return;
+    try {
+      setCollReqs(await os.collectionRequests());
+    } catch {
+      setCollReqs([]);
+    }
+  }, [os, phone]);
+  useEffect(() => {
+    if (phone) return;
+    void loadCollReqs();
+    const offReq = os.onCollectionRequest?.(() => void loadCollReqs());
+    const offAns = os.onCollectionAnswered?.((e) => {
+      if (e.by.startsWith("phone:")) setNotice(e.state === "granted" ? "Sync allowed on your phone" : "Sync declined on your phone", "ok");
+      void loadCollReqs();
+    });
+    return () => {
+      offReq?.();
+      offAns?.();
+    };
+  }, [os, phone, loadCollReqs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const answerColl = useCallback(
+    async (r: CollectionRequest, allow: boolean) => {
+      await os.collectionAnswer!(r.deviceId, r.slug, allow);
+      setNotice(allow ? `${r.deviceName} can sync your ${r.title} now` : `${r.title} is not synced with ${r.deviceName}`, "ok");
+      await loadCollReqs();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [os, loadCollReqs],
+  );
   // Closing a prompt (its X) is not an answer: it is hidden until the next request; the agent keeps waiting.
   const [hidden, setHidden] = useState<string[]>([]);
   const shown = personal.filter((o) => !hidden.includes(o.rid));
   const actionsShown = actions.filter((o) => !hidden.includes(o.rid));
+  const collShown = collReqs.filter((o) => !hidden.includes(o.rid));
   const answerPersonal = useCallback(
     async (rid: string, approve: boolean) => {
       const r = await os.personalAnswer!(rid, approve);
@@ -744,6 +778,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       {approval && os.pcApprovals && os.pcApprovalAnswer && (
         <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />
       )}
+      {!shown[0] && !actionsShown[0] && collShown[0] && os.collectionAnswer && <CollectionPrompt key={collShown[0].rid} req={collShown[0]} answer={(allow) => answerColl(collShown[0]!, allow)} later={() => setHidden((h) => [...h, collShown[0]!.rid])} />}
       {shown[0] && os.personalAnswer && <PersonalPrompt key={shown[0].rid} offer={shown[0]} answer={(approve) => answerPersonal(shown[0]!.rid, approve)} later={() => setHidden((h) => [...h, shown[0]!.rid])} />}
     </div>
   );

@@ -37,6 +37,11 @@
 //! linked ones included, at `/v1/repos/<slug>/...` (`repo.rs`), so a paired phone with "Developer installs" on can install test
 //! apps straight from them, before any release. Their new apps and versions are noticed with "My apps".
 //!
+//! COLL-SYNC-4 (`collections.rs`): `/v1/collections*` serves the app collections the person allowed to a paired phone (records,
+//! never paths), behind the same bearer, rate window and peer filter; share.json `"collections"` ("Sync app data with my phone",
+//! off until the first allow), consent per device and collection in `<home>/sync/consent.json` (a `collection.sync` request of
+//! the approvals queue), and a `pc.collection` notice when a granted collection changes. `/v1/hello` carries `"collections": 1`.
+//!
 //! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
 
 pub mod pairing;
@@ -46,6 +51,7 @@ pub mod server;
 pub mod tls;
 pub mod notices;
 pub mod approvals;
+pub mod collections;
 
 use crate::paths::Paths;
 use pairing::{DeviceView, Devices, PairCodes};
@@ -94,6 +100,10 @@ pub struct Settings {
     /// reaches the PC with no LAN mode and no firewall change. Nothing more listens here; the TLS stays pinned end to end.
     /// Empty by default. A phone paired before keeps the addresses it was given (pair it again).
     pub advertise: Vec<String>,
+    /// COLL-SYNC-4: the largest request body of a `/v1/collections` call (a push of records); every other route keeps its 4 KiB.
+    pub max_body_bytes: usize,
+    /// COLL-SYNC-4: how often, while sharing is on, the granted collections are scanned for a `pc.collection` notice.
+    pub collection_scan_ms: u64,
 }
 
 impl Default for Settings {
@@ -114,6 +124,8 @@ impl Default for Settings {
             notice_scan_ms: 60_000,
             approval_window_ms: 60 * 60_000,
             advertise: Vec::new(),
+            max_body_bytes: 4 << 20,
+            collection_scan_ms: 60_000,
         }
     }
 }
@@ -135,11 +147,13 @@ pub struct Share {
     /// DEV-INSTALL-1: "Share my local repos with my phone" (off by default): the PC's other local repos are served too.
     #[serde(rename = "localRepos")]
     pub local_repos: bool,
+    /// COLL-SYNC-4: "Sync app data with my phone": off until the person first allows a collection; off stops serving every one.
+    pub collections: bool,
 }
 
 impl Default for Share {
     fn default() -> Share {
-        Share { enabled: false, lan: false, notices: true, local_repos: false }
+        Share { enabled: false, lan: false, notices: true, local_repos: false, collections: false }
     }
 }
 
@@ -164,6 +178,8 @@ pub struct Status {
     pub queued_notices: usize,
     /// DEV-INSTALL-1: "Share my local repos with my phone".
     pub local_repos: bool,
+    /// COLL-SYNC-4: "Sync app data with my phone".
+    pub collections: bool,
 }
 
 /// The answer of [`PcRepo::pair`]: the QR text and its parts.
@@ -203,6 +219,12 @@ pub(crate) struct Shared {
     approvals: Mutex<approvals::Approvals>,
     /// PC-TAILNET-1: the port the server listens on (0 = not listening), so `/v1/hello` can name the current endpoints.
     port: AtomicU16,
+    /// COLL-SYNC-4: consent per device and collection, the events for the desktop host, the journal marks per (device, slug)
+    /// and the installed collections.
+    consent: Mutex<collections::ConsentStore>,
+    coll_events: Mutex<Vec<collections::CollectionEvent>>,
+    coll_seen: Mutex<HashMap<(String, String), u64>>,
+    coll_source: Mutex<Option<collections::Source>>,
 }
 
 impl Shared {
@@ -287,6 +309,7 @@ impl PcRepo {
         let codes = PairCodes::new(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
         let queue = notices::Queue::load(&dir_of(&paths));
         let approvals = approvals::Approvals::load(&dir_of(&paths));
+        let consent = collections::ConsentStore::load(&paths.root().join("sync"));
         PcRepo {
             shared: Arc::new(Shared {
                 paths,
@@ -301,6 +324,10 @@ impl PcRepo {
                 notices: Mutex::new(queue),
                 approvals: Mutex::new(approvals),
                 port: AtomicU16::new(0),
+                consent: Mutex::new(consent),
+                coll_events: Mutex::new(Vec::new()),
+                coll_seen: Mutex::new(HashMap::new()),
+                coll_source: Mutex::new(None),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
@@ -378,7 +405,7 @@ impl PcRepo {
     }
 
     pub fn status(&self) -> Status {
-        let Share { enabled, lan, notices, local_repos } = self.share();
+        let Share { enabled, lan, notices, local_repos, collections } = self.share();
         let pin = std::fs::read(self.dir().join(tls::CERT_FILE)).ok().map(|c| tls::pin_of(&c));
         Status {
             enabled,
@@ -393,6 +420,7 @@ impl PcRepo {
             notices,
             queued_notices: self.shared.notices.lock().unwrap().queued(),
             local_repos,
+            collections,
         }
     }
 
@@ -426,6 +454,11 @@ impl PcRepo {
         self.shared.rate.lock().unwrap().remove(device_id);
         self.shared.notices.lock().unwrap().drop_device(device_id)?;
         self.shared.approvals.lock().unwrap().drop_device(device_id, "revoked", now_ms());
+        // COLL-SYNC-4: every collection of that device stops (its data stays); its pending sync requests close.
+        for rid in self.shared.consent.lock().unwrap().drop_device(device_id)? {
+            let _ = self.close_approval(&rid, "This phone was removed");
+        }
+        self.shared.coll_seen.lock().unwrap().retain(|(d, _), _| d != device_id);
         Ok(removed)
     }
 
@@ -434,6 +467,8 @@ impl PcRepo {
         self.shared.devices.lock().unwrap().clear()?;
         self.shared.notices.lock().unwrap().clear()?;
         self.shared.approvals.lock().unwrap().clear()?;
+        self.shared.consent.lock().unwrap().clear()?;
+        self.shared.coll_seen.lock().unwrap().clear();
         self.shared.codes.lock().unwrap().cancel();
         self.shared.close_connections(|_| true);
         let was_running = self.listening().is_some();
@@ -456,6 +491,12 @@ pub const NO_PHONE: &str = "No phone is paired with this PC; pair one in Setting
 impl Shared {
     fn share(&self) -> Share {
         std::fs::read(dir_of(&self.paths).join("share.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save_share(&self, share: Share) -> io::Result<()> {
+        let dir = dir_of(&self.paths);
+        std::fs::create_dir_all(&dir)?;
+        crate::store::write_atomic(&dir.join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())
     }
 
     /// PC-TAILNET-1: every address a phone may reach this PC at, in dial order: the advertised names (DEV-INSTALL-1), then
@@ -579,11 +620,25 @@ impl PcRepo {
     fn start_watcher(&self) {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let shared = self.shared.clone();
-        let every = std::time::Duration::from_millis(self.shared.settings.notice_scan_ms.max(1_000));
-        let h = std::thread::Builder::new().name("pc-repo-notices".into()).spawn(move || loop {
-            let _ = shared.scan_my_apps();
-            if !matches!(rx.recv_timeout(every), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-                break;
+        let apps_every = self.shared.settings.notice_scan_ms.max(1_000);
+        // COLL-SYNC-4: the journal watcher shares the thread, on its own interval.
+        let coll_every = self.shared.settings.collection_scan_ms.max(1_000);
+        let h = std::thread::Builder::new().name("pc-repo-notices".into()).spawn(move || {
+            let (mut next_apps, mut next_coll) = (0u64, 0u64);
+            loop {
+                let now = now_ms();
+                if now >= next_apps {
+                    let _ = shared.scan_my_apps();
+                    next_apps = now + apps_every;
+                }
+                if now >= next_coll {
+                    let _ = shared.scan_collections();
+                    next_coll = now + coll_every;
+                }
+                let wait = next_apps.min(next_coll).saturating_sub(now_ms()).max(1);
+                if !matches!(rx.recv_timeout(std::time::Duration::from_millis(wait)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                    break;
+                }
             }
         });
         if let Ok(h) = h {
@@ -617,16 +672,20 @@ impl Shared {
         let (allowed, name, key) = self.approver(device).unwrap_or((false, String::new(), None));
         let r = self.approvals.lock().unwrap().answer(device, &name, allowed, key.as_deref(), a, now_ms(), self.settings.approval_window_ms);
         if let Ok(ans) = &r {
+            // COLL-SYNC-4: a `collection.sync` answer sets the consent here (it never reaches the installer queue).
+            if self.apply_collection_answer(&ans.rid, ans.approve, device) {
+                return r;
+            }
             // First come: every other phone's shown notice is dismissed (the answering phone closes its own sheet).
             let others: Vec<String> = self.devices.lock().unwrap().approvers().into_iter().filter(|d| d != device).collect();
-            let _ = self.push_closed(&others, &ans.rid, &format!("Answered on {name}"));
+            let _ = self.push_closed(&others, &ans.rid, "Install request answered", &format!("Answered on {name}"));
         }
         r
     }
 
-    fn push_closed(&self, devices: &[String], rid: &str, text: &str) -> io::Result<usize> {
+    fn push_closed(&self, devices: &[String], rid: &str, title: &str, text: &str) -> io::Result<usize> {
         let s = &self.settings;
-        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL_CLOSED.into(), title: "Install request answered".into(), text: text.into(), tag: Some(format!("approve-{rid}")), route: None };
+        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL_CLOSED.into(), title: title.into(), text: text.into(), tag: Some(format!("approve-{rid}")), route: None };
         self.notices.lock().unwrap().push(devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
     }
 }
@@ -673,7 +732,7 @@ impl PcRepo {
     pub fn close_approval(&self, rid: &str, text: &str) -> io::Result<bool> {
         let closed = self.shared.approvals.lock().unwrap().close(rid)?;
         let Some(p) = closed else { return Ok(false) };
-        self.shared.push_closed(&p.devices, rid, text)?;
+        self.shared.push_closed(&p.devices, rid, "Install request answered", text)?;
         Ok(true)
     }
 
@@ -934,7 +993,8 @@ mod tests {
     fn defaults_are_off_and_the_design_port() {
         let s = Settings::default();
         assert_eq!((s.port, s.repo.as_str(), s.pair_code_ttl_ms, s.max_connections, s.requests_per_minute, s.pair_attempts_per_minute), (18994, "My apps", 600_000, 8, 120, 5));
-        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true, local_repos: false });
+        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true, local_repos: false, collections: false });
+        assert_eq!((s.max_body_bytes, s.collection_scan_ms), (4 << 20, 60_000));
         assert_eq!((s.notices_per_device, s.notice_ttl_ms, s.notice_scan_ms), (100, 604_800_000, 60_000));
         assert_eq!(s.approval_window_ms, 3_600_000);
     }
