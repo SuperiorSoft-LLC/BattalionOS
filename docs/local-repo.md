@@ -216,3 +216,15 @@ the workflow refuses a `-dev.N` version that is neither a dry run nor a pre-rele
 `%USERPROFILE%\BattalionOS Files\Dev\local-repo-staging\os\<version>\` for QA; after QA it is published to a local repo with
 `scripts/local-os-repo.ps1 publish-release -Msi <staged MSI> -ReleaseRoot <repo>`. A bundled app's package name may carry a
 pre-release too (`armory-1.4.0-dev.1-windows-x86_64.bosapp`).
+
+## Install updates automatically (AUTO-UPDATE-1)
+
+Settings > Updates (Armory > the BattalionOS row) has "Install updates automatically", per device, for the OS and for apps,
+with optional quiet hours and "only when I am away". It is `<home>/auto-update.json`; the apps default to on, the OS to on
+only in the real product home on a desktop (a sandbox or test home never installs a build by itself unless a test installer
+stands in for msiexec: `BATTALION_OS_UPDATE_INSTALLER`, test builds only). A newer signed build found on the device's channel
+(the `local` channel included) goes through the same download, verify, stop-apps and BOS-P0-1 helper path as the button; it is
+never a downgrade, never a build this device refused, and the helper rolls back an unhealthy start. A paired phone is offered
+the pending build as an `os.update` request over the approval seam ("Update PC now"); an approval runs the same path, ignoring
+quiet hours, and the phone gets a notice at the start and, after the restart, the result. NEVER run msiexec on a dev PC to
+prove it: use the stand-in installer in a sandbox home.

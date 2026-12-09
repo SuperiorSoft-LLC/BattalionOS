@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 // The one place the shell talks to the Rust host: the frozen os_* commands (docs/commands.md) and events. Nothing else invokes.
 export type AppStateName = "absent" | "downloading" | "verifying" | "installed" | "initialising" | "stopped" | "starting" | "running" | "stopping" | "updating" | "failed" | "removing";
+/** AUTO-UPDATE-1: this device's "Install updates automatically" choice. Quiet hours are local hours 0..23 (`null` = none). */
+export interface AutoUpdateInfo {
+  os: boolean;
+  apps: boolean;
+  quietStart: number | null;
+  quietEnd: number | null;
+  idleOnly: boolean;
+  /** False in a sandbox or test home: the OS never installs a build by itself there unless a test installer stands in. */
+  realHome: boolean;
+}
+
 export interface InstalledApp {
   id: string;
   version: string;
@@ -262,6 +273,10 @@ export interface Os {
   osUpdateCheck(): Promise<OsUpdateInfo>;
   /** BOS-NIGHTLY-CHANNEL-1: put the OS on another update channel and check again (`os_update_set_channel`). */
   osUpdateSetChannel?(channel: string): Promise<OsUpdateInfo>;
+  /** AUTO-UPDATE-1: "Install updates automatically" for this device (`os_auto_update_get`). */
+  autoUpdateGet?(): Promise<AutoUpdateInfo>;
+  /** AUTO-UPDATE-1: change any of the fields; the answer is the stored choice (`os_auto_update_set`). */
+  autoUpdateSet?(patch: Partial<Pick<AutoUpdateInfo, "os" | "apps" | "idleOnly">> & { quietStart?: number; quietEnd?: number }): Promise<AutoUpdateInfo>;
   /** Download, verify, stop the apps, install, start again (`os_update_install`). Returns only when it did not work. */
   osUpdateInstall(): Promise<void>;
   /** A check of the OS feed finished (`os://os-update`); returns the unsubscribe. */
@@ -557,6 +572,8 @@ export const hostOs: Os = {
   osUpdateState: () => call("os_update_state"),
   osUpdateCheck: () => call("os_update_check"),
   osUpdateSetChannel: (channel) => call("os_update_set_channel", { channel }),
+  autoUpdateGet: () => call("os_auto_update_get"),
+  autoUpdateSet: (p) => call("os_auto_update_set", { os: p.os, apps: p.apps, idleOnly: p.idleOnly, quietStart: p.quietStart, quietEnd: p.quietEnd }),
   osUpdateInstall: async () => {
     // Desktop: the host hands over to the installer and ends. Android (BOS-AND-SELFUPDATE-1): it answers the checked APK, which
     // goes to Android's installer here; when that does not install it, the apps start again and the reason is the error.

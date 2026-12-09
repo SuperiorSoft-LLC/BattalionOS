@@ -1600,6 +1600,47 @@ pub(crate) async fn set_os_channel(app: &AppHandle, host: &Host, channel: String
     Ok(os_update_json(app, host).await)
 }
 
+/// AUTO-UPDATE-1: the "Install updates automatically" choice of this device: `{os, apps, quietStart, quietEnd, idleOnly, realHome}`.
+#[tauri::command]
+pub async fn os_auto_update_get(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_auto_update_get").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    blocking(move || auto_update_json(&a)).await
+}
+
+/// AUTO-UPDATE-1: change the choice (any of the fields; the rest stay). Answers the stored choice.
+#[tauri::command]
+pub async fn os_auto_update_set(window: WebviewWindow, host: State<'_, Host>, os: Option<bool>, apps: Option<bool>, quiet_start: Option<i64>, quiet_end: Option<i64>, idle_only: Option<bool>) -> R<Value> {
+    authorize_shell(window.label(), "os_auto_update_set").map_err(|e| e.to_string())?;
+    let a = host.armory.clone();
+    blocking(move || {
+        let mut cur = a.auto_update();
+        if let Some(v) = os {
+            cur.os = v;
+        }
+        if let Some(v) = apps {
+            cur.apps = v;
+        }
+        // -1 clears the quiet hours; a value outside 0..=23 is dropped by the store.
+        if let (Some(s), Some(e)) = (quiet_start, quiet_end) {
+            let h = |x: i64| u8::try_from(x).ok();
+            cur.quiet_start = h(s);
+            cur.quiet_end = h(e);
+        }
+        if let Some(v) = idle_only {
+            cur.idle_only = v;
+        }
+        a.set_auto_update(cur).map_err(|e| e.to_string())?;
+        Ok::<Value, String>(auto_update_json(&a))
+    })
+    .await?
+}
+
+fn auto_update_json(a: &battalion_host::armory::Armory) -> Value {
+    let u = a.auto_update();
+    json!({"os": u.os, "apps": u.apps, "quietStart": u.quiet_start, "quietEnd": u.quiet_end, "idleOnly": u.idle_only, "realHome": battalion_host::armory::autoupdate::is_real_home(a.paths())})
+}
+
 /// Update BattalionOS: download and verify the signature BEFORE anything stops, then stop every app the normal way, hand over to the
 /// installer and end. A bad signature, a broken download or an app that will not stop is an error and the running version, and its
 /// apps, are as they were. The installer (per user, no admin) starts the OS again; the apps that ran start again at that start.
@@ -2762,6 +2803,24 @@ pub async fn approval_answered_here(host: &Host, rid: String, app_id: String, ap
     let _ = blocking(move || pc.answered_on_pc(&rid, &app_id, approve, &outcome)).await;
 }
 
+/// The phone answers the host has no prompt for: an `os.update` ("Update PC now") is accepted when it names the build the PC
+/// offers and the guards pass (`verdict`); a decline is just recorded. Any other kind is a grant prompt.
+fn answer_remote(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer, offered: &str, verdict: &Result<(), String>) -> Result<battalion_host::armory::InboxResult, String> {
+    if a.kind != battalion_host::armory::autoupdate::KIND_OS_UPDATE {
+        return answer_grant(a);
+    }
+    let state = if !a.approve {
+        "declined"
+    } else if a.version != offered {
+        return Err(format!("the PC no longer offers {}", a.version));
+    } else if let Err(e) = verdict {
+        return Err(e.clone());
+    } else {
+        "approved"
+    };
+    Ok(battalion_host::armory::InboxResult { schema: 1, rid: a.rid.clone(), state: state.into(), id: Some(a.app_id.clone()), version: Some(a.version.clone()), from: None, message: format!("Update PC to {} {}", a.version, state), result: None })
+}
+
 /// The grant prompts (OS-GAP-NET-1 origin prompts) a phone answered: the waiting call gets the answer.
 fn answer_grant(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer) -> Result<battalion_host::armory::InboxResult, String> {
     let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == a.rid).map(|(_, t)| t.clone());
@@ -2779,7 +2838,10 @@ fn answer_grant(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer) -> 
 async fn remote_answers(app: &AppHandle, host: &Host) {
     use battalion_host::armory::pcrepo::approvals::{gate_of, Gate, KIND_ACTION, KIND_GRANT};
     let (pc, a) = (host.pc_repo.clone(), host.armory.clone());
-    let Ok(done) = blocking(move || pc.apply_remote_answers_with(&a, answer_grant)).await else { return };
+    // AUTO-UPDATE-1: what an `os.update` answer may do is decided here (it needs the host), before the answers are taken.
+    let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.as_ref().map(|u| u.version.clone()).unwrap_or_default();
+    let verdict = crate::auto_update::phone_request_ok(app, host, &offered);
+    let Ok(done) = blocking(move || pc.apply_remote_answers_with(&a, |ans| answer_remote(ans, &offered, &verdict))).await else { return };
     for x in done {
         let ans = &x.answer;
         let (mut state, message) = match &x.result {
@@ -2802,6 +2864,16 @@ async fn remote_answers(app: &AppHandle, host: &Host) {
                 let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": ans.rid, "id": ans.app_id}));
                 if let Some(o) = &x.handed {
                     deliver_action(app, &o.id);
+                }
+            }
+            (_, battalion_host::armory::autoupdate::KIND_OS_UPDATE) => {
+                if x.result.as_ref().is_ok_and(|r| r.state == "approved") {
+                    let (app2, version, who) = (app.clone(), ans.version.clone(), ans.device_name.clone());
+                    // The install ends this process: it runs on its own task so the answers loop finishes first.
+                    tauri::async_runtime::spawn(async move {
+                        let h = app2.state::<Host>();
+                        crate::auto_update::start_from_phone(&app2, &h, &version, &who).await;
+                    });
                 }
             }
             (_, KIND_GRANT) => {

@@ -264,6 +264,8 @@ fn main() {
             os_update_check,
             os_update_set_channel,
             os_update_install,
+            os_auto_update_get,
+            os_auto_update_set,
             os_win_open,
             os_win_close,
             os_win_minimize,
@@ -333,8 +335,12 @@ fn main() {
                         eprintln!("start {id} after the update: {e}");
                     }
                 }
+                // AUTO-UPDATE-1: tell the phones how the update that restarted this OS ended.
+                battalion_desktop::auto_update::report_on_start(&h3, &host);
                 loop {
                     tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(&h3, &host));
+                    // AUTO-UPDATE-1: install what the person's "Install updates automatically" setting allows, offer the rest to the phones.
+                    tauri::async_runtime::block_on(battalion_desktop::auto_update::tick(&h3, &host));
                     // BOS-LOCALREPO-1: a test build may poll and install at once (always None in a release build).
                     if let Some(every) = battalion_desktop::osupdate::test_poll_secs() {
                         let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();

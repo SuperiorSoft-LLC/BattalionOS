@@ -21,6 +21,7 @@
 //! One Armory action runs per app at a time (`apps/<id>/armory.lock`). Every number is a named
 //! setting in `os.json` under `"armory"` ([`Settings`]) with a default.
 
+pub mod autoupdate;
 pub mod bundled;
 pub mod catalog;
 pub mod devicekey;
