@@ -21,11 +21,8 @@ fn repo() -> PathBuf {
 fn node_out() -> PathBuf {
     repo().join("fixtures/template-package")
 }
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bos-pack-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(name: &str) -> common::TestDir {
+    common::TestDir::new(&format!("bos-pack-{name}"))
 }
 fn json(p: &Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
@@ -387,7 +384,7 @@ fn a_windows_only_tool_on_the_default_platforms_says_what_to_pass() {
     let app = tmp("winonly");
     std::fs::write(app.join("tool.exe"), "x").unwrap();
     std::fs::write(app.join("app.json"), r#"{"manifest":1,"id":"win-tool","name":"t","version":"0.0.1","contract":{"min":1,"max":1},"cli":[{"name":"tool","files":{"windows-x86_64":"tool.exe"}}]}"#).unwrap();
-    let e = pack(&PackOptions::new(&app, tmp("winonly-out")), &DeviceKey::generate().unwrap()).unwrap_err().to_string();
+    let e = pack(&PackOptions::new(&app, &tmp("winonly-out")), &DeviceKey::generate().unwrap()).unwrap_err().to_string();
     assert!(e.contains("android-aarch64") && e.contains("--platforms windows-x86_64"), "{e}");
 }
 

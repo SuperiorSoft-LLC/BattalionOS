@@ -156,8 +156,7 @@ mod tests {
 
     #[test]
     fn the_key_is_made_once_reloads_the_same_and_its_signatures_verify() {
-        let root = std::env::temp_dir().join(format!("bos-devicekey-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_dir::TestDir::new("bos-devicekey");
         let paths = Paths::new(&root);
         let k = DeviceKey::load_or_create(&paths).unwrap();
         let again = DeviceKey::load_or_create(&paths).unwrap();
@@ -170,6 +169,5 @@ mod tests {
         // A damaged key file is refused, never replaced.
         std::fs::write(key_path(&paths), "untrusted comment: x\nAAAA\n").unwrap();
         assert!(DeviceKey::load_or_create(&paths).is_err());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

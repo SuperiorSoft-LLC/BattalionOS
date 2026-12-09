@@ -48,8 +48,7 @@ fn note(title: &str) -> NewNotice {
 
 #[test]
 fn a_pc_notice_reaches_each_paired_phone_once_and_is_acked() {
-    let root = std::env::temp_dir().join(format!("bos-push1-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-push1-e2e");
     let (pc, phone, phone2) = (side(&root, "pc"), side(&root, "phone"), side(&root, "phone2"));
     // A long scan interval: the test drives the "My apps" look itself.
     let share = PcRepo::with_settings(pc.clone(), PcSettings { port: 0, notice_scan_ms: 3_600_000, ..PcSettings::default() });

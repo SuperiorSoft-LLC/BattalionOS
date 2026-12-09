@@ -84,7 +84,8 @@ fn offered(a: &Armory, id: &str) -> Option<String> {
 }
 
 struct World {
-    root: std::path::PathBuf,
+    /// The scratch folder, removed when this is dropped (also on a panic).
+    _root: common::TestDir,
     paths: Paths,
     rel_dir: std::path::PathBuf,
     rel_src: String,
@@ -95,13 +96,12 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-keymismatch-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-keymismatch-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         let rel_dir = root.join("release");
         let rel_src = file_url(&rel_dir.join("catalog.json"));
-        World { dev: root.join("dev-local-repo"), root, paths, rel_dir, rel_src, rel_key: SigningKey::from_bytes(&[3; 32]), dev_key: SigningKey::from_bytes(&[7; 32]) }
+        World { dev: root.join("dev-local-repo"), _root: root, paths, rel_dir, rel_src, rel_key: SigningKey::from_bytes(&[3; 32]), dev_key: SigningKey::from_bytes(&[7; 32]) }
     }
     /// Installed from the release catalog at `version`, the Dev repo linked with `dev_version` under the test key.
     fn installed_from_release(&self, id: &str, version: &str, dev_version: &str) -> Armory {
@@ -116,12 +116,6 @@ impl World {
         let d = self.paths.data_dir(id).unwrap();
         std::fs::create_dir_all(&d).unwrap();
         d.join("notes.txt")
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

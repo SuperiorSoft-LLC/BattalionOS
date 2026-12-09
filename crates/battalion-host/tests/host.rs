@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+mod common;
 use battalion_host::state::{AppState, Current};
 use battalion_host::{store, Journal, Lock, LockError, Paths};
-use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bos-host-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(name: &str) -> common::TestDir {
+    common::TestDir::new(&format!("bos-host-{name}"))
 }
 
 #[test]

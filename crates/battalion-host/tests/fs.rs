@@ -6,26 +6,11 @@ use battalion_host::Paths;
 use serde_json::json;
 use std::path::Path;
 
+mod common;
+use common::dir_link;
+
 fn fs_in(dir: &Path) -> Fs {
     Fs::with_root(&dir.join("root"), None, Settings::default()).unwrap()
-}
-
-/// A link `link` -> `target` (a junction on Windows, which needs no admin; a symlink elsewhere). False if not possible.
-fn dir_link(link: &Path, target: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
 }
 
 fn file_link(link: &Path, target: &Path) -> bool {
@@ -119,6 +104,10 @@ fn read_is_capped_by_the_setting_and_chunks_on_a_character_boundary() {
 
 #[test]
 fn a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed() {
+    // TEST-HYGIENE-1: a host that cannot make or follow a directory link skips (with the reason printed), never fails.
+    if !common::dir_links_work() {
+        return;
+    }
     let t = tempfile::tempdir().unwrap();
     let fs = fs_in(t.path());
     let outside = t.path().join("outside");
@@ -156,6 +145,10 @@ fn a_file_symlink_pointing_out_is_refused() {
 
 #[test]
 fn a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open() {
+    // TEST-HYGIENE-1: a host that cannot make or follow a directory link skips (with the reason printed), never fails.
+    if !common::dir_links_work() {
+        return;
+    }
     let t = tempfile::tempdir().unwrap();
     let fs = fs_in(t.path());
     let outside = t.path().join("outside");

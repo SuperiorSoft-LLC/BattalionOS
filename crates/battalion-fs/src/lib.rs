@@ -1083,7 +1083,9 @@ mod tests {
 
     #[test]
     fn phone_root_fs_keeps_path_rules() {
-        let t = std::env::temp_dir().join(format!("bos-fsand1-{}", std::process::id()));
+        // TEST-HYGIENE-1: removed on drop (also on a panic), under TMP/TEMP.
+        let t = tempfile::Builder::new().prefix("bos-fsand1-").tempdir().unwrap();
+        let t = t.path();
         let home = t.join("os");
         std::fs::create_dir_all(&home).unwrap();
         let fs = super::Fs::with_root(&super::phone_root(&home).unwrap(), Some(&home), super::Settings::default()).unwrap();
@@ -1094,7 +1096,6 @@ mod tests {
         #[cfg(not(windows))]
         assert!(fs.call(super::TRASH, &serde_json::json!({"path": "a.txt"})).is_err());
         fs.call(super::DELETE, &serde_json::json!({"path": "a.txt"})).unwrap();
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     use super::*;

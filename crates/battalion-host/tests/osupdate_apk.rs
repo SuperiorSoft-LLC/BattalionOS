@@ -6,7 +6,7 @@ use battalion_host::armory::osupdate::ApkFeed;
 use battalion_host::armory::{sha256_hex, Armory, ArmoryError, Settings};
 use battalion_host::supervisor::Settings as SupSettings;
 use battalion_host::Paths;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 mod common;
@@ -16,9 +16,8 @@ fn file_url(p: &Path) -> String {
     if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
-fn world(name: &str) -> (PathBuf, Armory) {
-    let root = std::env::temp_dir().join(format!("bos-apkupd-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn world(name: &str) -> (common::TestDir, Armory) {
+    let root = common::TestDir::new(&format!("bos-apkupd-{name}"));
     let paths = Paths::new(root.join("home"));
     paths.ensure().unwrap();
     let sup = common::sup(paths.clone(), SupSettings { kill_wait_ms: 5_000, auto_restart: false, ..Default::default() });

@@ -26,6 +26,9 @@ use std::path::PathBuf;
 mod bake;
 #[path = "submit/mod.rs"]
 mod submit;
+#[cfg(test)]
+#[path = "../test_dir.rs"]
+mod test_dir;
 
 /// BOS-PACK-PLATFORMS-1: the platform keys `--platforms` takes (`<os>-<arch>` as `supervisor::platform_key` reports it).
 /// A name outside this list would make a feed entry no OS ever asks for.

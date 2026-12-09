@@ -55,10 +55,8 @@ impl Latch for TestLatch {
 struct Dir(PathBuf);
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let p = std::env::temp_dir().join(format!("bos-keystore-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
-        Dir(p)
+        // TEST-HYGIENE-1: a fresh random folder under TMP/TEMP; Drop below removes it (also on a panic).
+        Dir(tempfile::Builder::new().prefix(&format!("bos-keystore-{tag}-")).tempdir().unwrap().keep())
     }
 }
 impl Drop for Dir {

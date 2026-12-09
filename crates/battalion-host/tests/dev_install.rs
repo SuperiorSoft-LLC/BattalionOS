@@ -52,8 +52,7 @@ fn listed(a: &Armory, id: &str) -> bool {
 
 #[test]
 fn a_paired_phone_installs_and_updates_a_test_app_from_the_pcs_linked_local_repo() {
-    let root = std::env::temp_dir().join(format!("bos-devinstall-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-devinstall-e2e");
     let (pc, phone) = (side(&root, "pc"), side(&root, "phone"));
     let platform = platform_key();
 
@@ -133,8 +132,7 @@ fn a_paired_phone_installs_and_updates_a_test_app_from_the_pcs_linked_local_repo
 /// available on phones yet". An equal or older copy in a later repo never displaces the shared repo's.
 #[test]
 fn a_newer_copy_in_a_linked_repo_is_served_over_a_stale_copy_in_my_apps() {
-    let root = std::env::temp_dir().join(format!("bos-devinstall-shadow-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-devinstall-shadow");
     let (pc, phone) = (side(&root, "pc"), side(&root, "phone"));
     let platform = platform_key();
 

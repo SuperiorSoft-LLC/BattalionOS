@@ -14,14 +14,13 @@ use std::sync::Arc;
 mod common;
 
 struct World {
-    root: PathBuf,
+    root: common::TestDir,
     paths: Paths,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-personal-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-personal-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         World { root, paths }

@@ -215,15 +215,14 @@ mod tests {
 
     #[test]
     fn the_install_wait_is_a_setting_with_a_default() {
-        let d = std::env::temp_dir().join(format!("bos-iwm-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("os.json");
+        // TEST-HYGIENE-1: removed on drop (also on a panic), under TMP/TEMP.
+        let d = tempfile::Builder::new().prefix("bos-iwm-").tempdir().unwrap();
+        let f = d.path().join("os.json");
         assert_eq!(install_wait_ms(&f), INSTALL_WAIT_MS);
         std::fs::write(&f, r#"{"osUpdate":{"installWaitMs":5000}}"#).unwrap();
         assert_eq!(install_wait_ms(&f), 5000);
         std::fs::write(&f, r#"{"osUpdate":{"installWaitMs":0}}"#).unwrap();
         assert_eq!(install_wait_ms(&f), INSTALL_WAIT_MS);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

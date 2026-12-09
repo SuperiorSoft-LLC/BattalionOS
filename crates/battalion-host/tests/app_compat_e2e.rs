@@ -74,7 +74,8 @@ fn armory_manifest() -> Value {
 }
 
 struct World {
-    root: PathBuf,
+    /// The scratch folder, removed when this is dropped (also on a panic).
+    _root: common::TestDir,
     paths: Paths,
     release: PathBuf,
     dev: PathBuf,
@@ -85,11 +86,10 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-appcompat-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-appcompat-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
-        World { release: root.join("release"), dev: root.join("dev-local-repo"), root, paths, os_key: SigningKey::from_bytes(&[3; 32]), gh_key: SigningKey::from_bytes(&[5; 32]), dev_key: SigningKey::from_bytes(&[7; 32]) }
+        World { release: root.join("release"), dev: root.join("dev-local-repo"), _root: root, paths, os_key: SigningKey::from_bytes(&[3; 32]), gh_key: SigningKey::from_bytes(&[5; 32]), dev_key: SigningKey::from_bytes(&[7; 32]) }
     }
     fn armory(&self) -> Armory {
         let sup = common::sup(self.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
@@ -111,12 +111,6 @@ impl World {
     }
     fn staging_empty(&self) -> bool {
         std::fs::read_dir(self.paths.staging()).map(|r| r.count() == 0).unwrap_or(true)
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

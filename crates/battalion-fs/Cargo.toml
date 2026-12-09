@@ -11,6 +11,10 @@ serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
 
+[dev-dependencies]
+# TEST-HYGIENE-1: test scratch folders that remove themselves.
+tempfile = "3"
+
 [target.'cfg(windows)'.dependencies]
 # FS-API-1: the final path (FS-API-2: + the recycle bin, SHFileOperationW) of an open handle (GetFinalPathNameByHandleW), the TOCTOU-safe root check.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }

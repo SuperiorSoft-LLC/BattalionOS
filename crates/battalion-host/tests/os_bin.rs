@@ -18,28 +18,24 @@ mod common;
 
 struct World {
     root: PathBuf,
+    /// Removes the whole scratch folder (root sits inside it) when the world is dropped.
+    _dir: common::TestDir,
     paths: Paths,
 }
 
 impl World {
     fn new(name: &str) -> World {
         // A space in the OS home, as in the owner's own ("BattalionOS Files"): every launcher must cope with it.
-        let root = std::env::temp_dir().join("BattalionOS Files").join(format!("bos-osbin-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = common::TestDir::new(&format!("bos-osbin-{name}"));
+        let root = dir.join("BattalionOS Files").join("os");
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
-        World { root, paths }
+        World { root, paths, _dir: dir }
     }
     fn armory(&self) -> Armory {
         let sup = common::sup(self.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
         let st = Settings { init_timeout_ms: 30_000, ..Settings::default() };
         Armory::with_parts(self.paths.clone(), sup, "1.0.0", st, Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }))
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

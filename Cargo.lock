@@ -354,6 +354,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
 ]
 
 [[package]]
@@ -363,6 +364,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -397,6 +399,7 @@ dependencies = [
  "battalion-app-api",
  "serde",
  "serde_json",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
@@ -461,6 +464,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "russh",
+ "tempfile",
  "tokio",
  "zeroize",
 ]
@@ -1253,6 +1257,7 @@ version = "0.1.0"
 dependencies = [
  "battalion-app-api",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

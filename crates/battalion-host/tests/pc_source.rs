@@ -20,6 +20,8 @@ use pc_mock::{pub_b64, publish, MockPc};
 const CODE: &str = "ABCD-EFGH-JKMN-PQRS";
 
 struct World {
+    /// The scratch folder, removed when the world is dropped.
+    _dir: common::TestDir,
     paths: Paths,
     repo: PathBuf,
     pc_key: SigningKey,
@@ -27,13 +29,12 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-pcsource-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-pcsource-{name}"));
         let paths = Paths::new(root.join("phone"));
         paths.ensure().unwrap();
         let repo = root.join("pc-my-apps");
         std::fs::create_dir_all(&repo).unwrap();
-        World { paths, repo, pc_key: SigningKey::from_bytes(&[42; 32]) }
+        World { _dir: root, paths, repo, pc_key: SigningKey::from_bytes(&[42; 32]) }
     }
 
     fn armory(&self) -> Armory {

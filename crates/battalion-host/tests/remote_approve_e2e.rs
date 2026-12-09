@@ -60,8 +60,7 @@ fn now() -> u64 {
 
 #[test]
 fn the_phone_approves_and_the_pc_installs_then_an_update_shows_only_the_permission_diff() {
-    let root = std::env::temp_dir().join(format!("bos-rapprove-ok-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-rapprove-ok");
     let (pc, phone) = (side(&root, "pc"), side(&root, "phone"));
     let a = armory(&pc);
     let share = PcRepo::with_settings(pc.clone(), PcSettings { port: 0, notice_scan_ms: 3_600_000, ..PcSettings::default() });
@@ -129,8 +128,7 @@ fn the_phone_approves_and_the_pc_installs_then_an_update_shows_only_the_permissi
 
 #[test]
 fn the_phone_declines_and_a_revoked_or_switched_off_phone_is_refused() {
-    let root = std::env::temp_dir().join(format!("bos-rapprove-no-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-rapprove-no");
     let (pc, phone, phone2) = (side(&root, "pc"), side(&root, "phone"), side(&root, "phone2"));
     let a = armory(&pc);
     let share = PcRepo::with_settings(pc.clone(), PcSettings { port: 0, notice_scan_ms: 3_600_000, ..PcSettings::default() });

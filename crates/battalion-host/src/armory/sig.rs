@@ -436,7 +436,8 @@ mod tests {
     }
 
     struct Fx {
-        root: PathBuf,
+        /// The scratch folder, removed when this is dropped (also on a panic).
+        _root: crate::test_dir::TestDir,
         paths: Paths,
         file: PathBuf,
         data: Vec<u8>,
@@ -448,25 +449,19 @@ mod tests {
         }
         /// PQ-SIG-1b: a fixture (own home) for an Ed25519 key shared with other fixtures (several devices, one publisher).
         fn with_key(name: &str, ed: DeviceKey) -> Fx {
-            let root = std::env::temp_dir().join(format!("bos-pqsig-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let root = crate::test_dir::TestDir::new(&format!("bos-pqsig-{name}"));
             let paths = Paths::new(root.join("home"));
             paths.ensure().unwrap();
             let data = format!("pretend package {name}").into_bytes();
             let file = root.join("pkg.bosapp");
             std::fs::write(&file, &data).unwrap();
-            Fx { root, paths, file, data, ed }
+            Fx { _root: root, paths, file, data, ed }
         }
         fn ed_sig(&self) -> String {
             self.ed.sign(&self.data, "t")
         }
         fn check(&self, sigs: &PackageSigs) -> Result<()> {
             verify_dual(&self.paths, &self.file, sigs, &self.ed.public_line())
-        }
-    }
-    impl Drop for Fx {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
     fn refused(r: Result<()>, needle: &str) {

@@ -42,12 +42,12 @@ fn app_folder(root: &Path, name: &str) -> (PathBuf, PathBuf) {
     (dir, lib)
 }
 
-fn home(name: &str) -> Paths {
-    let d = std::env::temp_dir().join(format!("bos-dev-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+/// The home and its scratch folder: keep the folder alive for the test (it is removed when dropped).
+fn home(name: &str) -> (common::TestDir, Paths) {
+    let d = common::TestDir::new(&format!("bos-dev-{name}"));
     let p = Paths::new(&d);
     p.ensure().unwrap();
-    p
+    (d, p)
 }
 
 fn supervisor(paths: &Paths) -> Supervisor {
@@ -59,7 +59,7 @@ fn supervisor(paths: &Paths) -> Supervisor {
 #[test]
 fn a_release_build_refuses_a_folder_app() {
     assert!(!battalion_host::dev::ENABLED);
-    let paths = home("release");
+    let (_dir, paths) = home("release");
     let (dir, _) = app_folder(&paths.root().join("src"), "folder-app");
     let app = paths.app_dir("folder-app").unwrap();
     std::fs::create_dir_all(&app).unwrap();
@@ -95,7 +95,7 @@ mod dev {
 
     #[test]
     fn a_folder_app_runs_from_a_copy_and_the_original_can_be_overwritten() {
-        let paths = home("copy");
+        let (_dir, paths) = home("copy");
         let (dir, lib) = app_folder(&paths.root().join("src"), "dev-copy");
         let id = dev::register(&paths, &dir, None, &Default::default()).unwrap();
         assert_eq!(id, "dev-copy");
@@ -111,7 +111,7 @@ mod dev {
 
     #[test]
     fn a_changed_library_restarts_only_that_app_and_a_bad_one_is_reported_and_watching_goes_on() {
-        let paths = home("watch");
+        let (_dir, paths) = home("watch");
         let src = paths.root().join("src");
         let (a_dir, a_lib) = app_folder(&src, "dev-a");
         let (b_dir, _) = app_folder(&src, "dev-b");
@@ -152,7 +152,7 @@ mod dev {
 
     #[test]
     fn an_installed_app_is_never_replaced_and_a_dev_url_must_be_loopback() {
-        let paths = home("guard");
+        let (_dir, paths) = home("guard");
         let (dir, _) = app_folder(&paths.root().join("src"), "dev-guard");
         let app = paths.app_dir("dev-guard").unwrap();
         std::fs::create_dir_all(&app).unwrap();
@@ -173,7 +173,7 @@ mod dev {
     /// a folder with neither a process part nor a page is refused.
     #[test]
     fn a_page_only_folder_app_runs_as_its_page() {
-        let paths = home("page-only");
+        let (_dir, paths) = home("page-only");
         let src = paths.root().join("src");
         let write = |id: &str, ui: bool| {
             let dir = src.join(id);
@@ -199,7 +199,7 @@ mod dev {
     /// A tool-only folder (only `cli` entries) registers like it installs; a tool for another platform only is refused.
     #[test]
     fn a_cli_only_folder_registers() {
-        let paths = home("cli-only");
+        let (_dir, paths) = home("cli-only");
         let write = |id: &str, plat: &str| {
             let dir = paths.root().join("src").join(id);
             std::fs::create_dir_all(&dir).unwrap();
@@ -243,7 +243,7 @@ mod dev {
     fn a_dev_tool_is_linked_on_register_run_by_name_and_gone_on_remove() {
         use battalion_host::armory::{remove::RemoveOptions, Armory};
         use battalion_host::tools;
-        let paths = home("tool-link");
+        let (_dir, paths) = home("tool-link");
         let dir = tool_folder(&paths, "dev-tool", "bos-dev-hello", "v1");
         dev::register(&paths, &dir, None, &Default::default()).unwrap();
         assert_eq!(tools::records(&paths).get("bos-dev-hello").map(|r| r.app.as_str()), Some("dev-tool"));

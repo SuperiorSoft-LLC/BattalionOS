@@ -202,7 +202,7 @@ mod tests {
     }
     #[test]
     fn a_screenshot_file_is_inlined_only_inside_its_folder_and_under_the_cap() {
-        let d = std::env::temp_dir().join(format!("bos-shot-{}", std::process::id()));
+        let d = crate::test_dir::TestDir::new("bos-shot");
         std::fs::create_dir_all(d.join("shots")).unwrap();
         std::fs::write(d.join("shots/a.png"), [1u8, 2, 3, 4]).unwrap();
         std::fs::write(d.join("shots/a.txt"), b"x").unwrap();
@@ -211,6 +211,5 @@ mod tests {
         assert!(image_data_url(&d, "shots/a.txt", 99).is_none(), "not an image");
         assert!(image_data_url(&d, "../a.png", 99).is_none(), "outside the folder");
         assert!(image_data_url(&d, "shots/missing.png", 99).is_none());
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

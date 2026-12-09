@@ -60,8 +60,7 @@ fn approve(pc: &Side, a: &Armory, rid: &str, folder: &std::path::Path) {
 
 #[test]
 fn a_multi_mb_personal_app_goes_from_the_pc_to_the_phone_over_the_real_server() {
-    let root = std::env::temp_dir().join(format!("bos-pcrepo-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-pcrepo-e2e");
     let (pc, phone) = (Side::new(&root, "pc"), Side::new(&root, "phone"));
     let pc_armory = pc.armory();
     approve(&pc, &pc_armory, "r1", &page_app(&root, "1.0.0"));

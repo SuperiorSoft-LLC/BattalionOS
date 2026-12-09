@@ -9,23 +9,22 @@ use battalion_host::armory::{Armory, Settings};
 use battalion_host::supervisor::Settings as SupSettings;
 use battalion_host::Paths;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 mod common;
 
 struct World {
-    root: PathBuf,
+    /// The scratch folder, removed when this is dropped (also on a panic).
+    _root: common::TestDir,
     paths: Paths,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-actions-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-actions-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
-        World { root, paths }
+        World { _root: root, paths }
     }
     fn armory(&self) -> Armory {
         let sup = common::sup(self.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
@@ -35,12 +34,6 @@ impl World {
         let inbox = battalion_host::armory::personal::inbox_dir(&self.paths);
         std::fs::create_dir_all(&inbox).unwrap();
         std::fs::write(inbox.join(format!("{rid}.json")), body.to_string()).unwrap();
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
