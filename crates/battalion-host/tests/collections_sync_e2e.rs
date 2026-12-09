@@ -307,16 +307,19 @@ fn a_change_made_while_the_pc_was_closed_is_noticed_after_the_start() {
     // notices: either way the phone is told, and a second look finds nothing new.
     let pc = Pc { addr: again.listening().unwrap(), pin: st.cert_pin.unwrap() };
     let told = |pc: &Pc| pc.get("/v1/notices", &bearer).json()["notices"].as_array().unwrap().iter().filter(|n| n["route"] == "collection:events").count();
-    let mut sent = again.scan_collections().unwrap();
+    // AUDIT-FIX-1 (CODE-AUDIT-1 finding 5): whoever looked first (this call or the thread), the phone holds exactly one notice.
+    // Counting `sent` too double-counted the notice this call pushed when it won the race.
+    let sent = again.scan_collections().unwrap();
+    assert!(sent <= 1, "one change, at most one notice from this look");
     for _ in 0..100 {
-        if sent + told(&pc) > 0 {
+        if told(&pc) > 0 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert_eq!(sent + told(&pc).min(1), 1, "noticed on the first look after the start");
-    sent = again.scan_collections().unwrap();
-    assert_eq!(sent, 0, "the change is told once");
+    assert_eq!(told(&pc), 1, "noticed once on the first look after the start");
+    assert_eq!(again.scan_collections().unwrap(), 0, "the change is told once");
+    assert_eq!(told(&pc), 1, "still one notice after a second look");
     again.stop();
 }
 

@@ -5,8 +5,8 @@
 //! revisions `<gen>-<hash16>`, a per-record decision table, tombstones for deletes, bases kept per link, and conflicts
 //! that keep both sides and wait for a pick.
 //!
-//! - [`Replica`]: this device (the record files + the OS bookkeeping). [`MemReplica`] for tests, [`FileReplica`] on disk.
-//! - [`Remote`]: the other device. [`MemRemote`] for tests; the HTTP one is `armory::pcsync::HttpRemote` (COLL-SYNC-5), the PC
+//! - [`Replica`]: this device (the record files + the OS bookkeeping). `MemReplica` for tests (test builds only), [`FileReplica`] on disk.
+//! - [`Remote`]: the other device. `MemRemote` for tests (test builds only); the HTTP one is `armory::pcsync::HttpRemote` (COLL-SYNC-5), the PC
 //!   routes COLL-SYNC-4.
 //! - [`sync`]: one round of the decision table. [`resolve`] a conflict, [`restore`] a deleted record.
 //!
@@ -16,6 +16,8 @@
 mod engine;
 mod file;
 mod keep;
+// AUDIT-FIX-1 (CODE-AUDIT-1 finding 8): the in-memory test doubles are compiled into test builds only, never a release.
+#[cfg(test)]
 mod memory;
 mod migrate;
 mod rev;
@@ -25,6 +27,7 @@ mod tests;
 
 pub use engine::{deleted, resolve, restore, sync, Pick, Report, Side};
 pub use file::{FileReplica, JournalLine};
+#[cfg(test)]
 pub use memory::{MemRemote, MemReplica};
 pub use migrate::{done as migration_done, migrate_app, notice as migration_notice, Done as MigrationDone, Outcome as MigrationOutcome, Run as MigrationRun, MIGRATIONS, MIGRATION_PEER};
 pub use rev::{canonical_json, check_doc, content_hash, generation, make_rev, now_ms, safe_id, safe_slug, versioned_values};

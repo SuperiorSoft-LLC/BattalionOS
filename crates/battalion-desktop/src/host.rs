@@ -205,6 +205,46 @@ pub struct PageInfo {
     pub url: String,
     /// Set when the host serves the page by interception ([`PAGES_BY_INTERCEPTION`]).
     pub files: Option<PageFiles>,
+    /// AUDIT-FIX-1: the COLL-SYNC-8 migration notices of this open (`(title, text)`), for the caller to show. Empty on a reused page.
+    pub migrated: Vec<(String, String)>,
+}
+
+/// COLL-SYNC-8 / AUDIT-FIX-1: the one-time migration of app `id`'s own store into the collections its manifest `m` declares, run
+/// on the ONE open path every app open goes through, before the page is handed to a frame: the desktop shell's frame
+/// (`os_open_app_window` -> `os://app-open` -> `os_app_page`), the phone's slot (`os_app_page`, served by interception) and an
+/// app's own window ([`open_app_window`]). Returns the notices (`(title, text)`) of the collections that moved something. A
+/// failure is logged and never stops the page; the migration runs again on the next open (it records nothing when it fails).
+pub fn migrate_collections(paths: &Paths, id: &str, m: &Manifest) -> Vec<(String, String)> {
+    let declared: Vec<(String, String)> = m.collections.iter().map(|(slug, spec)| (slug.clone(), spec.title.clone())).collect();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let fs = match battalion_host::fs::Fs::open(paths) {
+        Ok(fs) => fs,
+        Err(e) => {
+            battalion_host::oslog::line(format!("collections: migration skipped: {e}"));
+            return Vec::new();
+        }
+    };
+    let run = battalion_host::collsync::migrate_app(paths, fs.root(), id, &declared);
+    for e in &run.errors {
+        battalion_host::oslog::line(format!("collections: migration {e}"));
+    }
+    let mut notices = Vec::new();
+    for o in &run.outcomes {
+        if let Some(text) = battalion_host::collsync::migration_notice(o) {
+            battalion_host::oslog::line(&text);
+            notices.push((format!("{} moved", o.title), text));
+        }
+    }
+    notices
+}
+
+/// AUDIT-FIX-1: show the migration notices inside BattalionOS (COLL-SYNC-9: a click opens Settings > Sync, route "sync").
+pub fn emit_migration_notices(app: &AppHandle, notices: &[(String, String)]) {
+    for (title, text) in notices {
+        let _ = app.emit_to("main", crate::events::OS_NOTICE, serde_json::json!({"id": "", "app": "BattalionOS", "title": title, "text": text, "tag": null, "route": "sync"}));
+    }
 }
 
 /// The page of app `id` for a frame in the OS window. Starts the page server on the app's one kept port, or reuses it; after an
@@ -220,13 +260,16 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
     let mut pages = pages.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(p) = pages.get(id) {
         if p.version == cur.version {
-            return Ok(PageInfo { id: id.into(), version: p.version.clone(), origin: p.origin.clone(), url: p.url.clone(), files: p.files.clone() });
+            return Ok(PageInfo { id: id.into(), version: p.version.clone(), origin: p.origin.clone(), url: p.url.clone(), files: p.files.clone(), migrated: Vec::new() });
         }
     }
     pages.remove(id); // drops the old server: its port is free for the new one
     let vdir = paths.content_dir(id, &cur.version).map_err(|e| e.0)?;
     let m = manifest_in(&vdir)?;
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no page"))?;
+    // AUDIT-FIX-1 (CODE-AUDIT-1 finding 1): the COLL-SYNC-8 migration runs here, before the frame gets its url, on the desktop and on
+    // the phone. A reused page (the same version, asked above) has run it already in this session.
+    let migrated = migrate_collections(paths, id, &m);
     // CRUD-7: an app that declares an OS library major this OS does not ship still opens (its own copy may cover it); say so.
     let missing = battalion_host::sdk::unserved(&m.sdk);
     if !missing.is_empty() {
@@ -239,7 +282,7 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
     if let Some(u) = battalion_host::dev::load(paths, id).and_then(|d| d.dev_url) {
         let origin = battalion_host::dev::dev_url_origin(&u)?;
         pages.insert(id.to_string(), Page { version: cur.version.clone(), origin: origin.clone(), url: u.clone(), _server: None, files: None });
-        return Ok(PageInfo { id: id.into(), version: cur.version, origin, url: u, files: None });
+        return Ok(PageInfo { id: id.into(), version: cur.version, origin, url: u, files: None, migrated });
     }
     if intercept {
         // No app process on this host, so no app url in the policy (the page's own origin and the manifest's `connect`).
@@ -251,7 +294,7 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
             csp: crate::serve::csp_for(&ui.connect, None),
         };
         pages.insert(id.to_string(), Page { version: cur.version.clone(), origin: origin.clone(), url: url.clone(), _server: None, files: Some(files.clone()) });
-        return Ok(PageInfo { id: id.into(), version: cur.version, origin, url, files: Some(files) });
+        return Ok(PageInfo { id: id.into(), version: cur.version, origin, url, files: Some(files), migrated });
     }
     let port = battalion_host::uiport::port_for(paths, id).map_err(|e| e.to_string())?;
     let app_url = app_url_of(sup, id);
@@ -259,7 +302,7 @@ pub fn page_of_on(paths: &Paths, sup: &Supervisor, pages: &Mutex<HashMap<String,
     let origin = srv.origin();
     let url = format!("{origin}/{entry}");
     pages.insert(id.to_string(), Page { version: cur.version.clone(), origin: origin.clone(), url: url.clone(), _server: Some(srv), files: None });
-    Ok(PageInfo { id: id.into(), version: cur.version, origin, url, files: None })
+    Ok(PageInfo { id: id.into(), version: cur.version, origin, url, files: None, migrated })
 }
 
 /// Is app `id` installed with a page? (`os_open_app_window` checks it before the shell opens a view.)
@@ -324,27 +367,9 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
 
     // WINDOW-MODEL-1: the window's icon (os_window): the app's own, or the OS icon.
-    // COLL-SYNC-8: the one-time migration of the app's own store into its shared collections, before its page opens.
-    // A failure is logged and never stops the window; the migration runs again on the next open.
-    let declared: Vec<(String, String)> = m.collections.iter().map(|(slug, spec)| (slug.clone(), spec.title.clone())).collect();
-    if !declared.is_empty() {
-        match battalion_host::fs::Fs::open(&host.paths) {
-            Ok(fs) => {
-                let run = battalion_host::collsync::migrate_app(&host.paths, fs.root(), id, &declared);
-                for o in &run.outcomes {
-                    if let Some(text) = battalion_host::collsync::migration_notice(o) {
-                        battalion_host::oslog::line(&text);
-                        // COLL-SYNC-9: also inside BattalionOS; a click opens Settings > Sync (route "sync").
-                        let _ = app.emit_to("main", crate::events::OS_NOTICE, serde_json::json!({"id": "", "app": "BattalionOS", "title": format!("{} moved", o.title), "text": text, "tag": null, "route": "sync"}));
-                    }
-                }
-                for e in &run.errors {
-                    battalion_host::oslog::line(format!("collections: migration {e}"));
-                }
-            }
-            Err(e) => battalion_host::oslog::line(format!("collections: migration skipped: {e}")),
-        }
-    }
+    // COLL-SYNC-8: the one-time migration of the app's own store into its shared collections, before its page opens (the same
+    // helper the frame path runs, AUDIT-FIX-1).
+    emit_migration_notices(app, &migrate_collections(&host.paths, id, &m));
 
     let app_icon = m.icon.as_ref().map(|i| vdir.join(i));
     let page_dir = std::path::Path::new(ui.entry.trim_start_matches('/')).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
@@ -476,6 +501,66 @@ mod tests {
         assert!(!paths.root().join("ui-ports").join("page-app").exists(), "no page port was kept");
         // Asked again, the same page (no server either).
         assert_eq!(page_of_on(&paths, &sup, &pages, "page-app", true).unwrap().origin, p.origin);
+    }
+
+    /// AUDIT-FIX-1: install version `version` of a Calendar-like app `cal-app` (a page; `collections` = its manifest's collections
+    /// JSON, or none) as the current one, with the Files root pinned to a temp folder (`fs.root` in os.json, never the real home).
+    fn install_cal(paths: &Paths, version: &str, collections: Option<&str>) {
+        let v = paths.content_dir("cal-app", version).unwrap();
+        std::fs::create_dir_all(v.join("ui")).unwrap();
+        let coll = collections.map(|c| format!(r#","collections":{c}"#)).unwrap_or_default();
+        let json = format!(r#"{{"manifest":1,"id":"cal-app","name":"Calendar","version":"{version}","contract":{{"min":1,"max":1}},"ui":{{"entry":"ui/index.html"}}{coll}}}"#);
+        std::fs::write(v.join("app.json"), json).unwrap();
+        std::fs::write(v.join("ui/index.html"), "<!doctype html><title>cal</title>").unwrap();
+        let cur = battalion_host::Current { version: version.into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new() };
+        let cj = paths.current_json("cal-app").unwrap();
+        std::fs::create_dir_all(cj.parent().unwrap()).unwrap();
+        std::fs::write(&cj, serde_json::to_vec(&cur).unwrap()).unwrap();
+    }
+
+    /// AUDIT-FIX-1 (CODE-AUDIT-1 finding 1): Calendar 0.3.1 kept its events in the app store (`crud/events/<id>`, CAL-PHONE-1);
+    /// 0.4.0 declares `collections.events`. The first page asked after the update (the one open path: `os_open_app_window` ->
+    /// `os://app-open` -> `os_app_page` -> here, the phone slot alike) moves them into Collections before the frame gets its url.
+    fn the_update_moves_app_store_events_on_the_open_path(intercept: bool) {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::new(d.path().join("os"));
+        paths.ensure().unwrap();
+        let files = d.path().join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(paths.os_json(), serde_json::to_string(&serde_json::json!({"fs": {"root": files}})).unwrap()).unwrap();
+        let sup = Supervisor::new(paths.clone());
+        let pages = Mutex::new(HashMap::new());
+
+        install_cal(&paths, "0.3.1", None);
+        let store = battalion_host::appstore::AppStore::open(&paths, "cal-app").unwrap();
+        store.set("crud/events/e1", serde_json::json!({"id": "e1", "title": "Dentist", "start": "2026-12-10T09:00"})).unwrap();
+        store.set("crud/events/e2", serde_json::json!({"id": "e2", "title": "Standup", "start": "2026-12-11T10:00"})).unwrap();
+        let old = page_of_on(&paths, &sup, &pages, "cal-app", intercept).unwrap();
+        assert!(old.migrated.is_empty(), "0.3.1 declares no collection");
+        let records = files.join("Collections").join("events").join("records");
+        assert!(!records.exists());
+
+        install_cal(&paths, "0.4.0", Some(r#"{"events":{"title":"Events","access":"readwrite","sync":true}}"#));
+        let new = page_of_on(&paths, &sup, &pages, "cal-app", intercept).unwrap();
+        assert_eq!(new.version, "0.4.0");
+        for id in ["e1", "e2"] {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(records.join(format!("{id}.json"))).unwrap()).unwrap();
+            assert_eq!(v["id"], id, "event {id} is in Collections/events after the update");
+        }
+        assert_eq!(new.migrated, vec![("Events moved".to_string(), "Moved 2 Events from this device into your shared Events. 0 need a pick.".to_string())]);
+        assert!(store.get("crud/events/e1").unwrap().is_object(), "the app store keeps its copy");
+        // The same page asked again (the frame re-opens): reused, nothing runs twice.
+        assert!(page_of_on(&paths, &sup, &pages, "cal-app", intercept).unwrap().migrated.is_empty());
+    }
+
+    #[test]
+    fn audit_fix_1_phone_slot_open_migrates_app_store_events() {
+        the_update_moves_app_store_events_on_the_open_path(true);
+    }
+
+    #[test]
+    fn audit_fix_1_desktop_frame_open_migrates_app_store_events() {
+        the_update_moves_app_store_events_on_the_open_path(false);
     }
 
     /// The desktop keeps its loopback page server.

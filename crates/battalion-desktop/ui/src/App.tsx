@@ -353,7 +353,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     if (!phone) return;
     syncApi.sheet(id, name).then((e) => e.length && setSyncSheet((q) => [...q, ...e]), () => undefined);
   }, [phone]);
-  const showNow = (id: string) => void show(id).then(() => askSync(id, id), (e) => setNotice(`Could not open ${id}: ${errText(e)}`));
+  // AUDIT-FIX-1: the sheet names the app by its display name ("Calendar wants…"), never by its id.
+  const showNow = (id: string) => void show(id).then(() => askSync(id, labelOf(mRef.current, id)), (e) => setNotice(`Could not open ${id}: ${errText(e)}`));
   const showRef = useRef(showNow);
   showRef.current = showNow;
   const minimize = useCallback((id: string) => { if (!mainCall(id, "os_win_minimize")) dispatch({ type: "view-minimize", id }); }, [mainCall]);
