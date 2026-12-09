@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { AppDialog, Button, ConfirmBlock, EmptyState, Field, ListRow, Switch } from "../kit";
 import { countdown, dateText, LOCAL_REPOS_HINT, qrPath, statusLine, testSentText, type PcRepoApi, type PcRepoDevice, type PcRepoPairOffer, type PcRepoStatus } from "./pcRepo";
-import { approveHint, auditText, type ApprovalAudit } from "./remoteApprove";
+import { approveHint, auditText, requestsHint, type ApprovalAudit } from "./remoteApprove";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -114,6 +114,12 @@ export function PcRepoSettings({ api }: { api: PcRepoApi }) {
                       <label htmlFor={`pc-approve-${d.id}`} className="text-sm">Approve installs from this phone</label>
                     </div>
                     <p className="text-xs text-muted-foreground">{approveHint(d)}</p>
+                    {/* OS-APPROVE-REMOTE-1: agents' app actions, Services plans and grants (on by default). */}
+                    <div className="flex items-center gap-2">
+                      <Switch id={`pc-requests-${d.id}`} checked={d.approveRequests !== false} onCheckedChange={(on) => run(api.deviceApprove!(d.id, on, "requests"))} aria-label={`Approve app requests from ${d.name}`} />
+                      <label htmlFor={`pc-requests-${d.id}`} className="text-sm">Approve app requests from this phone</label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{requestsHint(d)}</p>
                   </div>
                 )}
                 {revoking === d.id && (

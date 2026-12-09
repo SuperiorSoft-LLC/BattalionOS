@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // REMOTE-APPROVE-1: approve or decline personal app installs and updates from the paired phone. The PC side (Settings > Your
 // phone: the per-phone switch and the audit list; the prompt closing with "Approved from <phone>") and the phone side (the
-// approval sheet a `pc.approval` notice opens). Every value comes from the host; the phone's decision is signed by the host
+// approval sheet a `pc.approval` notice opens; OS-APPROVE-REMOTE-1: every kind of request, not only installs). Every value comes from the host; the phone's decision is signed by the host
 // (its own OS device key), never here.
+import type { ActionOffer, NetOriginRequest } from "./os";
 
-/** One install request as the phone's sheet shows it (`os_pc_approvals`). */
+/** One request of the PC as the phone's sheet shows it (`os_pc_approvals`): an install or update, or (OS-APPROVE-REMOTE-1) an
+ * agent's app action (`action`: `version` is the action, `args` the exact arguments, `plan` the app's plan) or a capability
+ * grant (`grant`, such as a connection to a server). */
 export interface PcApproval {
   pc: string;
   pcName: string;
@@ -15,13 +18,19 @@ export interface PcApproval {
   uses?: string[];
   agent: string;
   version: string;
-  kind: "new" | "update";
+  kind: "new" | "update" | "action" | "grant" | (string & {});
   from?: string | null;
   permissions: string[];
   addedPermissions: string[];
   removedPermissions: string[];
   sha256: string;
   at: number;
+  expiresAt?: number;
+  title?: string;
+  args?: unknown;
+  plan?: unknown;
+  planError?: string | null;
+  planPending?: boolean;
 }
 
 export interface PcApprovals {
@@ -93,3 +102,62 @@ export const sheetTitle = (r: Pick<PcApproval, "kind" | "name" | "version" | "fr
 /** After the tap. */
 export const sentText = (approve: boolean, name: string, pcName: string): string =>
   approve ? `Approved. ${pcName} installs ${name} now; it shows in Your PC in a moment.` : `Declined. ${pcName} installs nothing.`;
+
+// ---- OS-APPROVE-REMOTE-1: every kind of PC approval on the phone ----------------------------------------------------------
+
+/** An install or update (the REMOTE-APPROVE-1 sheet); anything else is an app request. */
+export const isInstall = (r: Pick<PcApproval, "kind">): boolean => r.kind === "new" || r.kind === "update";
+
+/** An action request as the PC's own action prompt reads it (ActionPrompt.tsx), so the phone shows the same text. */
+export function actionOfferOf(r: PcApproval): ActionOffer {
+  const hasPlan = r.plan !== undefined && r.plan !== null;
+  return {
+    rid: r.rid,
+    id: r.appId,
+    name: r.name,
+    icon: null,
+    action: r.version,
+    title: r.title || r.version,
+    write: true,
+    agent: r.agent,
+    args: r.args ?? null,
+    previewAction: r.planPending || hasPlan || r.planError ? "plan" : null,
+    preview: hasPlan ? r.plan : undefined,
+    previewError: r.planError ?? null,
+  };
+}
+
+/** A grant request as the PC's origin sheet reads it (NetOriginSheet.tsx). */
+export function originRequestOf(r: PcApproval): NetOriginRequest {
+  const a = (r.args ?? {}) as { origin?: string; localNet?: boolean; insecure?: boolean; reason?: string | null };
+  return { rid: r.rid, id: r.appId, name: r.name, origin: String(a.origin ?? ""), localNet: !!a.localNet, insecure: !!a.insecure, reason: a.reason ?? null };
+}
+
+/** The sheet's title for any kind. */
+export function requestTitle(r: PcApproval): string {
+  if (isInstall(r)) return sheetTitle(r);
+  if (r.kind === "action") return `${r.title || r.version} in ${r.name}?`;
+  if (r.kind === "grant" && r.version === "net.request_origin") return `${r.name} wants to connect to a server`;
+  return `${r.name}: ${r.title || r.version}?`;
+}
+
+/** One line of the phone's Approvals list. */
+export function listLine(r: PcApproval): string {
+  if (isInstall(r)) return `${r.kind === "update" ? "Update" : "Install"} ${r.name} ${r.version}`;
+  if (r.kind === "action") return `${r.title || r.version} in ${r.name} (${r.agent})`;
+  return `${r.name}: ${r.title || r.version}`;
+}
+
+/** After the tap, for any kind. */
+export function requestSentText(r: PcApproval, approve: boolean, pcName: string): string {
+  if (isInstall(r)) return sentText(approve, r.name, pcName);
+  if (r.kind === "action") return approve ? `Allowed. ${pcName} hands it to ${r.name} now.` : `Declined. ${r.name} is never asked.`;
+  return approve ? `Allowed on ${pcName}.` : `Not allowed. ${pcName} tells ${r.name}.`;
+}
+
+/** The line under a paired phone's "Approve app requests from this phone" switch. */
+export function requestsHint(d: { approveRequests?: boolean; hasKey?: boolean }): string {
+  if (d.approveRequests === false) return "Off: agents' app requests and plans wait for you on this PC.";
+  if (!d.hasKey) return "On. Open BattalionOS on the phone once so it can sign its answers.";
+  return "On: agents' app actions, Services plans and connection requests also go to this phone, with the exact details.";
+}

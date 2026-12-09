@@ -293,7 +293,9 @@ fn the_phone_answers_the_sync_request_with_a_signed_decision() {
     let key = DeviceKey::generate().unwrap();
     let (dev, bearer) = pair(&w, "Pixel 8", Some(&key));
     let pc = &w.pc;
-    // Switch off: the request is not offered to the phone (the PC window still prompts).
+    // Switch off ("Approve app requests from this phone", on by default since OS-APPROVE-REMOTE-1): the request is not
+    // offered to the phone (the PC window still prompts).
+    assert!(w.repo.set_device_gate(&dev, approvals::Gate::Requests, false).unwrap());
     pc.post("/v1/collections/request", &bearer, &json!({"slug": "notes"}));
     assert!(pc.get("/v1/approvals", &bearer).json()["approvals"].as_array().unwrap().is_empty());
     assert_eq!(w.repo.collection_prompts().len(), 1);
@@ -302,7 +304,7 @@ fn the_phone_answers_the_sync_request_with_a_signed_decision() {
     assert_eq!(pc.post("/v1/collections/request", &bearer, &json!({"slug": "notes"})).json()["state"], "declined", "a decline is remembered");
     w.repo.set_collection(&dev, "notes", true).unwrap();
     w.repo.set_collection(&dev, "notes", false).unwrap();
-    assert!(w.repo.set_device_approve(&dev, true).unwrap());
+    assert!(w.repo.set_device_gate(&dev, approvals::Gate::Requests, true).unwrap());
     assert_eq!(pc.post("/v1/collections/request", &bearer, &json!({"slug": "notes"})).json()["state"], "pending");
     let list = pc.get("/v1/approvals", &bearer).json();
     let req: approvals::ApprovalRequest = serde_json::from_value(list["approvals"][0].clone()).unwrap();

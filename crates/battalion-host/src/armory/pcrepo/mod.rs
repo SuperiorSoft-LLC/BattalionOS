@@ -95,6 +95,11 @@ pub struct Settings {
     pub notice_scan_ms: u64,
     /// REMOTE-APPROVE-1: how far a phone's signed answer may be from the PC's clock (and how long its nonce is kept).
     pub approval_window_ms: u64,
+    /// OS-APPROVE-REMOTE-1: approvals reach the paired phones (the per-device switches still apply). Off = no phone sees or
+    /// answers any approval; every prompt waits on this PC.
+    pub remote_approvals: bool,
+    /// OS-APPROVE-REMOTE-1: how long a request offered to the phones may be answered there (the PC's own prompt stays).
+    pub approval_request_ttl_ms: u64,
     /// DEV-INSTALL-1: extra addresses the pairing code names first (`host` or `host:port`, e.g. this PC's Tailscale name when
     /// `tailscale serve --tcp <port> tcp://127.0.0.1:<port>` forwards to the loopback server), so a phone away from home
     /// reaches the PC with no LAN mode and no firewall change. Nothing more listens here; the TLS stays pinned end to end.
@@ -123,6 +128,8 @@ impl Default for Settings {
             notice_ttl_ms: 7 * 24 * 60 * 60_000,
             notice_scan_ms: 60_000,
             approval_window_ms: 60 * 60_000,
+            remote_approvals: true,
+            approval_request_ttl_ms: 12 * 60 * 60_000,
             advertise: Vec::new(),
             max_body_bytes: 4 << 20,
             collection_scan_ms: 60_000,
@@ -650,81 +657,151 @@ impl PcRepo {
 // ---- REMOTE-APPROVE-1: approve or decline personal apps from a paired phone ---------------------------------------------------
 
 impl Shared {
-    /// The device's switch, its name and its registered key (`None` when it is not paired).
-    pub(crate) fn approver(&self, device: &str) -> Option<(bool, String, Option<String>)> {
-        self.devices.lock().unwrap().get(device).map(|d| (d.approve_installs, d.name.clone(), d.approve_key.clone()))
+    /// The device's switch for `gate` (false also when remote approvals are off on the PC), its name and its registered key
+    /// (`None` when it is not paired).
+    pub(crate) fn approver_of(&self, device: &str, gate: approvals::Gate) -> Option<(bool, String, Option<String>)> {
+        let on = self.settings.remote_approvals;
+        self.devices.lock().unwrap().get(device).map(|d| (on && d.gate(gate), d.name.clone(), d.approve_key.clone()))
     }
 
-    /// What `GET /v1/approvals` answers `device`: nothing unless its switch is on.
-    pub(crate) fn approvals_for(&self, device: &str) -> (bool, Vec<approvals::ApprovalRequest>) {
-        match self.approver(device) {
-            Some((true, _, _)) => (true, self.approvals.lock().unwrap().list()),
-            _ => (false, Vec::new()),
+    /// The device's install switch, its name and its registered key (`None` when it is not paired).
+    pub(crate) fn approver(&self, device: &str) -> Option<(bool, String, Option<String>)> {
+        self.approver_of(device, approvals::Gate::Installs)
+    }
+
+    /// Whether `device` may answer requests of `gate` (paired, the PC's setting on, the device's switch on).
+    fn may(&self, device: &str, gate: approvals::Gate) -> bool {
+        self.approver_of(device, gate).is_some_and(|(on, _, _)| on)
+    }
+
+    /// The devices that see requests of `gate`.
+    fn approvers_of(&self, gate: approvals::Gate) -> Vec<String> {
+        if !self.settings.remote_approvals {
+            return Vec::new();
         }
+        self.devices.lock().unwrap().approvers_of(gate)
+    }
+
+    /// What `GET /v1/approvals` answers `device`: nothing unless one of its switches is on; then only the kinds it may answer,
+    /// unexpired.
+    pub(crate) fn approvals_for(&self, device: &str) -> (bool, Vec<approvals::ApprovalRequest>) {
+        let gates = [approvals::Gate::Installs, approvals::Gate::Requests];
+        if !gates.iter().any(|g| self.may(device, *g)) {
+            return (false, Vec::new());
+        }
+        let now = now_ms();
+        self.expire(now);
+        (true, self.approvals.lock().unwrap().list_for(|g| self.may(device, g), now))
     }
 
     pub(crate) fn register_key(&self, device: &str, key: &str) -> Result<(), pairing::KeyError> {
         self.devices.lock().unwrap().set_key(device, key)
     }
 
-    /// `POST /v1/approvals/answer`: the checks of [`approvals::verify`], then the answer is queued for the host.
+    /// `POST /v1/approvals/answer`: the checks of [`approvals::verify`] (against the switch of the request's kind), then the
+    /// answer is queued for the host.
     pub(crate) fn remote_answer(&self, device: &str, a: &approvals::SignedAnswer) -> Result<approvals::RemoteAnswer, approvals::Refusal> {
-        let (allowed, name, key) = self.approver(device).unwrap_or((false, String::new(), None));
-        let r = self.approvals.lock().unwrap().answer(device, &name, allowed, key.as_deref(), a, now_ms(), self.settings.approval_window_ms);
+        let now = now_ms();
+        self.expire(now);
+        let (name, key) = self.devices.lock().unwrap().get(device).map(|d| (d.name.clone(), d.approve_key.clone())).unwrap_or_default();
+        let devices_of = self.approvals.lock().unwrap().pending(&a.rid).map(|p| p.devices.clone()).unwrap_or_default();
+        let r = self.approvals.lock().unwrap().answer(device, &name, |g| self.may(device, g), key.as_deref(), a, now, self.settings.approval_window_ms);
         if let Ok(ans) = &r {
-            // COLL-SYNC-4: a `collection.sync` answer sets the consent here (it never reaches the installer queue).
-            if self.apply_collection_answer(&ans.rid, ans.approve, device) {
-                return r;
+            // First come: every phone's shown notice is dismissed, the answering one too (it closes its own sheet; the closed
+            // notice also ends its approval-pending fast checks).
+            let _ = self.push_closed(&devices_of, &ans.rid, &format!("Answered on {name}"));
+            // COLL-SYNC-4: a `collection.sync` answer sets the consent here (it never reaches the host's queue).
+            if ans.kind == approvals::KIND_COLLECTION_SYNC {
+                self.apply_collection_answer(&ans.rid, ans.approve, device);
             }
-            // First come: every other phone's shown notice is dismissed (the answering phone closes its own sheet).
-            let others: Vec<String> = self.devices.lock().unwrap().approvers().into_iter().filter(|d| d != device).collect();
-            let _ = self.push_closed(&others, &ans.rid, "Install request answered", &format!("Answered on {name}"));
         }
         r
     }
 
-    fn push_closed(&self, devices: &[String], rid: &str, title: &str, text: &str) -> io::Result<usize> {
+    /// The one approval seam ([`PcRepo::offer_approval`]): every kind, `collection.sync` too, is offered here.
+    pub(crate) fn offer_approval(&self, request: approvals::ApprovalRequest) -> io::Result<usize> {
+        if !self.share().enabled {
+            return Ok(0);
+        }
+        let devices = self.approvers_of(approvals::gate_of(&request.kind));
+        if devices.is_empty() {
+            return Ok(0);
+        }
+        let (title, text) = notice_of(&request);
+        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL.into(), title, text, tag: Some(format!("approve-{}", request.rid)), route: Some(format!("approve:{}", request.rid)) };
+        {
+            let mut a = self.approvals.lock().unwrap();
+            a.audit(&approvals::AuditEntry { at: now_ms(), rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), by: "pc".into(), outcome: "offered".into(), detail: format!("{} phone(s)", devices.len()), ..Default::default() });
+            a.offer(request, devices.clone(), self.settings.approval_request_ttl_ms)?;
+        }
         let s = &self.settings;
-        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL_CLOSED.into(), title: title.into(), text: text.into(), tag: Some(format!("approve-{rid}")), route: None };
+        self.notices.lock().unwrap().push(&devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+    }
+
+    /// OS-APPROVE-REMOTE-1: the expired requests leave the pending list, and the phones' shown notices are dismissed.
+    fn expire(&self, now: u64) {
+        let gone = self.approvals.lock().unwrap().expire(now);
+        for p in gone {
+            let _ = self.push_closed(&p.devices, &p.request.rid, "The request expired; it still waits on your PC");
+        }
+    }
+
+    fn push_closed(&self, devices: &[String], rid: &str, text: &str) -> io::Result<usize> {
+        let s = &self.settings;
+        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL_CLOSED.into(), title: "Request answered".into(), text: text.into(), tag: Some(format!("approve-{rid}")), route: None };
         self.notices.lock().unwrap().push(devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
     }
 }
 
+/// OS-APPROVE-REMOTE-1: what the phone's notice says for a request (the sheet shows the full arguments).
+pub fn notice_of(request: &approvals::ApprovalRequest) -> (String, String) {
+    match request.kind.as_str() {
+        "update" if !request.added_permissions.is_empty() => (format!("Approve update: {}", request.name), format!("{} {} asks for new permissions: {}. Tap to approve or decline.", request.name, request.version, request.added_permissions.join(", "))),
+        "update" => (format!("Approve update: {}", request.name), format!("{} {} from {}. Tap to approve or decline.", request.name, request.version, request.agent)),
+        "new" => (format!("Approve install: {}", request.name), format!("{} by {} wants to install. Tap to approve or decline.", request.name, request.agent)),
+        // COLL-SYNC-4: `name` the collection's title, `agent` the asking device, `records` what the PC holds.
+        approvals::KIND_COLLECTION_SYNC => (format!("Approve sync: {}", request.name), format!("{}. Tap to allow or decline.", collections::prompt_text(&request.agent, &request.name, request.records.unwrap_or(0)))),
+        _ => {
+            let args = request.args.as_ref().map(approvals::canonical_json).unwrap_or_default();
+            let args = if args.is_empty() || args == "null" { String::new() } else { format!(" {args}") };
+            let title = if request.title.is_empty() { request.version.clone() } else { request.title.clone() };
+            (format!("Allow: {title} in {}?", request.name), format!("{} asks {} to: {title}.{args} Tap to allow or decline.", request.agent, request.name))
+        }
+    }
+}
+
+/// OS-APPROVE-REMOTE-1: one phone answer the host acted on.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub answer: approvals::RemoteAnswer,
+    /// The OS's answer to the request (install, action), or the handler's (any other kind).
+    pub result: Result<crate::armory::InboxResult, String>,
+    /// An approved action: the call to hand to the app.
+    pub handed: Option<crate::armory::actions::ActionOffer>,
+}
+
 impl PcRepo {
-    /// REMOTE-APPROVE-1: "Approve installs from this phone" for one paired device (off by default). Off rejects the answers
+    /// REMOTE-APPROVE-1: "Approve installs from this phone" for one paired device (on by default, OS-APPROVE-REMOTE-1). Off rejects the answers
     /// it sent that were not acted on yet. `false` = no such device.
     pub fn set_device_approve(&self, device_id: &str, on: bool) -> io::Result<bool> {
-        let found = self.shared.devices.lock().unwrap().set_approve(device_id, on)?;
+        self.set_device_gate(device_id, approvals::Gate::Installs, on)
+    }
+
+    /// OS-APPROVE-REMOTE-1: one of a paired device's approval switches. Off rejects the answers of that kind it sent that
+    /// were not acted on yet. `false` = no such device.
+    pub fn set_device_gate(&self, device_id: &str, gate: approvals::Gate, on: bool) -> io::Result<bool> {
+        let found = self.shared.devices.lock().unwrap().set_gate(device_id, gate, on)?;
         if found && !on {
-            self.shared.approvals.lock().unwrap().drop_device(device_id, "switch-off", now_ms());
+            self.shared.approvals.lock().unwrap().drop_device_gate(device_id, gate, "switch-off", now_ms());
         }
         Ok(found)
     }
 
-    /// REMOTE-APPROVE-1: offer a PC prompt to every paired phone whose switch is on, with a notice that opens the approval
-    /// sheet. Needs sharing on (the phone answers over it); returns how many phones got it.
+    /// REMOTE-APPROVE-1 / OS-APPROVE-REMOTE-1: offer a PC prompt of any kind to every paired phone whose switch for that
+    /// kind is on, with a notice that opens the approval sheet. The same rid again replaces it (a plan that came in). Needs
+    /// sharing on (the phone answers over it); returns how many phones got it.
     pub fn offer_approval(&self, request: approvals::ApprovalRequest) -> io::Result<usize> {
-        if !self.share().enabled {
-            return Ok(0);
-        }
-        let devices = self.shared.devices.lock().unwrap().approvers();
-        if devices.is_empty() {
-            return Ok(0);
-        }
-        let what = if request.kind == "update" { "update" } else { "install" };
-        let text = match request.kind.as_str() {
-            "update" if !request.added_permissions.is_empty() => format!("{} {} asks for new permissions: {}. Tap to approve or decline.", request.name, request.version, request.added_permissions.join(", ")),
-            "update" => format!("{} {} from {}. Tap to approve or decline.", request.name, request.version, request.agent),
-            _ => format!("{} by {} wants to install. Tap to approve or decline.", request.name, request.agent),
-        };
-        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL.into(), title: format!("Approve {what}: {}", request.name), text, tag: Some(format!("approve-{}", request.rid)), route: Some(format!("approve:{}", request.rid)) };
-        {
-            let mut a = self.shared.approvals.lock().unwrap();
-            a.audit(&approvals::AuditEntry { at: now_ms(), rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), by: "pc".into(), outcome: "offered".into(), detail: format!("{} phone(s)", devices.len()), ..Default::default() });
-            a.offer(request, devices.clone())?;
-        }
-        let s = &self.shared.settings;
-        self.shared.notices.lock().unwrap().push(&devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+        self.shared.offer_approval(request)
     }
 
     /// REMOTE-APPROVE-1: the request was answered on the PC (or failed there): it leaves the pending list and the phones'
@@ -732,17 +809,18 @@ impl PcRepo {
     pub fn close_approval(&self, rid: &str, text: &str) -> io::Result<bool> {
         let closed = self.shared.approvals.lock().unwrap().close(rid)?;
         let Some(p) = closed else { return Ok(false) };
-        self.shared.push_closed(&p.devices, rid, "Install request answered", text)?;
+        self.shared.push_closed(&p.devices, rid, text)?;
         Ok(true)
     }
 
     /// REMOTE-APPROVE-1: the verified answers the host has not acted on. Each is checked once more (the phone may have been
-    /// revoked or its switch turned off since): those are dropped and audited.
+    /// revoked or its switch turned off since): those are dropped and audited. Expired requests leave the list here too.
     pub fn take_remote_answers(&self) -> Vec<approvals::RemoteAnswer> {
+        self.shared.expire(now_ms());
         let all = self.shared.approvals.lock().unwrap().take_answers();
         let mut out = Vec::new();
         for a in all {
-            match self.shared.approver(&a.device_id) {
+            match self.shared.approver_of(&a.device_id, approvals::gate_of(&a.kind)) {
                 Some((true, _, _)) => out.push(a),
                 other => {
                     let why = if other.is_none() { "revoked" } else { "switch-off" };
@@ -754,26 +832,43 @@ impl PcRepo {
         out
     }
 
-    /// REMOTE-APPROVE-1: acts on the phones' verified answers exactly as the PC's own Install / Decline buttons do
-    /// ([`crate::armory::Armory::personal_answer`]: on approve the PC signs with its own device key and installs). An answer
-    /// that lost the race to the PC's own click is refused there ("answered already"). Every outcome is audited.
+    /// REMOTE-APPROVE-1: the install (and action) answers, as [`PcRepo::apply_remote_answers_with`] with no handler for other
+    /// kinds.
     pub fn apply_remote_answers(&self, armory: &crate::armory::Armory) -> Vec<(approvals::RemoteAnswer, Result<crate::armory::InboxResult, String>)> {
+        self.apply_remote_answers_with(armory, |_| Err("this PC has no handler for that request".into())).into_iter().map(|x| (x.answer, x.result)).collect()
+    }
+
+    /// OS-APPROVE-REMOTE-1: acts on the phones' verified answers exactly as the PC's own buttons do: an install through
+    /// [`crate::armory::Armory::personal_answer`] (on approve the PC signs with its own key and installs), an action through
+    /// [`crate::armory::Armory::action_answer`] (approve hands the call to the app: [`Applied::handed`]), any other kind through
+    /// `other` (the host's prompt of that kind). An answer that lost the race to the PC's own click is refused there ("answered
+    /// already"). Every outcome is audited.
+    pub fn apply_remote_answers_with(&self, armory: &crate::armory::Armory, mut other: impl FnMut(&approvals::RemoteAnswer) -> Result<crate::armory::InboxResult, String>) -> Vec<Applied> {
         let mut out = Vec::new();
         for a in self.take_remote_answers() {
-            let r = armory.personal_answer(&a.rid, a.approve).map_err(|e| e.to_string());
+            let (r, handed) = match approvals::gate_of(&a.kind) {
+                approvals::Gate::Installs => (armory.personal_answer(&a.rid, a.approve).map_err(|e| e.to_string()), None),
+                approvals::Gate::Requests if a.kind == approvals::KIND_ACTION => match armory.action_answer(&a.rid, a.approve) {
+                    Ok((r, h)) => (Ok(r), h),
+                    Err(e) => (Err(e.to_string()), None),
+                },
+                approvals::Gate::Requests => (other(&a), None),
+            };
             let outcome = match &r {
-                Ok(x) if x.state == "approved" => "installed".to_string(),
+                Ok(x) if x.state == "approved" && a.kind != approvals::KIND_GRANT => "installed".to_string(),
+                Ok(_) if handed.is_some() => "handed".to_string(),
                 Ok(x) => x.state.clone(),
                 Err(_) => "failed".to_string(),
             };
             let decision = if a.approve { approvals::APPROVE } else { approvals::DECLINE };
             self.audit(&approvals::AuditEntry { at: now_ms(), rid: a.rid.clone(), app_id: a.app_id.clone(), version: a.version.clone(), decision: decision.into(), by: "phone".into(), device_id: a.device_id.clone(), device_name: a.device_name.clone(), outcome, detail: r.as_ref().err().cloned().unwrap_or_default() });
-            out.push((a, r));
+            out.push(Applied { answer: a, result: r, handed });
         }
         out
     }
 
-    /// REMOTE-APPROVE-1: the PC's own Install / Decline click on request `rid`: audited, and the phones' requests closed.
+    /// REMOTE-APPROVE-1: the PC's own Install / Decline (or Allow / Decline) click on request `rid`: audited, and the phones'
+    /// requests closed.
     pub fn answered_on_pc(&self, rid: &str, app_id: &str, approve: bool, outcome: &str) {
         let decision = if approve { approvals::APPROVE } else { approvals::DECLINE };
         self.audit(&approvals::AuditEntry { at: now_ms(), rid: rid.into(), app_id: app_id.into(), decision: decision.into(), by: "pc".into(), outcome: outcome.into(), ..Default::default() });
@@ -788,6 +883,12 @@ impl PcRepo {
     /// REMOTE-APPROVE-1: the newest audit lines, newest first.
     pub fn approvals_audit(&self, limit: usize) -> Vec<approvals::AuditEntry> {
         self.shared.approvals.lock().unwrap().audit_log(limit)
+    }
+
+    /// OS-APPROVE-REMOTE-1: how long a phone's signed answer may take (a prompt offered to a phone waits at least this long, so
+    /// it does not time out before the phone can see it).
+    pub fn approval_window_ms(&self) -> u64 {
+        self.shared.settings.approval_window_ms
     }
 
     /// REMOTE-APPROVE-1: the requests still waiting for an answer.

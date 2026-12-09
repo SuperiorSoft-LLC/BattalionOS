@@ -300,13 +300,10 @@ impl Shared {
         Ok(PENDING.into())
     }
 
-    /// The same request on each paired phone whose "Approve from this phone" switch is on (a `collection.sync` request).
+    /// The same request on each paired phone whose "Approve app requests from this phone" switch is on: a `collection.sync`
+    /// request through the one approval seam ([`Shared::offer_approval`], OS-APPROVE-REMOTE-1).
     #[allow(clippy::too_many_arguments)]
     fn offer_collection(&self, device: &str, name: &str, slug: &str, title: &str, app_id: &str, records: u64, rid: &str, now: u64) -> io::Result<usize> {
-        let devices = self.devices.lock().unwrap().approvers();
-        if devices.is_empty() {
-            return Ok(0);
-        }
         let request = approvals::ApprovalRequest {
             rid: rid.into(),
             app_id: app_id.into(),
@@ -314,20 +311,15 @@ impl Shared {
             agent: name.into(),
             version: slug.into(),
             kind: approvals::KIND_COLLECTION_SYNC.into(),
+            // The approvals list renders any kind generically from `name` and `title` (OS-APPROVE-REMOTE-1).
+            title: format!("sync with {name} ({records} record{})", if records == 1 { "" } else { "s" }),
             uses: vec![title.into()],
             records: Some(records),
             sha256: binding(device, slug),
             at: now,
             ..Default::default()
         };
-        {
-            let mut a = self.approvals.lock().unwrap();
-            a.audit(&approvals::AuditEntry { at: now, rid: rid.into(), app_id: app_id.into(), version: slug.into(), by: "pc".into(), outcome: "offered".into(), detail: format!("{} phone(s)", devices.len()), ..Default::default() });
-            a.offer(request, devices.clone())?;
-        }
-        let n = notices::NewNotice { kind: approvals::KIND_APPROVAL.into(), title: format!("Approve sync: {title}"), text: format!("{}. Tap to allow or decline.", prompt_text(name, title, records)), tag: Some(format!("approve-{rid}")), route: Some(format!("approve:{rid}")) };
-        let s = &self.settings;
-        self.notices.lock().unwrap().push(&devices, &n, now, s.notices_per_device, s.notice_ttl_ms)
+        self.offer_approval(request)
     }
 
     /// Sets the answer to `device`'s request for `slug`. The first allow ever turns the share switch on.
@@ -349,7 +341,7 @@ impl Shared {
         if let Some(rid) = rid {
             if let Some(p) = self.approvals.lock().unwrap().close(&rid)? {
                 let text = if allow { "Sync allowed" } else { "Sync declined" };
-                let _ = self.push_closed(&p.devices, &rid, "Sync request answered", text);
+                let _ = self.push_closed(&p.devices, &rid, text);
             }
         }
         if allow {
@@ -579,9 +571,8 @@ impl PcRepo {
         if !pending {
             return Err(io::Error::other("this request was already answered, on the PC or a phone"));
         }
-        let r = self.shared.answer_collection(device, slug, allow, "pc")?;
-        self.audit(&approvals::AuditEntry { at: now_ms(), rid: String::new(), version: slug.into(), decision: if allow { approvals::APPROVE } else { approvals::DECLINE }.into(), by: "pc".into(), device_id: device.into(), outcome: r.clone(), ..Default::default() });
-        Ok(r)
+        // The audit line is the approval service's (`answered_on_pc`, called by the desktop with the request id).
+        self.shared.answer_collection(device, slug, allow, "pc")
     }
 
     /// Sync of `slug` with `device` on (granted) or off. Off keeps every record and version; a later request asks again.

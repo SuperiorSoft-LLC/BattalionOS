@@ -11,6 +11,10 @@ package org.battalionos.os
 // between shows it again (its tag replaces the shown one) rather than losing it. A tap opens MainActivity with the notice's route
 // (`pc:<appId>`: Armory > Your PC; `app:<id>`: that app; REMOTE-APPROVE-1 `approve:<rid>`: the approval sheet), which hands it to
 // the shell over `bosNotices`. A `pc.approvalClosed` notice dismisses the shown approval notice with the same tag.
+// OS-APPROVE-REMOTE-1 (PM decision 12-08): while any approval from the PC is pending (a `pc.approval` notice shown, not yet
+// closed, not past `pcRepo.approvalRequestTtlMs`), the phone checks every `fastNoticeSeconds` with the same foreground service,
+// then drops back to the WorkManager period by itself. The PC sends `pc.approvalClosed` to every phone, the answering one too,
+// when a request is answered or expires.
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -51,6 +55,8 @@ object PcNotices {
   const val EXTRA_ROUTE = "route"
   private const val PREFS = "bos-pc-notices"
   private const val FAST = "fast"
+  /** OS-APPROVE-REMOTE-1: the pending approval tags, `{tag: expiresAt}` (ms). */
+  private const val PENDING = "approvalsPending"
   private const val WATCH_ID = 7101
 
   private val loaded: Boolean by lazy {
@@ -84,6 +90,28 @@ object PcNotices {
 
   fun fast(ctx: Context): Boolean = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(FAST, false)
 
+  fun approvalTtlMs(ctx: Context): Long = setting(ctx, "approvalRequestTtlMs", 12 * 60 * 60_000L, 60_000L)
+
+  /** OS-APPROVE-REMOTE-1: the pending approval tags, expired ones dropped. */
+  private fun pending(ctx: Context): JSONObject {
+    val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PENDING, null)
+    val o = try { if (raw == null) JSONObject() else JSONObject(raw) } catch (_: Exception) { JSONObject() }
+    val now = System.currentTimeMillis()
+    val out = JSONObject()
+    for (k in o.keys()) if (o.optLong(k, 0) > now) out.put(k, o.optLong(k))
+    return out
+  }
+
+  private fun savePending(ctx: Context, o: JSONObject) {
+    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PENDING, o.toString()).apply()
+  }
+
+  /** OS-APPROVE-REMOTE-1: an approval from the PC waits for an answer: check every minute. */
+  fun approvalsPending(ctx: Context): Boolean = pending(ctx).length() > 0
+
+  /** The foreground check runs: opted in, or an approval is pending. */
+  fun watching(ctx: Context): Boolean = fast(ctx) || approvalsPending(ctx)
+
   /** The background job (kept when already scheduled with the same period; a changed noticeMinutes replaces it). */
   fun schedule(ctx: Context) {
     val minutes = noticeMinutes(ctx)
@@ -94,13 +122,13 @@ object PcNotices {
     val wm = WorkManager.getInstance(ctx)
     val same = try { wm.getWorkInfosForUniqueWork(WORK).get().any { it.tags.contains("every-$minutes") && !it.state.isFinished } } catch (_: Exception) { false }
     wm.enqueueUniquePeriodicWork(WORK, if (same) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.UPDATE, req)
-    if (fast(ctx)) startWatch(ctx)
+    if (watching(ctx)) startWatch(ctx)
   }
 
   /** "Check every minute" on or off. */
   fun setFast(ctx: Context, on: Boolean) {
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(FAST, on).apply()
-    if (on) startWatch(ctx) else ctx.stopService(Intent(ctx, PcWatchService::class.java))
+    if (on || approvalsPending(ctx)) startWatch(ctx) else ctx.stopService(Intent(ctx, PcWatchService::class.java))
   }
 
   private fun startWatch(ctx: Context) {
@@ -108,7 +136,7 @@ object PcNotices {
   }
 
   fun state(ctx: Context): JSONObject =
-    JSONObject().put("ev", "state").put("fast", fast(ctx)).put("permitted", permitted(ctx)).put("minutes", noticeMinutes(ctx)).put("fastSeconds", fastSeconds(ctx))
+    JSONObject().put("ev", "state").put("fast", fast(ctx)).put("approvalsPending", approvalsPending(ctx)).put("permitted", permitted(ctx)).put("minutes", noticeMinutes(ctx)).put("fastSeconds", fastSeconds(ctx))
 
   private fun channels(ctx: Context) {
     if (Build.VERSION.SDK_INT < 26) return
@@ -134,6 +162,8 @@ object PcNotices {
       try { nativeAck(home(ctx).path, pc, ids.toString()) } catch (e: Throwable) { Log.w(TAG, "ack: ${e.message}") }
     }
     Log.i(TAG, "shown ${shown.values.sumOf { it.length() }} of ${list.length()}")
+    // OS-APPROVE-REMOTE-1: an approval came in: check every minute until it is closed.
+    if (approvalsPending(ctx)) startWatch(ctx)
     return shown.values.sumOf { it.length() }
   }
 
@@ -142,10 +172,15 @@ object PcNotices {
   private fun show(ctx: Context, n: JSONObject): Boolean {
     val id = n.optString("id")
     val tag = "pc:" + (opt(n, "tag") ?: id)
-    // REMOTE-APPROVE-1: the install request was answered (on the PC or another phone): its shown notice goes, nothing is shown.
+    // REMOTE-APPROVE-1 / OS-APPROVE-REMOTE-1: the request (any kind) was answered, or expired: its shown notice goes, nothing is shown.
     if (n.optString("kind") == "pc.approvalClosed") {
       NotificationManagerCompat.from(ctx).cancel(tag, 0)
+      savePending(ctx, pending(ctx).also { it.remove(tag) })
       return true
+    }
+    // OS-APPROVE-REMOTE-1: remember the pending approval (fast checks until it is closed or expires), even when notices are off.
+    if (n.optString("kind") == "pc.approval") {
+      savePending(ctx, pending(ctx).put(tag, System.currentTimeMillis() + approvalTtlMs(ctx)))
     }
     if (!permitted(ctx)) return false
     val open = Intent(ctx, MainActivity::class.java).setAction(ACTION_OPEN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -169,10 +204,11 @@ object PcNotices {
   fun watchNotice(ctx: Context): android.app.Notification {
     channels(ctx)
     val open = PendingIntent.getActivity(ctx, WATCH_ID, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    val approval = !fast(ctx)
     return NotificationCompat.Builder(ctx, WATCH_CHANNEL)
       .setSmallIcon(ctx.applicationInfo.icon)
-      .setContentTitle("Checking your PC for notices")
-      .setContentText("Every ${fastSeconds(ctx)} seconds. Turn it off in Armory > Your PC.")
+      .setContentTitle(if (approval) "An approval from your PC is waiting" else "Checking your PC for notices")
+      .setContentText(if (approval) "Checking every ${fastSeconds(ctx)} seconds until it is answered." else "Every ${fastSeconds(ctx)} seconds. Turn it off in Armory > Your PC.")
       .setContentIntent(open)
       .setOngoing(true)
       .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -197,6 +233,8 @@ class PcWatchService : Service() {
   private val tick = object : Runnable {
     override fun run() {
       PcNotices.runOnce(applicationContext)
+      // OS-APPROVE-REMOTE-1: not opted in and no approval pending any more: back to the WorkManager period.
+      if (!PcNotices.watching(applicationContext)) { stopSelf(); return }
       handler?.postDelayed(this, PcNotices.fastSeconds(applicationContext) * 1000)
     }
   }
@@ -204,7 +242,7 @@ class PcWatchService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (!PcNotices.fast(this)) { stopSelf(); return START_NOT_STICKY }
+    if (!PcNotices.watching(this)) { stopSelf(); return START_NOT_STICKY }
     val n = PcNotices.watchNotice(this)
     try {
       if (Build.VERSION.SDK_INT >= 34) startForeground(PcNotices.WATCH_NOTICE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)

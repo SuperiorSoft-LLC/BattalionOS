@@ -153,6 +153,19 @@ pub enum InboxEvent {
     ActionRun(super::actions::ActionOffer),
 }
 
+impl InboxEvent {
+    /// OS-APPROVE-REMOTE-1: the ONE place that says which inbox events ask the person for an approval. The host offers what
+    /// this returns to the paired phones (the same queue, signing, expiry and audit for every kind). The match names every
+    /// variant on purpose: a new event kind does not compile until its author decides whether it is an approval.
+    pub fn approval_request(&self, now: u64) -> Option<super::pcrepo::approvals::ApprovalRequest> {
+        match self {
+            InboxEvent::Offer(o) => Some(o.approval_request(now)),
+            InboxEvent::ActionOffer(o) => Some(o.approval_request(now)),
+            InboxEvent::Answered(_) | InboxEvent::Open { .. } | InboxEvent::ActionAsked(_) | InboxEvent::ActionRun(_) => None,
+        }
+    }
+}
+
 pub fn valid_rid(rid: &str) -> bool {
     !rid.is_empty() && rid.len() <= 64 && rid.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !rid.starts_with('-')
 }

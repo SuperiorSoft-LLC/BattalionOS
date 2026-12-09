@@ -691,7 +691,7 @@ pub struct PcApproval {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PcApprovals {
-    /// PCs where "Approve installs from this phone" is on for this phone.
+    /// PCs where one of this phone's approval switches is on.
     pub enabled: Vec<String>,
     pub requests: Vec<PcApproval>,
 }
@@ -732,6 +732,10 @@ pub fn fetch_pc_approvals(paths: &Paths) -> PcApprovals {
 /// request id, app id, version, package hash, decision, time and a fresh nonce), sent over the pinned TLS. The PC checks it
 /// and installs exactly as its own Install would. Answers the PC's words when it refused.
 pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::ApprovalRequest, approve: bool) -> Result<bool> {
+    // OS-APPROVE-REMOTE-1: what the sheet shows (arguments, plan) is what the signed hash covers, or nothing is signed.
+    if !request.shows_what_it_hashes() {
+        return Err(bad("this request's arguments do not match its hash; nothing was signed"));
+    }
     let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| bad(format!("no paired PC '{pc}' (it was unpaired)")))?;
     register_key(paths, &src)?;
     let key = devicekey::DeviceKey::load_or_create(paths)?;

@@ -2257,13 +2257,21 @@ pub async fn os_pc_repo_test_notice(window: WebviewWindow, host: State<'_, Host>
 
 // ---- REMOTE-APPROVE-1: approve installs from the paired phone ----------------------------------------------------------------
 
-/// REMOTE-APPROVE-1: "Approve installs from this phone" for paired device `deviceId` (off by default). Off also rejects the
-/// answers it sent that were not acted on yet. Answers the device list.
+/// REMOTE-APPROVE-1: "Approve installs from this phone" for paired device `deviceId` (off by default), or with `kind`
+/// "requests" OS-APPROVE-REMOTE-1's "Approve app requests from this phone" (on by default). Off also rejects the answers of
+/// that kind it sent that were not acted on yet. Answers the device list.
 #[tauri::command]
-pub async fn os_pc_repo_device_approve(window: WebviewWindow, host: State<'_, Host>, device_id: String, enabled: bool) -> R<Value> {
+pub async fn os_pc_repo_device_approve(window: WebviewWindow, host: State<'_, Host>, device_id: String, enabled: bool, kind: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_device_approve").map_err(|e| e.to_string())?;
+    use battalion_host::armory::pcrepo::approvals::Gate;
+    // OS-APPROVE-REMOTE-1: `kind` "requests" = "Approve app requests from this phone"; absent or "installs" = the install switch.
+    let gate = match kind.as_deref() {
+        None | Some("installs") => Gate::Installs,
+        Some("requests") => Gate::Requests,
+        Some(k) => return Err(format!("unknown approval switch '{k}' (installs or requests) [bad_args]")),
+    };
     let pc = host.pc_repo.clone();
-    let found = blocking(move || pc.set_device_approve(&device_id, enabled)).await?.map_err(|e| e.to_string())?;
+    let found = blocking(move || pc.set_device_gate(&device_id, gate, enabled)).await?.map_err(|e| e.to_string())?;
     if !found {
         return Err("no such paired phone [not_found]".into());
     }
@@ -2641,14 +2649,13 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
     let a = host.armory.clone();
     let Ok(events) = blocking(move || a.process_inbox()).await else { return };
     for ev in events {
+        // OS-APPROVE-REMOTE-1: every event that asks the person (whatever its kind) also goes to the paired phones.
+        approval_offered(host, ev.approval_request(now_ms())).await;
         match ev {
             InboxEvent::Offer(o) => {
                 #[cfg(not(target_os = "android"))]
                 crate::front::bring_main_to_front(app);
                 let _ = app.emit(crate::events::PERSONAL_REQUEST, json!({"rid": o.rid, "id": o.id}));
-                // REMOTE-APPROVE-1: the same prompt goes to each paired phone whose "Approve installs from this phone" is on.
-                let (pc, req) = (host.pc_repo.clone(), o.approval_request(now_ms()));
-                let _ = blocking(move || pc.offer_approval(req)).await;
             }
             InboxEvent::Answered(r) => {
                 if let Some(id) = &r.id {
@@ -2667,6 +2674,7 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
             }
             InboxEvent::ActionAsked(req) => {
                 let ev = action_asked(host, req).await;
+                approval_offered(host, ev.approval_request(now_ms())).await;
                 handle_action_event(app, ev);
             }
             ev @ (InboxEvent::ActionOffer(_) | InboxEvent::ActionRun(_)) => handle_action_event(app, ev),
@@ -2684,21 +2692,71 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// REMOTE-APPROVE-1: the paired phones' verified answers, acted on as the PC's own Install / Decline (the PC signs with its own
-/// key). The shell's prompt closes with "Approved from <phone>" (`os://personal-answered`); an install reopens the app's window.
+// ---- OS-APPROVE-REMOTE-1: the one approval service. Every PC prompt that asks the person (an install, an agent's app action, a
+// Services plan, a capability grant, any later kind) goes through these three: `approval_offered` when it is shown,
+// `approval_answered_here` when the PC's own button answers it, `remote_answers` when a paired phone answered first. The
+// guard test (tests/approvals_guard.rs) fails the build when a prompt or an answer command bypasses them.
+
+/// A prompt is shown on the PC: the same request goes to every paired phone whose switch for its kind is on (none when
+/// `pcRepo.remoteApprovals` is off or sharing is off). `None` = the event asks nothing.
+pub async fn approval_offered(host: &Host, req: Option<battalion_host::armory::pcrepo::approvals::ApprovalRequest>) {
+    let Some(req) = req else { return };
+    let pc = host.pc_repo.clone();
+    let _ = blocking(move || pc.offer_approval(req)).await;
+}
+
+/// The PC's own button answered request `rid`: audited (by the PC), and every phone's request closes live (first come).
+pub async fn approval_answered_here(host: &Host, rid: String, app_id: String, approve: bool, outcome: String) {
+    let pc = host.pc_repo.clone();
+    let _ = blocking(move || pc.answered_on_pc(&rid, &app_id, approve, &outcome)).await;
+}
+
+/// The grant prompts (OS-GAP-NET-1 origin prompts) a phone answered: the waiting call gets the answer.
+fn answer_grant(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer) -> Result<battalion_host::armory::InboxResult, String> {
+    let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == a.rid).map(|(_, t)| t.clone());
+    let sent = tx.is_some_and(|t| t.send(a.approve).is_ok());
+    if !sent {
+        return Err("the prompt was already answered or timed out on the PC".into());
+    }
+    let state = if a.approve { "approved" } else { "declined" };
+    Ok(battalion_host::armory::InboxResult { schema: 1, rid: a.rid.clone(), state: state.into(), id: Some(a.app_id.clone()), version: None, from: None, message: format!("{} {}", a.app_id, if a.approve { "may connect" } else { "may not connect" }), result: None })
+}
+
+/// REMOTE-APPROVE-1 / OS-APPROVE-REMOTE-1: the paired phones' verified answers, acted on as the PC's own buttons (an install:
+/// the PC signs with its own key; an action: the call is handed to the app; a grant: the waiting call gets the answer). The
+/// PC's prompt closes live with "Approved from <phone>" (`os://personal-answered`, then the kind's own list is read again).
 async fn remote_answers(app: &AppHandle, host: &Host) {
+    use battalion_host::armory::pcrepo::approvals::{gate_of, Gate, KIND_ACTION, KIND_GRANT};
     let (pc, a) = (host.pc_repo.clone(), host.armory.clone());
-    let Ok(done) = blocking(move || pc.apply_remote_answers(&a)).await else { return };
-    for (ans, r) in done {
-        let (state, message) = match &r {
-            Ok(x) => (x.state.clone(), x.message.clone()),
+    let Ok(done) = blocking(move || pc.apply_remote_answers_with(&a, answer_grant)).await else { return };
+    for x in done {
+        let ans = &x.answer;
+        let (mut state, message) = match &x.result {
+            Ok(r) => (r.state.clone(), r.message.clone()),
             Err(e) => ("failed".to_string(), e.clone()),
         };
+        if x.handed.is_some() {
+            state = "approved".into(); // handed to the app: approved, the app now runs it
+        }
         let _ = app.emit(crate::events::PERSONAL_ANSWERED, json!({"rid": ans.rid, "id": ans.app_id, "state": state, "by": ans.device_name, "message": message}));
-        if let Ok(x) = &r {
-            if let (Some(id), "approved") = (&x.id, x.state.as_str()) {
-                after_change(app, host, change_of(id, x.from.as_deref(), x.version.as_deref())).await;
+        match (gate_of(&ans.kind), ans.kind.as_str()) {
+            (Gate::Installs, _) => {
+                if let Ok(r) = &x.result {
+                    if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
+                        after_change(app, host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
+                    }
+                }
             }
+            (_, KIND_ACTION) => {
+                let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": ans.rid, "id": ans.app_id}));
+                if let Some(o) = &x.handed {
+                    deliver_action(app, &o.id);
+                }
+            }
+            (_, KIND_GRANT) => {
+                let _ = app.emit(crate::events::NET_ORIGIN_ANSWERED, json!({ "rid": ans.rid }));
+            }
+            _ => {}
         }
     }
 }
@@ -2734,7 +2792,14 @@ pub async fn os_pc_collection_requests(window: WebviewWindow, host: State<'_, Ho
 pub async fn os_pc_collection_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, device_id: String, slug: String, allow: bool) -> R<Value> {
     authorize_shell(window.label(), "os_pc_collection_answer").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
+    let (d, sl) = (device_id.clone(), slug.clone());
+    let prompt = blocking(move || pc.collection_prompts().into_iter().find(|p| p.device_id == d && p.slug == sl)).await?;
+    let pc = host.pc_repo.clone();
     let state = blocking(move || pc.answer_collection(&device_id, &slug, allow)).await?.map_err(|e| e.to_string())?;
+    // OS-APPROVE-REMOTE-1: the PC's own click goes through the one approval service (audited; every phone's request closes).
+    if let Some(p) = prompt {
+        approval_answered_here(&host, p.rid, p.app_id, allow, state.clone()).await;
+    }
     collection_events(&app, &host).await;
     Ok(json!({"state": state}))
 }
@@ -2793,7 +2858,11 @@ pub async fn os_action_requests(window: WebviewWindow, host: State<'_, Host>) ->
 pub async fn os_action_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
     authorize_shell(window.label(), "os_action_answer").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
+    let rid2 = rid.clone();
     let (r, handed) = blocking(move || a.action_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
+    // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
+    let outcome = if handed.is_some() { "handed".to_string() } else { r.state.clone() };
+    approval_answered_here(&host, rid2, r.id.clone().unwrap_or_default(), approve, outcome).await;
     if let Some(o) = handed {
         deliver_action(&app, &o.id);
     }
@@ -2826,6 +2895,10 @@ pub async fn os_frame_action_done(window: WebviewWindow, app: AppHandle, host: S
     let (rid2, id2) = (rid.clone(), id.clone());
     let r = blocking(move || a.action_done(&id, &rid, outcome)).await?.map_err(|e| format!("{e} [wrong_state]"))?;
     if r.state == "waiting" {
+        // OS-APPROVE-REMOTE-1: the plan is in: the phones get the request again with it (a new hash; Allow now works there).
+        let (a, r2) = (host.armory.clone(), rid2.clone());
+        let req = blocking(move || a.action_approval_request(&r2, now_ms())).await.ok().flatten();
+        approval_offered(&host, req).await;
         let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": rid2, "id": id2}));
     }
     Ok(json!({"state": r.state}))
@@ -2849,9 +2922,9 @@ pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: Sta
     let rid2 = rid.clone();
     let r = blocking(move || a.personal_answer(&rid, approve)).await?;
     // REMOTE-APPROVE-1: answered on the PC: audited, and the phones' requests closed (first come).
-    let (pc, outcome) = (host.pc_repo.clone(), match &r { Ok(x) if x.state == "approved" => "installed".to_string(), Ok(x) => x.state.clone(), Err(_) => "failed".to_string() });
+    let outcome = match &r { Ok(x) if x.state == "approved" => "installed".to_string(), Ok(x) => x.state.clone(), Err(_) => "failed".to_string() };
     let app_id = r.as_ref().ok().and_then(|x| x.id.clone()).unwrap_or_default();
-    let _ = blocking(move || pc.answered_on_pc(&rid2, &app_id, approve, &outcome)).await;
+    approval_answered_here(&host, rid2, app_id, approve, outcome).await;
     let r = r.map_err(|e| e.to_string())?;
     if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
         // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
@@ -3055,24 +3128,39 @@ pub fn net_origin_prompt(ask: &battalion_host::net::OriginAsk, wait: std::time::
     NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).push((rid.clone(), tx));
     #[cfg(not(target_os = "android"))]
     crate::front::bring_main_to_front(app);
+    // OS-APPROVE-REMOTE-1: the same prompt goes to the paired phones as a grant. Offered to a phone, it waits at least the
+    // approval window (`pcRepo.approvalWindowMs`), so it does not time out before the phone can see it (PM decision 12-08); it
+    // expires when this prompt stops waiting.
+    let now = now_ms();
+    let window = std::time::Duration::from_millis(host.pc_repo.approval_window_ms());
+    let phone_wait = wait.max(window);
+    let args = json!({"origin": ask.origin, "localNet": ask.local_net, "insecure": ask.insecure, "reason": ask.reason});
+    let grant = battalion_host::armory::pcrepo::approvals::ApprovalRequest::request(battalion_host::armory::pcrepo::approvals::KIND_GRANT, &rid, &ask.app, &name, &name, "net.request_origin", "Connect to a server", Some(args), None, None, false, now, now + phone_wait.as_millis() as u64);
+    let wait = if host.pc_repo.offer_approval(grant).unwrap_or(0) > 0 { phone_wait } else { wait };
     let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
     let _ = app.emit(crate::events::NET_ORIGIN_REQUEST, req);
-    let allowed = rx.recv_timeout(wait).unwrap_or(false);
+    let answer = rx.recv_timeout(wait);
     NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);
-    if !allowed {
-        // A prompt that timed out is closed in the shell too.
+    if answer.is_err() {
+        // A prompt that timed out is closed in the shell and on the phones too.
+        let _ = host.pc_repo.close_approval(&rid, "The request timed out on your PC");
         let _ = app.emit(crate::events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
     }
-    allowed
+    answer.unwrap_or(false)
 }
 
 /// The person answered the origin sheet `rid` (Allow / Don't allow). The sheet only lets Allow through for a local or plain-http
 /// origin once its warning is ticked. Main only.
 #[tauri::command]
-pub async fn os_net_origin_answer(window: WebviewWindow, rid: String, allow: bool) -> R<bool> {
+pub async fn os_net_origin_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, allow: bool) -> R<bool> {
     authorize_shell(window.label(), "os_net_origin_answer").map_err(|e| e.to_string())?;
     let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == rid).map(|(_, t)| t.clone());
-    Ok(tx.is_some_and(|t| t.send(allow).is_ok()))
+    let sent = tx.is_some_and(|t| t.send(allow).is_ok());
+    // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
+    if sent {
+        approval_answered_here(&host, rid, String::new(), allow, if allow { "allowed" } else { "declined" }.into()).await;
+    }
+    Ok(sent)
 }
 
 /// Settings: every app's allowed origins, `[{id, name, origins: [{origin, local, insecure, grantedAt}]}]`. Main only.

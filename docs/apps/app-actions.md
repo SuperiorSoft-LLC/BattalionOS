@@ -97,6 +97,9 @@ its back. The cost: the app's window appears; that is also how the person sees w
 
 ## Safety
 
-- Only the person's click in the OS window (`os_action_answer`, shell only) runs a write. Nothing in a request is read as an answer.
+- Only the person's answer runs a write: the click in the OS window (`os_action_answer`, shell only) or, OS-APPROVE-REMOTE-1, the
+  same prompt on a paired phone, answered with a signature of the phone's own key bound to the request id and the hash of the
+  exact arguments and plan ([app-abi.md](../app-abi.md#approvals-reach-every-paired-device-os-approve-remote-1)). Nothing in a
+  request is read as an answer.
 - Only the app the request names can take or answer it, and only a call handed to it.
 - The OS knows no action by name: `write` comes from the installed manifest of the named app, not from the request.
