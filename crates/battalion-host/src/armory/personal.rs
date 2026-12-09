@@ -112,13 +112,18 @@ pub struct PersonalOffer {
     /// OS-ENV-1: the variables the app exports to every terminal and process (`exports.env`: name -> path in its data folder).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_exports: std::collections::BTreeMap<String, String>,
+    /// COLL-SYNC-2: the titles of the collections the app declares ("Uses: <title>").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
 }
 
 impl PersonalOffer {
     /// REMOTE-APPROVE-1: what a paired phone's approval sheet shows for this prompt.
     pub fn approval_request(&self, now: u64) -> super::pcrepo::approvals::ApprovalRequest {
         let before = if self.kind == "update" { Some(self.previous_permissions.clone().unwrap_or_default()) } else { None };
-        super::pcrepo::approvals::ApprovalRequest::of(&self.rid, &self.id, &self.name, &self.agent, &self.version, self.from.as_deref(), &self.permissions, before.as_deref(), &self.sha256, now)
+        let mut req = super::pcrepo::approvals::ApprovalRequest::of(&self.rid, &self.id, &self.name, &self.agent, &self.version, self.from.as_deref(), &self.permissions, before.as_deref(), &self.sha256, now);
+        req.uses = self.uses.clone(); // COLL-SYNC-2: the phone's sheet says it too
+        req
     }
 }
 
@@ -450,6 +455,7 @@ impl Armory {
             sha256: sha,
             previous_permissions,
             env_exports: m.exports.env.clone(),
+            uses: m.collections.values().map(|c| c.title.clone()).collect(),
         };
         store::write_json(&staged.join("offer.json"), &offer)?;
         let what = if offer.kind == "update" { "update" } else { "install" };

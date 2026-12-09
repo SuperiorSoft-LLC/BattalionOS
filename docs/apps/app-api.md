@@ -70,6 +70,30 @@ OS-GAP-NET-1: declare `keystore`, `net.user-origins` and `schedule` in `optional
 browser (the local backend) they answer `not_available` too. Arguments, limits and codes: [app-abi.md](../app-abi.md) "OS
 capabilities".
 
+## Shared collections (`collections`, COLL-SYNC-2)
+
+`app.json` may declare the shared collections the app uses:
+
+```json
+"collections": {
+  "<slug>": { "title": "Things", "access": "readwrite", "sync": false, "definition": "things.collection.json" }
+}
+```
+
+- `<slug>`: 1 to 64 of `a-z`, `0-9`, `-`. It names `Collections/<slug>/` under the OS root; apps that name the same slug share it.
+- `title` (required, 1 to 80 characters): the install and update prompts show "Uses: <title>".
+- `access` (required): `read` or `readwrite`.
+- `sync` (default `false`): the app would like the collection on the person's other devices. This version of the OS records it and syncs nothing.
+- `definition` (optional): a JSON file in the package, written as `Collections/<slug>/collection.json` when none is kept. Never replaced.
+- Any other key is refused.
+
+**Access.** Without `files.read` / `files.write`, the page's `os_fs_*` calls work only under `Collections/<slug>/` for its slugs,
+writes only with `readwrite`, on the local root only, and never through a link. Anything else is refused `[permission]`.
+`mkdir` of `Collections` and of `Collections/<slug>` is allowed on the way to the records (on a read-only collection only when
+the folder is there, answering `exists`); the collection folder itself cannot be written over, renamed, trashed or deleted.
+An app that holds `files.read` or `files.write` keeps that access to the whole root. Removing an app deletes no collection.
+An OS from before this field ignores it, so set `engines.battalionos` when the app depends on it.
+
 ## Errors
 
 Every rejected call throws a `BosError` (`code`, `call`, `message`). The OS ends a refusal with its code (`... [not_found]`);

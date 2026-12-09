@@ -248,10 +248,26 @@ impl Armory {
         Ok(Installed { id: id.into(), version: feed.version.clone() })
     }
 
+    /// COLL-SYNC-2: write the collection definitions of app `id`'s current version that are not kept yet. Nothing once removed.
+    fn seed_collections(&self, id: &str) {
+        let Ok(Some(cur)) = self.load_current(id) else { return };
+        let Some(m) = self.installed_manifest(id, &cur.version) else { return };
+        if let Ok(content) = self.paths.content_dir(id, &cur.version) {
+            crate::collections::seed_definitions(&self.paths, &m, &content);
+        }
+    }
+
+    /// COLL-SYNC-2: the collections the installed apps declare, as installed now.
+    pub fn collections(&self) -> Result<std::collections::BTreeMap<String, crate::collections::Collection>> {
+        let manifests: Vec<Manifest> = self.installed()?.iter().filter_map(|a| self.installed_manifest(&a.id, &a.version)).collect();
+        Ok(crate::collections::registry(&manifests))
+    }
+
     /// OS-BIN-1: the OS tools folder follows app `id`'s current version (its tools in, old ones out; none once removed). Called
     /// after install, update, rollback and remove. A failure here never undoes the app change: it is logged, and the next sync
     /// (the next change of that app) tries again.
     pub(crate) fn sync_tools(&self, id: &str) {
+        self.seed_collections(id); // COLL-SYNC-2: this is the one step every change of an app's current version passes
         match crate::tools::sync(&self.paths, id, &platform_key()) {
             Ok(r) if !r.clashes.is_empty() => crate::oslog::line(format!("tools: {id}: left out (another app ships them): {:?}", r.clashes)),
             Ok(_) => {}

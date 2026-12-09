@@ -3,6 +3,11 @@
 //! browser, open and close a sign-in window. Pure rules, tested without a window: which manifest permission each needs, which
 //! addresses may open, which window label the sign-in window gets. The app is always the frame that asked (never an argument).
 
+use battalion_app_api::manifest::{CollectionAccess, CollectionSpec};
+
+/// COLL-SYNC-2: the `collections` of a manifest.
+pub type Collections = std::collections::BTreeMap<String, CollectionSpec>;
+
 /// The page-facing command names (frozen in docs/commands.md, "Added by BOS-25").
 pub const PICK_FOLDER: &str = "os_pick_folder";
 pub const PICK_FILE: &str = "os_pick_file";
@@ -44,6 +49,88 @@ pub fn require(id: &str, permissions: &[String], cmd: &str) -> Result<(), String
     } else {
         Err(format!("app '{id}' has no '{need}' permission in its manifest, so '{cmd}' is refused [permission]"))
     }
+}
+
+/// COLL-SYNC-2: may app `id`, which lacks the whole-root permission for `cmd`, make this file call because of the
+/// collections it declares? Only under `Collections/<slug>/` of a declared slug, writes only with `readwrite`, only on the
+/// local root, and never through a link. Every path passes [`battalion_host::fs::check_rel`] first.
+pub fn collection_call(id: &str, declared: &Collections, fs: &battalion_host::fs::Fs, cmd: &str, args: &serde_json::Value) -> Result<(), String> {
+    use battalion_host::fs::{CANCEL, COPY, DELETE, LIST, MKDIR, READ, RENAME, STAT, TRASH, UNWATCH, WATCH, WRITE};
+    let refused = |why: &str| format!("app '{id}' may use files only under its declared collections: {why}, so '{cmd}' is refused [permission]");
+    if declared.is_empty() {
+        return Err(refused("it declares none"));
+    }
+    for key in ["root", "toRoot"] {
+        match args.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(r)) if r == battalion_host::roots::LOCAL => {}
+            Some(_) => return Err(refused("another file root")),
+        }
+    }
+    // (the argument that holds the path, whether the call changes it)
+    let paths: &[(&str, bool)] = match cmd {
+        // They end the app's own watch or job and name no path.
+        UNWATCH | CANCEL => return Ok(()),
+        LIST | STAT | READ | WATCH => &[("path", false)],
+        WRITE | MKDIR | TRASH | DELETE => &[("path", true)],
+        RENAME => &[("from", true), ("to", true)],
+        COPY => &[("from", false), ("to", true)],
+        _ => return Err(refused("not a call on a collection")),
+    };
+    for &(key, write) in paths {
+        let path = match args.get(key) {
+            Some(serde_json::Value::String(p)) => p.as_str(),
+            _ => return Err(refused("no path")),
+        };
+        let segs = battalion_host::fs::check_rel(path, fs.settings.max_path_chars).map_err(|e| format!("{e} [{}]", e.code()))?;
+        let top = segs.first() == Some(&battalion_host::collections::FOLDER);
+        // `mkdir` of the folders on the way: a store makes each one and takes "exists" for an answer.
+        let parent = cmd == MKDIR && top && segs.len() <= 2;
+        let access = match segs.get(1) {
+            Some(slug) if top => declared.get(*slug).map(|c| c.access),
+            None if parent => declared.values().map(|c| c.access).find(|a| *a == CollectionAccess::ReadWrite).or_else(|| declared.values().map(|c| c.access).next()),
+            _ => None,
+        };
+        let Some(access) = access else { return Err(refused("the path is outside them")) };
+        if battalion_host::collections::first_link(fs, &segs).is_some() {
+            return Err(refused("the path goes through a link"));
+        }
+        if parent && fs.resolve(path).is_ok_and(|p| p.is_dir()) {
+            continue; // nothing is made: the call answers "exists"
+        }
+        if write && access != CollectionAccess::ReadWrite {
+            return Err(refused("the collection is read only"));
+        }
+        // The collection folder itself is made, listed and watched, never written over, moved or removed.
+        if write && cmd != MKDIR && segs.len() < 3 {
+            return Err(refused("the collection folder itself cannot be changed"));
+        }
+        // A copy reads through links, so a folder that holds one is not copied.
+        if cmd == COPY && key == "from" && holds_link(&fs.resolve(path).map_err(|e| e.to_string())?, fs.settings.copy_max_entries) {
+            return Err(refused("the folder holds a link"));
+        }
+    }
+    Ok(())
+}
+
+/// A link anywhere below `dir`, or more entries than `max` (then it cannot be told, so it counts as one).
+fn holds_link(dir: &std::path::Path, max: usize) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            seen += 1;
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else { return true };
+            if seen > max || battalion_host::fs::is_link(&m) {
+                return true;
+            }
+            if m.is_dir() {
+                stack.push(e.path());
+            }
+        }
+    }
+    false
 }
 
 fn clean(s: &str) -> bool {
@@ -385,6 +472,79 @@ B", "body": "x".repeat(900), "tag": "ticket:7", "route": "board"})).unwrap();
         // files.write alone does not open the read side.
         assert!(require("aa", &perms(&["files.write"]), battalion_host::fs::READ).is_err());
     }
+    /// A folder link inside the OS root (a junction on Windows needs no rights).
+    fn dir_link(link: &std::path::Path, to: &std::path::Path) {
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().unwrap().status.success());
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(to, link).unwrap();
+    }
+
+    #[test]
+    fn coll_sync_2_a_declared_collection_opens_only_its_own_folder() {
+        use battalion_host::fs::{Fs, Settings};
+        use serde_json::{json, Value};
+        let root = std::env::temp_dir().join(format!("bos-collscope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Collections/mine/records")).unwrap();
+        std::fs::create_dir_all(root.join("Collections/seen")).unwrap();
+        std::fs::create_dir_all(root.join("Dev/keys")).unwrap();
+        let fs = Fs::with_root(&root, None, Settings::default()).unwrap();
+        let declared: Collections = serde_json::from_value(json!({"mine": {"title": "Mine", "access": "readwrite"}, "seen": {"title": "Seen", "access": "read"}})).unwrap();
+        let call = |cmd: &str, args: Value| collection_call("aa", &declared, &fs, cmd, &args);
+        let ok = |cmd: &str, args: Value| call(cmd, args.clone()).unwrap_or_else(|e| panic!("{cmd} {args}: {e}"));
+        let no = |cmd: &str, args: Value, code: &str| {
+            let e = call(cmd, args.clone()).expect_err(&format!("{cmd} {args}"));
+            assert!(e.ends_with(code), "{cmd} {args}: {e}");
+        };
+        let rec = "Collections/mine/records/a.json";
+        for cmd in ["os_fs_read", "os_fs_stat", "os_fs_write", "os_fs_trash", "os_fs_delete"] {
+            ok(cmd, json!({"path": rec}));
+        }
+        ok("os_fs_list", json!({"path": "Collections/mine", "root": "local"}));
+        ok("os_fs_watch", json!({"path": "Collections/mine/records"}));
+        ok("os_fs_unwatch", json!({"watch": "w-1"}));
+        for path in ["Collections", "Collections/mine", "Collections/mine/records"] {
+            ok("os_fs_mkdir", json!({ "path": path }));
+        }
+        ok("os_fs_rename", json!({"from": rec, "to": "Collections/mine/records/b.json"}));
+        ok("os_fs_copy", json!({"from": "Collections/seen/x", "to": "Collections/mine/x"}));
+        ok("os_fs_read", json!({"path": "Collections/seen/records/a.json"}));
+        // A read-only collection takes no write; an existing folder only answers "exists".
+        ok("os_fs_mkdir", json!({"path": "Collections/seen"}));
+        no("os_fs_mkdir", json!({"path": "Collections/seen/records"}), "[permission]");
+        for cmd in ["os_fs_write", "os_fs_trash", "os_fs_delete"] {
+            no(cmd, json!({"path": "Collections/seen/records/a.json"}), "[permission]");
+        }
+        no("os_fs_rename", json!({"from": "Collections/seen/a", "to": "Collections/mine/a"}), "[permission]");
+        no("os_fs_copy", json!({"from": rec, "to": "Collections/seen/a"}), "[permission]");
+        // Outside the scope.
+        for path in ["", "Collections", "Collections/other/a", "Dev/keys/k", "collections/mine/a", "Collections/mine-2/a"] {
+            no("os_fs_read", json!({ "path": path }), "[permission]");
+        }
+        no("os_fs_copy", json!({"from": "Dev/keys", "to": "Collections/mine/k"}), "[permission]");
+        no("os_fs_rename", json!({"from": rec, "to": "Dev/a"}), "[permission]");
+        no("os_fs_delete", json!({"path": "Collections/mine", "recursive": true}), "[permission]");
+        no("os_fs_write", json!({"path": "Collections/mine"}), "[permission]");
+        no("os_fs_read", json!({"path": rec, "root": "nas"}), "[permission]");
+        no("os_fs_copy", json!({"from": rec, "to": "Collections/mine/c", "toRoot": "nas"}), "[permission]");
+        no("os_fs_roots", json!({}), "[permission]");
+        assert!(collection_call("aa", &Collections::new(), &fs, "os_fs_read", &json!({"path": rec})).is_err());
+        // `..` and the like are the path rules' refusal.
+        for path in ["Collections/mine/../../Dev/keys/k", "Collections\\mine\\a", "/Collections/mine/a"] {
+            no("os_fs_read", json!({ "path": path }), "[bad_path]");
+        }
+        // Links: on the way, at the end, and inside a folder that is copied.
+        dir_link(&root.join("Collections").join("mine").join("out"), &root.join("Dev"));
+        for path in ["Collections/mine/out", "Collections/mine/out/keys/k"] {
+            no("os_fs_read", json!({ "path": path }), "[permission]");
+            no("os_fs_write", json!({ "path": path }), "[permission]");
+        }
+        no("os_fs_copy", json!({"from": "Collections/mine", "to": "Collections/mine/again"}), "[permission]");
+        let _ = std::fs::remove_dir(root.join("Collections/mine/out"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn phone_calls_are_checked_against_the_manifest() {
         use serde_json::json;

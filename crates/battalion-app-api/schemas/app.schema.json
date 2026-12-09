@@ -86,6 +86,22 @@
         }
       }
     },
+    "collections": {
+      "type": "object",
+      "description": "COLL-SYNC-2: shared collections the app uses; the page may use the file calls under Collections/<slug>/ for these.",
+      "propertyNames": { "pattern": "^[a-z0-9-]{1,64}$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["title", "access"],
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "access": { "enum": ["read", "readwrite"] },
+          "sync": { "type": "boolean", "default": false },
+          "definition": { "type": "string", "minLength": 1, "description": "package path, written as Collections/<slug>/collection.json when none is kept" }
+        }
+      }
+    },
     "actions": {
       "type": "object",
       "propertyNames": { "pattern": "^[a-z][a-z0-9._-]{0,63}$" },

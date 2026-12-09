@@ -76,6 +76,7 @@ export function PersonalPrompt({ offer, answer, later }: { offer: PersonalOffer;
           )}
           <span className="text-xs text-muted-foreground">The OS enforces these exactly as for apps from the Armory catalog.</span>
         </div>
+        {offer.uses?.map((title, i) => <p key={i}>Uses: {title}</p>)}
         {exportsList.length > 0 && (
           <div className="flex flex-col gap-1 rounded-lg border bg-card p-3">
             <span className="font-medium">Variables it gives every terminal and program</span>

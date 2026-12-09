@@ -64,6 +64,9 @@ pub struct ApprovalRequest {
     /// An update: the permissions the installed version has that this one drops.
     #[serde(default)]
     pub removed_permissions: Vec<String>,
+    /// COLL-SYNC-2: the titles of the collections this version declares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
     /// The package's sha256 (what the PC installs on approve).
     pub sha256: String,
     /// When it was offered (ms since the epoch).
@@ -82,7 +85,7 @@ impl ApprovalRequest {
                 b.iter().filter(|p| !permissions.contains(p)).cloned().collect(),
             ),
         };
-        ApprovalRequest { rid: rid.into(), app_id: app_id.into(), name: name.into(), agent: agent.into(), version: version.into(), kind: kind.into(), from: from.map(str::to_string), permissions: perms, added_permissions: added, removed_permissions: removed, sha256: sha256.into(), at }
+        ApprovalRequest { rid: rid.into(), app_id: app_id.into(), name: name.into(), agent: agent.into(), version: version.into(), kind: kind.into(), from: from.map(str::to_string), permissions: perms, added_permissions: added, removed_permissions: removed, uses: Vec::new(), sha256: sha256.into(), at }
     }
 }
 

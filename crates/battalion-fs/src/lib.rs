@@ -952,7 +952,7 @@ impl Fs {
 }
 
 /// A link or junction (any name-surrogate reparse point on Windows), not followed.
-fn is_link(m: &Metadata) -> bool {
+pub fn is_link(m: &Metadata) -> bool {
     if m.file_type().is_symlink() {
         return true;
     }

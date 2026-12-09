@@ -64,6 +64,39 @@ pub struct Manifest {
     /// Empty = it exports nothing. See [`Exports`].
     #[serde(default, skip_serializing_if = "Exports::is_empty")]
     pub exports: Exports,
+    /// COLL-SYNC-2: the shared collections the app uses (`{"<slug>": {"title", "access", "sync", "definition"}}`). The page
+    /// may use the file calls under `Collections/<slug>/` for these, without `files.read`/`files.write`. Empty = none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub collections: BTreeMap<String, CollectionSpec>,
+}
+
+/// COLL-SYNC-2: one declared collection. Unknown keys are refused, so keys can be added later without guessing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionSpec {
+    /// What the person reads ("Uses: <title>"). Required.
+    #[serde(default)]
+    pub title: String,
+    pub access: CollectionAccess,
+    /// The app would like the collection on the person's other devices. It only lets the OS offer it.
+    #[serde(default)]
+    pub sync: bool,
+    /// The package file the OS writes as `Collections/<slug>/collection.json` when none is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+}
+
+/// COLL-SYNC-2: what the app may do in a declared collection.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CollectionAccess {
+    Read,
+    ReadWrite,
+}
+
+/// COLL-SYNC-2: a collection slug: 1 to 64 of `a-z`, `0-9`, `-`.
+pub fn valid_collection_slug(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 /// OS-ENV-1: a package's exports. `env`: variable name -> a path relative to the app's own OS-given data folder (its state
@@ -450,6 +483,8 @@ pub enum ManifestError {
     BadWindow(String),
     /// OS-ENV-1: an `exports.env` entry is not the app's to export, or its value leaves the app's data folder; the reason says which.
     BadExport(String),
+    /// COLL-SYNC-2: a `collections` entry with a bad slug or title; the reason says which.
+    BadCollection(String),
     /// No process part for this platform, no UI part and no `cli` tool for this platform: nothing to run or show.
     NothingToRun,
 }
@@ -478,6 +513,7 @@ impl std::fmt::Display for ManifestError {
             BadAction(r) => write!(f, "actions: {r}"),
             BadWindow(r) => write!(f, "ui.window: {r}"),
             BadExport(r) => write!(f, "exports.env: {r}"),
+            BadCollection(r) => write!(f, "collections: {r}"),
             NothingToRun => write!(f, "app has no UI part, and no process part or command-line tool for this platform"),
         }
     }
@@ -735,6 +771,17 @@ impl Manifest {
                 return Err(BadExport(why));
             }
         }
+        for (slug, c) in &self.collections {
+            if !valid_collection_slug(slug) {
+                return Err(BadCollection(format!("'{slug}' is not a collection name (a-z, 0-9, '-', at most 64)")));
+            }
+            if c.title.trim().is_empty() || c.title.chars().count() > 80 || c.title.chars().any(char::is_control) {
+                return Err(BadCollection(format!("the title of '{slug}' must be 1 to 80 characters, no control characters")));
+            }
+            if let Some(d) = &c.definition {
+                check("collections.definition", d)?;
+            }
+        }
         if !self.actions.is_empty() && self.ui.is_none() {
             return Err(BadAction("an app with actions needs a page (`ui`): its page runs them".into()));
         }
@@ -758,5 +805,35 @@ impl Manifest {
     /// The process part for a platform, if the app has one.
     pub fn process_for(&self, platform: &str) -> Option<&ProcessSpec> {
         self.process.get(platform)
+    }
+}
+
+#[cfg(test)]
+mod coll_sync_2_tests {
+    use super::*;
+
+    fn parse(collections: &str) -> Result<Manifest, ManifestError> {
+        let json = format!(r#"{{"manifest":1,"id":"aa","name":"A","version":"1.0.0","contract":{{"min":1,"max":1}},"ui":{{"entry":"i.html"}},"collections":{collections}}}"#);
+        Manifest::parse(&json, "windows-x86_64", 1)
+    }
+
+    #[test]
+    fn collections_are_validated() {
+        let m = parse(r#"{"my-things-2":{"title":"Things","access":"readwrite","sync":true,"definition":"d/c.json"},"b":{"title":"B","access":"read"}}"#).unwrap();
+        assert_eq!(m.collections["my-things-2"].access, CollectionAccess::ReadWrite);
+        assert!(!m.collections["b"].sync && m.collections["b"].definition.is_none());
+        let long = "a".repeat(65);
+        for slug in ["", "Events", "a_b", "a.b", "a/b", "..", long.as_str()] {
+            let e = parse(&format!(r#"{{"{slug}":{{"title":"T","access":"read"}}}}"#)).unwrap_err();
+            assert!(matches!(e, ManifestError::BadCollection(_)), "{slug}: {e}");
+        }
+        for bad in [r#"{"access":"read"}"#, r#"{"title":" ","access":"read"}"#] {
+            assert!(matches!(parse(&format!(r#"{{"a":{bad}}}"#)), Err(ManifestError::BadCollection(_))), "{bad}");
+        }
+        for bad in [r#"{"title":"T"}"#, r#"{"title":"T","access":"write"}"#, r#"{"title":"T","access":"read","extra":1}"#] {
+            assert!(matches!(parse(&format!(r#"{{"a":{bad}}}"#)), Err(ManifestError::NotJson(_))), "{bad}");
+        }
+        let out = parse(r#"{"a":{"title":"T","access":"read","definition":"../x.json"}}"#).unwrap_err();
+        assert!(matches!(out, ManifestError::UnsafePath { .. }), "{out}");
     }
 }

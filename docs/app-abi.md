@@ -155,3 +155,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 - The packer also writes `toolOnly` and `cli` (`[{name, kind}]`) into each feed platform entry; `os_catalog` serves this
   device's as the app's `toolOnly` and `cli` (null when the feed does not say, e.g. one packed before this).
 - An API version moves like semver: a minor adds, a major breaks; `oldest` moves up only when an old major is no longer served.
+
+## Shared collections (`collections` in app.json, COLL-SYNC-2)
+
+The manifest field, and the file access it gives a page, are described in [apps/app-api.md](apps/app-api.md#shared-collections-collections-coll-sync-2). The schema is `crates/battalion-app-api/schemas/app.schema.json`.
