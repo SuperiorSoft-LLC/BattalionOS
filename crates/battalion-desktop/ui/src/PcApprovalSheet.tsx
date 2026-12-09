@@ -78,7 +78,7 @@ export function PcApprovalSheet({ api, rid, onClose, onDone }: { api: ApprovalAp
           Decline
         </Button>
         <Button disabled={busy || !ready} onClick={() => click(true)} data-pc-approve>
-          {isInstall(req) ? "Approve" : "Allow"}
+          {isInstall(req) ? "Approve" : req.kind === "os.update" ? "Update PC now" : "Allow"}
         </Button>
       </div>
     );

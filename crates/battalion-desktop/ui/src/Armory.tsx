@@ -13,6 +13,7 @@ import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInsta
 import { offerOf, pairConfirmText } from "./pairLink";
 import { INSTALL_FROM_FILE, INSTALL_FROM_FILE_HINT } from "./packageIn";
 import { confirmText, isRefusal, osRowActions, withoutCode, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
+import type { AutoUpdateInfo, Os } from "./os";
 import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, sourceLabel, switchConfirmText, switchesOf, testOfferOf, waitText, type Model } from "./store";
 
 export interface ArmoryActions {
@@ -358,6 +359,50 @@ export interface OsRowProps {
   dismiss(): void;
   /** BOS-NIGHTLY-CHANNEL-1: pick the OS's update channel (the app pages' channel picker). */
   setChannel?(channel: string): void;
+  /** AUTO-UPDATE-1: "Install updates automatically": read and change this device's choice. */
+  auto?: { get(): Promise<AutoUpdateInfo>; set(patch: Parameters<NonNullable<Os["autoUpdateSet"]>>[0]): Promise<AutoUpdateInfo> };
+}
+
+/** AUTO-UPDATE-1: Settings > Updates for BattalionOS and its apps, per device. */
+function AutoUpdateBlock({ auto }: { auto: NonNullable<OsRowProps["auto"]> }) {
+  const [v, setV] = useState<AutoUpdateInfo | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    void auto.get().then(setV, (e) => setErr(String(e)));
+  }, [auto]);
+  if (!v) return err ? <p className="px-1 text-xs text-muted-foreground">{err}</p> : null;
+  const save = (p: Parameters<typeof auto.set>[0]) => void auto.set(p).then(setV, (e) => setErr(String(e)));
+  const hour = (x: number | null) => (x === null ? "" : String(x));
+  const quiet = (s: string, e: string) => {
+    const a = s === "" ? NaN : Number(s);
+    const b = e === "" ? NaN : Number(e);
+    save({ quietStart: Number.isFinite(a) ? a : -1, quietEnd: Number.isFinite(b) ? b : -1 });
+  };
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm" data-auto-update>
+      <span className="font-medium">Install updates automatically</span>
+      <label className="flex items-center justify-between gap-2">
+        <span>BattalionOS{v.realHome ? "" : " (off in a test home)"}</span>
+        <Switch checked={v.os} onCheckedChange={(on) => save({ os: on })} aria-label="Update BattalionOS automatically" />
+      </label>
+      <label className="flex items-center justify-between gap-2">
+        <span>Apps</span>
+        <Switch checked={v.apps} onCheckedChange={(on) => save({ apps: on })} aria-label="Update apps automatically" />
+      </label>
+      <label className="flex items-center justify-between gap-2">
+        <span>Only when I am away from the PC</span>
+        <Switch checked={v.idleOnly} onCheckedChange={(on) => save({ idleOnly: on })} aria-label="Update only when idle" />
+      </label>
+      <span className="flex items-center justify-between gap-2">
+        <span>Quiet hours (0 to 23, local time)</span>
+        <span className="flex items-center gap-1">
+          <Input className="w-14" inputMode="numeric" aria-label="Quiet hours start" value={hour(v.quietStart)} onChange={(e) => quiet(e.target.value, hour(v.quietEnd))} />
+          <span>to</span>
+          <Input className="w-14" inputMode="numeric" aria-label="Quiet hours end" value={hour(v.quietEnd)} onChange={(e) => quiet(hour(v.quietStart), e.target.value)} />
+        </span>
+      </span>
+    </div>
+  );
 }
 
 /** BOS-30: BattalionOS itself in Installed. Not an app: its version, "Update to X" (confirmed in words), progress, a plain error with
@@ -406,6 +451,7 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
         </div>
       )}
       {os.setChannel && (info.channels ?? []).length > 1 && <ChannelPicker id={OS_ROW} channels={info.channels!} channel={info.channel ?? "stable"} note={null} disabled={working} onPick={(c) => os.setChannel!(c)} />}
+      {os.auto && <AutoUpdateBlock auto={os.auto} />}
       {working && <Progress m={m} id={OS_ROW} fallback="Updating" />}
       {os.phase.kind === "failed" && (
         <RefusalBanner text={`${isRefusal(os.phase.error) ? "Update refused" : "Update failed"}: ${withoutCode(os.phase.error)}`} onDismiss={os.dismiss} />

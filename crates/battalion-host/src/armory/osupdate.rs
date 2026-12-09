@@ -24,7 +24,7 @@ pub struct OsFeed {
     pub platform: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct OsUpdate {
     pub version: String,
     pub notes: String,

@@ -27,6 +27,8 @@ pub mod win_calls;
 pub mod windows;
 
 #[cfg(feature = "gui")]
+pub mod auto_update;
+#[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]
 pub mod sync_cmds;
