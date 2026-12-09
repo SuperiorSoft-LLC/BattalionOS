@@ -12,6 +12,10 @@
 #   3. The feed is bos-android.json on this repo's own prerelease bos-android-stable. It is never infantry-ai's
 #      android-stable / android.json.
 #   4. The app id is what tauri.conf.json says (org.battalionos.os).
+#   5. PHONE-LOCAL-UPD-2: workflow_dispatch input publish=false builds and signs exactly the same way (same release keystore
+#      secrets) but publishes NOTHING: no GitHub release, no feed upload. The signed APK, its .sha256 and an android.json for a
+#      local repo (url relative: android/<apk>, the layout of <repo>/os/android.json) are a workflow artifact only, for
+#      `gh run download`. A tag push always publishes.
 name: android-release
 
 on:
@@ -25,6 +29,11 @@ on:
       version_code:
         description: 'versionCode (integer, higher than the last release)'
         required: true
+      publish:
+        description: 'Publish a GitHub release and update the feed. false = build and sign only; the APK is a workflow artifact.'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -40,6 +49,7 @@ jobs:
     env:
       IN_VERSION: ${{ inputs.version }}
       IN_VERSION_CODE: ${{ inputs.version_code }}
+      IN_PUBLISH: ${{ inputs.publish }}
       KS_B64: ${{ secrets.BOS_ANDROID_KEYSTORE_B64 }}
       KS_PASS: ${{ secrets.BOS_ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.BOS_ANDROID_KEY_ALIAS }}
@@ -58,8 +68,11 @@ jobs:
           else
             v="$IN_VERSION"; vc="$IN_VERSION_CODE"
           fi
-          echo "VERSION=$v" >> "$GITHUB_ENV"; echo "VERSION_CODE=$vc" >> "$GITHUB_ENV"
-          echo "version $v, versionCode $vc"
+          # A tag push has no inputs: it publishes. Only an explicit publish=false from workflow_dispatch builds without publishing.
+          pub=true
+          if [ "$GITHUB_EVENT_NAME" != push ] && [ "${IN_PUBLISH:-true}" = false ]; then pub=false; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"; echo "VERSION_CODE=$vc" >> "$GITHUB_ENV"; echo "PUBLISH=$pub" >> "$GITHUB_ENV"
+          echo "version $v, versionCode $vc, publish $pub"
       - name: Require the signing secrets and a plain version
         run: |
           set -euo pipefail
@@ -161,13 +174,35 @@ jobs:
           "$bt/apksigner" verify --print-certs "$out" | grep -i "SHA-256 digest"
           "$bt/aapt2" dump badging "$out" | grep -E "^package:|sdkVersion"
           (cd dist && sha256sum "BattalionOS_${VERSION}_arm64.apk" > "BattalionOS_${VERSION}_arm64.apk.sha256")
+      - name: Build only (publish=false) - the signed APK as a workflow artifact, nothing published
+        if: env.PUBLISH != 'true'
+        run: |
+          set -euo pipefail
+          name="BattalionOS_${VERSION}_arm64.apk"
+          sha="$(cut -d' ' -f1 "dist/$name.sha256")"
+          printf '{"version":"%s","versionCode":%s,"url":"android/%s","sha256":"%s","commit":"%s"}\n' \
+            "$VERSION" "$VERSION_CODE" "$name" "$sha" "$GITHUB_SHA" > dist/android.json
+          cat dist/android.json
+      - name: Upload the signed APK (artifact only)
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BattalionOS_${{ env.VERSION }}_arm64
+          path: |
+            dist/BattalionOS_${{ env.VERSION }}_arm64.apk
+            dist/BattalionOS_${{ env.VERSION }}_arm64.apk.sha256
+            dist/android.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Release (prerelease, never latest)
+        if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
           gh release create "bos-android-v$VERSION" "dist/BattalionOS_${VERSION}_arm64.apk" "dist/BattalionOS_${VERSION}_arm64.apk.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "BattalionOS $VERSION for Android (test build)" --notes "BattalionOS Android test build $VERSION (versionCode $VERSION_CODE), built from $GITHUB_SHA."
       - name: This repo's own feed (bos-android.json on bos-android-stable)
+        if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
           name="BattalionOS_${VERSION}_arm64.apk"

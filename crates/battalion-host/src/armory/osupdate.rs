@@ -361,6 +361,34 @@ fn local_package_url(repo: &Path, feed_dir: &Path, url: &str) -> Result<String> 
     Ok(file_url(&file))
 }
 
+/// PHONE-LOCAL-UPD-2: the APK url of an Android feed read from `feed_url`. A paired PC's feed (`pc://<id>/v1/...`) may name
+/// only a file of that same PC: a path rooted at `/v1/` (what the PC writes) or one relative to the feed's folder; anything
+/// else (another PC, `https:`, a `..` segment) is refused. Any other feed may not name a `pc://` url (only the PC's own may).
+pub(crate) fn apk_url(feed_url: &str, url: &str) -> Result<String> {
+    let url = url.trim();
+    let Some(rest) = feed_url.strip_prefix(pcsource::PC_SCHEME) else {
+        if url.starts_with(pcsource::PC_SCHEME) {
+            return Err(ArmoryError::Feed("OS feed: the APK url names a paired PC; only that PC's own feed may".into()));
+        }
+        return Ok(url.to_string());
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let own = format!("{}{host}/v1/", pcsource::PC_SCHEME);
+    let resolved = if let Some(p) = url.strip_prefix("/v1/") {
+        format!("{own}{p}")
+    } else if pcsource::plain_relative(url) {
+        let cut = feed_url.rfind('/').unwrap_or(feed_url.len() - 1);
+        format!("{}{url}", &feed_url[..=cut])
+    } else {
+        url.to_string()
+    };
+    let tail = resolved.strip_prefix(&own).unwrap_or_default();
+    if tail.is_empty() || tail.contains(['?', '#', '\\', '%', ':']) || tail.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        return Err(ArmoryError::Feed(format!("OS feed: the APK url {url} is not a file on your PC; refused")));
+    }
+    Ok(resolved)
+}
+
 /// The minisign key id (as minisign prints it: 16 upper-case hex digits) of a `.pub` text or key line, or of a signature's
 /// `.minisig` text: bytes 2..10 of the first base64 line that is not a comment.
 fn minisign_key_id(text: &str) -> Option<String> {
@@ -793,7 +821,41 @@ impl Armory {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ArmoryError::Feed("OS feed: sha256 is not 64 hex digits".into()));
         }
-        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url: latest.url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), from_local_repo: false, source: feed.url.clone() }))
+        let url = apk_url(&feed.url, &latest.url)?;
+        Ok(Some(OsUpdate { version: latest.version, notes: String::new(), url, signature: String::new(), sha256: sha, sig_alg: None, signature_pq: None, intro: None, rotations: Vec::new(), ed_rotations: Vec::new(), from_local_repo: false, source: feed.url.clone() }))
+    }
+
+    /// PHONE-LOCAL-UPD-2: [`Armory::os_check_apk`] over several feeds (a paired PC's first, the release feed after it): the
+    /// highest version offered wins, the earlier feed on a tie. Its [`OsUpdate::source`] names the feed it came from, so the
+    /// install reads the APK from the same place. One feed failing (a PC offline, GitHub unreachable) never hides another's
+    /// offer; an error only when every feed failed.
+    pub fn os_check_apk_any(&self, feeds: &[ApkFeed], current: &str) -> Result<Option<OsUpdate>> {
+        let mut best: Option<OsUpdate> = None;
+        let mut first_err = None;
+        let mut answered = false;
+        for f in feeds {
+            match self.os_check_apk(f, current) {
+                Ok(found) => {
+                    answered = true;
+                    if let Some(u) = found {
+                        let better = match &best {
+                            None => true,
+                            Some(b) => net::os_newer(&u.version, &b.version).unwrap_or(false),
+                        };
+                        if better {
+                            best = Some(u);
+                        }
+                    }
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match (answered, first_err) {
+            (false, Some(e)) => Err(e),
+            _ => Ok(best),
+        }
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a
@@ -907,5 +969,20 @@ mod version_code_tests {
         assert_eq!(version_code("0.1.15-dev"), Some(115));
         assert_eq!(version_code("1.2.3"), Some(10_203));
         assert_eq!(version_code("x"), None);
+    }
+    /// PHONE-LOCAL-UPD-2: a paired PC's feed names only that PC's files; no other feed names a PC.
+    #[test]
+    fn a_pc_feeds_apk_url_stays_on_that_pc() {
+        use crate::armory::osupdate::apk_url;
+        let f = "pc://abc/v1/os/android.json";
+        assert_eq!(apk_url(f, "/v1/repos/dev/os/a/B.apk").unwrap(), "pc://abc/v1/repos/dev/os/a/B.apk");
+        assert_eq!(apk_url(f, "android/B.apk").unwrap(), "pc://abc/v1/os/android/B.apk");
+        assert_eq!(apk_url(f, "pc://abc/v1/os/B.apk").unwrap(), "pc://abc/v1/os/B.apk");
+        for bad in ["https://example.com/B.apk", "pc://other/v1/os/B.apk", "/v1/os/../x.apk", "../x.apk", "/etc/x.apk", "/v1/", "android/B.apk?x=1"] {
+            assert!(apk_url(f, bad).is_err(), "{bad}");
+        }
+        let gh = "https://github.com/o/r/releases/download/t/bos-android.json";
+        assert_eq!(apk_url(gh, "https://github.com/o/r/B.apk").unwrap(), "https://github.com/o/r/B.apk");
+        assert!(apk_url(gh, "pc://abc/v1/os/B.apk").is_err());
     }
 }

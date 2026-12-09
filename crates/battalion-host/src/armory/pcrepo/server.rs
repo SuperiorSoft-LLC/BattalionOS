@@ -288,6 +288,15 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
         },
         p => {
             let parts: Vec<&str> = p.split('/').collect();
+            // PHONE-LOCAL-UPD-2: the OS's own feeds and packages from the local repos (repo.rs, `os_feed` / `os_file`).
+            let os = match parts.as_slice() {
+                ["", "v1", "os", rest @ ..] => Some((String::new(), rest)),
+                ["", "v1", "repos", slug, "os", rest @ ..] if repo::safe_name(slug) => Some((format!("{}{slug}/", repo::REPOS_PREFIX), rest)),
+                _ => None,
+            };
+            if let Some((prefix, rest)) = os {
+                return os_route(paths, &shared.settings.repo, &prefix, rest, armory.max_feed_bytes);
+            }
             // ["", "v1", "apps", id, file], or DEV-INSTALL-1 ["", "v1", "repos", slug, "apps", id, file]
             let (prefix, id, file) = match parts.as_slice() {
                 ["", "v1", "apps", id, file] => (String::new(), *id, *file),
@@ -315,6 +324,27 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
                 Err(_) => error(404, "not found"),
             }
         }
+    }
+}
+
+/// PHONE-LOCAL-UPD-2: `GET /v1/os/<name>.json` (the newest across every local repo of this PC) or an OS package at
+/// `/v1/<prefix>os/<path..>`. Anything else under `os/` is 404.
+fn os_route(paths: &crate::paths::Paths, primary: &str, prefix: &str, rest: &[&str], max_feed: u64) -> Response {
+    let repos = repo::served(paths, primary, true);
+    if let [name] = rest {
+        if prefix.is_empty() && name.ends_with(".json") {
+            return match repo::os_feed(&repos, name, max_feed) {
+                Some(b) => Response { status: 200, content_type: "application/json", etag: None, body: Body::Bytes(b) },
+                None => error(404, "not found"),
+            };
+        }
+    }
+    let Some(dir) = repos.iter().find(|r| r.prefix == prefix).map(|r| r.dir.clone()) else { return error(404, "not found") };
+    let Some(path) = repo::os_file(&dir, rest) else { return error(404, "not found") };
+    let ct = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) { "application/vnd.android.package-archive" } else { "application/octet-stream" };
+    match std::fs::File::open(&path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+        Ok((f, n)) => Response { status: 200, content_type: ct, etag: None, body: Body::File(f, n) },
+        Err(_) => error(404, "not found"),
     }
 }
 
