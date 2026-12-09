@@ -45,11 +45,13 @@ pub struct PcRepoSettings {
     pub poll_minutes: u64,
     /// PC-TAILNET-1: the most addresses kept for one PC when it names its current ones (`/v1/hello` `endpoints`).
     pub max_endpoints: usize,
+    /// CAL-SYNC-1: how long one file call on the paired PC (`POST /v1/fs`) may take to answer.
+    pub fs_timeout_ms: u64,
 }
 
 impl Default for PcRepoSettings {
     fn default() -> Self {
-        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15, max_endpoints: 16 }
+        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15, max_endpoints: 16, fs_timeout_ms: 30_000 }
     }
 }
 
@@ -673,6 +675,100 @@ pub fn ack_pc_notices(paths: &Paths, pc: &str, ids: &[String]) -> usize {
         Ok(v.get("acked").and_then(|n| n.as_u64()).unwrap_or(0) as usize)
     })
     .unwrap_or(0)
+}
+
+// ---- CAL-SYNC-1: a paired PC as a file root of this device's app pages -------------------------------------------------------
+
+/// The prefix of a paired PC's file root id: `pc-<deviceId>` (a root id is `^[a-z0-9][a-z0-9-]{0,31}$`; a device id is 12 of
+/// those characters).
+pub const PC_ROOT_PREFIX: &str = "pc-";
+
+/// A paired PC as a file root: `(root id, label, pc id)`, in pairing order. A PC whose id does not make a valid root id is left out.
+pub fn pc_roots(paths: &Paths) -> Vec<(String, String, String)> {
+    pc_sources(paths)
+        .into_iter()
+        .map(|s| (format!("{PC_ROOT_PREFIX}{}", s.id), s.name, s.id))
+        .filter(|(root, _, _)| crate::roots::valid_id(root))
+        .collect()
+}
+
+/// One pinned agent per paired PC, kept between file calls: a page lists a folder, then reads each file in it, and each
+/// call would otherwise pay a fresh TLS handshake. Keyed by the PC id and its pin (a new pairing makes a new agent).
+static FS_AGENTS: Mutex<Option<HashMap<String, ureq::Agent>>> = Mutex::new(None);
+
+fn fs_agent(src: &PcSource, settings: &PcRepoSettings) -> Option<ureq::Agent> {
+    let key = format!("{}|{}", src.id, src.cert);
+    let mut agents = FS_AGENTS.lock().unwrap_or_else(|p| p.into_inner());
+    let agents = agents.get_or_insert_with(HashMap::new);
+    if let Some(a) = agents.get(&key) {
+        return Some(a.clone());
+    }
+    let a = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.fs_timeout_ms.max(settings.connect_timeout_ms)).ok()?;
+    agents.retain(|k, _| !k.starts_with(&format!("{}|", src.id)));
+    agents.insert(key, a.clone());
+    Some(a)
+}
+
+/// One file call of app `app`'s page on paired PC `pc` (`POST /v1/fs`): the PC runs it on its own OS root, as the same app
+/// installed there (its `files.*` permission there decides). The answer, or the refusal in the page's form (`code`, `text`):
+/// the PC's own when it gave one, `unreachable` when no endpoint answered, `unauthorized` when the PC no longer knows this
+/// device. `args` must not name a root (the PC's root is its own).
+pub fn pc_fs_call(paths: &Paths, pc: &str, app: &str, cmd: &str, args: &serde_json::Value) -> std::result::Result<serde_json::Value, crate::roots::RootError> {
+    use crate::roots::RootError;
+    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| RootError::new("no_root", format!("no paired PC '{pc}' (it was unpaired)")))?;
+    let secret = read_secret(paths, &src.id).ok_or_else(|| RootError::new("unauthorized", unpaired_text(&src.name)))?;
+    let settings = PcRepoSettings::load(paths);
+    let mut agent = fs_agent(&src, &settings).ok_or_else(|| RootError::new("unreachable", offline_text(&src.name)))?;
+    let body = serde_json::json!({"app": app, "cmd": cmd, "args": crate::roots::without_root(args)}).to_string();
+    let bearer = format!("Bearer {}.{secret}", src.id);
+    let mut fresh = false;
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
+        let post = |a: &ureq::Agent| a.post(&format!("{ep}/v1/fs")).set("Authorization", &bearer).set("Content-Type", "application/json").send_string(&body);
+        let mut r = post(&agent);
+        // A kept connection the PC has closed since (it restarted, or dropped an idle one): once, a new agent and a new connection.
+        if matches!(r, Err(ureq::Error::Transport(_))) && !fresh {
+            fresh = true;
+            FS_AGENTS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).retain(|k, _| !k.starts_with(&format!("{}|", src.id)));
+            if let Some(a) = fs_agent(&src, &settings) {
+                agent = a;
+                r = post(&agent);
+            }
+        }
+        match r {
+            Ok(resp) => {
+                if src.last_ok.as_deref() != Some(ep.as_str()) {
+                    remember(paths, &src.id, ep, None);
+                }
+                let v: serde_json::Value = resp.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| RootError::new("io", format!("{} gave an answer that is not JSON", src.name)))?;
+                if v.get("ok") != Some(&serde_json::Value::Bool(true)) {
+                    return Err(RootError::new("io", format!("{} gave an answer without ok", src.name)));
+                }
+                return Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null));
+            }
+            Err(ureq::Error::Status(status, resp)) => return Err(fs_refusal(&src.name, status, resp)),
+            Err(e) if is_pin_refusal(&e) => return Err(RootError::new("unauthorized", PAIR_WRONG_PC)),
+            Err(_) => continue,
+        }
+    }
+    Err(RootError::new("unreachable", offline_text(&src.name)))
+}
+
+/// A refused linked file call: the PC's `<text> [<code>]` when its code is one a page knows, a 401 as no longer paired, else `io`.
+fn fs_refusal(name: &str, status: u16, resp: ureq::Response) -> crate::roots::RootError {
+    use crate::roots::{RootError, KNOWN_CODES};
+    if status == 401 {
+        return RootError::new("unauthorized", unpaired_text(name));
+    }
+    if status == 429 {
+        return RootError::new("busy", format!("{name} asks this phone to slow down; try again in a minute"));
+    }
+    let v: serde_json::Value = resp.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+    let error = v.get("error").and_then(|e| e.as_str()).unwrap_or("");
+    match (KNOWN_CODES.contains(&code), error.strip_suffix(&format!(" [{code}]"))) {
+        (true, Some(text)) => RootError::new(code, text),
+        _ => RootError::new("io", format!("{name} answered HTTP {status} (an older BattalionOS on the PC: update it)")),
+    }
 }
 
 // ---- REMOTE-APPROVE-1: approve or decline the PC's install requests from this phone -----------------------------------------

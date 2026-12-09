@@ -138,7 +138,7 @@ fn connection(shared: &Arc<Shared>, stream: TcpStream) {
     if let Ok(conn) = rustls::ServerConnection::new(cfg) {
         let mut tls = rustls::StreamOwned::new(conn, stream);
         let mut pending = Vec::new();
-        while let Ok(Some(req)) = read_request(&mut tls, &mut pending, shared.settings.max_header_bytes) {
+        while let Ok(Some(req)) = read_request(&mut tls, &mut pending, shared.settings.max_header_bytes, shared.settings.max_fs_body_bytes) {
             let keep = req.keep_alive;
             let resp = route(shared, id, &req);
             if write_response(&mut tls, resp, keep).is_err() || !keep {
@@ -152,8 +152,12 @@ fn connection(shared: &Arc<Shared>, stream: TcpStream) {
     shared.unregister(id);
 }
 
-/// One request, or `None` when the peer closed between requests.
-fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> io::Result<Option<Request>> {
+/// The route whose body may be larger than [`MAX_PAIR_BODY`] (CAL-SYNC-1: a linked file write carries its data).
+const FS_ROUTE: &str = "/v1/fs";
+
+/// One request, or `None` when the peer closed between requests. A body is at most [`MAX_PAIR_BODY`], or `max_fs_body` on
+/// [`FS_ROUTE`].
+fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize, max_fs_body: usize) -> io::Result<Option<Request>> {
     let mut chunk = [0u8; 4096];
     let end = loop {
         if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -179,7 +183,9 @@ fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> 
         Some(v) => v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad length"))?,
         None => 0,
     };
-    if len > MAX_PAIR_BODY || find("transfer-encoding").is_some() {
+    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
+    let max_body = if path == FS_ROUTE { max_fs_body.max(MAX_PAIR_BODY) } else { MAX_PAIR_BODY };
+    if len > max_body || find("transfer-encoding").is_some() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
     }
     while pending.len() < len {
@@ -192,7 +198,6 @@ fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> 
     let body: Vec<u8> = pending.drain(..len).collect();
     let conn = find("connection").unwrap_or_default().to_ascii_lowercase();
     let keep_alive = if version == "HTTP/1.0" { conn == "keep-alive" } else { conn != "close" };
-    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
     Ok(Some(Request { method, path, headers, body, keep_alive }))
 }
 
@@ -230,6 +235,16 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     let bearer = req.header("authorization").and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer "))).unwrap_or("");
     let Some(device) = shared.devices.lock().unwrap().authenticate(bearer, now) else { return error(401, NOT_PAIRED) };
     shared.tag(conn, &device);
+    // CAL-SYNC-1: a paired device's app page makes a file call here, as the same app installed on this PC. Its own rate window.
+    if req.path == FS_ROUTE {
+        if req.method != "POST" {
+            return error(405, "use POST");
+        }
+        if !shared.allow_fs_request(&device, now) {
+            return error(429, "too many requests from this device; try again in a minute");
+        }
+        return fs_route(shared, req);
+    }
     if !shared.allow_request(&device, now) {
         return error(429, "too many requests from this device; try again in a minute");
     }
@@ -333,6 +348,34 @@ fn pair(shared: &Arc<Shared>, req: &Request, now: u64) -> Response {
     }
 }
 
+/// CAL-SYNC-1: `POST /v1/fs {"app", "cmd", "args"}` -> `{"ok": true, "result": ..}`, or a refusal `{"error": "<text> [<code>]",
+/// "code"}` (the shape a remote root answers, so the phone hands the page the same typed error). Off in share.json: refused.
+fn fs_route(shared: &Arc<Shared>, req: &Request) -> Response {
+    let refuse = |status: u16, code: &str, text: &str| json(status, serde_json::json!({"error": format!("{text} [{code}]"), "code": code}));
+    if !shared.share().files {
+        return refuse(403, "permission", "this PC does not share files with its phone (turn on \"Let my phone's apps use their files on this PC\")");
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else { return refuse(400, "bad_args", "send {\"app\", \"cmd\", \"args\"}") };
+    let (Some(app), Some(cmd)) = (v.get("app").and_then(|a| a.as_str()), v.get("cmd").and_then(|c| c.as_str())) else {
+        return refuse(400, "bad_args", "send {\"app\", \"cmd\", \"args\"}");
+    };
+    let args = v.get("args").cloned().unwrap_or(serde_json::Value::Null);
+    match shared.fs_call(app, cmd, &args) {
+        Ok(result) => json(200, serde_json::json!({"ok": true, "result": result})),
+        Err(r) => {
+            let status = match r.code.as_str() {
+                "permission" | "unauthorized" => 403,
+                "not_found" | "no_root" => 404,
+                "exists" => 409,
+                "too_large" => 413,
+                "io" => 500,
+                _ => 400,
+            };
+            refuse(status, &r.code, &r.text)
+        }
+    }
+}
+
 /// PUSH-1: `POST /v1/notices/ack {"ids": [..]}`: removes this device's notices with those ids (another device's are untouched).
 fn ack(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
     let ids: Vec<String> = match serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v.get("ids").cloned()).and_then(|i| serde_json::from_value(i).ok()) {
@@ -402,12 +445,17 @@ mod tests {
         let raw = b"POST /v1/pair?x=1 HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}GET /v1/hello HTTP/1.1\r\nConnection: close\r\n\r\n";
         let mut r = &raw[..];
         let mut pending = Vec::new();
-        let a = read_request(&mut r, &mut pending, 1024).unwrap().unwrap();
+        let a = read_request(&mut r, &mut pending, 1024, 0).unwrap().unwrap();
         assert_eq!((a.method.as_str(), a.path.as_str(), a.body.as_slice(), a.keep_alive), ("POST", "/v1/pair", &b"{}"[..], true));
-        let b = read_request(&mut r, &mut pending, 1024).unwrap().unwrap();
+        let b = read_request(&mut r, &mut pending, 1024, 0).unwrap().unwrap();
         assert_eq!((b.path.as_str(), b.keep_alive), ("/v1/hello", false));
-        assert!(read_request(&mut r, &mut pending, 1024).unwrap().is_none());
+        assert!(read_request(&mut r, &mut pending, 1024, 0).unwrap().is_none());
         let big = format!("GET / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_PAIR_BODY + 1);
-        assert!(read_request(&mut big.as_bytes(), &mut Vec::new(), 1024).is_err());
+        assert!(read_request(&mut big.as_bytes(), &mut Vec::new(), 1024, 1 << 20).is_err());
+        // CAL-SYNC-1: only the linked file route takes a larger body, up to its own limit.
+        let body = "x".repeat(MAX_PAIR_BODY + 1);
+        let fs = format!("POST /v1/fs HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        assert_eq!(read_request(&mut fs.as_bytes(), &mut Vec::new(), 1024, 1 << 20).unwrap().unwrap().body.len(), body.len());
+        assert!(read_request(&mut fs.as_bytes(), &mut Vec::new(), 1024, MAX_PAIR_BODY).is_err());
     }
 }

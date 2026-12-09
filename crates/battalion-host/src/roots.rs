@@ -249,10 +249,25 @@ pub fn without_root(args: &Value) -> Value {
     a
 }
 
+/// CAL-SYNC-1: a root served by a device this OS is linked with (a paired PC: `kind` `pc`). The host adds them
+/// ([`Roots::with_linked`]) and makes their calls; this module only lists and names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// The root id a page names (`pc-<deviceId>`).
+    pub id: String,
+    pub label: String,
+    /// What `os_fs_roots` calls its kind (`pc`).
+    pub kind: String,
+    /// The linked device's own id, for the host's call.
+    pub device: String,
+}
+
 /// Where a call goes.
 pub enum Target<'a> {
     Local,
     Remote(&'a Remote),
+    /// CAL-SYNC-1: a linked device's root; the host makes the call over its link.
+    Linked(&'a Linked),
 }
 
 /// The roots of this OS: `local`, then the good entries of `fs.roots`, in their order.
@@ -261,6 +276,8 @@ pub struct Roots {
     pub remotes: Vec<Remote>,
     /// Entries that were refused (bad id, a non-loopback url, a repeated id...), with the reason. Never shown to a page.
     pub refused: Vec<String>,
+    /// CAL-SYNC-1: the linked devices' roots, after the configured ones.
+    pub linked: Vec<Linked>,
 }
 
 impl Roots {
@@ -289,10 +306,24 @@ impl Roots {
         out
     }
 
-    /// `os_fs_roots`: `[{id, label, kind, writable, trash}]`, local first. No url and no token.
+    /// CAL-SYNC-1: these roots plus the linked devices' (`linked`). One with a bad id, `local`, or an id already listed is left out.
+    pub fn with_linked(mut self, linked: Vec<Linked>) -> Roots {
+        for l in linked {
+            if !valid_id(&l.id) || l.id == LOCAL || self.remotes.iter().any(|r| r.id == l.id) || self.linked.iter().any(|o| o.id == l.id) {
+                self.refused.push(format!("linked root '{}' left out", l.id));
+                continue;
+            }
+            self.linked.push(l);
+        }
+        self
+    }
+
+    /// `os_fs_roots`: `[{id, label, kind, writable, trash}]`, local first. No url and no token. A linked root's trash is the
+    /// linked device's own (`trash` unknown here: `false`, so a page deletes with `os_fs_trash` and falls back on its answer).
     pub fn list(&self) -> Value {
         let mut v = vec![json!({"id": LOCAL, "label": LOCAL_LABEL, "kind": "local", "writable": true, "trash": cfg!(windows)})];
         v.extend(self.remotes.iter().map(|r| json!({"id": r.id, "label": r.label, "kind": "remote", "writable": true, "trash": false})));
+        v.extend(self.linked.iter().map(|l| json!({"id": l.id, "label": l.label, "kind": l.kind, "writable": true, "trash": false})));
         Value::Array(v)
     }
 
@@ -301,7 +332,13 @@ impl Roots {
         match args.get("root") {
             None | Some(Value::Null) => Ok(Target::Local),
             Some(Value::String(s)) if s == LOCAL => Ok(Target::Local),
-            Some(Value::String(s)) => self.remotes.iter().find(|r| r.id == *s).map(Target::Remote).ok_or_else(|| RootError::new("no_root", format!("no root '{}'", if valid_id(s) { s.as_str() } else { "?" }))),
+            Some(Value::String(s)) => self
+                .remotes
+                .iter()
+                .find(|r| r.id == *s)
+                .map(Target::Remote)
+                .or_else(|| self.linked.iter().find(|l| l.id == *s).map(Target::Linked))
+                .ok_or_else(|| RootError::new("no_root", format!("no root '{}'", if valid_id(s) { s.as_str() } else { "?" }))),
             Some(_) => Err(RootError::new("bad_args", "root must be a string")),
         }
     }

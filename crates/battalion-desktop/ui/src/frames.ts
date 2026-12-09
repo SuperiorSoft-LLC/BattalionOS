@@ -20,6 +20,18 @@ export const FS_WRITE_COMMANDS = ["os_fs_write", "os_fs_mkdir", "os_fs_rename", 
 export const FS_COMMANDS = ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_roots", ...FS_WRITE_COMMANDS] as const;
 export type FsCommand = (typeof FS_COMMANDS)[number];
 
+/** CAL-SYNC-1: the phone's refusal of a file call on its own root (none is served to pages yet). Its words stay the old ones, so a
+ * page that tells "no files here" by them ("not available") still does. */
+export const FS_NOT_ON_PHONE = "file calls are not available on this device yet [not_available]";
+
+/** CAL-SYNC-1: whether a phone serves this file call: the root list, and any call that names a root other than its own (a paired
+ * PC's `pc-<id>`; the host checks the id). A call on the phone's own root (no root, or `local`) is refused with FS_NOT_ON_PHONE. */
+export function phoneFsCall(cmd: string, args: Record<string, unknown> | undefined): boolean {
+  if (cmd === "os_fs_roots") return true;
+  const root = args?.root;
+  return typeof root === "string" && root !== "" && root !== "local";
+}
+
 /** APP-API-1: the app's own key/value store. No permission; the store is always the frame's app's own. */
 export const STORE_COMMANDS = ["os_store_get", "os_store_set", "os_store_delete", "os_store_list"] as const;
 export type StoreCommand = (typeof STORE_COMMANDS)[number];

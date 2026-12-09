@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, appActionEventFor, armoryBackend, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, slotReplies, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, appActionEventFor, armoryBackend, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, phoneFsCall, FS_NOT_ON_PHONE, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, slotReplies, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -139,6 +139,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
   // AND-4: on a phone the native calls run in the app's own slot, after the host checked them against the app's manifest.
   const phone = slots ? async (id: string, cmd: string, args: Record<string, unknown>) => native.current.call(slots, id, await os.framePhoneCall(id, cmd, args)) : null;
   const notOnDesktop = async () => Promise.reject(new Error("not available on this device yet"));
+  const phoneFs = (id: string, cmd: string, args: Record<string, unknown>) => (phoneFsCall(cmd, args) ? os.frameFs(id, cmd, args) : Promise.reject(new Error(FS_NOT_ON_PHONE)));
   const backend: FrameBackend = {
     appStatus: (id) => os.appStatus(id),
     appHealth: (id) => os.appHealth(id),
@@ -159,8 +160,9 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
     // WM-2: the window calls are served by the desktop host's window manager (not on a phone yet).
     // WM-3: after a page's window call (open and set send no event) the shell reads that app's windows again for the taskbar.
     win: (id, cmd, args) => (phone ? notOnDesktop() : os.frameWin(id, cmd, args).then((r) => { if (cmd !== "os_win_list") winChanged?.(id); return r; })),
-    // FS-API-1: the file calls under the OS root (desktop; a phone has none yet).
-    fs: phone ? undefined : (id, cmd, args) => os.frameFs(id, cmd, args),
+    // FS-API-1: the file calls under the OS root (desktop). CAL-SYNC-1: a phone serves no local root to pages yet, but it lists its
+    // roots and serves the ones a call names (a paired PC: `pc-<id>`), so an app can use its files on the PC from the phone.
+    fs: phone ? phoneFs : (id, cmd, args) => os.frameFs(id, cmd, args),
     store: os.frameStore ? (id, cmd, args) => os.frameStore!(id, cmd, args) : undefined,
     // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page; on a phone too (PHONE-PICKER-BUG-1 add-on: the phone OS answers os_frame_cap).
     cap: os.frameCap ? (id, cmd, args) => os.frameCap!(id, cmd, args) : undefined,

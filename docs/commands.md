@@ -418,6 +418,17 @@ same main-only commands (`os_frame_fs`, `os_frame_fs_close`, `os_fs_info`, `os_f
 A shared folder picked once through Android's document picker (a persisted SAF tree URI) as the root is not done: SAF is not a
 path, so the path rules above cannot hold on it. Pick files from shared storage with `os_pick_file` / `os_pick_folder`.
 
+**A paired PC as a file root (CAL-SYNC-1).** Every paired PC (`armory.pcSources`) is listed by `os_fs_roots` as
+`{id: "pc-<deviceId>", label: <the PC's name>, kind: "pc", writable: true, trash: false}`. A call that names it (`root`) goes over
+the pairing link (pinned TLS, the device bearer) to the PC's share server, `POST /v1/fs {app, cmd, args}`, and runs there on the
+PC's own root as the same app installed on the PC: the PC checks that app's `files.read` / `files.write`, an app not installed
+there is refused `[permission]`. Every file call but `os_fs_watch` / `unwatch` (refused `[unsupported]`: read the list again),
+`os_fs_roots` and `os_fs_cancel`; copy or move between the phone and the PC is refused `[unsupported]`. A PC that does not answer
+is `[unreachable]`, a revoked phone `[unauthorized]`, too many calls a minute (`pcRepo.fsRequestsPerMinute`, 1200) `[busy]`. The
+PC's switch: `share.json` `"files"` ("Let my phone's apps use their files on this PC", on by default); off, it refuses
+`[permission]`. On a phone the shell serves app pages `os_fs_roots` and the calls that name a root other than `local`; a call
+on the phone's own root is still refused "file calls are not available on this device yet [not_available]".
+
 ### File calls, write side (FS-API-2)
 
 Same root, path rules, message form and `os_frame_fs` route as FS-API-1; these need `files.write` (which `files.read` does not

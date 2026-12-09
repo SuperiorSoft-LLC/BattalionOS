@@ -31,7 +31,7 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.fs.copy(from, to, {toRoot?, job?, onProgress?})`, `rename(from, to, {...})` | `os_fs_copy` / `os_fs_rename`; with another `toRoot` the OS copies (or moves) between roots in chunks (FS-REMOTE-3) | `files.write` |
 | `bos.fs.cancel(job)` | `os_fs_cancel` (FS-REMOTE-3): stops a running cross-root job, which then fails with `cancelled` | `files.write` |
 | `bos.fs.mkdir`, `rename`, `copy`, `trash`, `delete(path, {recursive?})` | `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete` | `files.write` |
-| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote", writable, trash}]`, local first | `files.read` |
+| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote" \| "pc", writable, trash}]`, local first; CAL-SYNC-1: kind `pc` is a paired PC (`pc-<deviceId>`), its calls run on the PC as the same app installed there (docs/commands.md) | `files.read` |
 | `bos.store.get(key)`, `set(key, value)`, `delete(key)`, `list(prefix?)` | `os_store_*` (the app's own store) | none |
 | `bos.notify(title, text?, {tag?, route?})` | `os_notify` | `notifications` |
 | `bos.badge(count?, text?)` | `os_badge` | none |

@@ -37,6 +37,12 @@
 //! linked ones included, at `/v1/repos/<slug>/...` (`repo.rs`), so a paired phone with "Developer installs" on can install test
 //! apps straight from them, before any release. Their new apps and versions are noticed with "My apps".
 //!
+//! CAL-SYNC-1 linked files (`server.rs` `POST /v1/fs`): a paired phone's app page makes a file call on this PC's OS root, as the
+//! same app installed here: `{app, cmd, args}`. The host installs the handler ([`PcRepo::set_fs_handler`]) that checks the app's
+//! own `files.*` permission on this PC and runs the call; this module knows no app. `"files"` in share.json ("Let my phone's
+//! apps use their files on this PC", on by default: only this PC's own paired phones) turns it off. The phone sees the PC as a
+//! file root (`os_fs_roots` kind `pc`, `crate::armory::pcsource::pc_fs_call`).
+//!
 //! The firewall is never changed by this module. It does not run on Android (the desktop host starts it).
 
 pub mod pairing;
@@ -94,6 +100,11 @@ pub struct Settings {
     /// reaches the PC with no LAN mode and no firewall change. Nothing more listens here; the TLS stays pinned end to end.
     /// Empty by default. A phone paired before keeps the addresses it was given (pair it again).
     pub advertise: Vec<String>,
+    /// CAL-SYNC-1: the most linked file calls (`POST /v1/fs`) one paired device may make a minute. Its own window: a page that
+    /// lists a folder reads each file in it, which the catalog's `requestsPerMinute` was never sized for.
+    pub fs_requests_per_minute: u32,
+    /// CAL-SYNC-1: the largest `POST /v1/fs` body (a file write carries its data). Every other route keeps its 4 KiB.
+    pub max_fs_body_bytes: usize,
 }
 
 impl Default for Settings {
@@ -114,6 +125,8 @@ impl Default for Settings {
             notice_scan_ms: 60_000,
             approval_window_ms: 60 * 60_000,
             advertise: Vec::new(),
+            fs_requests_per_minute: 1_200,
+            max_fs_body_bytes: 1 << 20,
         }
     }
 }
@@ -135,13 +148,27 @@ pub struct Share {
     /// DEV-INSTALL-1: "Share my local repos with my phone" (off by default): the PC's other local repos are served too.
     #[serde(rename = "localRepos")]
     pub local_repos: bool,
+    /// CAL-SYNC-1: "Let my phone's apps use their files on this PC" (on by default: only this PC's own paired phones, and only
+    /// for an app installed here with the same `files.*` permission). Off: `POST /v1/fs` is refused.
+    pub files: bool,
 }
 
 impl Default for Share {
     fn default() -> Share {
-        Share { enabled: false, lan: false, notices: true, local_repos: false }
+        Share { enabled: false, lan: false, notices: true, local_repos: false, files: true }
     }
 }
+
+/// CAL-SYNC-1: a linked file call refused, in the page's form: the text and the code (`<text> [<code>]` on the phone).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsRefusal {
+    pub code: String,
+    pub text: String,
+}
+
+/// CAL-SYNC-1: runs one file call of a paired device's app page on this PC: `(app id, cmd, args)`. Installed by the host, which
+/// knows the apps and their permissions; `None` (no handler) refuses every call.
+pub type FsHandler = Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<serde_json::Value, FsRefusal> + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +191,8 @@ pub struct Status {
     pub queued_notices: usize,
     /// DEV-INSTALL-1: "Share my local repos with my phone".
     pub local_repos: bool,
+    /// CAL-SYNC-1: "Let my phone's apps use their files on this PC".
+    pub files: bool,
 }
 
 /// The answer of [`PcRepo::pair`]: the QR text and its parts.
@@ -203,6 +232,9 @@ pub(crate) struct Shared {
     approvals: Mutex<approvals::Approvals>,
     /// PC-TAILNET-1: the port the server listens on (0 = not listening), so `/v1/hello` can name the current endpoints.
     port: AtomicU16,
+    /// CAL-SYNC-1: the host's linked file call handler, and each device's window of such calls.
+    fs_handler: Mutex<Option<FsHandler>>,
+    fs_rate: Mutex<HashMap<String, VecDeque<u64>>>,
 }
 
 impl Shared {
@@ -234,6 +266,20 @@ impl Shared {
     fn allow_request(&self, device: &str, now: u64) -> bool {
         let mut rate = self.rate.lock().unwrap();
         server::window_allows(rate.entry(device.to_string()).or_default(), now, self.settings.requests_per_minute)
+    }
+
+    fn allow_fs_request(&self, device: &str, now: u64) -> bool {
+        let mut rate = self.fs_rate.lock().unwrap();
+        server::window_allows(rate.entry(device.to_string()).or_default(), now, self.settings.fs_requests_per_minute)
+    }
+
+    /// CAL-SYNC-1: one linked file call, through the host's handler (none installed: refused).
+    fn fs_call(&self, app: &str, cmd: &str, args: &serde_json::Value) -> Result<serde_json::Value, FsRefusal> {
+        let handler = self.fs_handler.lock().unwrap().clone();
+        match handler {
+            Some(h) => h(app, cmd, args),
+            None => Err(FsRefusal { code: "not_available".into(), text: "this PC does not serve file calls".into() }),
+        }
     }
 
     fn name(&self) -> String {
@@ -301,6 +347,8 @@ impl PcRepo {
                 notices: Mutex::new(queue),
                 approvals: Mutex::new(approvals),
                 port: AtomicU16::new(0),
+                fs_handler: Mutex::new(None),
+                fs_rate: Mutex::new(HashMap::new()),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
@@ -378,7 +426,7 @@ impl PcRepo {
     }
 
     pub fn status(&self) -> Status {
-        let Share { enabled, lan, notices, local_repos } = self.share();
+        let Share { enabled, lan, notices, local_repos, files } = self.share();
         let pin = std::fs::read(self.dir().join(tls::CERT_FILE)).ok().map(|c| tls::pin_of(&c));
         Status {
             enabled,
@@ -393,7 +441,13 @@ impl PcRepo {
             notices,
             queued_notices: self.shared.notices.lock().unwrap().queued(),
             local_repos,
+            files,
         }
+    }
+
+    /// CAL-SYNC-1: the host's handler of a paired device's file calls (`POST /v1/fs`).
+    pub fn set_fs_handler(&self, handler: FsHandler) {
+        *self.shared.fs_handler.lock().unwrap() = Some(handler);
     }
 
     /// A new one-time code and the QR payload. Sharing must be on and listening. Makes the device key if there is none.
@@ -525,6 +579,14 @@ impl PcRepo {
     /// phone sees the change on its next catalog read.
     pub fn set_local_repos(&self, on: bool) -> io::Result<Status> {
         let share = Share { local_repos: on, ..self.share() };
+        std::fs::create_dir_all(self.dir())?;
+        crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
+        Ok(self.status())
+    }
+
+    /// CAL-SYNC-1: "Let my phone's apps use their files on this PC" on or off (kept in share.json; sharing itself is not changed).
+    pub fn set_files(&self, on: bool) -> io::Result<Status> {
+        let share = Share { files: on, ..self.share() };
         std::fs::create_dir_all(self.dir())?;
         crate::store::write_atomic(&self.dir().join("share.json"), (serde_json::to_string_pretty(&share).unwrap() + "\n").as_bytes())?;
         Ok(self.status())
@@ -934,7 +996,7 @@ mod tests {
     fn defaults_are_off_and_the_design_port() {
         let s = Settings::default();
         assert_eq!((s.port, s.repo.as_str(), s.pair_code_ttl_ms, s.max_connections, s.requests_per_minute, s.pair_attempts_per_minute), (18994, "My apps", 600_000, 8, 120, 5));
-        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true, local_repos: false });
+        assert_eq!(Share::default(), Share { enabled: false, lan: false, notices: true, local_repos: false, files: true });
         assert_eq!((s.notices_per_device, s.notice_ttl_ms, s.notice_scan_ms), (100, 604_800_000, 60_000));
         assert_eq!(s.approval_window_ms, 3_600_000);
     }

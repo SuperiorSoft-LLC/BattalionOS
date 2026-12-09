@@ -52,6 +52,7 @@ fn on<'a>(roots: &'a Roots, root: &str) -> &'a battalion_host::roots::Remote {
     match roots.target(&json!({"root": root})).unwrap() {
         Target::Remote(r) => r,
         Target::Local => panic!("local"),
+        Target::Linked(_) => panic!("linked"),
     }
 }
 

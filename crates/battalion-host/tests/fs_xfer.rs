@@ -57,6 +57,7 @@ impl World {
         match self.roots.target(&json!({"root": "nas"})).unwrap() {
             Target::Remote(r) => r,
             Target::Local => panic!("local"),
+            Target::Linked(_) => panic!("linked"),
         }
     }
     fn le(&self) -> LocalEnd<'_> {

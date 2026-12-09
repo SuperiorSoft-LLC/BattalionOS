@@ -402,7 +402,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
     {
         // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `battalion-host::roots`; the
         // host holds the token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
-        let roots = battalion_host::roots::Roots::load(&paths);
+        let roots = battalion_host::roots::Roots::load(&paths).with_linked(linked_roots(&paths));
         if cmd == battalion_host::fs::ROOTS {
             return Ok(roots.list());
         }
@@ -429,6 +429,14 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
                     o.remove("toRoot");
                 }
             }
+        }
+        // CAL-SYNC-1: a linked device's root (a paired PC): the call goes over the pairing link, made there as the same app.
+        if let battalion_host::roots::Target::Linked(l) = roots.target(&args).map_err(rerr)? {
+            if cmd == battalion_host::fs::WATCH || cmd == battalion_host::fs::UNWATCH {
+                return Err(format!("'{cmd}' is not available on root '{}' (a list there is read again instead) [unsupported]", l.id));
+            }
+            let pc = l.device.clone();
+            return blocking(move || battalion_host::armory::pcsource::pc_fs_call(&paths, &pc, &id, cmd, &args).map_err(rerr)).await?;
         }
         if let battalion_host::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
             return remote_fs(app, paths, roots, id, cmd, args).await;
@@ -544,6 +552,14 @@ fn cancel_job(id: &str, args: &Value) -> R<Value> {
     }
 }
 
+/// CAL-SYNC-1: the paired PCs as file roots (`pc-<deviceId>`, kind `pc`, labelled with the PC's name).
+fn linked_roots(paths: &battalion_host::Paths) -> Vec<battalion_host::roots::Linked> {
+    battalion_host::armory::pcsource::pc_roots(paths)
+        .into_iter()
+        .map(|(id, label, device)| battalion_host::roots::Linked { id, label, kind: "pc".into(), device })
+        .collect()
+}
+
 /// FS-REMOTE-3: `os_fs_copy` / `os_fs_rename` from `root` to another `toRoot`, done by the host in chunks (battalion-host::xfer).
 /// With a `job` id the page gets `os_fs_progress` events (on the fs event channel) and may `os_fs_cancel` it.
 async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
@@ -575,6 +591,7 @@ async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battali
             Ok(match roots.target(&json!({"root": v})).map_err(|e| e.to_string())? {
                 Target::Local => &le as &dyn End,
                 Target::Remote(r) => r as &dyn End,
+                Target::Linked(l) => return Err(format!("copy and move to or from root '{}' are not available yet [unsupported]", l.id)),
             })
         };
         let src = end(args.get("root").cloned().unwrap_or(Value::Null))?;

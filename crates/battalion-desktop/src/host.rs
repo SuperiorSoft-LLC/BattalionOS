@@ -140,6 +140,8 @@ impl Host {
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
         let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
+        // CAL-SYNC-1: a paired phone's app pages may use their files on this PC, as the same app installed here.
+        pc_repo.set_fs_handler(linked_fs_handler(paths.clone()));
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &sup, &vault, &net_grants);
@@ -268,6 +270,42 @@ pub fn page_exists(paths: &Paths, id: &str) -> Result<(), String> {
 /// The permissions the installed manifest of app `id` is granted (BOS-25: the native calls of a frame check them; SVC-APP-2: with the
 /// `optionalPermissions` this OS knows). Read at every call,
 /// so an update that changes them is followed.
+/// CAL-SYNC-1: the file calls a paired device's app page may make on this PC (`POST /v1/fs`): every file call but the watches,
+/// the root list and a job's cancel (the host's own), and never naming another root.
+fn linked_fs_cmd(cmd: &str) -> Option<&'static str> {
+    use battalion_host::fs::{CANCEL, COMMANDS, ROOTS, UNWATCH, WATCH, WRITE_COMMANDS};
+    COMMANDS.iter().chain(WRITE_COMMANDS).copied().find(|c| *c == cmd).filter(|c| ![WATCH, UNWATCH, ROOTS, CANCEL].contains(c))
+}
+
+/// CAL-SYNC-1: the handler of a paired device's file calls. The call runs as app `app` installed on THIS PC: the same checks as
+/// `os_frame_fs` (a known app id, its `files.read` / `files.write` in the installed manifest), on this OS's own root only
+/// (`battalion-host::fs` resolves and checks every path). An app not installed here is refused with `permission`.
+pub fn linked_fs_handler(paths: Paths) -> battalion_host::armory::pcrepo::FsHandler {
+    use battalion_host::armory::pcrepo::FsRefusal;
+    use serde_json::Value;
+    std::sync::Arc::new(move |app: &str, cmd: &str, args: &Value| {
+        let refuse = |code: &str, text: String| FsRefusal { code: code.to_string(), text };
+        app_label(app).map_err(|e| refuse("bad_args", e.to_string()))?;
+        let cmd = linked_fs_cmd(cmd).ok_or_else(|| refuse("bad_args", format!("'{cmd}' is not a file call a linked device may make")))?;
+        let local = |k: &str| match args.get(k) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s == battalion_host::roots::LOCAL,
+            Some(_) => false,
+        };
+        if !local("root") || !local("toRoot") {
+            return Err(refuse("bad_args", "a linked device's call works on this PC's own root only".into()));
+        }
+        let perms = permissions_of(&paths, app).map_err(|_| refuse("permission", format!("app '{app}' is not installed on this PC")))?;
+        crate::frame_calls::require(app, &perms, cmd).map_err(|e| refuse("permission", e.trim_end_matches(" [permission]").to_string()))?;
+        let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| refuse(e.code(), e.to_string()))?;
+        let mut args = battalion_host::roots::without_root(args);
+        if let Some(o) = args.as_object_mut() {
+            o.remove("toRoot");
+        }
+        fs.call(cmd, &args).map_err(|e| refuse(e.code(), e.to_string()))
+    })
+}
+
 pub fn permissions_of(paths: &Paths, id: &str) -> Result<Vec<String>, String> {
     Ok(manifest_of(paths, id)?.granted_permissions())
 }
@@ -462,5 +500,36 @@ mod tests {
         assert!(p.origin.starts_with("http://127.0.0.1:"));
         assert!(p.files.is_none());
         assert!(!PAGES_BY_INTERCEPTION, "this test runs on a desktop");
+    }
+}
+
+#[cfg(test)]
+mod linked_fs_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_linked_device_may_make_file_calls_but_not_watch_list_roots_or_cancel() {
+        for c in ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete"] {
+            assert_eq!(linked_fs_cmd(c), Some(c), "{c}");
+        }
+        for c in ["os_fs_watch", "os_fs_unwatch", "os_fs_roots", "os_fs_cancel", "os_pick_file", ""] {
+            assert_eq!(linked_fs_cmd(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn the_handler_refuses_a_bad_id_another_root_and_an_app_not_installed_here() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths::new(t.path().join("home"));
+        paths.ensure().unwrap();
+        let h = linked_fs_handler(paths);
+        assert_eq!(h("../x", "os_fs_list", &json!({"path": ""})).unwrap_err().code, "bad_args");
+        assert_eq!(h("notes-app", "os_fs_watch", &json!({"path": ""})).unwrap_err().code, "bad_args");
+        assert_eq!(h("notes-app", "os_fs_list", &json!({"root": "nas", "path": ""})).unwrap_err().code, "bad_args");
+        assert_eq!(h("notes-app", "os_fs_copy", &json!({"from": "a", "to": "b", "toRoot": "nas"})).unwrap_err().code, "bad_args");
+        let e = h("notes-app", "os_fs_list", &json!({"path": ""})).unwrap_err();
+        assert_eq!(e.code, "permission");
+        assert!(e.text.contains("not installed on this PC"), "{}", e.text);
     }
 }
