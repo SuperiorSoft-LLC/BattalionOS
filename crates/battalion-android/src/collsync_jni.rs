@@ -38,7 +38,8 @@ mod tests {
 
     #[test]
     fn garbage_and_other_notices_run_no_round() {
-        let dir = std::env::temp_dir().join(format!("bos-collsync-jni-{}", std::process::id()));
+        let _guard_dir = tempfile::Builder::new().prefix("bos-collsync-jni-").tempdir().unwrap();
+        let dir = _guard_dir.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let paths = Paths::new(dir.to_string_lossy().to_string());
         for text in ["", "not json", "{}", "[1,2]"] {

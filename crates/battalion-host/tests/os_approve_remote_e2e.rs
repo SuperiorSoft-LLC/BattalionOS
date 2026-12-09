@@ -67,7 +67,8 @@ fn pc_share(pc: &Paths, s: PcSettings) -> PcRepo {
 
 #[test]
 fn the_already_paired_phone_allows_an_app_action_and_the_pc_hands_it_to_the_app() {
-    let root = std::env::temp_dir().join(format!("bos-oar1-ok-{}", std::process::id()));
+    let _guard_root = tempfile::Builder::new().prefix("bos-oar1-ok-").tempdir().unwrap();
+        let root = _guard_root.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&root);
     let (pc, phone, phone2) = (side(&root, "pc"), side(&root, "phone"), side(&root, "phone2"));
     let a = armory(&pc);
@@ -134,7 +135,8 @@ fn the_already_paired_phone_allows_an_app_action_and_the_pc_hands_it_to_the_app(
 
 #[test]
 fn a_services_plan_is_offered_again_when_it_is_in_and_changed_arguments_or_a_plan_never_pass() {
-    let root = std::env::temp_dir().join(format!("bos-oar1-plan-{}", std::process::id()));
+    let _guard_root = tempfile::Builder::new().prefix("bos-oar1-plan-").tempdir().unwrap();
+        let root = _guard_root.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&root);
     let (pc, phone) = (side(&root, "pc"), side(&root, "phone"));
     let a = armory(&pc);
@@ -170,7 +172,8 @@ fn a_services_plan_is_offered_again_when_it_is_in_and_changed_arguments_or_a_pla
 
 #[test]
 fn requests_expire_the_switch_and_the_setting_turn_it_off_and_an_unpaired_device_is_refused() {
-    let root = std::env::temp_dir().join(format!("bos-oar1-off-{}", std::process::id()));
+    let _guard_root = tempfile::Builder::new().prefix("bos-oar1-off-").tempdir().unwrap();
+        let root = _guard_root.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&root);
     let (pc, phone, stranger) = (side(&root, "pc"), side(&root, "phone"), side(&root, "stranger"));
     let a = armory(&pc);

@@ -12,9 +12,8 @@ use std::sync::Arc;
 
 mod common;
 
-fn world() -> (PathBuf, Paths, Armory) {
-    let root = std::env::temp_dir().join(format!("bos-collections-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn world() -> (common::TestDir, Paths, Armory) {
+    let root = common::TestDir::new("bos-collections");
     let paths = Paths::new(root.join("home"));
     paths.ensure().unwrap();
     // The OS files root of this test: never the person's own.
@@ -50,17 +49,17 @@ fn install_update_and_remove_drive_the_registry_and_never_lose_a_definition() {
     let (root, paths, a) = world();
     let kept = root.join("files/Collections/things/collection.json");
     let one = json!({"things": {"title": "Things", "access": "readwrite", "sync": true, "definition": "def.json"}});
-    let uses = ask(&root, &paths, &a, "r1", "one-me", "1.0.0", one.clone(), "{\"v\":1}");
+    let uses = ask(&*root, &paths, &a, "r1", "one-me", "1.0.0", one.clone(), "{\"v\":1}");
     assert_eq!(uses, ["Things"]);
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "{\"v\":1}");
-    ask(&root, &paths, &a, "r2", "two-me", "1.0.0", json!({"things": {"title": "Other name", "access": "read"}}), "{}");
+    ask(&*root, &paths, &a, "r2", "two-me", "1.0.0", json!({"things": {"title": "Other name", "access": "read"}}), "{}");
     let reg = a.collections().unwrap();
     assert_eq!(reg["things"].title, "Things");
     assert_eq!(reg["things"].apps.keys().collect::<Vec<_>>(), ["one-me", "two-me"]);
     assert!(reg["things"].sync_wanted);
     // An update with another definition keeps the file that is there, and its new collection appears.
     let more = json!({"things": one["things"], "extra": {"title": "Extra", "access": "read", "definition": "def.json"}});
-    ask(&root, &paths, &a, "r3", "one-me", "1.0.1", more, "{\"v\":2}");
+    ask(&*root, &paths, &a, "r3", "one-me", "1.0.1", more, "{\"v\":2}");
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "{\"v\":1}");
     assert_eq!(std::fs::read_to_string(root.join("files/Collections/extra/collection.json")).unwrap(), "{\"v\":2}");
     assert_eq!(a.collections().unwrap().len(), 2);

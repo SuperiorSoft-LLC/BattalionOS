@@ -484,7 +484,8 @@ B", "body": "x".repeat(900), "tag": "ticket:7", "route": "board"})).unwrap();
     fn coll_sync_2_a_declared_collection_opens_only_its_own_folder() {
         use battalion_host::fs::{Fs, Settings};
         use serde_json::{json, Value};
-        let root = std::env::temp_dir().join(format!("bos-collscope-{}", std::process::id()));
+        let _guard_root = tempfile::Builder::new().prefix("bos-collscope-").tempdir().unwrap();
+        let root = _guard_root.path().to_path_buf();
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Collections/mine/records")).unwrap();
         std::fs::create_dir_all(root.join("Collections/seen")).unwrap();
