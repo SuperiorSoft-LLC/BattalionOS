@@ -76,6 +76,67 @@ pub fn same_version(a: &str, b: &str) -> bool {
     n(a) == n(b)
 }
 
+/// OS-TEST-ISOLATION-1: a version's numeric core and whether it is a pre-release (`0.2.20-dev.1`), for the downgrade check.
+fn version_key(v: &str) -> (Vec<u64>, bool) {
+    let v = v.trim().trim_start_matches('v');
+    let (core, pre) = match v.split_once(['-', '+']) {
+        Some((c, _)) => (c, v.contains('-') && !v.starts_with('+')),
+        None => (v, false),
+    };
+    (core.split('.').map(|p| p.parse().unwrap_or(0)).collect(), pre)
+}
+
+/// True when `to` is strictly older than `from` (a pre-release is older than its release).
+pub fn is_downgrade(from: &str, to: &str) -> bool {
+    let ((mut a, pa), (mut b, pb)) = (version_key(from), version_key(to));
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    match b.cmp(&a) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => pb && !pa,
+    }
+}
+
+/// Env var that makes a downgrade an explicit rollback (the only way a helper installs an older version).
+pub const ROLLBACK_ENV: &str = "BOS_UPD_ALLOW_ROLLBACK";
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let n = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    n(a) == n(b)
+}
+
+/// OS-TEST-ISOLATION-1: refuse an update that must never run. The real installer (msiexec, a per-user MSI of the one
+/// BattalionOS product) always installs over the user's real install, so (1) only the default home may run it; a sandbox or
+/// test home (`BATTALION_HOME`) is refused unless a stand-in installer (test build) is used; (2) an older version is never
+/// installed over a newer one unless `allow_rollback`. `default_home` is the home of a start without `BATTALION_HOME`.
+pub fn preflight(p: &Plan, default_home: Option<&Path>, stand_in_installer: bool, allow_rollback: bool) -> Result<(), String> {
+    if !stand_in_installer {
+        match default_home {
+            Some(d) if same_path(d, &p.home) => {}
+            _ => {
+                return Err(format!(
+                    "refused: home {} is not the default home, and the real installer would replace the installed BattalionOS; a sandbox home never runs it",
+                    p.home.display()
+                ))
+            }
+        }
+    }
+    if !allow_rollback && is_downgrade(&p.from, &p.to) {
+        return Err(format!("refused: {} is older than the installed {}; a downgrade needs an explicit rollback", p.to, p.from));
+    }
+    Ok(())
+}
+
+/// The inputs `preflight` needs, read from this process.
+pub fn preflight_here(p: &Plan) -> Result<(), String> {
+    let default = battalion_host::Paths::default_home();
+    let stand_in = cfg!(feature = "test-update") && std::env::var_os("BATTALION_OS_UPDATE_INSTALLER").is_some_and(|v| !v.is_empty());
+    let rollback = std::env::var(ROLLBACK_ENV).is_ok_and(|v| v == "1");
+    preflight(p, default.as_ref().map(|d| d.root()), stand_in, rollback)
+}
+
 /// What the helper did, for the log and the tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -315,6 +376,10 @@ pub fn run_if_helper() -> Option<i32> {
     #[cfg(windows)]
     {
         let mut ops = win::Real::new(&plan);
+        if let Err(why) = preflight_here(&plan) {
+            ops.log(&format!("helper: {why}; nothing was changed"));
+            return Some(3);
+        }
         let out = run(&plan, &mut ops);
         ops.log(&format!("helper: done: {out:?}"));
         Some(0)
@@ -794,5 +859,88 @@ mod tests {
         std::fs::write(a.join("bundled").join("y.bosapp"), b"2").unwrap();
         copy_tree(&a, &b).unwrap();
         assert_eq!(std::fs::read(b.join("bundled").join("y.bosapp")).unwrap(), b"2");
+    }
+
+    // ---- OS-TEST-ISOLATION-1 ----
+    fn plan_at(home: &str, from: &str, to: &str) -> Plan {
+        Plan { home: home.into(), from: from.into(), to: to.into(), ..plan() }
+    }
+    const DEF: &str = "D:/data/SuperiorSoft/BattalionOS";
+
+    #[test]
+    fn a_sandbox_home_never_runs_the_real_installer() {
+        let p = plan_at("D:/sandbox/bos-dev/os", "0.2.20-dev.1", "0.2.21");
+        let e = preflight(&p, Some(Path::new(DEF)), false, false).unwrap_err();
+        assert!(e.contains("not the default home"), "{e}");
+        assert!(preflight(&p, None, false, false).is_err(), "no known default home: refuse");
+        // a test build's stand-in installer never touches the real product
+        assert!(preflight(&p, Some(Path::new(DEF)), true, false).is_ok());
+    }
+
+    #[test]
+    fn the_default_home_updates_forward_only() {
+        let p = plan_at(r"D:\DATA\superiorsoft\battalionos\", "0.2.18", "0.2.19");
+        assert!(preflight(&p, Some(Path::new(DEF)), false, false).is_ok(), "case, slash and trailing slash do not matter");
+        let d = plan_at(DEF, "0.2.20-dev.1", "0.2.18");
+        assert!(preflight(&d, Some(Path::new(DEF)), false, false).unwrap_err().contains("older"));
+        assert!(preflight(&d, Some(Path::new(DEF)), false, true).is_ok(), "an explicit rollback may go back");
+        assert!(preflight(&d, Some(Path::new(DEF)), true, false).is_err(), "a stand-in installer still refuses a downgrade");
+    }
+
+    #[test]
+    fn version_order() {
+        assert!(is_downgrade("0.2.20-dev.1", "0.2.18"));
+        assert!(is_downgrade("0.2.20", "0.2.20-dev.1"));
+        assert!(!is_downgrade("0.2.20-dev.1", "0.2.20"));
+        assert!(!is_downgrade("0.2.18", "v0.2.18"));
+        assert!(!is_downgrade("0.2.9", "0.2.10"));
+        assert!(is_downgrade("0.10.0", "0.9.9"));
+    }
+
+    fn files_under(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | ".git" | "node_modules")) {
+                    files_under(&p, ext, out);
+                }
+            } else if p.extension().is_some_and(|x| x == ext) {
+                out.push(p);
+            }
+        }
+    }
+
+    /// GUARD: msiexec is run from exactly one Rust file (this one), and the helper start and the hand-over both call the
+    /// preflight first; every script that runs msiexec is on the audited list below.
+    #[test]
+    fn no_path_runs_msiexec_on_the_real_product_unguarded() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let mut rs = vec![];
+        files_under(&root.join("crates"), "rs", &mut rs);
+        for f in rs {
+            let t = std::fs::read_to_string(&f).unwrap_or_default();
+            let runs = t.contains("Command::new(\"msiexec") || t.contains("Command::new(\"msiexec.exe\")");
+            let me = f.file_name().is_some_and(|n| n == "update_helper.rs");
+            assert!(!runs || me, "{} runs msiexec; only update_helper.rs may (behind preflight)", f.display());
+        }
+        let helper = include_str!("update_helper.rs");
+        let (run_if, pre) = (helper.find("pub fn run_if_helper").unwrap(), helper.find("preflight_here(&plan)").unwrap());
+        assert!(pre > run_if && pre < helper[run_if..].find("run(&plan").map(|i| i + run_if).unwrap(), "the helper start must preflight before run");
+        let cmds = include_str!("commands.rs");
+        let (g, sp) = (cmds.find("preflight_here(&guard)").unwrap(), cmds.find("std::fs::copy(&exe, &helper)").unwrap());
+        assert!(g < sp, "the hand-over must preflight before it copies or starts the helper");
+
+        // Audited scripts that run msiexec (OS-TEST-ISOLATION-1): each drives its own throwaway install folder / sandbox and
+        // never the default home's product, or is the owner's local-repo tool. A new script must be added here deliberately.
+        const AUDITED: [&str; 3] = ["local-os-repo.ps1", "bos-p0-1-e2e.ps1", "bos-p0-2-proof.ps1"];
+        let mut ps = vec![];
+        files_under(&root.join("scripts"), "ps1", &mut ps);
+        for f in ps {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            let t = std::fs::read_to_string(&f).unwrap_or_default().to_lowercase();
+            if t.contains("msiexec") && !AUDITED.contains(&name.as_str()) {
+                panic!("script {name} runs msiexec and is not on the audited list");
+            }
+        }
     }
 }
