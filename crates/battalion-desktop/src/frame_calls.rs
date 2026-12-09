@@ -133,6 +133,35 @@ fn holds_link(dir: &std::path::Path, max: usize) -> bool {
     false
 }
 
+/// COLL-SYNC-12: the collections a file call changes inside (`Collections/<slug>/<something>` on the local root, as the
+/// write side names it: `path` of write, mkdir, trash and delete, `from` and `to` of rename, `to` of copy). The phone marks
+/// each one changed (`pcsync::local_change`) once the call succeeded, so its debounced round carries the edit to the PC.
+pub fn changed_collections(cmd: &str, args: &serde_json::Value) -> Vec<String> {
+    use battalion_host::fs::{COPY, DELETE, MKDIR, RENAME, TRASH, WRITE};
+    let keys: &[&str] = match cmd {
+        WRITE | MKDIR | TRASH | DELETE => &["path"],
+        RENAME => &["from", "to"],
+        COPY => &["to"],
+        _ => return Vec::new(),
+    };
+    for key in ["root", "toRoot"] {
+        match args.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(r)) if r == battalion_host::roots::LOCAL => {}
+            Some(_) => return Vec::new(),
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for key in keys {
+        let Some(path) = args.get(*key).and_then(serde_json::Value::as_str) else { continue };
+        let segs: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect();
+        if segs.len() >= 3 && segs[0] == battalion_host::collections::FOLDER && battalion_host::collsync::safe_slug(segs[1]) && !out.iter().any(|s| s == segs[1]) {
+            out.push(segs[1].to_string());
+        }
+    }
+    out
+}
+
 fn clean(s: &str) -> bool {
     !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
@@ -357,6 +386,22 @@ mod tests {
     use super::*;
     fn perms(p: &[&str]) -> Vec<String> {
         p.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn coll_sync_12_a_write_inside_a_collection_marks_it_changed() {
+        use serde_json::json;
+        let c = |cmd: &str, a: serde_json::Value| changed_collections(cmd, &a);
+        assert_eq!(c("os_fs_write", json!({"path": "Collections/events/records/a.json"})), vec!["events"]);
+        assert_eq!(c("os_fs_delete", json!({"path": "Collections\\events\\records\\a.json", "root": "local"})), vec!["events"]);
+        assert_eq!(c("os_fs_rename", json!({"from": "Collections/events/records/a.json", "to": "Collections/notes/records/a.json"})), vec!["events", "notes"]);
+        assert_eq!(c("os_fs_copy", json!({"from": "Collections/events/records/a.json", "to": "Collections/events/records/b.json"})), vec!["events"]);
+        // Reads, the collection folder itself, other folders, another root and a bad slug change nothing.
+        assert!(c("os_fs_read", json!({"path": "Collections/events/records/a.json"})).is_empty());
+        assert!(c("os_fs_mkdir", json!({"path": "Collections/events"})).is_empty());
+        assert!(c("os_fs_write", json!({"path": "Documents/a.txt"})).is_empty());
+        assert!(c("os_fs_write", json!({"path": "Collections/events/records/a.json", "root": "nas"})).is_empty());
+        assert!(c("os_fs_write", json!({"path": "Collections/Bad Slug/records/a.json"})).is_empty());
     }
 
     #[test]

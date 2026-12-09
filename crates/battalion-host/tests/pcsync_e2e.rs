@@ -395,3 +395,26 @@ fn an_old_pc_gives_update_your_pc_and_no_data_call() {
     let seen = seen.lock().unwrap().clone();
     assert!(!seen.is_empty() && seen.iter().all(|p| p == "/v1/hello"), "no data call: {seen:?}");
 }
+
+/// COLL-SYNC-12 (QA NOTE-3): after the PC declined, the person on the phone can ask again (the sheet's Allow, Settings >
+/// Sync's on): the PC prompts anew. A plain request (a round) never does, so a decline is not asked again by itself.
+#[test]
+fn coll_sync_12_after_a_decline_the_phone_asks_again_and_the_pc_prompts_anew() {
+    let w = world();
+    assert_eq!(pcsync::request(&w.phone, &w.dev, "events", "cal-me").unwrap(), PENDING);
+    assert_eq!(w.repo.answer_collection(&w.dev, "events", false).unwrap(), "declined");
+    assert!(w.repo.collection_prompts().is_empty(), "answered: no prompt left");
+    // A round's request: still declined, no prompt.
+    assert_eq!(pcsync::request(&w.phone, &w.dev, "events", "cal-me").unwrap(), "declined");
+    assert!(w.repo.collection_prompts().is_empty(), "a round never asks again");
+    // The person asks again: pending, and the PC shows the prompt again.
+    assert_eq!(pcsync::request_again(&w.phone, &w.dev, "events", "cal-me").unwrap(), PENDING);
+    let prompts = w.repo.collection_prompts();
+    assert_eq!(prompts.len(), 1, "the PC prompts again");
+    // Allowed this time: data moves.
+    assert_eq!(w.repo.answer_collection(&w.dev, "events", true).unwrap(), GRANTED);
+    let o = pcsync::sync_now(&w.phone, Some("events"), now());
+    assert_eq!(o.len(), 1);
+    assert_eq!(o[0].state, state::SYNCED, "{o:?}");
+    assert_eq!(title(&w.phone_records, "e1").as_deref(), Some("dentist"));
+}

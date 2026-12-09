@@ -131,10 +131,17 @@ impl Armory {
         self.paths.app_dir(id)?;
         let _lock = self.lock_app(id)?;
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        let meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
-        let channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
+        let mut meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
+        let mut channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
         // KEY-MISMATCH-UPDATE-1: the entry signed by the pinned key, wherever it is listed; APP-COMPAT-1: its origin's first.
         let entry = self.update_entry_of(id, &cur, &meta)?;
+        // COLL-SYNC-12: an app installed from a folder (channel `local`) that a source offers under its pinned key: the person's
+        // Update takes the entry's default channel, in place, and the app follows that channel from then on. Only this explicit
+        // update does it; the automatic check ([`Armory::check_update`]) still leaves a folder install alone.
+        if channel == LOCAL_CHANNEL && opts.channel.is_none() && !entry.app.channels.contains_key(LOCAL_CHANNEL) {
+            channel = super::switch::default_channel(&entry.app).to_string();
+            meta.channel = channel.clone();
+        }
         let key = entry.app.public_key.trim().to_string();
         let mut aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
         // SIG-ROT-ED-1: another key than the pinned one only through a recorded rotation; anything else stays `KeyChanged`.
@@ -154,7 +161,8 @@ impl Armory {
         // An OS-owned app on a trusted developer source keeps what it kept; under the OS key the key decides.
         let carry = if meta.os_owned && !self.is_os_key(&key) { meta.kept_privileges.clone() } else { Vec::new() };
         let meta = Meta { origin: Some(self.origin_of(&entry, &feed, &plat)), ..meta };
-        self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
+        let left_folder = meta.channel != LOCAL_CHANNEL && self.local_install(id).is_some();
+        let r = self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
             // Everything up to `prepare` leaves the running app alone. A version placed by an earlier try is used as it is.
             if let Some(m) = self.staged_manifest(id, &new) {
                 return Ok(m);
@@ -171,7 +179,14 @@ impl Armory {
                 return Err(e);
             }
             Ok(manifest)
-        })
+        });
+        // COLL-SYNC-12: no longer "Local" once a folder install took its catalog entry's version (as a bundled copy does).
+        if r.is_ok() && left_folder {
+            if let Ok(d) = self.paths.app_dir(id) {
+                let _ = std::fs::remove_file(d.join(super::remove::LOCAL_MARKER));
+            }
+        }
+        r
     }
 
     /// REF-UPD-1: the state, key and version rules of [Armory::apply_version], also asked before anything is fetched.

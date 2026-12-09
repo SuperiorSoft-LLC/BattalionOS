@@ -11,6 +11,7 @@
 //! POST /v1/collections/<slug>/keep {"docs":[..]}     -> {"kept": n}
 //! POST /v1/collections/<slug>/resolve {id, rev}      -> {"state": "resolved"|"not-in-conflict"|"waiting"}
 //! POST /v1/collections/request {slug, appId}        -> {"state": "pending"|"granted"|"declined"}
+//!      ... {slug, appId, again: true}               COLL-SYNC-12: the person asks again after a decline: a new prompt
 //! <home>/sync/consent.json                          {"schema":1, "allowedOnce", "devices": {"<deviceId>": {"<slug>": consent}}}
 //! share.json "collections"                          "Sync app data with my phone": off until the first allow
 //! ```
@@ -337,7 +338,9 @@ impl Shared {
     }
 
     /// `POST /v1/collections/request`: the phone asks for `slug`. A collection no installed app offers for sync is 404.
-    fn request_collection(&self, device: &str, slug: &str, app_id: &str) -> Result<String, Response> {
+    /// COLL-SYNC-12: `again` (the person on the phone asked again: the consent sheet's Allow, Settings > Sync's on) turns a
+    /// decline into a new prompt; a phone's own rounds never send it, so a decline is never asked again by itself.
+    fn request_collection(&self, device: &str, slug: &str, app_id: &str, again: bool) -> Result<String, Response> {
         if !safe_slug(slug) {
             return Err(not_found());
         }
@@ -347,7 +350,7 @@ impl Shared {
             return Err(not_found());
         }
         if let Some(cur) = self.consent.lock().unwrap().get(device, slug) {
-            if cur.state == GRANTED || cur.state == DECLINED || cur.state == PENDING {
+            if cur.state == GRANTED || (cur.state == DECLINED && !again) || cur.state == PENDING {
                 return Ok(cur.state.clone());
             }
         }
@@ -467,7 +470,8 @@ impl Shared {
                 };
                 let slug = v.get("slug").and_then(|s| s.as_str()).unwrap_or("");
                 let app = v.get("appId").and_then(|s| s.as_str()).unwrap_or("");
-                match self.request_collection(device, slug, app) {
+                let again = v.get("again").and_then(|s| s.as_bool()).unwrap_or(false);
+                match self.request_collection(device, slug, app, again) {
                     Ok(state) => json(200, serde_json::json!({"state": state})),
                     Err(r) => r,
                 }

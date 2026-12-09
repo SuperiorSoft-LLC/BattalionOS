@@ -1004,6 +1004,9 @@ impl Armory {
     /// The entries of every paired PC, checked (module doc). Offline: the last good list, the PC marked offline and stale.
     /// No longer paired, or a wrong certificate: nothing listed, the reason in `source_errors`.
     pub(crate) fn pc_catalog(&self, out: &mut Listing, seen: &mut std::collections::BTreeSet<String>) {
+        // COLL-SYNC-12: the entries of each PC, listed after the loop: a PC that answered now before one shown from its last
+        // list (offline), so an id an old, offline PC still lists never hides the live PC's entry (pairing order otherwise).
+        let mut found: Vec<(bool, CatalogEntry)> = Vec::new();
         for src in self.pc_sources() {
             let source = src.source();
             let cache = self.catalog_cache_path(&source);
@@ -1073,13 +1076,17 @@ impl Armory {
                     continue;
                 }
                 let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
-                if !seen.insert(app.id.clone()) {
-                    out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
-                    out.others.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
-                    continue;
-                }
-                out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
+                found.push((stale, CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false }));
             }
+        }
+        found.sort_by_key(|(stale, _)| *stale);
+        for (_, e) in found {
+            if !seen.insert(e.app.id.clone()) {
+                out.rejected.push((e.app.id.clone(), format!("already listed by an earlier source (not {})", e.source)));
+                out.others.push(e);
+                continue;
+            }
+            out.apps.push(e);
         }
     }
 

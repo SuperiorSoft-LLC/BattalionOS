@@ -288,3 +288,80 @@ fn a_large_package_downloads_whole_over_the_pinned_tls() {
     a.install("big", "stable").unwrap();
     assert_eq!(w.version("big").as_deref(), Some("1.0.0"));
 }
+
+// ---- COLL-SYNC-12 (QA FAIL-2): an app the phone installed from a folder, offered by a paired PC -------------------------------
+
+/// The phone's state folder of installed app `id` (where its data lives); a marker file there proves an update kept the data.
+fn data_marker(w: &World, id: &str) -> PathBuf {
+    w.paths.data_dir(id).unwrap().join("kept.txt")
+}
+
+#[test]
+fn coll_sync_12_a_folder_installed_app_updates_in_place_from_the_pc_that_offers_it() {
+    let w = World::new("folder-upd");
+    // The phone has hello 1.0.0 from a package file (channel "local"), signed by the PC's key (a build handed over by the PC).
+    let dist = w._dir.join("handed").join("out");
+    std::fs::create_dir_all(&dist).unwrap();
+    let zip = World::zip("hello", "1.0.0");
+    let pkg = dist.join(format!("hello-1.0.0-{}.bosapp", platform_key()));
+    std::fs::write(&pkg, &zip).unwrap();
+    std::fs::write(dist.join(format!("hello-1.0.0-{}.bosapp.minisig", platform_key())), pc_mock::sign(&w.pc_key, &zip)).unwrap();
+    std::fs::write(dist.join("public.key"), format!("untrusted comment: pc\n{}\n", pub_b64(&w.pc_key))).unwrap();
+    let a = w.armory();
+    a.install_from_path(&pkg, &battalion_host::armory::FolderOptions { allow_unsigned: true, replace_catalog: true }).unwrap();
+    assert_eq!(a.installed().unwrap()[0].channel.as_deref(), Some("local"));
+    let marker = data_marker(&w, "hello");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "mine").unwrap();
+    // The paired PC offers 1.1.0 of it (stable).
+    w.publish("hello", "1.1.0");
+    let pc = w.pc();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    let l = a.catalog().unwrap();
+    assert!(l.apps.iter().any(|e| e.app.id == "hello" && e.source.starts_with("pc:")), "listed from the PC: {:?}", l.rejected);
+    // The person taps Update: it updates in place (QA: "app battalion-calendar has no channel local").
+    a.update("hello", &UpdateOptions::default()).unwrap();
+    assert_eq!(w.version("hello").as_deref(), Some("1.1.0"));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "mine", "the app's data is kept");
+    // From then on it follows the PC's channel (a later PC version is a plain update).
+    assert_eq!(a.installed().unwrap()[0].channel.as_deref(), Some("stable"));
+    assert!(a.local_install("hello").is_none(), "no longer marked Local");
+    // Nothing updates a folder install by itself: the automatic check still leaves it alone until the person updates.
+}
+
+#[test]
+fn coll_sync_12_a_pc_that_answers_lists_its_app_before_a_stale_pc_that_lists_the_same_id() {
+    let w = World::new("two-pcs");
+    // An older PC paired first (another key), listing hello; it then goes offline: the phone keeps its last list.
+    let old_repo = w._dir.join("old-pc-my-apps");
+    std::fs::create_dir_all(&old_repo).unwrap();
+    let old_key = SigningKey::from_bytes(&[7; 32]);
+    publish(&old_repo, "hello", "Hello", "1.0.0", &platform_key(), &World::zip("hello", "1.0.0"), &old_key, &old_key);
+    let old = MockPc::start("127.0.0.1:0", old_repo, "Test PC", &pub_b64(&old_key), CODE);
+    let a = w.armory();
+    let first = a.pc_pair(&old.payload(&[old.endpoint()]), "Pixel").unwrap();
+    // Each mock names its first phone `dev1`; a real PC's ids differ, so this one is renamed (os.json, secret, the mock).
+    let os = std::fs::read_to_string(w.paths.os_json()).unwrap().replace(&format!("\"{}\"", first.id), "\"oldpc\"");
+    std::fs::write(w.paths.os_json(), os).unwrap();
+    let keys = w.paths.root().join("keys").join("pc-sources");
+    std::fs::rename(keys.join(format!("{}.secret", first.id)), keys.join("oldpc.secret")).unwrap();
+    {
+        let mut st = old.state.lock().unwrap();
+        let secret = st.devices.remove(&first.id).unwrap();
+        st.devices.insert("oldpc".into(), secret);
+    }
+    let old_src = a.pc_sources().into_iter().find(|s| s.id == "oldpc").expect("renamed");
+    assert!(a.catalog().unwrap().apps.iter().any(|e| e.source == "pc:oldpc"), "the old PC listed hello");
+    old.stop();
+    drop(old);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The PC the person uses now publishes hello too.
+    w.publish("hello", "1.1.0");
+    let pc = w.pc();
+    let src = a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    assert_ne!(old_src.id, src.id);
+    let l = a.catalog().unwrap();
+    let e = l.apps.iter().find(|e| e.app.id == "hello").expect("listed");
+    assert_eq!(e.source, format!("pc:{}", src.id), "the PC that answered lists it, not the stale one");
+    assert!(l.others.iter().any(|o| o.app.id == "hello" && o.source == format!("pc:{}", old_src.id)), "the stale PC's entry is kept as another source");
+}

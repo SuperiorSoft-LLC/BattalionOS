@@ -277,10 +277,24 @@ pub fn check_pc(paths: &Paths, pc: &str) -> Result<bool, PcCallError> {
 /// `POST /v1/collections/request`. Answers the consent: pending (the PC asks the person), granted or declined. A
 /// collection the PC does not offer (no installed app there syncs it) is refused in one sentence.
 pub fn request(paths: &Paths, pc: &str, slug: &str, app_id: &str) -> Result<String, PcCallError> {
+    ask(paths, pc, slug, app_id, false)
+}
+
+/// COLL-SYNC-12: the person asks again (the sheet's Allow, Settings > Sync's on): like [`request`], and a collection the PC
+/// declined before is asked anew there (the PC prompts again). Only a person's tap calls this, never a round.
+pub fn request_again(paths: &Paths, pc: &str, slug: &str, app_id: &str) -> Result<String, PcCallError> {
+    ask(paths, pc, slug, app_id, true)
+}
+
+fn ask(paths: &Paths, pc: &str, slug: &str, app_id: &str, again: bool) -> Result<String, PcCallError> {
     if !collsync::safe_slug(slug) {
         return Err(PcCallError::Refused(format!("{slug:?} is not a collection name")));
     }
-    let r = pc_call(paths, pc, "POST", "v1/collections/request", Some(&serde_json::json!({"slug": slug, "appId": app_id})));
+    let mut body = serde_json::json!({"slug": slug, "appId": app_id});
+    if again {
+        body["again"] = true.into();
+    }
+    let r = pc_call(paths, pc, "POST", "v1/collections/request", Some(&body));
     let consent = match r {
         Ok(v) => v.get("state").and_then(|s| s.as_str()).filter(|s| [PENDING, GRANTED, DECLINED].contains(s)).unwrap_or(PENDING).to_string(),
         Err(PcCallError::Status(404, _)) => return Err(PcCallError::Status(404, "your PC has no app that syncs this; install the app there first".into())),

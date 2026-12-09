@@ -25,6 +25,23 @@ pub fn sync_notices(paths: &Paths, notices_json: &str, now: u64) -> Value {
     json!({"outcomes": outcomes, "ack": ack})
 }
 
+/// COLL-SYNC-12: one pass of the phone's scheduler at `now` (ms): the debounced local changes that are due, one round per
+/// linked PC each (back-off kept). Cheap when nothing is due (one read of `sync/client.json`).
+pub fn scheduler_tick(paths: &Paths, now: u64) -> Vec<pcsync::Outcome> {
+    pcsync::run_due(paths, now)
+}
+
+/// COLL-SYNC-12: the scheduler thread of the running OS: a pass every `sync.scanDebounceMs` (read each time, so a changed
+/// setting applies). A panic in one pass is caught; the next pass runs.
+pub fn start_scheduler(paths: Paths) {
+    std::thread::spawn(move || loop {
+        let wait = battalion_host::collsync::Settings::load(&paths).scan_debounce_ms.max(1);
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let p = paths.clone();
+        let _ = std::panic::catch_unwind(move || scheduler_tick(&p, battalion_host::collsync::now_ms()));
+    });
+}
+
 /// The JNI string form: always valid JSON, `{"outcomes":[],"ack":[]}` on a panic.
 pub fn sync_notices_text(home: &str, notices_json: &str) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -51,6 +68,10 @@ mod tests {
         let v = sync_notices(&paths, &other, 1);
         assert_eq!(v["ack"], json!([]));
         assert_eq!(v["outcomes"], json!([]));
+        // COLL-SYNC-12: a scheduler pass with a change marked and no PC linked runs no round and does not fail.
+        pcsync::local_change(&paths, "events", 1);
+        assert!(scheduler_tick(&paths, 1).is_empty(), "not quiet long enough yet, and no PC");
+        assert!(scheduler_tick(&paths, 1 + battalion_host::collsync::Settings::default().scan_debounce_ms).is_empty());
         let text = sync_notices_text(&dir.to_string_lossy(), "nope");
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"outcomes": [], "ack": []}));
         let _ = std::fs::remove_dir_all(&dir);

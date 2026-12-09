@@ -462,6 +462,8 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
                 }
             }
         }
+        // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (pcsync::run_due).
+        let touched = if phone_scope_only() { crate::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
         let out = blocking(move || -> R<Value> {
             use battalion_host::fs::{Fs, UNWATCH, WATCH};
             let err = |e: battalion_host::fs::FsError| format!("{e} [{}]", e.code());
@@ -483,6 +485,9 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
             }
         })
         .await??;
+        for slug in &touched {
+            battalion_host::armory::pcsync::local_change(&host.paths, slug, battalion_host::collsync::now_ms());
+        }
         if cmd == battalion_host::fs::WATCH {
             fs_poller(app, host.paths.clone());
         }

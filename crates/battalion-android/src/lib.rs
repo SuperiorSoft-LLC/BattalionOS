@@ -107,6 +107,19 @@ pub fn run() {
             // PHONE-ARMORY-1: the Armory app's page calls (as on the desktop) and "Repair Armory" from the OS's own copy.
             os_frame_armory,
             os_armory_repair,
+            // COLL-SYNC-12: collection sync on the phone, the desktop's own commands (one source, battalion-desktop/src/sync_cmds.rs):
+            // the consent sheet an opened app asks (`os_sync_sheet` runs pcsync::on_app_open), Settings > Sync, the pick sheet,
+            // deleted/Restore, the off switch and Sync now. The ACL already grants them (the shared COMMANDS list).
+            battalion_desktop::sync_cmds::os_sync_status,
+            battalion_desktop::sync_cmds::os_sync_set_share,
+            battalion_desktop::sync_cmds::os_sync_set,
+            battalion_desktop::sync_cmds::os_sync_consent,
+            battalion_desktop::sync_cmds::os_sync_sheet,
+            battalion_desktop::sync_cmds::os_sync_now,
+            battalion_desktop::sync_cmds::os_sync_conflicts,
+            battalion_desktop::sync_cmds::os_sync_resolve,
+            battalion_desktop::sync_cmds::os_sync_deleted,
+            battalion_desktop::sync_cmds::os_sync_restore,
             selfupdate::os_update_state,
             selfupdate::os_update_check,
             selfupdate::os_update_install,
@@ -199,6 +212,10 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(every));
                 }
             });
+            // COLL-SYNC-12: the phone's own sync rounds: a change an app made in a collection (marked by os_frame_fs) goes to each
+            // linked PC once it has been quiet for sync.scanDebounceMs, and a round that could not reach a PC is tried again on its
+            // back-off (pcsync::run_due). PC changes come by the pc.collection notice job (PcNotices.kt) and when an app opens.
+            collsync_jni::start_scheduler(app.state::<Host>().paths.clone());
             // WINDOW-MODEL-2: the shell window is built by the one OS window builder (os_window.rs), like every desktop window.
             // On a phone the builder sets no icon (a desktop-only call), so the window is the same as before.
             battalion_desktop::os_window::builder(app, battalion_desktop::access::MAIN, WebviewUrl::App("index.html".into()), None)?.build()?;

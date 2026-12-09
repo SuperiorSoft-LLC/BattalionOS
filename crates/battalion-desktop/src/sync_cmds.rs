@@ -104,7 +104,7 @@ pub async fn os_sync_set(window: WebviewWindow, host: State<'_, Host>, side: Str
     let (paths, pc) = (host.paths.clone(), host.pc_repo.clone());
     blocking(move || match (side.as_str(), on) {
         ("pc", on) => pc.set_collection(&device, &slug, on).map(|s| json!({"state": s})).map_err(|e| e.to_string()),
-        (_, true) => pcsync::request(&paths, &device, &slug, &app_id.unwrap_or_default()).map(|s| json!({"state": s})).map_err(|e| format!("{e:?}")),
+        (_, true) => pcsync::request_again(&paths, &device, &slug, &app_id.unwrap_or_default()).map(|s| json!({"state": s})).map_err(|e| format!("{e:?}")),
         (_, false) => {
             pcsync::turn_off(&paths, &device, &slug);
             Ok(json!({"state": pcsync::OFF}))
@@ -120,7 +120,7 @@ pub async fn os_sync_consent(window: WebviewWindow, host: State<'_, Host>, pc: S
     let paths = host.paths.clone();
     blocking(move || {
         if allow {
-            pcsync::request(&paths, &pc, &slug, &app_id).map(|s| json!({"state": s})).map_err(|e| format!("{e:?}"))
+            pcsync::request_again(&paths, &pc, &slug, &app_id).map(|s| json!({"state": s})).map_err(|e| format!("{e:?}"))
         } else {
             pcsync::not_now(&paths, &pc, &slug);
             Ok(json!({"state": pcsync::NOT_NOW}))
