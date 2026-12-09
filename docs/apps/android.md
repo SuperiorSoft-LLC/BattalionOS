@@ -132,3 +132,38 @@ Tailscale address to that loopback port and advertise it:
 3. Pair the phone again (Tailscale on the phone too). The code names the advertised address first, then `127.0.0.1`.
 
 The TLS stays pinned end to end: the forwarder only passes the bytes on.
+
+## BattalionOS itself from the PC (PHONE-LOCAL-UPD-2)
+
+The phone's OS update reads two sources: each paired PC first, then the release feed (`os-feed.json`). The highest version
+offered wins and its APK is read from the source that offered it. Whatever the source, the feed's `versionCode` must be
+above the installed one, the APK must match the feed's `sha256`, and Android itself checks that the APK is signed with the
+installed app's certificate, so the update is in place and keeps the data.
+
+On the PC, put the build in any of its local repos (Armory > Local repos), in the same layout as the desktop's local OS
+channel (`os/latest.json`):
+
+```text
+<repo>/os/android.json           {"version": "0.1.23", "versionCode": 123, "url": "android/BattalionOS_0.1.23_arm64.apk", "sha256": "<hex>"}
+<repo>/os/android/BattalionOS_0.1.23_arm64.apk
+```
+
+The PC serves it to its paired devices over the pairing's pinned TLS and bearer (pcrepo, `server.rs` / `repo.rs`):
+`GET /v1/os/<name>.json` is the newest `os/<name>.json` across the PC's local repos, with its relative package urls
+rewritten to `/v1/<prefix>os/<path>`; `GET /v1/os/<path>` and `/v1/repos/<slug>/os/<path>` serve an OS package (`.apk`,
+`.msi`, `.exe`, `.sig`, `.minisig`, `.sha256`) from inside `os/`. Nothing there is about phones: a device asks for the feed
+name it reads. "Share my local repos" does not apply (that switch is about apps); the phone checks what it installs.
+A paired PC's feed may only name files of that same PC.
+
+A signed APK for this comes from `android-release.yml` run by hand with `publish=false`: the same build and the same release
+keystore secrets, and nothing published (no GitHub release, no feed upload). The workflow artifact holds the APK, its
+`.sha256` and an `android.json` already in the layout above:
+
+```text
+gh workflow run android-release.yml --ref <branch> -f version=0.1.23 -f version_code=123 -f publish=false
+gh run download <run id> -n BattalionOS_0.1.23_arm64
+```
+
+A phone running a build from before this (0.1.22 and older) reads only the release feed, so its first build with the PC
+source is installed with Android's own package installer from the APK file (same app id and key: an in-place update, data
+kept). After that, every build arrives through Armory > the OS row > Update.
