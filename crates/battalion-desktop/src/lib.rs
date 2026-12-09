@@ -28,6 +28,8 @@ pub mod windows;
 
 #[cfg(feature = "gui")]
 pub mod commands;
+#[cfg(feature = "gui")]
+pub mod sync_cmds;
 #[cfg(feature = "dev")]
 pub mod devmode;
 #[cfg(all(feature = "gui", not(target_os = "android")))]

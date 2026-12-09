@@ -623,3 +623,8 @@ pub fn status(paths: &Paths, registry: &BTreeMap<String, Collection>) -> Vec<Lin
     }
     out
 }
+
+/// Settings > Sync on the phone: turn sync of `slug` with `pc` off (both copies stay; asking again is the way back).
+pub fn turn_off(paths: &Paths, pc: &str, slug: &str) {
+    set_link(paths, pc, slug, |l| l.consent = OFF.into());
+}

@@ -592,3 +592,17 @@ export function normalizeCatalog(c: Catalog): Catalog {
 }
 
 export const errText = (e: unknown): string => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
+
+/** COLL-SYNC-7: the `os_sync_*` calls of Settings > Sync, absent in a browser or an older host. */
+export const syncApi: import("./sync").SyncApi = {
+  status: () => call("os_sync_status"),
+  setShare: (on) => call("os_sync_set_share", { on }),
+  set: (side, device, slug, on, appId) => call("os_sync_set", { side, device, slug, on, appId }),
+  consent: (pc, slug, appId, allow) => call("os_sync_consent", { pc, slug, appId, allow }),
+  sheet: (appId, appName) => call("os_sync_sheet", { appId, appName }),
+  now: (slug) => call("os_sync_now", { slug }),
+  conflicts: (peer, slug) => call("os_sync_conflicts", { peer, slug }),
+  resolve: (peer, slug, id, pick, fields) => call("os_sync_resolve", { peer, slug, id, pick, fields }),
+  deleted: (slug) => call("os_sync_deleted", { slug }),
+  restore: (slug, id) => call("os_sync_restore", { slug, id }),
+};

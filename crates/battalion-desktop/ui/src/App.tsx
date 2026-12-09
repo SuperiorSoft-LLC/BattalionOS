@@ -33,6 +33,9 @@ import { ResizeEdges, TitleBar } from "./TitleBar";
 import { cleanInset, NO_INSET, SHELL_CLASS, shellStyle } from "./shellLayout";
 import { PersonalPrompt } from "./PersonalPrompt";
 import { CollectionPrompt } from "./CollectionPrompt";
+import { SyncConsentSheet } from "./SyncConsentSheet";
+import { syncApi } from "./os";
+import type { SyncSheetEntry } from "./sync";
 import { ActionPrompt } from "./ActionPrompt";
 import { ActionPromptPhone } from "./ActionPrompt.phone";
 import type { ActionOffer, CollectionRequest, PersonalOffer } from "./os";
@@ -343,7 +346,13 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   // The slot the float layer gives each windowed main window (AppFrames puts the app's frame there).
   const [mainSlots, setMainSlots] = useState<Record<string, HTMLElement | null>>({});
   const onMainSlot = useCallback((wid: string, el: HTMLElement | null) => setMainSlots((s) => (s[wid] === el ? s : { ...s, [wid]: el })), []);
-  const showNow = (id: string) => void show(id).catch((e) => setNotice(`Could not open ${id}: ${errText(e)}`));
+  // COLL-SYNC-7 (phone): the consent sheet of an app that just opened ("<App> wants your PC's <title>. Sync <title> with <PC>?").
+  const [syncSheet, setSyncSheet] = useState<SyncSheetEntry[]>([]);
+  const askSync = useCallback((id: string, name: string) => {
+    if (!phone) return;
+    syncApi.sheet(id, name).then((e) => e.length && setSyncSheet((q) => [...q, ...e]), () => undefined);
+  }, [phone]);
+  const showNow = (id: string) => void show(id).then(() => askSync(id, id), (e) => setNotice(`Could not open ${id}: ${errText(e)}`));
   const showRef = useRef(showNow);
   showRef.current = showNow;
   const minimize = useCallback((id: string) => { if (!mainCall(id, "os_win_minimize")) dispatch({ type: "view-minimize", id }); }, [mainCall]);
@@ -770,7 +779,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         {armory && <Armory m={m} pairOffer={pairOffer} pcTab={pcTab} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), developerInstalls: os.developerInstalls ? (on) => os.developerInstalls!(on) : undefined, changed: () => void loadCatalog(), approvals: os.pcApprovals && os.pcApprovalAnswer ? () => setApproval({ rid: "", n: Date.now() }) : undefined, notices: noticesBridge ? { state: noticesState, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }), pick: packageBridge ? () => packageBridge.pick() : undefined, incoming: pkgIn } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, switchSource: os.switchSource ? switchSource : undefined, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onBuiltinArmory={manager ? openPanel : undefined} onConnectPc={phone ? connectPc : undefined} onCheckOs={checkOs} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} onLock={ks.status?.unlocked ? () => void ks.lockNow().catch((e) => setNotice(`Could not lock the keystore: ${errText(e)}`)) : undefined} tray={<>{!phone && <OsNoticeTray n={osNotices} />}<LockButton ks={ks} phone={phone} /></>} />
-      {settings && <PhoneSettings open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} net={phone ? undefined : os.net} path={phone ? undefined : os.path} onCheckOs={checkOs} />}
+      {syncSheet[0] && <SyncConsentSheet api={syncApi} entry={syncSheet[0]} done={(sent) => { const e0 = syncSheet[0]!; setNotice(sent ? `Asked ${e0.pcName} to sync ${e0.title}` : null, "ok"); setSyncSheet((q) => q.slice(1)); }} />}
+      {settings && <PhoneSettings sync={syncApi} open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} net={phone ? undefined : os.net} path={phone ? undefined : os.path} onCheckOs={checkOs} />}
       {ks.sheet && <KeystoreView key={ks.sheet.kind} ks={ks} />}
       {!ks.sheet && netAsk.current && <NetOriginSheet key={netAsk.current.rid} req={netAsk.current} answer={netAsk.answer} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
