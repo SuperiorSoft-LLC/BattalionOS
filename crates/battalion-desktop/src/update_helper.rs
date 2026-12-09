@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn the_default_home_updates_forward_only() {
-        let p = plan_at(r"C:\USERS\U\appdata\local\superiorsoft\battalionos\","0.2.18", "0.2.19");
+        let p = plan_at(r"D:\DATA\superiorsoft\battalionos\", "0.2.18", "0.2.19");
         assert!(preflight(&p, Some(Path::new(DEF)), false, false).is_ok(), "case, slash and trailing slash do not matter");
         let d = plan_at(DEF, "0.2.20-dev.1", "0.2.18");
         assert!(preflight(&d, Some(Path::new(DEF)), false, false).unwrap_err().contains("older"));
