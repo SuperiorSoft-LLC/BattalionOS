@@ -83,7 +83,7 @@ describe("the shell wires it", () => {
   });
   it("App draws the toasts and the tray bell on the desktop only (the phone keeps its own view)", () => {
     const app = appSrc;
-    expect(app).toContain("useOsNotices(os, !phone, setNotice)");
+    expect(app).toContain("useOsNotices(os, !phone, setNotice, () => openSyncRef.current())");
     expect(app).toContain("{!phone && <OsNoticeToasts n={osNotices} />}");
     expect(app).toContain("{!phone && <OsNoticeTray n={osNotices} />}");
   });
