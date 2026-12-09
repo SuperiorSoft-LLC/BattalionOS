@@ -10,6 +10,7 @@ pub mod appstore;
 pub mod armory;
 pub mod boot;
 pub mod caps;
+pub mod collections;
 pub mod dev;
 pub mod firstrun;
 pub mod fs;

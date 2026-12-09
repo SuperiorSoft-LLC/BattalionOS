@@ -395,7 +395,17 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
     // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
     if let Err(e) = allowed(&host, &id, cmd).await {
         if !OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
-            return Err(e);
+            // COLL-SYNC-2: without the whole-root permission, an app still has its declared collections.
+            let (paths, id2, args2) = (host.paths.clone(), id.clone(), args.clone());
+            blocking(move || -> R<()> {
+                let declared = crate::host::manifest_of(&paths, &id2)?.collections;
+                if declared.is_empty() {
+                    return Err(e);
+                }
+                let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+                crate::frame_calls::collection_call(&id2, &declared, &fs, cmd, &args2)
+            })
+            .await??;
         }
     }
     let paths = host.paths.clone();

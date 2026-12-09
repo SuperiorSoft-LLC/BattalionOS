@@ -92,6 +92,7 @@ export function PcApprovalSheet({ api, rid, onClose, onDone }: { api: ApprovalAp
             </ul>
           )}
         </div>
+        {req.uses?.map((title, i) => <p key={i}>Uses: {title}</p>)}
         <p className="text-xs text-muted-foreground">Your answer is signed by this phone and checked by your PC before anything is installed.</p>
         {error && <RefusalBanner text={error} onDismiss={() => setError(null)} />}
       </div>

@@ -11,6 +11,8 @@ export interface PcApproval {
   rid: string;
   appId: string;
   name: string;
+  /** COLL-SYNC-2: titles of the collections the app declares. */
+  uses?: string[];
   agent: string;
   version: string;
   kind: "new" | "update";
