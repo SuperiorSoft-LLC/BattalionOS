@@ -13,6 +13,13 @@ try {
     foreach ($id in $ids) { foreach ($f in "$id-1.2.0-android-aarch64.bosapp", "$id-1.2.0-android-aarch64.bosapp.minisig") { Set-Content (Join-Path $tmp $f) 'x' } }
     $o = & pwsh -NoProfile -File $check -Dir $tmp 2>&1
     Assert ($LASTEXITCODE -eq 0) "every bundled app with its signature passes ($o)"
+    # PHONE-LOCAL-UPD-2: a pre-release package (armory-1.4.0-dev.1-android-aarch64.bosapp) is carried too.
+    $pre = Join-Path ([IO.Path]::GetTempPath()) "carried-test-pre-$PID"
+    New-Item -ItemType Directory -Force $pre | Out-Null
+    foreach ($id in $ids) { foreach ($f in "$id-1.4.0-dev.1-android-aarch64.bosapp", "$id-1.4.0-dev.1-android-aarch64.bosapp.minisig") { Set-Content (Join-Path $pre $f) 'x' } }
+    $o = & pwsh -NoProfile -File $check -Dir $pre 2>&1
+    Assert ($LASTEXITCODE -eq 0) "a pre-release version passes ($o)"
+    Remove-Item -Recurse -Force $pre
     $o = & pwsh -NoProfile -File $check -Dir $tmp -Platform windows-x86_64 2>&1
     Assert ($LASTEXITCODE -ne 0) 'android packages do not pass for windows-x86_64'
     Remove-Item (Join-Path $tmp "$($ids[0])-1.2.0-android-aarch64.bosapp.minisig")
