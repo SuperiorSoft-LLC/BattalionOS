@@ -517,11 +517,8 @@ mod release_tests {
     use battalion_host::armory::devicekey::DeviceKey;
     use battalion_host::armory::pack::{pack, PackOptions};
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bos-pack-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(name: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("bos-pack-{name}"))
     }
 
     fn sample(dir: &Path, perms: &str) -> PathBuf {
@@ -538,19 +535,21 @@ mod release_tests {
         app
     }
 
-    fn packed(name: &str, perms: &str) -> (PathBuf, PathBuf) {
+    /// The scratch folder (keep it alive while the paths are used), the app and the pack output.
+    fn packed(name: &str, perms: &str) -> (crate::test_dir::TestDir, PathBuf, PathBuf) {
         let d = tmp(name);
         let app = sample(&d, perms);
         let mut o = PackOptions::new(&app, d.join("out"));
         o.base_url = Some("https://github.com/someone/sample-app/releases/download/bos-stable/".into());
         o.platforms = vec!["windows-x86_64".into()];
         pack(&o, &DeviceKey::generate().unwrap()).unwrap();
-        (app, d.join("out"))
+        let out = d.join("out");
+        (d, app, out)
     }
 
     #[test]
     fn the_entry_comes_from_app_json_the_feed_and_the_key() {
-        let (app, out) = packed("submit-ok", r#""network""#);
+        let (_dir, app, out) = packed("submit-ok", r#""network""#);
         let mut o = SubmitOptions::new(&app);
         o.release_dir = Some(out.clone());
         o.summary = Some("A sample.".into());
@@ -569,7 +568,7 @@ mod release_tests {
 
     #[test]
     fn a_changed_package_is_refused() {
-        let (app, out) = packed("submit-tamper", "");
+        let (_dir, app, out) = packed("submit-tamper", "");
         let pkg = out.join("sample-app-0.2.0-windows-x86_64.bosapp");
         let mut b = std::fs::read(&pkg).unwrap();
         let n = b.len();
@@ -583,7 +582,7 @@ mod release_tests {
 
     #[test]
     fn another_key_is_refused() {
-        let (app, out) = packed("submit-key", "");
+        let (_dir, app, out) = packed("submit-key", "");
         let mut o = SubmitOptions::new(&app);
         o.release_dir = Some(out);
         o.public_key = Some(DeviceKey::generate().unwrap().public_line());
@@ -593,7 +592,7 @@ mod release_tests {
 
     #[test]
     fn a_privileged_permission_is_refused() {
-        let (app, out) = packed("submit-priv", r#""armory.manage""#);
+        let (_dir, app, out) = packed("submit-priv", r#""armory.manage""#);
         let mut o = SubmitOptions::new(&app);
         o.release_dir = Some(out);
         let e = prepare(&o).unwrap_err().to_string();

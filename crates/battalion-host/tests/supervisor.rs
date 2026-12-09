@@ -31,14 +31,15 @@ fn fast() -> Settings {
 
 struct Home {
     paths: Paths,
+    /// The scratch folder, removed when the home is dropped (after `paths`, declared first).
+    _dir: common::TestDir,
 }
 impl Home {
     fn new(name: &str) -> Home {
-        let d = std::env::temp_dir().join(format!("bos-sup-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = common::TestDir::new(&format!("bos-sup-{name}"));
         let paths = Paths::new(&d);
         paths.ensure().unwrap();
-        Home { paths }
+        Home { paths, _dir: d }
     }
     /// Install the demo library as `id`. `args` pick the demo mode.
     fn install(&self, id: &str, args: &[&str], ready_timeout_ms: u64) {

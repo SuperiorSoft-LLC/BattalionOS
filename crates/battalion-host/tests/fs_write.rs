@@ -6,20 +6,11 @@ use battalion_host::fs::{permission_for, Fs, FsError, Settings, Watches, COMMAND
 use serde_json::json;
 use std::path::Path;
 
+mod common;
+use common::dir_link;
+
 fn fs_in(dir: &Path) -> Fs {
     Fs::with_root(&dir.join("root"), None, Settings::default()).unwrap()
-}
-
-/// A junction on Windows (no admin needed), a symlink elsewhere. False if not possible here.
-fn dir_link(link: &Path, target: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().map(|o| o.status.success()).unwrap_or(false)
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -92,7 +83,8 @@ fn escape_on_either_end_is_refused() {
         }
     }
     // Through a junction out: writing, making, renaming into and copying out of it are all refused.
-    if dir_link(&fs.root().join("out"), &outside) {
+    // TEST-HYGIENE-1: only where this host can make AND follow a junction (else the probe prints why it is skipped).
+    if common::dir_links_work() && dir_link(&fs.root().join("out"), &outside) {
         for (cmd, args) in [
             ("os_fs_write", json!({"path": "out/new.txt", "data": "x"})),
             ("os_fs_mkdir", json!({"path": "out/d"})),

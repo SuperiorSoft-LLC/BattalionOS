@@ -230,8 +230,7 @@ mod tests {
 
     #[test]
     fn carried_packages_are_staged_updated_and_pruned() {
-        let root = std::env::temp_dir().join(format!("bos-carried-{}-{}", std::process::id(), line!()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_dir::TestDir::new("bos-carried");
         let dir = root.join("bundled");
         let a1: &[(&str, &[u8])] = &[("armory-1.2.0-android-aarch64.bosapp", b"pkg"), ("armory-1.2.0-android-aarch64.bosapp.minisig", b"sig")];
         assert_eq!(stage_carried(&dir, a1).unwrap(), 2);
@@ -257,7 +256,6 @@ mod tests {
         for bad in ["../x.bosapp", "a/b.bosapp", "x.exe", ""] {
             assert!(stage_carried(&dir, &[(bad, b"z")]).is_err(), "{bad}");
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

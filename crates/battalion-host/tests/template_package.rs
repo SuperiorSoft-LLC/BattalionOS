@@ -21,9 +21,8 @@ fn fixture() -> std::path::PathBuf {
 }
 
 /// The fixture laid out as a local repo (what a publish writes), its urls pointing at the copied files.
-fn world(name: &str, tamper: bool) -> (std::path::PathBuf, Paths) {
-    let root = std::env::temp_dir().join(format!("bos-template-pkg-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn world(name: &str, tamper: bool) -> (common::TestDir, Paths) {
+    let root = common::TestDir::new(&format!("bos-template-pkg-{name}"));
     let paths = Paths::new(root.join("home"));
     paths.ensure().unwrap();
     // A local repo is read only with the device's key in place (here: the template's throwaway key).

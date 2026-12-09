@@ -10,3 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 # APP-COMPAT-1: engines.battalionos ranges (already in the workspace lock).
 semver = "1"
+
+[dev-dependencies]
+# TEST-HYGIENE-1: test scratch folders that remove themselves.
+tempfile = "3"

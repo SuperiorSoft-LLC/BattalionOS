@@ -39,6 +39,8 @@ pub mod supervisor;
 pub mod uiport;
 pub mod win32;
 pub mod worker;
+#[cfg(test)]
+pub(crate) mod test_dir;
 
 pub use journal::{Journal, JournalEntry, Pending};
 pub use lock::{Lock, LockError};

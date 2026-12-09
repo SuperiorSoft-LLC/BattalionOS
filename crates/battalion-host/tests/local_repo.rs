@@ -51,15 +51,14 @@ fn file_url(p: &Path) -> String {
 }
 
 struct World {
-    root: PathBuf,
+    root: common::TestDir,
     paths: Paths,
     device: SigningKey,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-localrepo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-localrepo-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         let device = SigningKey::from_bytes(&[42; 32]);

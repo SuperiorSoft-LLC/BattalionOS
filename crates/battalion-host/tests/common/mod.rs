@@ -7,6 +7,11 @@ use battalion_host::supervisor::{Settings, Supervisor};
 use battalion_host::Paths;
 use std::path::{Path, PathBuf};
 
+/// TEST-HYGIENE-1: every scratch folder of a host test is a `TestDir` (removed on drop, under TMP/TEMP).
+#[path = "../../src/test_dir.rs"]
+mod test_dir;
+pub use test_dir::TestDir;
+
 /// The fixture OS program: answers to the worker argument like the real OS.
 pub fn fixture_os() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_bos-fixture-os"))
@@ -143,5 +148,42 @@ pub fn parent_of(pid: u32) -> Option<u32> {
     {
         let out = std::process::Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().ok()?;
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    }
+}
+
+/// A directory link `link` -> `target`: a junction on Windows (no admin needed), a symlink elsewhere. False if not possible.
+pub fn dir_link(link: &Path, target: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().map(|o| o.status.success()).unwrap_or(false)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+}
+
+/// TEST-HYGIENE-1: can this host make a directory link AND follow it? Some hosts (a sandbox, a filesystem without reparse
+/// points, a policy that blocks junction traversal) make the junction but cannot open a file through it; a test that
+/// proves links are refused would then fail for the wrong reason. Probes in a scratch folder of its own; when the answer
+/// is no it prints why, so the caller's skip is visible in the test output.
+pub fn dir_links_work() -> bool {
+    let t = TestDir::new("bos-linkprobe");
+    let target = t.join("target");
+    let link = t.join("link");
+    if std::fs::create_dir(&target).and_then(|_| std::fs::write(target.join("probe.txt"), "probe")).is_err() {
+        eprintln!("skipped: cannot write the link probe in {}", t.display());
+        return false;
+    }
+    if !dir_link(&link, &target) {
+        eprintln!("skipped: this host cannot make a directory link (junction on Windows, symlink elsewhere)");
+        return false;
+    }
+    match std::fs::read_to_string(link.join("probe.txt")) {
+        Ok(s) if s == "probe" => true,
+        r => {
+            eprintln!("skipped: this host makes directory links but cannot follow them ({r:?}); the link tests run where links work");
+            false
+        }
     }
 }

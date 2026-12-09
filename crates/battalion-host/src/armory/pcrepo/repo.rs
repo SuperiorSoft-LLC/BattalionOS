@@ -319,8 +319,7 @@ mod tests {
 
     #[test]
     fn a_later_repo_wins_an_id_only_with_a_strictly_newer_version() {
-        let root = std::env::temp_dir().join(format!("bos-pcrepo-shadow-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_dir::TestDir::new("bos-pcrepo-shadow");
         let (mine, dev) = (root.join("my-apps"), root.join("dev"));
         repo(&mine, "DEVICE", &[("cal", "0.2.1"), ("same", "1.0.0"), ("older", "2.0.0"), ("only-mine", "1.0.0")]);
         repo(&dev, "TEST", &[("cal", "0.3.1"), ("same", "1.0.0"), ("older", "1.9.0"), ("only-dev", "0.1.0")]);
@@ -345,6 +344,5 @@ mod tests {
         std::fs::write(dev.join("apps").join("cal").join("stable.json"), b"{").unwrap();
         let got = listed(&catalog_of(&repos, Some("DEVICE"), 1 << 20).unwrap());
         assert!(got.iter().any(|(i, u)| i == "cal" && u == "apps/cal/stable.json"), "{got:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

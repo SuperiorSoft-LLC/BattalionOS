@@ -123,10 +123,12 @@ fn answer(yes: bool) -> Arc<Answer> {
     Arc::new(Answer { yes, asked: AtomicUsize::new(0) })
 }
 
-fn temp_home() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bos-test-ssh-{}", rand_hex())).join("ssh");
+/// TEST-HYGIENE-1: the guard removes the folder when dropped (also on a panic), under TMP/TEMP; keep it alive for the test.
+fn temp_home() -> (tempfile::TempDir, PathBuf) {
+    let t = tempfile::Builder::new().prefix("bos-test-ssh-").tempdir().unwrap();
+    let d = t.path().join("ssh");
     std::fs::create_dir_all(&d).unwrap();
-    d
+    (t, d)
 }
 
 fn tofu(home: &PathBuf, a: &Arc<Answer>) -> HostKeyPolicy {
@@ -148,7 +150,7 @@ async fn key_login_tofu_direct_tcpip_and_http() {
     let sshd = Sshd::start();
     let signer = Arc::new(MemorySigner::generate("battalionos:test-device"));
     sshd.authorize(&signer.public_key_openssh());
-    let home = temp_home();
+    let (_tmp, home) = temp_home();
     let auth = SshAuth::Key(signer.clone());
     let opts = ConnectOptions::default();
 
@@ -199,7 +201,7 @@ async fn host_key_refusals_are_hard_stops() {
     let opts = ConnectOptions::default();
 
     // Declined at TOFU: refused, nothing written.
-    let home = temp_home();
+    let (_tmp, home) = temp_home();
     let r = SshConnection::connect(&sshd.target(), &auth, tofu(&home, &answer(false)), &opts).await;
     assert!(matches!(r, Err(SshError::HostKeyRejected { .. })), "{:?}", r.err());
     assert!(!home.join("known_hosts").exists());
@@ -220,7 +222,7 @@ async fn host_key_refusals_are_hard_stops() {
 
     // Pinned (droplet): the right fingerprint connects, a wrong one is refused.
     let fp = fingerprint_of_openssh(&sshd.host_key_line()).unwrap();
-    let home2 = temp_home();
+    let (_tmp2, home2) = temp_home();
     let pinned = HostKeyPolicy::Pinned { known_hosts: KnownHosts::in_dir(&home2), fingerprint: fp };
     SshConnection::connect(&sshd.target(), &auth, pinned, &opts).await.expect("pinned");
     let wrong = HostKeyPolicy::Pinned {
@@ -243,7 +245,7 @@ async fn openssh_certificate_login() {
     let sshd = Sshd::start();
     let signer = Arc::new(MemorySigner::generate("battalionos:test-device"));
     let pubkey = signer.public_key_openssh();
-    let home = temp_home();
+    let (_tmp, home) = temp_home();
     let opts = ConnectOptions::default();
     let yes = answer(true);
 
@@ -304,7 +306,7 @@ async fn tunnel_pool_reuses_closes_idle_and_reconnects() {
     let sshd = Sshd::start();
     let signer = Arc::new(MemorySigner::generate("dev"));
     sshd.authorize(&signer.public_key_openssh());
-    let home = temp_home();
+    let (_tmp, home) = temp_home();
     let auth = Arc::new(CountingAuth { inner: SshAuth::Key(signer.clone()), calls: AtomicUsize::new(0) });
     let settings = PoolSettings { idle: Duration::from_millis(300), ..Default::default() };
     let pool = TunnelPool::new(settings);
@@ -352,14 +354,14 @@ async fn tunnel_pool_reuses_closes_idle_and_reconnects() {
 // ------------------------------------------------------------------ CM-K1: login through the BattalionOS vault
 
 /// A sandboxed BattalionOS folder with a fresh vault (cheap KDF: these tests prove the wiring, not the cost).
-fn temp_vault() -> (PathBuf, Arc<battalion_keystore::Keystore>) {
-    let home = std::env::temp_dir().join(format!("bos-test-k1-{}", rand_hex()));
+fn temp_vault() -> (tempfile::TempDir, Arc<battalion_keystore::Keystore>) {
+    let home = tempfile::Builder::new().prefix("bos-test-k1-").tempdir().unwrap();
     let opts = battalion_keystore::Options {
         kdf: battalion_keystore::KdfParams { memory_kib: 8 * 1024, iterations: 1, parallelism: 1 },
         reap_every: None,
         ..Default::default()
     };
-    let ks = Arc::new(battalion_keystore::Keystore::open(&home, opts));
+    let ks = Arc::new(battalion_keystore::Keystore::open(home.path(), opts));
     ks.create("k1-test-passphrase").unwrap();
     (home, ks)
 }
@@ -373,7 +375,7 @@ async fn k1_vault_signer_logs_in_and_a_locked_vault_says_locked() {
     let public = signer.public_key_openssh();
     assert!(public.starts_with("ssh-ed25519 "), "{public}");
     sshd.authorize(&public);
-    let ssh_dir = home.join("ssh");
+    let ssh_dir = home.path().join("ssh");
     std::fs::create_dir_all(&ssh_dir).unwrap();
     let auth = SshAuth::Key(signer.clone());
     let opts = ConnectOptions::default();
@@ -399,5 +401,4 @@ async fn k1_vault_signer_logs_in_and_a_locked_vault_says_locked() {
     let conn = SshConnection::connect(&sshd.target(), &auth, tofu(&ssh_dir, &yes), &opts).await.expect("login after unlock");
     conn.disconnect().await;
     assert_eq!(yes.asked.load(Ordering::SeqCst), 1, "the host key was learned once");
-    let _ = std::fs::remove_dir_all(&home);
 }

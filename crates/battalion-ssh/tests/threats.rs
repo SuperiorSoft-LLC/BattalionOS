@@ -60,13 +60,12 @@ impl HostKeyConfirm for Count {
 /// A fresh, empty known_hosts folder for ONE test. SSH-FLAKE-1: the name used to come from the pid and the clock's low
 /// 15 bits; tests in one binary share the pid and start together, so two tests got the same folder (one test's pin
 /// showed up in, or was deleted from under, another). Now: OS randomness, and `create_dir` so a reused or stale
-/// folder is a loud error, never a shared one.
-fn home() -> PathBuf {
-    let mut b = [0u8; 16];
-    getrandom::fill(&mut b).expect("os randomness");
-    let p = std::env::temp_dir().join(format!("cm-sec1-ssh-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
-    std::fs::create_dir(&p).expect("a fresh test folder (it must not exist yet)");
-    p
+/// folder is a loud error, never a shared one. TEST-HYGIENE-1: the guard (keep it alive for the test) removes the folder
+/// when dropped, also on a panic; it lives under TMP/TEMP.
+fn home() -> (tempfile::TempDir, PathBuf) {
+    let t = tempfile::Builder::new().prefix("cm-sec1-ssh-").tempdir().expect("a fresh test folder");
+    let p = t.path().to_path_buf();
+    (t, p)
 }
 
 fn target(port: u16) -> SshTarget {
@@ -113,7 +112,7 @@ fn assert_reached_login(r: Result<SshConnection, SshError>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t8_first_contact_asks_once_then_the_pin_holds() {
     let port = server(ed25519(1)).await;
-    let dir = home();
+    let (_guard, dir) = home();
     let c = Arc::new(Count { yes: true, asked: AtomicUsize::new(0) });
     assert_reached_login(connect(port, tofu(&dir, &c)).await);
     assert_eq!(c.asked.load(Ordering::SeqCst), 1, "first contact asks");
@@ -125,7 +124,7 @@ async fn t8_first_contact_asks_once_then_the_pin_holds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t8_tofu_no_refuses_and_records_nothing() {
     let port = server(ed25519(2)).await;
-    let dir = home();
+    let (_guard, dir) = home();
     let c = Arc::new(Count { yes: false, asked: AtomicUsize::new(0) });
     match connect(port, tofu(&dir, &c)).await {
         Err(SshError::HostKeyRejected { .. }) => {}
@@ -139,7 +138,7 @@ async fn t8_tofu_no_refuses_and_records_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t8_same_algorithm_key_change_is_a_hard_stop() {
     let port = server(ed25519(3)).await;
-    let dir = home();
+    let (_guard, dir) = home();
     let pinned = ed25519(4).public_key().to_openssh().unwrap();
     pin_line(&dir, port, &pinned);
     let c = Arc::new(Count { yes: true, asked: AtomicUsize::new(0) });
@@ -153,7 +152,7 @@ async fn t8_same_algorithm_key_change_is_a_hard_stop() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t8_other_algorithm_key_is_a_hard_stop_not_a_new_tofu_prompt() {
     let port = server(ed25519(5)).await;
-    let dir = home();
+    let (_guard, dir) = home();
     pin_line(&dir, port, OTHER_ALGO_KEY);
     let c = Arc::new(Count { yes: true, asked: AtomicUsize::new(0) });
     assert_hard_stop(connect(port, tofu(&dir, &c)).await);
@@ -169,7 +168,7 @@ async fn t8_a_webservices_pin_must_match_exactly() {
     let right = key.public_key().fingerprint(russh::keys::HashAlg::Sha256).to_string();
     let wrong = ed25519(7).public_key().fingerprint(russh::keys::HashAlg::Sha256).to_string();
     let port = server(key).await;
-    let dir = home();
+    let (_guard, dir) = home();
     assert_hard_stop(connect(port, HostKeyPolicy::Pinned { known_hosts: KnownHosts::in_dir(&dir), fingerprint: wrong }).await);
     assert!(!dir.join("known_hosts").exists(), "a refused pin records nothing");
     assert_reached_login(connect(port, HostKeyPolicy::Pinned { known_hosts: KnownHosts::in_dir(&dir), fingerprint: right }).await);

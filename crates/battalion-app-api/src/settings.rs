@@ -50,17 +50,18 @@ mod tests {
         max_bytes: u64,
     }
 
-    fn file(text: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("bos-section-{}-{}", std::process::id(), text.len()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("os.json");
+    /// TEST-HYGIENE-1: the folder is removed when the guard drops (also on a panic), under TMP/TEMP.
+    fn file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::Builder::new().prefix("bos-section-").tempdir().unwrap();
+        let p = dir.path().join("os.json");
         std::fs::write(&p, text).unwrap();
         (dir, p)
     }
 
     #[test]
     fn missing_file_gives_defaults() {
-        let p = std::env::temp_dir().join("bos-section-none").join("os.json");
+        let dir = tempfile::Builder::new().prefix("bos-section-none-").tempdir().unwrap();
+        let p = dir.path().join("os.json");
         assert_eq!(section::<Logs>(&p, "logs"), Logs::default());
     }
 
@@ -68,7 +69,7 @@ mod tests {
     fn broken_file_gives_defaults() {
         let (dir, p) = file("{ not json");
         assert_eq!(section::<Logs>(&p, "logs"), Logs::default());
-        let _ = std::fs::remove_dir_all(dir);
+        drop(dir);
     }
 
     #[test]
@@ -77,6 +78,6 @@ mod tests {
         assert_eq!(section::<Logs>(&p, "logs"), Logs::default());
         assert_eq!(section::<Logs>(&p, "other"), Logs { files: 7, max_bytes: 9 });
         assert_eq!(section::<Logs>(&p, "absent"), Logs::default());
-        let _ = std::fs::remove_dir_all(dir);
+        drop(dir);
     }
 }

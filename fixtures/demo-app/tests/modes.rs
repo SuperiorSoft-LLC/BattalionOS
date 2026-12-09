@@ -22,10 +22,8 @@ impl Drop for Run {
 }
 
 fn start(mode: &str, extra: &[&str]) -> Run {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!("bos-demo-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    // TEST-HYGIENE-1: a fresh random folder under TMP/TEMP; Run's Drop removes it (also on a panic).
+    let dir = tempfile::Builder::new().prefix("bos-demo-").tempdir().unwrap().keep();
     let ready = dir.join("ready.json");
     std::fs::write(dir.join("token"), "s3cret").unwrap();
     let args: Vec<&str> = [&["--mode", mode][..], extra].concat();
@@ -135,10 +133,10 @@ fn wrong_contract_is_refused_by_the_ready_parser() {
 #[test]
 fn init_creates_its_marker_in_the_state_dir() {
     // Since BOS-18 the init part is the package's helper program (the app runs it), not a flag of the app.
-    let dir = std::env::temp_dir().join(format!("bos-demo-init-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    // TEST-HYGIENE-1: removed when the guard drops (also on a panic), under TMP/TEMP.
+    let guard = tempfile::Builder::new().prefix("bos-demo-init-").tempdir().unwrap();
+    let dir = guard.path();
     let ok = Command::new(env!("CARGO_BIN_EXE_demo-helper")).arg("--init").env(battalion_app_api::env::STATE_DIR, dir.join("state")).status().unwrap();
     assert!(ok.success());
     assert!(dir.join("state").join("init.done").exists());
-    let _ = std::fs::remove_dir_all(&dir);
 }

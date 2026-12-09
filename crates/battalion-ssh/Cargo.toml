@@ -23,6 +23,8 @@ zeroize = "1"
 battalion-keystore = { path = "../battalion-keystore", optional = true }
 
 [dev-dependencies]
+# TEST-HYGIENE-1: test scratch folders that remove themselves.
+tempfile = "3"
 battalion-ssh = { path = ".", features = ["test-signer", "keystore"] }
 battalion-keystore = { path = "../battalion-keystore" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }

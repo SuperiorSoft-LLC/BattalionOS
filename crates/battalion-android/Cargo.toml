@@ -30,5 +30,9 @@ test-update = []
 # BOS-AND-SAFE-1 proof builds only: BOS_CRASH_TEST=rust at build time panics in the setup on every start (the crash guard's test).
 crash-test = []
 
+[dev-dependencies]
+# TEST-HYGIENE-1: test scratch folders that remove themselves.
+tempfile = "3"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

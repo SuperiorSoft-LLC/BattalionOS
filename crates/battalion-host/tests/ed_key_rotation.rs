@@ -71,28 +71,22 @@ fn current(paths: &Paths, id: &str) -> Current {
 }
 
 struct World {
-    root: std::path::PathBuf,
+    /// The scratch folder, removed when this is dropped (also on a panic).
+    _root: common::TestDir,
     paths: Paths,
     rel: std::path::PathBuf,
 }
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-edrot-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-edrot-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
-        World { rel: root.join("release"), root, paths }
+        World { rel: root.join("release"), _root: root, paths }
     }
     fn armory(&self) -> Armory {
         armory(&self.paths, vec![file_url(&self.rel.join("catalog.json"))])
     }
 }
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 #[test]
 fn an_unrecorded_key_change_is_still_refused_and_a_recorded_rotation_updates_and_re_pins() {
     let w = World::new("update");
