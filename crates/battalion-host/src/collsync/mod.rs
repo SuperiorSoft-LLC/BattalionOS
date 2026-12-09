@@ -16,6 +16,7 @@ mod engine;
 mod file;
 mod keep;
 mod memory;
+mod migrate;
 mod rev;
 pub mod serve;
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 pub use engine::{deleted, resolve, restore, sync, Pick, Report, Side};
 pub use file::{FileReplica, JournalLine};
 pub use memory::{MemRemote, MemReplica};
+pub use migrate::{done as migration_done, migrate_app, notice as migration_notice, Done as MigrationDone, Outcome as MigrationOutcome, Run as MigrationRun, MIGRATIONS};
 pub use rev::{canonical_json, check_doc, content_hash, generation, make_rev, now_ms, safe_id, safe_slug, versioned_values};
 
 use serde::{Deserialize, Serialize};
