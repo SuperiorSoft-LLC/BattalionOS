@@ -125,6 +125,21 @@ The app's own key/value store, `crates/battalion-host/src/appstore.rs`.
 | `maxKeyChars` | 256 | Longest key |
 | `listMax` | 10000 | Most keys one list answers |
 
+## sync
+
+Collection sync between paired devices, `crates/battalion-host/src/collsync/` (COLL-SYNC-3; design:
+[docs/collection-sync/DESIGN.md](../../collection-sync/DESIGN.md) section 3.5).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Off switch: `false` and no sync round runs |
+| `maxRecordBytes` | 256 KiB | Largest record a replica keeps or takes |
+| `maxRecordsPerCollection` | 20000 | Most records in one collection; a new record past it is refused |
+| `pageSize` | 200 | Changes asked for per page, items per push batch |
+| `journalKeep` | 10000 | Journal lines kept (PC); an older cursor answers `reset` |
+| `scanDebounceMs` | 2000 | Debounce of the folder watch that runs a scan |
+| `maxRevisions` | 20 | Versions kept per record, head included; 0 = keep all. A head, an open conflict side and the last version before a delete are never trimmed |
+
 ## Other sections
 
 | Section | What | Source |
