@@ -304,6 +304,36 @@ fn app_json_store_fields_reach_the_catalog_entry_and_screenshots_are_served_besi
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn os_catalog_meta_1_app_json_keywords_and_docs_reach_the_catalog_entry_and_bad_ones_are_refused() {
+    let root = tmp("meta");
+    let app = root.join("app");
+    copy_dir(&repo().join("fixtures/page-app"), &app);
+    let out = root.join("out");
+    let mut o = PackOptions::new(&app, &out);
+    o.base_url = Some("https://example.invalid/r/".into());
+    // Without them (an app.json as before): the entry has neither.
+    pack(&o, &DeviceKey::generate().unwrap()).unwrap();
+    let e = json(&out.join("catalog-entry.json"));
+    assert!(e.get("keywords").is_none() && e.get("docs").is_none(), "{e}");
+    let mut m = json(&app.join("app.json"));
+    m["keywords"] = serde_json::json!(["notes", "markdown"]);
+    m["docs"] = "https://docs.example.invalid/app".into();
+    std::fs::write(app.join("app.json"), m.to_string()).unwrap();
+    pack(&o, &DeviceKey::generate().unwrap()).unwrap();
+    let e = json(&out.join("catalog-entry.json"));
+    assert_eq!(e["keywords"], serde_json::json!(["notes", "markdown"]));
+    assert_eq!(e["docs"], "https://docs.example.invalid/app");
+    // What the catalog's writer rule refuses is never packed.
+    for (k, v) in [("docs", serde_json::json!("http://docs.example.invalid/app")), ("docs", serde_json::json!(7)), ("keywords", serde_json::json!(["x".repeat(41)])), ("keywords", serde_json::json!("notes"))] {
+        let mut bad = m.clone();
+        bad[k] = v.clone();
+        std::fs::write(app.join("app.json"), bad.to_string()).unwrap();
+        assert!(pack(&o, &DeviceKey::generate().unwrap()).is_err(), "{k} = {v}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
