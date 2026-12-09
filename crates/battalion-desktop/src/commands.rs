@@ -1714,6 +1714,15 @@ fn spawn_installer(msi: &std::path::Path, paths: &battalion_host::Paths, from: &
     let exe = std::env::current_exe()?;
     let logs = paths.logs();
     let _ = std::fs::create_dir_all(&logs);
+    // OS-TEST-ISOLATION-1: refuse before anything is copied or started (a sandbox home, a downgrade).
+    let guard = crate::update_helper::Plan {
+        os_pid: std::process::id(), msi: msi.to_path_buf(), exe: exe.clone(), ready: logs.join("os-update-helper.ready"),
+        log: logs.join("os-update.log"), home: paths.root().to_path_buf(), from: from.to_string(), to: to.to_string(), wait_os_ms: 0, health_ms: 0,
+    };
+    if let Err(why) = crate::update_helper::preflight_here(&guard) {
+        battalion_host::oslog::line(format!("update: {why}"));
+        return Err(std::io::Error::other(why));
+    }
     let helper = paths.staging().join(crate::update_helper::HELPER_EXE);
     std::fs::copy(&exe, &helper)?;
     let ready = logs.join("os-update-helper.ready");
