@@ -26,7 +26,7 @@
 #
 # Layout (<Root>, default %USERPROFILE%\BattalionOS Files\Dev\local-repo):
 #   keys\        local-test.key (+ .pub): the local test key (minisign, no password). It signs the OS MSI and every app. NEVER served.
-#   os\          latest.json (what the feed offers now) and <version>\ (MSI, .sig, latest.json, build.json)
+#   os\          latest.json (what the feed offers now; latest-http.json: the same with server urls) and <version>\ (MSI, .sig, latest.json, build.json)
 #   apps\<id>\   each app's .bosapp, .minisig and feed.json;   catalog.json (+ .minisig) at the root
 #   work\        src (a throwaway worktree of the ref being built) and target (its cargo target). instances\: test instances.
 #
@@ -127,8 +127,16 @@ function Do-Keys {
 function Do-Publish([string]$v) {
     $l = Join-Path $osDir "$v\latest.json"
     if (-not (Test-Path $l)) { Fail "no build $v in $osDir (build it first)" }
-    Copy-Item -LiteralPath $l "$osDir\latest.json.tmp" -Force; Move-Item "$osDir\latest.json.tmp" (Join-Path $osDir 'latest.json') -Force
-    Say "published $v : $base/os/latest.json now offers it"
+    # LOCAL-REPO-UP-1: os\latest.json names the installer relative to os\, so a BattalionOS that links this folder updates with no
+    # server running. latest-http.json is the same offer with server urls, for the test instance (its feed is read over http).
+    # A build made before this holds a server url: it is made relative here.
+    $feed = Get-Content -LiteralPath $l -Raw | ConvertFrom-Json
+    foreach ($p in @($feed.platforms.PSObject.Properties)) { $p.Value.url = $p.Value.url -replace '^http://127\.0\.0\.1:\d+/os/', '' }
+    $http = $feed | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+    foreach ($p in @($http.platforms.PSObject.Properties)) { $p.Value.url = "$base/os/$($p.Value.url)" }
+    Write-Json $http (Join-Path $osDir 'latest-http.json')
+    Write-Json $feed (Join-Path $osDir 'latest.json')
+    Say "published $v : $osDir\latest.json (and $base/os/latest-http.json) now offers it"
 }
 
 # OS-LOCAL-CHANNEL-1: the minisign key id (16 upper-case hex digits, as minisign prints it) of a .pub or .minisig text.
@@ -218,7 +226,7 @@ function Do-Build([string]$v) {
     $sig = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$msi.minisig"))
     [IO.File]::WriteAllText("$msi.sig", $sig)
     Write-Json ([ordered]@{ version = $v; notes = $Notes; pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            platforms = [ordered]@{ 'windows-x86_64' = [ordered]@{ signature = $sig; url = "$base/os/$v/$msiName" } } }) (Join-Path $out 'latest.json')
+            platforms = [ordered]@{ 'windows-x86_64' = [ordered]@{ signature = $sig; url = "$v/$msiName" } } }) (Join-Path $out 'latest.json')
     Write-Json ([ordered]@{ version = $v; ref = $Ref; commit = $sha; product = $product; builtAt = (Get-Date).ToUniversalTime().ToString('o') }) (Join-Path $out 'build.json')
     Say "built $v into $out"
     if (-not $NoPublish) { Do-Publish $v }
@@ -333,17 +341,25 @@ function Do-Serve {
     New-Item -ItemType Directory -Force $logs, $osDir, $appsDir | Out-Null
     $py = (Get-Command python -ErrorAction SilentlyContinue).Source
     if (-not $py) { Fail 'python is not on PATH (the server is scripts/local-repo/serve.py)' }
-    $args_ = @('-I', (Join-Path $here 'serve.py'), $Root, "$Port")
+    # BOS-LOCAL-DEPLOY-2: the server runs from a copy in <root>\tools, so it never depends on the
+    # checkout or worktree that deployed it.
+    $tools = Join-Path $Root 'tools'; New-Item -ItemType Directory -Force $tools | Out-Null
+    Copy-Item (Join-Path $here 'serve.py') (Join-Path $tools 'serve.py') -Force
+    $args_ = @('-I', (Join-Path $tools 'serve.py'), $Root, "$Port")
     if ($Foreground) { & $py @args_; return }
-    # Started through the shell (no handle inheritance) with cmd writing the output to a log file: the caller's own output (a
-    # terminal, or a pipe reading this script) is never inherited and held open by the server.
+    # BOS-LOCAL-DEPLOY-2: started through WMI (Win32_Process.Create), so it is a child of the WMI service, not of this script:
+    # outside the caller's job object (an agent's background job, a terminal) and its handles, it outlives whoever deployed it.
+    # cmd writes its output to a log file; the window is hidden.
     $q = { param($s) '"' + $s + '"' }
     $line = (@($py) + $args_ | ForEach-Object { & $q $_ }) -join ' '
-    $p = Start-Process -FilePath cmd.exe -ArgumentList ('/c "' + $line + ' > ' + (& $q (Join-Path $logs 'serve.log')) + ' 2>&1"') -WindowStyle Hidden -PassThru
+    $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'cmd.exe /c "' + $line + ' > ' + (& $q (Join-Path $logs 'serve.log')) + ' 2>&1"'; CurrentDirectory = $Root; ProcessStartupInformation = $startup }
+    if ($r.ReturnValue -ne 0) { Fail "the server could not be started (Win32_Process.Create returned $($r.ReturnValue))" }
+    $p = Get-Process -Id $r.ProcessId
     for ($i = 0; $i -lt 50 -and -not (Test-Port $Port); $i++) { Start-Sleep -Milliseconds 100 }
     if (-not (Test-Port $Port)) { Stop-Tree $p.Id; Fail "the server did not start; see $logs\serve.log" }
     Write-Json (Mark $p) $serveFile
-    Say "serving $Root on $base/ (pid $($p.Id); os/, apps/ and catalog.json only; keys are never served)"
+    Say "serving $Root on $base/ (pid $($p.Id), detached; os/, apps/ and catalog.json only; keys are never served)"
 }
 function Do-Stop {
     if ((Test-Path $serveFile) -and (Test-Ours (Get-Content $serveFile -Raw | ConvertFrom-Json))) { Stop-Tree (Get-Content $serveFile -Raw | ConvertFrom-Json).id; Say 'server stopped' } else { Say 'no server of ours was running' }
@@ -384,7 +400,7 @@ function Do-Start {
     $env:APPDATA = Join-Path $inst 'roaming'; $env:LOCALAPPDATA = Join-Path $inst 'local'
     # Test build only (cargo feature test-update): the local feed and key, and the poll that installs a newer build with no
     # click. The pre-release list points here too, so the instance never asks GitHub for anything.
-    $env:BATTALION_OS_UPDATE_FEED = "$base/os/latest.json"
+    $env:BATTALION_OS_UPDATE_FEED = "$base/os/latest-http.json"
     $env:BATTALION_OS_UPDATE_PUBKEY = $pubB64
     $env:BATTALION_OS_UPDATE_PRERELEASE_LIST = "$base/os/releases.json"
     $env:BATTALION_OS_UPDATE_POLL_SECS = "$PollSec"
@@ -393,7 +409,7 @@ function Do-Start {
     $ok = $false
     for ($i = 0; $i -lt 120 -and -not $ok; $i++) { Start-Sleep -Milliseconds 500; $ok = Test-Window $p.Id }
     if (-not $ok) { Fail "the test instance did not open its window in 60 s (pid $($p.Id))" }
-    Say "test instance started (pid $($p.Id)); it checks $base/os/latest.json every $PollSec s; its data is in $inst"
+    Say "test instance started (pid $($p.Id)); it checks $base/os/latest-http.json every $PollSec s; its data is in $inst"
 }
 
 # What the instance is, read from outside it: the installed product version, its exe's version, its OS process and window.

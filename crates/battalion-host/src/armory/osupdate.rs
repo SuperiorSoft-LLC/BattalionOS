@@ -492,6 +492,39 @@ impl Armory {
         Err(ArmoryError::Feed(format!("local OS channel: {}", problems.join("; "))))
     }
 
+    /// OS-LOCAL-OFFER-1: what the local repos offer on their own, whatever the channel (files only, no network). `Ok` with no
+    /// offer and no problems when no local repo holds [`OS_LOCAL_FEED`].
+    pub fn os_local_offer(&self, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
+        if !self.local_repos().iter().any(|r| r.dir.join(OS_LOCAL_FEED).is_file()) {
+            return Ok(LocalOsCheck::default());
+        }
+        self.os_check_local_detail(feed, current, refused)
+    }
+
+    /// OS-LOCAL-OFFER-1: a `stable` or `prerelease` check (`channel`) with the local repos' OS feeds beside it, so the person
+    /// never has to pick `local` to see a newer build there. The newer of the two is offered; the channel's own on a tie. A
+    /// local feed that cannot be used is a problem to show, never a lost channel answer; a channel feed that cannot be read
+    /// (offline) does not hide a local build. The pinned key still decides what installs, as on `local`.
+    pub fn os_with_local(&self, channel: Result<Option<OsUpdate>>, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
+        let local = self.os_local_offer(feed, current, refused);
+        match (channel, local) {
+            (Ok(c), Ok(l)) => {
+                let c = c.filter(|u| !refused.contains(&u.signature));
+                let offer = match (c, l.offer) {
+                    (Some(c), Some(l)) => Some(if net::os_newer(&l.version, &c.version)? { l } else { c }),
+                    (c, l) => c.or(l),
+                };
+                Ok(LocalOsCheck { offer, problems: l.problems })
+            }
+            (Ok(c), Err(e)) => Ok(LocalOsCheck { offer: c.filter(|u| !refused.contains(&u.signature)), problems: vec![e.to_string()] }),
+            (Err(e), Ok(mut l)) if l.offer.is_some() => {
+                l.problems.push(e.to_string());
+                Ok(l)
+            }
+            (Err(e), _) => Err(e),
+        }
+    }
+
     fn os_channel_path(&self) -> PathBuf {
         self.paths.root().join("os-channel.json")
     }

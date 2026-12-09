@@ -33,9 +33,9 @@ details in `<root>\instances\test\update-result.json`. `-Cleanup` uninstalls the
 |---|---|
 | `keys` | Makes the LOCAL TEST key with `bos-pack --new-key`: `keys\local-test.key` (minisign, no password) and its `.pub`. Never a real signing key: a root under `battalionos-signing` or `.infantry-keys` is refused. |
 | `build -Version <v> [-Ref <ref>] [-NoPublish] [-Notes '...']` | Checks the ref out in a throwaway worktree (`work\src`), runs THIS checkout's `packaging/release-os.ps1 -TestBuild -NoSign -Overlay scripts/local-repo/identity.json` there (cargo target `work\target`), signs the MSI with the local key and writes `os\<v>\latest.json` in the feed's format (the same fields `release-os.ps1` writes for a release; the signature is the base64 of the `.minisig` text). Then publishes it, unless `-NoPublish`. |
-| `publish -Version <v>` | `os\latest.json` becomes `os\<v>\latest.json`: the feed now offers that build. |
+| `publish -Version <v>` | `os\latest.json` becomes `os\<v>\latest.json`: the feed now offers that build. Its installer url is relative to `os\`, so a BattalionOS that links this folder needs no server; `os\latest-http.json` is the same offer with server urls, for the test instance. |
 | `catalog [-BuildApps]` | Packs each app of the app list with `bos-pack` (signed with the local key, urls on the local server) and writes `catalog.json` (schema 2, the battalionOS-apps format, with each app's permissions and licence) and `catalog.json.minisig`. The app list is `<root>\apps.json`, else `scripts/local-repo/apps.example.json` (Blog, Calendar, Writer, Files, Armory): each entry names the app's checkout and its built folder, read only, and optionally its `platforms` (default `["windows-x86_64"]`; a page app for the phone OS adds `"android-aarch64"`). `-BuildApps` exports each checkout's HEAD into `work\apps` and builds it there (`pnpm install`, `pnpm build`), never in the checkout. Each app is packed under `work\pack` and replaces `apps\<id>` only when the pack succeeds; a failed one keeps its old folder and catalog entry, the others are still packed, and the command exits 1 naming it. A failed `-BuildApps` build is treated the same way. A name in `platforms` that `bos-pack` does not know (`windows-x86_64`, `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `android-aarch64`) fails that app's pack. |
-| `serve [-Foreground]` / `stop` | The static server, `scripts/local-repo/serve.py`, on `127.0.0.1:18981` only. It serves `/os/...`, `/apps/...` and `/catalog.json(.minisig)`; everything else (`keys\`, `work\`, `instances\`, directory listings, `..`) answers 404. Stopped by pid. |
+| `serve [-Foreground]` / `stop` | The static server, `scripts/local-repo/serve.py`, on `127.0.0.1:18981` only. It serves `/os/...`, `/apps/...` and `/catalog.json(.minisig)`; everything else (`keys\`, `work\`, `instances\`, directory listings, `..`) answers 404. It runs from a copy in `<root>	ools`, started through WMI so it outlives the terminal or agent session that started it (not a reboot). Stopped by pid. |
 | `install -Version <v> [-Instance <name>]` | Installs that build's MSI per user, silently, into `instances\<name>\app`, and writes the instance's `os.json` (the local catalog, loopback http allowed). |
 | `start` / `check` / `update` | Starts the installed instance (sandboxed, polling the feed every `-PollSec` s); prints its installed and exe versions, its process and what the feed offers; waits for it to take the build the feed now offers (old OS exits, installer, relaunch) and writes `update-result.json`. |
 | `status` | Root, key, server, what the feed offers, builds, catalog, instance. |
@@ -44,6 +44,13 @@ details in `<root>\instances\test\update-result.json`. `-Cleanup` uninstalls the
 `scripts/local-os-repo.sh` hands the same arguments to the PowerShell script (the build is Windows only: an MSI). Every
 long command (`build`, `catalog -BuildApps`, `demo`) is worth running through `infantry run --label <name> -- ...` so its
 progress shows.
+
+## Keeping the server up
+
+A BattalionOS that links the folder reads it from disk and needs no server. Only test instances and other http readers do.
+
+**Rule:** never start the server (port 18981) from an agent session with `Start-Process` or `run_in_background`: the session's
+job object kills it when the session ends. Use `scripts/local-os-repo.ps1 serve`.
 
 ## The folder
 
@@ -153,6 +160,10 @@ OS-LOCAL-CHANNEL-2:
   state again (`os://os-update`, the Armory's `os_armory_os_update`), so an open BattalionOS row shows the new channel list;
 - when the last local repo goes, a device on `local` is put back on the channel it was on before (else `stable`), stored in
   `os-channel.json`, so a repo added later does not move it back to `local`.
+
+OS-LOCAL-OFFER-1: `stable` and `prerelease` read the local repos' `os/latest.json` too and offer the newer of the two (the
+channel's own on a tie), so nobody has to pick `local` to see a newer local build. The same trust rules apply. A broken local
+feed is shown as the state's `error` and never hides the channel's answer.
 
 To publish a CI-signed release MSI for it (the MSI, its `.msi.sig`, and the CI `latest.json` when it is beside them):
 

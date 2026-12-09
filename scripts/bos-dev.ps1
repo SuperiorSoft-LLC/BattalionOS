@@ -121,7 +121,7 @@ if ($LocalRepo) {
   $lrPub = Join-Path $LocalRepoRoot 'keys\local-test.key.pub'
   if (-not (Test-Path $lrPub)) { Fail "no local repo key at $lrPub. Make it first: scripts/local-os-repo.ps1 keys" }
   $lrBase = "http://127.0.0.1:$LocalRepoPort"
-  $TestUpdateEnv += @("BATTALION_OS_UPDATE_FEED=$lrBase/os/latest.json", "BATTALION_OS_UPDATE_PUBKEY=$([Convert]::ToBase64String([IO.File]::ReadAllBytes($lrPub)))", "BATTALION_OS_UPDATE_PRERELEASE_LIST=$lrBase/os/releases.json")
+  $TestUpdateEnv += @("BATTALION_OS_UPDATE_FEED=$lrBase/os/latest-http.json", "BATTALION_OS_UPDATE_PUBKEY=$([Convert]::ToBase64String([IO.File]::ReadAllBytes($lrPub)))", "BATTALION_OS_UPDATE_PRERELEASE_LIST=$lrBase/os/releases.json")
   # The catalog: armory.sources and the loopback-http developer setting, every other key of os.json kept.
   $osJson = Join-Path $DevRoot 'os\os.json'
   $cfg = if (Test-Path $osJson) { Get-Content $osJson -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
