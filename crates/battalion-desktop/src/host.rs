@@ -321,6 +321,26 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
     let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
 
     // WINDOW-MODEL-1: the window's icon (os_window): the app's own, or the OS icon.
+    // COLL-SYNC-8: the one-time migration of the app's own store into its shared collections, before its page opens.
+    // A failure is logged and never stops the window; the migration runs again on the next open.
+    let declared: Vec<(String, String)> = m.collections.iter().map(|(slug, spec)| (slug.clone(), spec.title.clone())).collect();
+    if !declared.is_empty() {
+        match battalion_host::fs::Fs::open(&host.paths) {
+            Ok(fs) => {
+                let run = battalion_host::collsync::migrate_app(&host.paths, fs.root(), id, &declared);
+                for o in &run.outcomes {
+                    if let Some(text) = battalion_host::collsync::migration_notice(o) {
+                        battalion_host::oslog::line(text);
+                    }
+                }
+                for e in &run.errors {
+                    battalion_host::oslog::line(format!("collections: migration {e}"));
+                }
+            }
+            Err(e) => battalion_host::oslog::line(format!("collections: migration skipped: {e}")),
+        }
+    }
+
     let app_icon = m.icon.as_ref().map(|i| vdir.join(i));
     let page_dir = std::path::Path::new(ui.entry.trim_start_matches('/')).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
     let srv = AppServer::start_with_page_dir(vdir, page_dir, ui.connect.clone()).map_err(|e| e.to_string())?;
