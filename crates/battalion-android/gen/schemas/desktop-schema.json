@@ -591,6 +591,18 @@
           "markdownDescription": "Enables the os_pc_auto_update command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_pc_collection_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-collection-answer",
+          "markdownDescription": "Enables the os_pc_collection_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_collection_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-collection-requests",
+          "markdownDescription": "Enables the os_pc_collection_requests command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_pc_pair command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-pc-pair",
@@ -757,6 +769,66 @@
           "type": "string",
           "const": "allow-os-switch-app-source",
           "markdownDescription": "Enables the os_switch_app_source command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_conflicts command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-conflicts",
+          "markdownDescription": "Enables the os_sync_conflicts command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_consent command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-consent",
+          "markdownDescription": "Enables the os_sync_consent command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_deleted command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-deleted",
+          "markdownDescription": "Enables the os_sync_deleted command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_now command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-now",
+          "markdownDescription": "Enables the os_sync_now command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_resolve command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-resolve",
+          "markdownDescription": "Enables the os_sync_resolve command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-restore",
+          "markdownDescription": "Enables the os_sync_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-set",
+          "markdownDescription": "Enables the os_sync_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_set_share command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-set-share",
+          "markdownDescription": "Enables the os_sync_set_share command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_sheet command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-sheet",
+          "markdownDescription": "Enables the os_sync_sheet command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-status",
+          "markdownDescription": "Enables the os_sync_status command without any pre-configured scope."
         },
         {
           "description": "Enables the os_take_first_run_notice command without any pre-configured scope.",
@@ -1323,6 +1395,18 @@
           "markdownDescription": "Denies the os_pc_auto_update command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_pc_collection_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-collection-answer",
+          "markdownDescription": "Denies the os_pc_collection_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_collection_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-collection-requests",
+          "markdownDescription": "Denies the os_pc_collection_requests command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_pc_pair command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-pc-pair",
@@ -1489,6 +1573,66 @@
           "type": "string",
           "const": "deny-os-switch-app-source",
           "markdownDescription": "Denies the os_switch_app_source command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_conflicts command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-conflicts",
+          "markdownDescription": "Denies the os_sync_conflicts command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_consent command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-consent",
+          "markdownDescription": "Denies the os_sync_consent command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_deleted command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-deleted",
+          "markdownDescription": "Denies the os_sync_deleted command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_now command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-now",
+          "markdownDescription": "Denies the os_sync_now command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_resolve command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-resolve",
+          "markdownDescription": "Denies the os_sync_resolve command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-restore",
+          "markdownDescription": "Denies the os_sync_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-set",
+          "markdownDescription": "Denies the os_sync_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_set_share command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-set-share",
+          "markdownDescription": "Denies the os_sync_set_share command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_sheet command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-sheet",
+          "markdownDescription": "Denies the os_sync_sheet command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-status",
+          "markdownDescription": "Denies the os_sync_status command without any pre-configured scope."
         },
         {
           "description": "Denies the os_take_first_run_notice command without any pre-configured scope.",

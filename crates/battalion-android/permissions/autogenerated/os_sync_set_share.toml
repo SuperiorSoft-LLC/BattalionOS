@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-sync-set-share"
+description = "Enables the os_sync_set_share command without any pre-configured scope."
+commands.allow = ["os_sync_set_share"]
+
+[[permission]]
+identifier = "deny-os-sync-set-share"
+description = "Denies the os_sync_set_share command without any pre-configured scope."
+commands.deny = ["os_sync_set_share"]
