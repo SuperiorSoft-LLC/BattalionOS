@@ -865,11 +865,11 @@ mod tests {
     fn plan_at(home: &str, from: &str, to: &str) -> Plan {
         Plan { home: home.into(), from: from.into(), to: to.into(), ..plan() }
     }
-    const DEF: &str = "C:/Users/u/AppData/Local/SuperiorSoft/BattalionOS";
+    const DEF: &str = "D:/data/SuperiorSoft/BattalionOS";
 
     #[test]
     fn a_sandbox_home_never_runs_the_real_installer() {
-        let p = plan_at("C:/Users/u/bos-coll11-dev/os", "0.2.20-dev.1", "0.2.21");
+        let p = plan_at("D:/sandbox/bos-dev/os", "0.2.20-dev.1", "0.2.21");
         let e = preflight(&p, Some(Path::new(DEF)), false, false).unwrap_err();
         assert!(e.contains("not the default home"), "{e}");
         assert!(preflight(&p, None, false, false).is_err(), "no known default home: refuse");
