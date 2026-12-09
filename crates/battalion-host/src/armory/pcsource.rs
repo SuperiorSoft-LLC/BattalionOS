@@ -917,6 +917,16 @@ impl Armory {
         pc_sources(&self.paths)
     }
 
+    /// PHONE-LOCAL-UPD-2: the OS feed `<name>` (e.g. `android.json`) of every paired PC, `pc://<id>/v1/os/<name>`: read through
+    /// this Armory's fetcher, so with the pairing's pinned TLS and bearer. What the PC serves there is its local repos'
+    /// `os/<name>` (pcrepo `os_feed`).
+    pub fn pc_os_feeds(&self, name: &str) -> Vec<super::osupdate::ApkFeed> {
+        if !super::pcrepo::repo::safe_name(name) {
+            return Vec::new();
+        }
+        self.pc_sources().into_iter().map(|s| super::osupdate::ApkFeed { url: format!("{PC_SCHEME}{}/v1/{}/{name}", s.id, super::pcrepo::repo::OS_DIR), allow_loopback_http: false }).collect()
+    }
+
     /// What the phone last saw of each paired PC (no network).
     pub fn pc_status(&self) -> Vec<PcListing> {
         self.pc_sources()

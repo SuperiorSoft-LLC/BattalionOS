@@ -266,6 +266,79 @@ pub fn feed(dir: &Path, id: &str, file: &str, max_bytes: u64) -> io::Result<Vec<
     Ok((serde_json::to_string_pretty(&v).unwrap() + "\n").into_bytes())
 }
 
+// ---- PHONE-LOCAL-UPD-2: OS packages from the local repos ---------------------------------------------------------------
+//
+// A paired device reads BattalionOS itself from its PC the way the PC's own `local` OS channel does (OS-LOCAL-CHANNEL-1): from
+// `<repo>/os/<name>.json`. Nothing here knows a platform: `<name>` is whatever feed the device asks for (`android.json` for the
+// phone, `latest.json` for a desktop), and the package is any file under `<repo>/os/` with an OS package extension.
+//
+//   GET /v1/os/<name>.json                 the newest `version` among the served repos' `os/<name>.json`; its relative
+//                                          package urls (top-level `url`, `platforms.*.url`) become `/v1/<prefix>os/<path>`
+//   GET /v1/os/<path..>                    a package of the shared repo   (`<prefix>` empty)
+//   GET /v1/repos/<slug>/os/<path..>       a package of another local repo (`<prefix>` = `repos/<slug>/`)
+//
+// The device checks what it installs itself (the feed's sha256, and Android checks the signing certificate and versionCode), so
+// the PC's repos are served for the OS whatever "Share my local repos" says: that switch is about apps.
+
+/// Where a local repo keeps the OS's feeds and packages.
+pub const OS_DIR: &str = "os";
+/// The files an OS package route may serve (a feed is served only by [`os_feed`]).
+pub const OS_PACKAGE_EXTS: &[&str] = &[".apk", ".msi", ".exe", ".sig", ".minisig", ".sha256"];
+
+/// `url` of a feed in `<repo>/os/` as the PC serves it: `/v1/<prefix>os/<path>` when it is a file under `os/` (relative, or a
+/// `file:` url inside it); `None` for anything else (an `https:` url is left to the device to refuse).
+fn os_url(r: &Served, url: &str) -> Option<String> {
+    let rel = relative(&r.dir.join(OS_DIR), url)?;
+    Some(format!("/v1/{}{OS_DIR}/{rel}", r.prefix))
+}
+
+/// The OS feed `<name>` (one wire name ending `.json`) across `repos`: the one that offers the highest `version` (on a tie, the
+/// earlier repo's), with its package urls rewritten by [`os_url`]. `None` when no repo holds a readable one.
+pub fn os_feed(repos: &[Served], name: &str, max_bytes: u64) -> Option<Vec<u8>> {
+    if !safe_name(name) || !name.ends_with(".json") {
+        return None;
+    }
+    let mut best: Option<(Option<Version>, serde_json::Value)> = None;
+    for r in repos {
+        let path = r.dir.join(OS_DIR).join(name);
+        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= max_bytes) {
+            continue;
+        }
+        let Some(mut v) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()) else { continue };
+        let ver = v.get("version").and_then(|x| x.as_str()).and_then(Version::parse);
+        if let Some(u) = v.get("url").and_then(|u| u.as_str()).and_then(|u| os_url(r, u)) {
+            v["url"] = u.into();
+        }
+        if let Some(plats) = v.get_mut("platforms").and_then(|p| p.as_object_mut()) {
+            for p in plats.values_mut() {
+                if let Some(u) = p.get("url").and_then(|u| u.as_str()).and_then(|u| os_url(r, u)) {
+                    p["url"] = u.into();
+                }
+            }
+        }
+        let better = match &best {
+            None => true,
+            Some((b, _)) => ver.is_some() && (b.is_none() || ver > *b),
+        };
+        if better {
+            best = Some((ver, v));
+        }
+    }
+    best.map(|(_, v)| (serde_json::to_string_pretty(&v).unwrap() + "\n").into_bytes())
+}
+
+/// `<dir>/os/<rel..>`, canonicalised, when every segment is a wire name, the last one has an OS package extension and it is a
+/// file that stays inside `<dir>/os`.
+pub fn os_file(dir: &Path, rel: &[&str]) -> Option<PathBuf> {
+    let last = rel.last()?;
+    if !rel.iter().all(|s| safe_name(s)) || !OS_PACKAGE_EXTS.iter().any(|e| last.to_ascii_lowercase().ends_with(e)) {
+        return None;
+    }
+    let root = std::fs::canonicalize(dir.join(OS_DIR)).ok()?;
+    let p = std::fs::canonicalize(rel.iter().fold(dir.join(OS_DIR), |p, s| p.join(s))).ok()?;
+    (p.starts_with(&root) && p.is_file()).then_some(p)
+}
+
 /// `<dir>/apps/<id>/<file>`, canonicalised, when it is a file that stays inside `<dir>`.
 pub fn inside(dir: &Path, id: &str, file: &str) -> Option<PathBuf> {
     if !safe_name(id) || !safe_name(file) {
@@ -298,6 +371,38 @@ mod tests {
         assert_eq!(relative(base, "https://example.com/apps/x/stable.json"), None);
         assert_eq!(relative(base, "apps/x/stable.json").as_deref(), Some("apps/x/stable.json"));
         assert_eq!(relative(base, "/etc/passwd"), None);
+    }
+
+    /// PHONE-LOCAL-UPD-2: the OS feed is the newest across the repos, its package urls rooted at the repo's `/v1/` place; only
+    /// OS package files under `os/` are served.
+    #[test]
+    fn os_feeds_and_packages_come_from_the_repos_os_folder() {
+        let d = tempfile::Builder::new().prefix("bos-osrepo-").tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        for (dir, v) in [(&a, "0.1.23"), (&b, "0.1.24")] {
+            std::fs::create_dir_all(dir.join("os/android")).unwrap();
+            std::fs::write(dir.join("os/android/B.apk"), b"apk").unwrap();
+            std::fs::write(dir.join("os/notes.txt"), b"x").unwrap();
+            std::fs::write(dir.join("os/android.json"), serde_json::json!({"version": v, "url": "android/B.apk", "platforms": {"w": {"url": "x/I.msi"}, "h": {"url": "https://e.com/I.msi"}}}).to_string()).unwrap();
+        }
+        let repos = vec![
+            Served { prefix: String::new(), name: "a".into(), dir: a.clone(), linked: false },
+            Served { prefix: "repos/b/".into(), name: "b".into(), dir: b.clone(), linked: false },
+        ];
+        let v: serde_json::Value = serde_json::from_slice(&os_feed(&repos, "android.json", 1 << 20).unwrap()).unwrap();
+        assert_eq!(v["version"], "0.1.24");
+        assert_eq!(v["url"], "/v1/repos/b/os/android/B.apk");
+        assert_eq!(v["platforms"]["w"]["url"], "/v1/repos/b/os/x/I.msi");
+        assert_eq!(v["platforms"]["h"]["url"], "https://e.com/I.msi");
+        let v: serde_json::Value = serde_json::from_slice(&os_feed(&repos[..1], "android.json", 1 << 20).unwrap()).unwrap();
+        assert_eq!(v["url"], "/v1/os/android/B.apk");
+        assert!(os_feed(&repos, "android.json", 10).is_none(), "an oversized feed is not served");
+        assert!(os_feed(&repos, "../android.json", 1 << 20).is_none());
+        assert!(os_feed(&repos, "missing.json", 1 << 20).is_none());
+        assert!(os_file(&a, &["android", "B.apk"]).is_some());
+        for bad in [&["notes.txt"][..], &["android.json"], &["..", "os", "android", "B.apk"], &["android", "..", "android", "B.apk"], &[]] {
+            assert!(os_file(&a, bad).is_none(), "{bad:?}");
+        }
     }
 
     /// A repo folder holding `apps` as `(id, version)`, each with a stable feed, signed (catalog key) with `key`.
