@@ -137,8 +137,10 @@ Collection sync between paired devices, `crates/battalion-host/src/collsync/` (C
 | `maxRecordsPerCollection` | 20000 | Most records in one collection; a new record past it is refused |
 | `pageSize` | 200 | Changes asked for per page, items per push batch |
 | `journalKeep` | 10000 | Journal lines kept (PC); an older cursor answers `reset` |
-| `scanDebounceMs` | 2000 | Debounce of the folder watch that runs a scan |
+| `scanDebounceMs` | 2000 | Debounce of the folder watch that runs a scan; on the phone (COLL-SYNC-5) also how long after the last local change a round runs |
 | `maxRevisions` | 20 | Versions kept per record, head included; 0 = keep all. A head, an open conflict side and the last version before a delete are never trimmed |
+| `retryBaseMs` | 30000 | Phone (COLL-SYNC-5): after a round that could not reach the PC (or the PC failed), the next automatic round waits this long, doubling per failure; "Sync now" does not wait |
+| `retryMaxMs` | 900000 (15 min) | Phone (COLL-SYNC-5): the longest wait between automatic rounds after failures |
 
 ## Other sections
 

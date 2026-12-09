@@ -35,6 +35,7 @@ pub mod osupdate;
 pub mod pack;
 pub mod pcrepo;
 pub mod pcsource;
+pub mod pcsync;
 pub mod package;
 pub mod personal;
 pub mod actions;

@@ -230,7 +230,7 @@ pub(crate) struct Shared {
     /// and the installed collections.
     consent: Mutex<collections::ConsentStore>,
     coll_events: Mutex<Vec<collections::CollectionEvent>>,
-    coll_seen: Mutex<HashMap<(String, String), u64>>,
+    coll_seen: Mutex<collections::WatchMarks>,
     coll_source: Mutex<Option<collections::Source>>,
 }
 
@@ -317,6 +317,7 @@ impl PcRepo {
         let queue = notices::Queue::load(&dir_of(&paths));
         let approvals = approvals::Approvals::load(&dir_of(&paths));
         let consent = collections::ConsentStore::load(&paths.root().join("sync"));
+        let marks = collections::WatchMarks::load(&paths.root().join("sync"));
         PcRepo {
             shared: Arc::new(Shared {
                 paths,
@@ -333,7 +334,7 @@ impl PcRepo {
                 port: AtomicU16::new(0),
                 consent: Mutex::new(consent),
                 coll_events: Mutex::new(Vec::new()),
-                coll_seen: Mutex::new(HashMap::new()),
+                coll_seen: Mutex::new(marks),
                 coll_source: Mutex::new(None),
             }),
             running: Mutex::new(None),
@@ -465,7 +466,7 @@ impl PcRepo {
         for rid in self.shared.consent.lock().unwrap().drop_device(device_id)? {
             let _ = self.close_approval(&rid, "This phone was removed");
         }
-        self.shared.coll_seen.lock().unwrap().retain(|(d, _), _| d != device_id);
+        self.shared.coll_seen.lock().unwrap().drop_device(device_id);
         Ok(removed)
     }
 

@@ -28,7 +28,8 @@
 //!   here deletes a record, a version or the bookkeeping.
 //! - The journal watcher (every `pcRepo.collectionScanMs`) scans each granted collection; when its journal moved past what a
 //!   device last read, that device gets a `pc.collection` notice (tag `collection-<slug>`, route `collection:<slug>`), the
-//!   phone's cue to sync. The marks are memory only: after a restart the first look records where each journal is.
+//!   phone's cue to sync. COLL-SYNC-5: the marks are kept in `<home>/sync/watch-marks.json` ([`WatchMarks`]), so a change made
+//!   while BattalionOS was closed is noticed on the first look after a start; a device with no mark yet only gets one.
 
 use super::server::{error, json, Body, Request, Response};
 use super::{approvals, notices, now_ms, PcRepo, Shared};
@@ -151,6 +152,67 @@ impl ConsentStore {
     }
 }
 
+pub const MARKS_FILE: &str = "watch-marks.json";
+
+#[derive(Serialize, Deserialize, Default)]
+struct MarksFile {
+    schema: u32,
+    #[serde(default)]
+    marks: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+/// COLL-SYNC-5: the journal watcher's marks, per device and collection: the journal position that device last read (or was
+/// told about). `<home>/sync/watch-marks.json`, written when a mark changes, so a change made on the PC while BattalionOS was
+/// closed is still noticed (and pushed to the phone as a `pc.collection` notice) on the first look after a start.
+pub struct WatchMarks {
+    path: PathBuf,
+    marks: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+impl WatchMarks {
+    pub fn load(sync_dir: &Path) -> WatchMarks {
+        let path = sync_dir.join(MARKS_FILE);
+        let f: MarksFile = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        WatchMarks { path, marks: f.marks }
+    }
+
+    fn save(&self) {
+        let f = MarksFile { schema: 1, marks: self.marks.clone() };
+        let _ = crate::store::write_json(&self.path, &f);
+    }
+
+    pub fn get(&self, device: &str, slug: &str) -> Option<u64> {
+        self.marks.get(device).and_then(|m| m.get(slug)).copied()
+    }
+
+    /// Sets the mark; the one before. Written only when it changed.
+    pub fn insert(&mut self, device: &str, slug: &str, seq: u64) -> Option<u64> {
+        let before = self.marks.entry(device.to_string()).or_default().insert(slug.to_string(), seq);
+        if before != Some(seq) {
+            self.save();
+        }
+        before
+    }
+
+    pub fn remove(&mut self, device: &str, slug: &str) {
+        if self.marks.get_mut(device).and_then(|m| m.remove(slug)).is_some() {
+            self.marks.retain(|_, m| !m.is_empty());
+            self.save();
+        }
+    }
+
+    pub fn drop_device(&mut self, device: &str) {
+        if self.marks.remove(device).is_some() {
+            self.save();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.marks.clear();
+        self.save();
+    }
+}
+
 /// What the PC window's prompt shows for one pending request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,7 +325,7 @@ impl Shared {
     }
 
     fn mark(&self, device: &str, slug: &str, seq: u64) {
-        self.coll_seen.lock().unwrap().insert((device.to_string(), slug.to_string()), seq);
+        self.coll_seen.lock().unwrap().insert(device, slug, seq);
     }
 
     fn event(&self, kind: &str, device: &str, slug: &str, state: &str, by: &str) {
@@ -346,7 +408,7 @@ impl Shared {
         }
         if allow {
             // A fresh grant: what the phone has read is unknown, so the watcher's first look only records.
-            self.coll_seen.lock().unwrap().remove(&(device.to_string(), slug.to_string()));
+            self.coll_seen.lock().unwrap().remove(device, slug);
         }
         self.event("answered", device, slug, state, by);
         Ok(state.into())
@@ -381,8 +443,7 @@ impl Shared {
             let Ok(seq) = self.with_collection(&slug, |s| Ok(s.seq())) else { continue };
             let title = registry.get(&slug).map(|c| c.title.clone()).unwrap_or_else(|| slug.clone());
             for d in devices {
-                let key = (d.clone(), slug.clone());
-                let before = self.coll_seen.lock().unwrap().insert(key, seq);
+                let before = self.coll_seen.lock().unwrap().insert(&d, &slug, seq);
                 if before.is_some_and(|b| seq > b) {
                     let n = notices::NewNotice { kind: KIND_COLLECTION.into(), title: format!("{title} changed on your PC"), text: format!("Syncing {title} with your PC."), tag: Some(format!("collection-{slug}")), route: Some(format!("collection:{slug}")) };
                     let s = &self.settings;
@@ -490,7 +551,7 @@ impl Shared {
         if items.len() > max {
             return error(413, "too many items in one push; send at most sync.pageSize");
         }
-        let seen = self.coll_seen.lock().unwrap().get(&(device.to_string(), slug.to_string())).copied();
+        let seen = self.coll_seen.lock().unwrap().get(device, slug);
         match self.with_collection(slug, |s| {
             let before = s.seq();
             let r = s.push(&items)?;

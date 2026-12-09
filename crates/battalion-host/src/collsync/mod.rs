@@ -6,7 +6,8 @@
 //! that keep both sides and wait for a pick.
 //!
 //! - [`Replica`]: this device (the record files + the OS bookkeeping). [`MemReplica`] for tests, [`FileReplica`] on disk.
-//! - [`Remote`]: the other device. [`MemRemote`] for tests; the HTTP one is COLL-SYNC-5, the PC routes COLL-SYNC-4.
+//! - [`Remote`]: the other device. [`MemRemote`] for tests; the HTTP one is `armory::pcsync::HttpRemote` (COLL-SYNC-5), the PC
+//!   routes COLL-SYNC-4.
 //! - [`sync`]: one round of the decision table. [`resolve`] a conflict, [`restore`] a deleted record.
 //!
 //! The bookkeeping lives under `<home>/sync/` (never under the Files root):
@@ -51,6 +52,11 @@ pub struct Settings {
     /// The versions kept per record, the head included. A protected version (a head, an open conflict side, the last
     /// version before a delete) is never trimmed, even past this. 0 = keep all.
     pub max_revisions: usize,
+    /// COLL-SYNC-5 (phone): after a round that could not reach the PC (or the PC failed), the next automatic round waits this
+    /// long, doubling per failure up to `retry_max_ms`. "Sync now" does not wait.
+    pub retry_base_ms: u64,
+    /// COLL-SYNC-5 (phone): the longest wait between automatic rounds after failures.
+    pub retry_max_ms: u64,
 }
 
 impl Default for Settings {
@@ -63,6 +69,8 @@ impl Default for Settings {
             journal_keep: 10_000,
             scan_debounce_ms: 2_000,
             max_revisions: 20,
+            retry_base_ms: 30_000,
+            retry_max_ms: 15 * 60_000,
         }
     }
 }

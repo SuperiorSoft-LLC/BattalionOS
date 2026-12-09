@@ -763,6 +763,91 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
     Err(bad(offline_text(&src.name)))
 }
 
+// ---- COLL-SYNC-5: a JSON call on a paired PC (the collection sync client's transport) ---------------------------------------
+
+/// Why a call on a paired PC got no answer the caller can use. Each case has its own handling in the sync client: offline is
+/// normal (the phone works on its replica and catches up), the others need the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PcCallError {
+    /// No endpoint answered (home network, overlay, IPv6 unique-local): the PC is closed or out of reach.
+    Offline(String),
+    /// The PC refused this phone's bearer (401): it is no longer paired.
+    Unpaired(String),
+    /// An endpoint answered with another certificate than the paired one; nothing was sent to it.
+    WrongPc(String),
+    /// The PC answered with this HTTP status, and its `error` sentence when it gave one.
+    Status(u16, String),
+    /// Not a call this transport makes (a bad path), or no such paired PC here.
+    Refused(String),
+}
+
+impl std::fmt::Display for PcCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PcCallError::Offline(m) | PcCallError::Unpaired(m) | PcCallError::WrongPc(m) | PcCallError::Refused(m) => write!(f, "{m}"),
+            PcCallError::Status(code, m) if m.is_empty() => write!(f, "your PC answered {code}"),
+            PcCallError::Status(code, m) => write!(f, "your PC answered {code}: {m}"),
+        }
+    }
+}
+
+/// A `v1/` path with an optional query: plain segments (no empty, `.` or `..`), the query only url-safe symbols.
+fn call_path_ok(path: &str) -> bool {
+    let (p, q) = path.split_once('?').unwrap_or((path, ""));
+    p.starts_with("v1/")
+        && !p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        && !p.contains(['#', '\\', '%'])
+        && q.bytes().all(|b| b.is_ascii_alphanumeric() || b"%=&-_.~".contains(&b))
+}
+
+/// One JSON call on paired PC `pc` over the same transport as every `pc://` fetch: pinned TLS 1.3, the device bearer, each
+/// endpoint in [`dial_order`] (the one that answered last first, so the home network and the PC-TAILNET overlay endpoints
+/// both work with nothing else to set), the endpoint that answered remembered in `lastOk`. `path` is `v1/...` with an
+/// optional query; `body` makes it a POST of JSON. A 2xx answers its JSON body (`null` when empty).
+pub fn pc_call(paths: &Paths, pc: &str, method: &str, path: &str, body: Option<&serde_json::Value>) -> std::result::Result<serde_json::Value, PcCallError> {
+    if !call_path_ok(path) || !(method == "GET" || method == "POST") {
+        return Err(PcCallError::Refused(format!("{method} {path} is not a call on the PC's v1 routes")));
+    }
+    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| PcCallError::Refused(format!("no paired PC '{pc}' (it was unpaired)")))?;
+    let secret = read_secret(paths, &src.id).ok_or_else(|| PcCallError::Unpaired(unpaired_text(&src.name)))?;
+    let settings = PcRepoSettings::load(paths);
+    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000)).map_err(|e| PcCallError::Refused(e.to_string()))?;
+    let bearer = format!("Bearer {}.{secret}", src.id);
+    let payload = body.map(|b| b.to_string());
+    let mut last = String::new();
+    let mut pin_refused = false;
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
+        let req = agent.request(method, &format!("{ep}/{path}")).set("Authorization", &bearer);
+        let r = match &payload {
+            Some(p) => req.set("Content-Type", "application/json").send_string(p),
+            None => req.call(),
+        };
+        match r {
+            Ok(resp) => {
+                remember(paths, &src.id, ep, None);
+                let text = resp.into_string().map_err(|e| PcCallError::Status(200, format!("the answer could not be read ({e})")))?;
+                if text.trim().is_empty() {
+                    return Ok(serde_json::Value::Null);
+                }
+                return serde_json::from_str(&text).map_err(|_| PcCallError::Status(200, "the answer is not JSON".into()));
+            }
+            Err(ureq::Error::Status(401, _)) => return Err(PcCallError::Unpaired(unpaired_text(&src.name))),
+            Err(ureq::Error::Status(code, resp)) => {
+                remember(paths, &src.id, ep, None);
+                let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                return Err(PcCallError::Status(code, why.unwrap_or_default()));
+            }
+            // Another computer at that address (a LAN address handed on): nothing was sent; the next endpoint may be the PC.
+            Err(e) if is_pin_refusal(&e) => pin_refused = true,
+            Err(e) => last = format!("{ep}: {e}"),
+        }
+    }
+    if pin_refused {
+        return Err(PcCallError::WrongPc(format!("the computer answering as {} has another certificate than the one paired; nothing was sent", src.name)));
+    }
+    Err(PcCallError::Offline(format!("{} ({last})", offline_text(&src.name))))
+}
+
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.

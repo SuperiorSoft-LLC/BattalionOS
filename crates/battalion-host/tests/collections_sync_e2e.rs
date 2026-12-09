@@ -288,6 +288,26 @@ fn a_change_on_the_pc_queues_a_pc_collection_notice_for_the_granted_phone_only()
 }
 
 #[test]
+fn a_change_made_while_the_pc_was_closed_is_noticed_after_the_start() {
+    // COLL-SYNC-5: the watcher's marks live in <home>/sync/watch-marks.json, not only in memory.
+    let w = world();
+    let (dev, bearer) = pair(&w, "Pixel 8", None);
+    w.pc.post("/v1/collections/request", &bearer, &json!({"slug": "events"}));
+    w.repo.answer_collection(&dev, "events", true).unwrap();
+    assert_eq!(w.repo.scan_collections().unwrap(), 0, "the first look records");
+    let home = w._dir.path().join("home");
+    assert!(home.join("sync/watch-marks.json").is_file());
+    w.repo.stop();
+    // BattalionOS is closed; an agent (or the person in Files) writes a record.
+    write(&w.records, "e3", "while closed");
+    let again = PcRepo::with_settings(Paths::new(home), Settings { port: 0, notice_scan_ms: 3_600_000, collection_scan_ms: 3_600_000, ..Settings::default() });
+    again.set_collections_source(Arc::new(registry));
+    again.set_sharing(true, false).unwrap();
+    assert_eq!(again.scan_collections().unwrap(), 1, "noticed on the first look after the start");
+    again.stop();
+}
+
+#[test]
 fn the_phone_answers_the_sync_request_with_a_signed_decision() {
     let w = world();
     let key = DeviceKey::generate().unwrap();
