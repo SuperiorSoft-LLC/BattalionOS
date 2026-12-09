@@ -1464,11 +1464,13 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
     let refused2 = refused.clone();
     let r = blocking(move || {
         let channel = a.os_channel();
+        // OS-LOCAL-OFFER-1: stable and prerelease also offer a newer build a local repo holds.
         let r = match (channel.as_str(), list) {
-            (battalion_host::armory::osupdate::OS_LOCAL_CHANNEL, _) => a.os_check_local_detail(&feed, &cur, &refused2).map(|c| (c.offer, c.problems)),
-            ("prerelease", Some(l)) => a.os_check_prerelease(&feed, &l, &cur).map(|o| (o, Vec::new())),
-            _ => a.os_check(&feed, &cur).map(|o| (o, Vec::new())),
-        };
+            (battalion_host::armory::osupdate::OS_LOCAL_CHANNEL, _) => a.os_check_local_detail(&feed, &cur, &refused2),
+            ("prerelease", Some(l)) => a.os_with_local(a.os_check_prerelease(&feed, &l, &cur), &feed, &cur, &refused2),
+            _ => a.os_with_local(a.os_check(&feed, &cur), &feed, &cur, &refused2),
+        }
+        .map(|c| (c.offer, c.problems));
         (channel, r)
     })
     .await;
@@ -1519,6 +1521,23 @@ pub async fn os_sources_changed(app: &AppHandle, host: &Host) {
         }
         check_os_update(app, host).await;
     } else {
+        // OS-LOCAL-OFFER-1: a local repo's OS feed may have changed: read the files only. A held local offer that is no longer
+        // there needs the channel read again (it may have hidden an older channel offer).
+        let Some(feed) = crate::osupdate::feed() else { return };
+        let (a, cur) = (host.armory.clone(), os_version(app));
+        let (held, refused) = {
+            let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+            (s.available.clone(), s.refused.clone())
+        };
+        let keep = held.clone();
+        let merged = blocking(move || a.os_with_local(Ok(keep.filter(|u| !u.from_local_repo)), &feed, &cur, &refused)).await;
+        if let (Ok(Ok(m)), true) = (merged, checked.is_some()) {
+            if held.as_ref().is_some_and(|h| h.from_local_repo && m.offer.as_ref() != Some(h)) {
+                check_os_update(app, host).await;
+                return;
+            }
+            host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = m.offer;
+        }
         let state = os_update_json(app, host).await;
         let _ = app.emit(crate::events::OS_UPDATE, state);
     }
@@ -1613,7 +1632,8 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
                 // The local channel may hold an older valid build: look again (files only); elsewhere just tell the new state.
                 let a = host.armory.clone();
                 let local = blocking(move || a.os_channel()).await.is_ok_and(|c| c == battalion_host::armory::osupdate::OS_LOCAL_CHANNEL);
-                if local {
+                // OS-LOCAL-OFFER-1: a refused local build on another channel: that channel's own offer comes back.
+                if local || upd.from_local_repo {
                     check_os_update(app, host).await;
                 } else {
                     let state = os_update_json(app, host).await;

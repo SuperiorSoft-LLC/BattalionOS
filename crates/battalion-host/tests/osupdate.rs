@@ -836,3 +836,37 @@ fn an_offer_this_os_refused_is_passed_over_for_the_next_newest() {
     assert_eq!(a.os_check_local_detail(&feed, "0.2.18", &[top.signature.clone()]).unwrap().offer, None);
     a.exit_os();
 }
+
+// ---- OS-LOCAL-OFFER-1: stable and prerelease also offer a newer build a local repo holds. -----------------------------------
+
+#[test]
+fn a_local_repos_newer_build_is_offered_without_picking_the_local_channel() {
+    let w = World::new("local-offer");
+    let a = w.armory();
+    let feed = w.os_feed();
+    let rel = w.publish("0.2.20", 7, false);
+    let channel = || a.os_check(&rel, "0.2.18");
+    let none = a.os_with_local(channel(), &feed, "0.2.18", &[]).unwrap();
+    assert_eq!((none.offer.unwrap().version, none.problems.len()), ("0.2.20".to_string(), 0), "no local OS feed: the channel alone");
+    w.local_os(&a, "Builds", "0.2.21", |m| sign(&key(7), m), None);
+    assert_eq!(a.os_channel(), "stable");
+    let u = a.os_with_local(channel(), &feed, "0.2.18", &[]).unwrap().offer.unwrap();
+    assert!(u.version == "0.2.21" && u.from_local_repo, "the newer local build");
+    // Refused once: the channel's own offer comes back.
+    let c = a.os_with_local(channel(), &feed, "0.2.18", std::slice::from_ref(&u.signature)).unwrap();
+    assert_eq!(c.offer.unwrap().version, "0.2.20");
+    // The channel cannot be read: the local build still shows, with the reason.
+    let off = a.os_with_local(Err(ArmoryError::Feed("offline".into())), &feed, "0.2.18", &[]).unwrap();
+    assert_eq!(off.offer.unwrap().version, "0.2.21");
+    assert!(off.problems.iter().any(|p| p.contains("offline")), "{:?}", off.problems);
+    // Not newer than the channel's: the channel's own (a tie too).
+    w.local_os(&a, "Builds", "0.2.20", |m| sign(&key(7), m), None);
+    assert!(!a.os_with_local(channel(), &feed, "0.2.18", &[]).unwrap().offer.unwrap().from_local_repo);
+    // A broken local feed never costs the channel's answer.
+    let dir = a.local_repos().into_iter().find(|r| r.name == "Builds").unwrap().dir;
+    std::fs::write(dir.join("os/latest.json"), "{ not json").unwrap();
+    let b = a.os_with_local(channel(), &feed, "0.2.18", &[]).unwrap();
+    assert_eq!(b.offer.unwrap().version, "0.2.20");
+    assert!(!b.problems.is_empty());
+    a.exit_os();
+}
