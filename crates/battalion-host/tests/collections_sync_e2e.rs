@@ -300,10 +300,23 @@ fn a_change_made_while_the_pc_was_closed_is_noticed_after_the_start() {
     w.repo.stop();
     // BattalionOS is closed; an agent (or the person in Files) writes a record.
     write(&w.records, "e3", "while closed");
-    let again = PcRepo::with_settings(Paths::new(home), Settings { port: 0, notice_scan_ms: 3_600_000, collection_scan_ms: 3_600_000, ..Settings::default() });
+    let again = PcRepo::with_settings(Paths::new(home.clone()), Settings { port: 0, notice_scan_ms: 3_600_000, collection_scan_ms: 3_600_000, ..Settings::default() });
     again.set_collections_source(Arc::new(registry));
-    again.set_sharing(true, false).unwrap();
-    assert_eq!(again.scan_collections().unwrap(), 1, "noticed on the first look after the start");
+    let st = again.set_sharing(true, false).unwrap();
+    // The watcher's thread looks once at once on start, so that look (not a second one called here) may be the one that
+    // notices: either way the phone is told, and a second look finds nothing new.
+    let pc = Pc { addr: again.listening().unwrap(), pin: st.cert_pin.unwrap() };
+    let told = |pc: &Pc| pc.get("/v1/notices", &bearer).json()["notices"].as_array().unwrap().iter().filter(|n| n["route"] == "collection:events").count();
+    let mut sent = again.scan_collections().unwrap();
+    for _ in 0..100 {
+        if sent + told(&pc) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(sent + told(&pc).min(1), 1, "noticed on the first look after the start");
+    sent = again.scan_collections().unwrap();
+    assert_eq!(sent, 0, "the change is told once");
     again.stop();
 }
 
