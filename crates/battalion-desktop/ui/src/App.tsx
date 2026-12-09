@@ -89,7 +89,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const [notice, setNote] = useState<Notice | null>(null);
   const setNotice = useCallback((text: string | null, tone: BannerTone = "danger") => setNote(text === null ? null : { text, tone }), []);
   // OS-NOTIFY-1: apps' notices inside BattalionOS (desktop toasts + the tray list), never host OS toasts. The phone keeps its own.
-  const osNotices = useOsNotices(os, !phone, setNotice);
+  const openSyncRef = useRef<() => void>(() => {});
+  const osNotices = useOsNotices(os, !phone, setNotice, () => openSyncRef.current());
   const [firstRunIds, setFirstRunIds] = useState<string[]>([]);
   // BOS-AND-SELFUPDATE-1: the version whose "ready" notice was put off (it comes back for a newer one).
   const [osPutOff, setOsPutOff] = useState<string | null>(null);
@@ -387,6 +388,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     os.fsInfo().then((r) => setFilesRoot(r.root), (e) => setFilesRoot(`not available: ${errText(e)}`));
     os.openWithDefaults?.().then(setDefaultApps, () => setDefaultApps({}));
   }, [os]);
+  openSyncRef.current = phone ? () => setSettings(true) : openDesktopSettings;
   const forgetDefault = useCallback((ext: string) => void os.openWithDefaults?.(ext).then(setDefaultApps, (e) => setNotice(`Could not forget the default app: ${errText(e)}`)), [os]);
   // OPEN-WITH-1: the "Open with" chooser: one at a time; a new request cancels the one on screen.
   const [chooser, setChooser] = useState<{ req: Parameters<ChooseOpenWith>[0]; done: (p: { appId: string; always: boolean } | null) => void } | null>(null);
@@ -646,6 +648,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         if (app) setPcFocus({ id: app, n: Date.now() });
         openPanelRef.current();
       });
+    } else if (r.kind === "sync") {
+      openSyncRef.current();
     } else if (r.kind === "approve") {
       setApproval({ rid: r.rid, n: Date.now() });
     } else if (r.kind === "app" && appView(m, r.id).kind === "installed") {

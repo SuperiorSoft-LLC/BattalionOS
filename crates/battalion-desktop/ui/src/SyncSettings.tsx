@@ -60,6 +60,12 @@ export function SyncSettings({ api }: { api: SyncApi }) {
           <Deleted api={api} slug={l.slug} refresh={refresh} />
         </div>
       ))}
+      {(status.migrationPicks ?? []).map((m) => (
+        <div key={`migration/${m.slug}`} className="rounded-lg border bg-card p-3" data-sync-migration={m.slug}>
+          <div className="truncate font-medium">{m.title} <span className="text-xs text-muted-foreground">moved from this device</span></div>
+          <Button size="sm" variant="link" onClick={() => setPick({ peer: m.peer, slug: m.slug, title: m.title })}>{needPickText(m.conflicts)}</Button>
+        </div>
+      ))}
       {status.pc.consents.map((c) => (
         <div key={`${c.deviceId}/${c.slug}`} className="rounded-lg border bg-card p-3" data-sync-device={`${c.deviceId}/${c.slug}`}>
           <div className="flex items-center gap-2">

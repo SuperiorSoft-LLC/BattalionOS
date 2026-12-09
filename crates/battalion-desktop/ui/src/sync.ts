@@ -13,7 +13,9 @@ export interface SyncLink {
 }
 /** One paired phone's consent for one collection, on the PC. */
 export interface SyncConsent { deviceId: string; deviceName: string; slug: string; title: string; state: string; records: number; at: number }
-export interface SyncStatus { phone: SyncLink[]; pc: { share: boolean; consents: SyncConsent[] }; migrations: unknown }
+/** COLL-SYNC-9: a collection whose one-time migration kept records that still need a pick (the pick sheet's `peer` is "migration"). */
+export interface MigrationPick { peer: string; slug: string; title: string; conflicts: number }
+export interface SyncStatus { phone: SyncLink[]; pc: { share: boolean; consents: SyncConsent[] }; migrations: unknown; migrationPicks?: MigrationPick[] }
 /** One record that needs a pick: both versions whole, and the field labels of collection.json. */
 export interface SyncConflict { id: string; mine: Record<string, unknown> | null; theirs: Record<string, unknown> | null; labels: Record<string, string> }
 export interface SyncDeleted { id: string; values: Record<string, unknown> | null }
@@ -113,4 +115,4 @@ export function pickCall(c: SyncConflict, peer: string, slug: string, pick: Pick
 }
 
 /** The total that needs a pick on this device, for the notice "N need a pick". */
-export const totalConflicts = (s: SyncStatus): number => s.phone.reduce((n, l) => n + l.conflicts, 0);
+export const totalConflicts = (s: SyncStatus): number => s.phone.reduce((n, l) => n + l.conflicts, 0) + (s.migrationPicks ?? []).reduce((n, m) => n + m.conflicts, 0);

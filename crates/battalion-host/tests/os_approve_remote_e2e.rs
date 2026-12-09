@@ -35,7 +35,7 @@ fn manifest() -> Manifest {
     Manifest::parse(&m.to_string(), "windows-x86_64", 1).unwrap()
 }
 
-/// The agent's `infantry_app_action`, read by the PC (as the desktop host does: the manifest decides): the prompt it shows.
+/// The agent's app-action tool call, read by the PC (as the desktop host does: the manifest decides): the prompt it shows.
 fn ask(pc: &Paths, a: &Armory, rid: &str, action: &str, args: serde_json::Value) -> ActionOffer {
     let inbox = battalion_host::armory::personal::inbox_dir(pc);
     std::fs::create_dir_all(&inbox).unwrap();

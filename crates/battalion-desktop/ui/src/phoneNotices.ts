@@ -22,7 +22,7 @@ export interface NoticesState {
 }
 
 /** Where a tapped notice goes. */
-export type NoticeRoute = { kind: "pc"; app: string | null } | { kind: "app"; id: string; route: string | null } | { kind: "approve"; rid: string } | { kind: "none" };
+export type NoticeRoute = { kind: "pc"; app: string | null } | { kind: "app"; id: string; route: string | null } | { kind: "approve"; rid: string } | { kind: "sync" } | { kind: "none" };
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
@@ -30,6 +30,8 @@ const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export function parseRoute(r: string | null | undefined): NoticeRoute {
   const t = (r ?? "").trim();
   if (t === "pc") return { kind: "pc", app: null };
+  // COLL-SYNC-9: a collection notice (a migration, "N need a pick"): Settings > Sync.
+  if (t === "sync") return { kind: "sync" };
   if (t.startsWith("pc:")) {
     const app = t.slice(3);
     return ID.test(app) ? { kind: "pc", app } : { kind: "pc", app: null };

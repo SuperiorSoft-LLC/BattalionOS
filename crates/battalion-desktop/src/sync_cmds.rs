@@ -72,7 +72,19 @@ pub async fn os_sync_status(window: WebviewWindow, host: State<'_, Host>) -> R<V
             })
             .collect();
         let migrations = std::fs::read(paths.root().join("sync").join(collsync::MIGRATIONS)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
-        json!({"phone": phone, "pc": {"share": pc.share().collections, "consents": consents}, "migrations": migrations})
+        // COLL-SYNC-9: the migration records that still need a pick, per collection (the open conflicts on the migration link).
+        let mut slugs: Vec<String> = migrations["done"].as_object().into_iter().flat_map(|apps| apps.values()).filter_map(Value::as_object).flat_map(|m| m.iter()).filter(|(_, d)| d["needPick"].as_array().map_or(false, |a| !a.is_empty())).map(|(s, _)| s.clone()).collect();
+        slugs.sort();
+        slugs.dedup();
+        let migration_picks: Vec<Value> = slugs
+            .into_iter()
+            .filter_map(|slug| {
+                let count = replica(&paths, &slug).ok()?.link(collsync::MIGRATION_PEER).conflicts.len();
+                let title = registry.get(&slug).map(|x| x.title.clone()).unwrap_or_else(|| slug.clone());
+                (count > 0).then(|| json!({"peer": collsync::MIGRATION_PEER, "slug": slug, "title": title, "conflicts": count}))
+            })
+            .collect();
+        json!({"phone": phone, "pc": {"share": pc.share().collections, "consents": consents}, "migrations": migrations, "migrationPicks": migration_picks})
     })
     .await
 }

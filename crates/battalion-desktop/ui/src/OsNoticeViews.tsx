@@ -19,7 +19,7 @@ export type OsNotices = {
 };
 
 /** The one owner of the in-OS notices: hears `os://os-notice`, hides each toast after `TOAST_MS`. `on` false (a phone) hears nothing. */
-export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick" | "takeOsNotices">, on: boolean, fail?: (text: string) => void): OsNotices {
+export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick" | "takeOsNotices">, on: boolean, fail?: (text: string) => void, onSync?: () => void): OsNotices {
   const [list, setList] = useState<OsNotice[]>([]);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const seq = useRef(0);
@@ -54,8 +54,10 @@ export function useOsNotices(os: Pick<Os, "onOsNotice" | "noticeClick" | "takeOs
   const open = useCallback((key: string) => {
     const n = list.find((x) => x.key === key);
     dismiss(key);
+    // COLL-SYNC-9: the OS's own collection notice (no app behind it) opens Settings > Sync.
+    if (n && !n.id && n.route === "sync") onSync?.();
     if (n?.id && os.noticeClick) void os.noticeClick(n.id, n.tag, n.route).catch((e) => fail?.(`Could not open ${n.app}: ${e instanceof Error ? e.message : String(e)}`));
-  }, [list, os, dismiss, fail]);
+  }, [list, os, dismiss, fail, onSync]);
   const clear = useCallback(() => {
     timers.current.forEach(clearTimeout);
     timers.current.clear();

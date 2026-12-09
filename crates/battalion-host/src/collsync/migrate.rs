@@ -13,7 +13,7 @@
 //! Shared by the desktop and the phone host (no UI here): the caller shows [`notice`].
 
 use super::rev::{now_ms, safe_id};
-use super::{Doc, FileReplica, Origin, Replica, Settings, SyncError};
+use super::{Conflict, Doc, FileReplica, Origin, Replica, Settings, SyncError};
 use crate::appstore::AppStore;
 use crate::paths::Paths;
 use crate::store;
@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 
 /// The file, under `<home>/sync`, that records what each migration moved.
 pub const MIGRATIONS: &str = "migrations.json";
+
+/// COLL-SYNC-9: the link name under which a migration's "needs a pick" records are open conflicts (the kept app-store copy is
+/// "theirs"), so the pick sheet and `collsync::resolve` work on them as on any conflict. Not a paired device.
+pub const MIGRATION_PEER: &str = "migration";
 
 /// The app-store key prefix of one collection: `crud/<slug>/`.
 pub fn key_prefix(slug: &str) -> String {
@@ -141,8 +145,11 @@ fn migrate_one(paths: &Paths, files_root: &Path, app: &str, slug: &str) -> Resul
                 Err(e) => return Err(e.to_string()),
             },
             Some(head) if !head.deleted && head.hash() == incoming.hash() => done.same += 1,
-            Some(_) => match replica.keep(incoming) {
-                Ok(()) => done.need_pick.push(id.to_string()),
+            Some(head) => match replica.keep(incoming.clone()) {
+                Ok(()) => {
+                    replica.link(MIGRATION_PEER).conflicts.insert(id.to_string(), Conflict { mine: head.rev.clone(), theirs: incoming.rev.clone(), at: now_ms() });
+                    done.need_pick.push(id.to_string());
+                }
                 Err(SyncError::Bad(_)) => done.skipped += 1,
                 Err(e) => return Err(e.to_string()),
             },
@@ -236,6 +243,14 @@ mod tests {
 
         // Delete nothing: the store keys and values are exactly as before.
         assert_eq!(keys_and_values(&paths, app), before);
+
+        // COLL-SYNC-9: the record that needs a pick is an open conflict on the migration link; picking the app copy writes it.
+        let mut r = FileReplica::for_collection(&paths, &files, "notes", Settings::load(&paths), false).unwrap();
+        assert_eq!(r.link(MIGRATION_PEER).conflicts.keys().cloned().collect::<Vec<_>>(), vec!["c".to_string()]);
+        super::super::resolve(&mut r, MIGRATION_PEER, "c", super::super::Pick::Other).unwrap();
+        assert!(r.link(MIGRATION_PEER).conflicts.is_empty(), "the pick closes it");
+        let c: Value = serde_json::from_str(&std::fs::read_to_string(records.join("c.json")).unwrap()).unwrap();
+        assert_eq!(c["title"], "app copy", "the app-store copy was picked");
     }
 
     #[test]

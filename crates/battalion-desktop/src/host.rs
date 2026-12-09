@@ -333,7 +333,9 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
                 let run = battalion_host::collsync::migrate_app(&host.paths, fs.root(), id, &declared);
                 for o in &run.outcomes {
                     if let Some(text) = battalion_host::collsync::migration_notice(o) {
-                        battalion_host::oslog::line(text);
+                        battalion_host::oslog::line(&text);
+                        // COLL-SYNC-9: also inside BattalionOS; a click opens Settings > Sync (route "sync").
+                        let _ = app.emit_to("main", crate::events::OS_NOTICE, serde_json::json!({"id": "", "app": "BattalionOS", "title": format!("{} moved", o.title), "text": text, "tag": null, "route": "sync"}));
                     }
                 }
                 for e in &run.errors {

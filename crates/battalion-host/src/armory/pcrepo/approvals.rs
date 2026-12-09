@@ -24,7 +24,7 @@
 //!
 //! OS-APPROVE-REMOTE-1: the queue holds every kind of PC approval, not only installs. [`ApprovalRequest::kind`] names it:
 //! `new` / `update` (a personal app, gated by the device's "Approve installs from this phone", on by default since this ticket), [`KIND_ACTION`] (an agent's
-//! write action on an app, `infantry_app_action`, which also carries Services plans: CM-UI2 previews) and [`KIND_GRANT`] (an
+//! write action on an app, the agent's app-action tool, which also carries Services plans: CM-UI2 previews) and [`KIND_GRANT`] (an
 //! app asking the OS for a capability, such as `net.request_origin`); the last two are gated by the device's "Approve app
 //! requests from this phone" (on by default) and the PC's `pcRepo.remoteApprovals` (on by default; off = no phone sees any
 //! approval). For those kinds `version` holds the action (or capability) name and `sha256` the hash of the exact arguments
