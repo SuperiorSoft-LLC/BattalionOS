@@ -1492,6 +1492,9 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
             _ => a.os_with_local(a.os_check(&feed, &cur), &feed, &cur, &refused2),
         }
         .map(|c| (c.offer, c.problems));
+        // OS-REFUSED-1: a build this OS refused, also in an earlier run (stored in os-update-refused.json), is never offered again.
+        let stored = a.os_refused(&feed);
+        let r = r.map(|(o, p)| (o.filter(|u| !battalion_host::armory::osupdate::os_is_refused(&stored, u)), p));
         (channel, r)
     })
     .await;
@@ -1608,6 +1611,7 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
         s.installing = true;
         (upd, crate::osupdate::feed().ok_or("this build has no update feed")?)
     };
+    let feed_kept = feed.clone();
     let a = host.armory.clone();
     let app2 = app.clone();
     let upd2 = upd.clone();
@@ -1650,6 +1654,13 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
                 }
             }
             if code == "update_refused" {
+                // OS-REFUSED-1: kept on disk too, so the same build is not offered again after the OS restarts.
+                let (a, u, why) = (host.armory.clone(), upd.clone(), e.to_string());
+                match blocking(move || a.os_refuse(&feed_kept, &u, &why)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => eprintln!("os update: could not store the refused build: {err}"),
+                    Err(err) => eprintln!("os update: could not store the refused build: {err}"),
+                }
                 // The local channel may hold an older valid build: look again (files only); elsewhere just tell the new state.
                 let a = host.armory.clone();
                 let local = blocking(move || a.os_channel()).await.is_ok_and(|c| c == battalion_host::armory::osupdate::OS_LOCAL_CHANNEL);
