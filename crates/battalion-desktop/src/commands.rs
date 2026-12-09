@@ -383,6 +383,14 @@ fn fs_poller(app: AppHandle, paths: battalion_host::Paths) {
     });
 }
 
+/// COLL-SYNC-6: what an app that declares no collection is told on a phone.
+const PHONE_FS_REFUSAL: &str = "files are not available on this device yet [permission]";
+
+/// COLL-SYNC-6: true on the phone (Android), where a page's file calls reach `Collections/<slug>/` of its declared slugs only.
+fn phone_scope_only() -> bool {
+    cfg!(target_os = "android")
+}
+
 /// FS-API-1: a file call of an app's page in a frame (`os_fs_list`, `os_fs_stat`, `os_fs_read`, `os_fs_watch`, `os_fs_unwatch`;
 /// FS-API-2 adds `os_fs_write`, `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete`, needing `files.write`),
 /// under the OS root only (`battalion-host::fs` resolves and checks every path). Needs `files.read` in the installed manifest. A
@@ -393,8 +401,11 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
     let cmd = battalion_host::fs::COMMANDS.iter().chain(battalion_host::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call [bad_args]"))?;
     let args = args.unwrap_or(Value::Null);
     // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
-    if let Err(e) = allowed(&host, &id, cmd).await {
-        if !OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
+    // COLL-SYNC-6: on a phone a page's file calls are only its declared collections (never the whole phone root, whatever
+    // `files.read` says); the permission and the open-with grant do not widen it. An app that declares none is "not available".
+    let denied = if phone_scope_only() { Some(PHONE_FS_REFUSAL.to_string()) } else { allowed(&host, &id, cmd).await.err() };
+    if let Some(e) = denied {
+        if phone_scope_only() || !OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
             // COLL-SYNC-2: without the whole-root permission, an app still has its declared collections.
             let (paths, id2, args2) = (host.paths.clone(), id.clone(), args.clone());
             blocking(move || -> R<()> {

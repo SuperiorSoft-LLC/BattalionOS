@@ -6,6 +6,7 @@
 //! - no tray, no single-instance plugin, no Start menu shortcuts;
 //! - its own update: the APK feed and Android's installer (BOS-AND-SELFUPDATE-1, `selfupdate.rs`).
 
+pub mod collsync_jni;
 pub mod selfupdate;
 /// PHONE-ARMORY-1: the apps this build carries (build.rs, from BOS_BUNDLED_DIR); empty in a dev build.
 pub mod carried {

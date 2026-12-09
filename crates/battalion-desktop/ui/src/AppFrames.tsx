@@ -159,8 +159,9 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
     // WM-2: the window calls are served by the desktop host's window manager (not on a phone yet).
     // WM-3: after a page's window call (open and set send no event) the shell reads that app's windows again for the taskbar.
     win: (id, cmd, args) => (phone ? notOnDesktop() : os.frameWin(id, cmd, args).then((r) => { if (cmd !== "os_win_list") winChanged?.(id); return r; })),
-    // FS-API-1: the file calls under the OS root (desktop; a phone has none yet).
-    fs: phone ? undefined : (id, cmd, args) => os.frameFs(id, cmd, args),
+    // FS-API-1: the file calls under the OS root. COLL-SYNC-6: on a phone the host serves only the app's declared Collections/<slug>/ (and
+    // answers "not available" to an app that declares none), so the same call is routed there.
+    fs: (id, cmd, args) => os.frameFs(id, cmd, args),
     store: os.frameStore ? (id, cmd, args) => os.frameStore!(id, cmd, args) : undefined,
     // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page; on a phone too (PHONE-PICKER-BUG-1 add-on: the phone OS answers os_frame_cap).
     cap: os.frameCap ? (id, cmd, args) => os.frameCap!(id, cmd, args) : undefined,

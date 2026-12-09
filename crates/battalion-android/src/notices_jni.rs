@@ -29,3 +29,12 @@ pub extern "system" fn Java_org_battalionos_os_PcNotices_nativeAck(mut env: JNIE
     let ids: Vec<String> = serde_json::from_str(&ids).unwrap_or_default();
     std::panic::catch_unwind(|| ack_pc_notices(&Paths::new(home), &pc, &ids) as jint).unwrap_or(0)
 }
+
+/// COLL-SYNC-6 `PcNotices.nativeSync(home, notices)`: runs the collection rounds the fetched notices ask for (`pc.collection`);
+/// answers `{"outcomes": [...], "ack": [{"pc", "id"}]}` (see `collsync_jni`). A panic answers an empty result.
+#[no_mangle]
+pub extern "system" fn Java_org_battalionos_os_PcNotices_nativeSync(mut env: JNIEnv, _class: JClass, home: JString, notices: JString) -> jstring {
+    let (home, notices) = (text(&mut env, &home), text(&mut env, &notices));
+    let out = crate::collsync_jni::sync_notices_text(&home, &notices);
+    env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}

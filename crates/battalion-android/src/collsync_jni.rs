@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MPL-2.0
+//! COLL-SYNC-6: the collection sync entry point for the background notice job (`PcNotices.kt`). The job already fetched the
+//! PC's notices (`nativeFetch`); this runs `pcsync::on_notices` over them (one round per granted `pc.collection` notice) and
+//! tells the job which of those notices it may ack. No Tauri app, window or shell is needed, so it is plain Rust here and
+//! the JNI wrapper (`notices_jni.rs`, Android only) is a few lines. Nothing here starts a service or a thread.
+
+use battalion_host::armory::pcsource::PcNotice;
+use battalion_host::armory::pcsync::{self, state};
+use battalion_host::Paths;
+use serde_json::{json, Value};
+
+/// Runs the collection rounds that `notices_json` (the array `nativeFetch` answered) asks for, at `now` (ms). Answers
+/// `{"outcomes": [...], "ack": [{"pc", "id"}...]}`: a `pc.collection` notice is acked once its round settled (or was never
+/// ours to run); one whose round found the PC unreachable, or failed, is left on the PC so the next run tries again.
+pub fn sync_notices(paths: &Paths, notices_json: &str, now: u64) -> Value {
+    let notices: Vec<PcNotice> = serde_json::from_str::<Vec<Value>>(notices_json).unwrap_or_default().into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+    let outcomes = pcsync::on_notices(paths, &notices, now);
+    let retry = |slug: &str, pc: &str| outcomes.iter().any(|o| o.slug == slug && o.pc == pc && (o.state == state::OFFLINE || o.state == state::ERROR));
+    let ack: Vec<Value> = notices
+        .iter()
+        .filter_map(|n| pcsync::notice_slug(n).map(|slug| (n, slug)))
+        .filter(|(n, slug)| !retry(slug, &n.pc))
+        .map(|(n, _)| json!({"pc": n.pc, "id": n.notice.id}))
+        .collect();
+    json!({"outcomes": outcomes, "ack": ack})
+}
+
+/// The JNI string form: always valid JSON, `{"outcomes":[],"ack":[]}` on a panic.
+pub fn sync_notices_text(home: &str, notices_json: &str) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let (home, notices_json) = (home.to_string(), notices_json.to_string());
+    std::panic::catch_unwind(move || sync_notices(&Paths::new(home), &notices_json, now).to_string()).unwrap_or_else(|_| json!({"outcomes": [], "ack": []}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn garbage_and_other_notices_run_no_round() {
+        let dir = std::env::temp_dir().join(format!("bos-collsync-jni-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths::new(dir.to_string_lossy().to_string());
+        for text in ["", "not json", "{}", "[1,2]"] {
+            let v = sync_notices(&paths, text, 1);
+            assert_eq!(v, json!({"outcomes": [], "ack": []}), "{text}");
+        }
+        // A notice of another kind is not ours: no round, nothing to ack here (the job shows it).
+        let other = json!([{"pc": "p1", "pcName": "PC", "id": "n1", "kind": "pc.approval", "title": "t", "text": "x", "at": 1}]).to_string();
+        let v = sync_notices(&paths, &other, 1);
+        assert_eq!(v["ack"], json!([]));
+        assert_eq!(v["outcomes"], json!([]));
+        let text = sync_notices_text(&dir.to_string_lossy(), "nope");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"outcomes": [], "ack": []}));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

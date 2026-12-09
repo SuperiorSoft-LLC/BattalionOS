@@ -67,6 +67,8 @@ object PcNotices {
   @JvmStatic private external fun nativeFetch(home: String): String
   /** Acks `ids` (a JSON array) on PC `pc`; how many it removed. */
   @JvmStatic private external fun nativeAck(home: String, pc: String, ids: String): Int
+  /** COLL-SYNC-6: runs the collection rounds the fetched notices (`notices`, a JSON array) ask for; `{"outcomes":[...],"ack":[{"pc","id"}]}`. */
+  @JvmStatic private external fun nativeSync(home: String, notices: String): String
 
   /** The OS home: Tauri's app data dir (`Context.dataDir`) + `/os`, as battalion-android lib.rs sets it. */
   fun home(ctx: Context): File = File(ctx.dataDir, "os")
@@ -151,9 +153,22 @@ object PcNotices {
     val list = try { JSONArray(nativeFetch(home(ctx).path)) } catch (e: Throwable) { Log.w(TAG, "fetch: ${e.message}"); return 0 }
     if (list.length() == 0) return 0
     channels(ctx)
+    // COLL-SYNC-6: a `pc.collection` notice runs one sync round (same job, both the WorkManager and the 60 s mode; no new
+    // service). It is then acked without a notification; when the PC was unreachable it stays on the PC for the next run.
+    val synced = HashSet<String>()
+    if ((0 until list.length()).any { list.optJSONObject(it)?.optString("kind") == "pc.collection" }) {
+      try {
+        val ack = JSONObject(nativeSync(home(ctx).path, list.toString())).optJSONArray("ack") ?: JSONArray()
+        for (i in 0 until ack.length()) ack.optJSONObject(i)?.let { synced.add(it.optString("pc") + "|" + it.optString("id")) }
+      } catch (e: Throwable) { Log.w(TAG, "collection sync: ${e.message}") }
+    }
     val shown = HashMap<String, JSONArray>()
     for (i in 0 until list.length()) {
       val n = list.optJSONObject(i) ?: continue
+      if (n.optString("kind") == "pc.collection") {
+        if (synced.contains(n.optString("pc") + "|" + n.optString("id"))) shown.getOrPut(n.optString("pc")) { JSONArray() }.put(n.optString("id"))
+        continue
+      }
       // Notices off for BattalionOS: nothing is acked, so they show once the person allows them (until the PC's TTL).
       if (!show(ctx, n)) continue
       shown.getOrPut(n.optString("pc")) { JSONArray() }.put(n.optString("id"))
