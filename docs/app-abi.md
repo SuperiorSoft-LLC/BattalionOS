@@ -112,6 +112,35 @@ void     battalion_app_stop(void);                    /* asks run to return; cal
 - **Ownership.** The worker is the OS's child. On Windows it is in a Job Object with KILL_ON_JOB_CLOSE: if the OS is killed,
   the worker and its grandchildren end with it. Elsewhere its stdin closes and its process group is ended on stop.
 
+## Approvals reach every paired device (OS-APPROVE-REMOTE-1)
+
+Every prompt the OS shows the person is one approval service, whatever asked for it: a personal app install or update, an
+agent's write action on an app (`actions` with `"write": true` in app.json, including a Services plan that names a `preview`),
+an app asking for a capability (`net.request_origin`), and any later kind. When the PC shows the prompt, the same request goes
+to every paired phone ("Your PC" link, the same pinned TLS and the same off-home path as the phone's Armory) and shows there
+as a notice and in the phone's approval sheet with the same text: the app, the agent, the title, the exact arguments and the
+plan. Whichever device answers first wins; the other prompt closes live. An app gets this for free by declaring a write action
+or a permission; it never draws its own Allow / Decline and adds no per-app code.
+
+- **Signed and bound.** The phone signs each answer with its own OS device key (registered at pairing). The signature covers
+  the device, the request id, the app, the action (or version), the hash of the exact arguments and plan (or the package
+  sha256), the decision, the time and a nonce. The phone hashes what it shows again before it signs; the PC refuses any answer
+  whose request, arguments or plan changed.
+- **Expires.** A request offered to the phones expires (`pcRepo.approvalRequestTtlMs`, 12 hours; a prompt that waits a fixed
+  time, such as a connection prompt, expires with it; a connection prompt offered to a phone waits at least
+  `pcRepo.approvalWindowMs`, 1 hour, so it cannot time out before the phone sees it). The PC's own prompt keeps waiting.
+- **Seen in time.** While an approval is pending the phone checks the PC every `pcRepo.fastNoticeSeconds` (60), then drops
+  back to its normal period (`pcRepo.noticeMinutes`, 15). The first notice still arrives on the normal period.
+- **Recorded.** `<home>/pc-repo/approvals-audit.jsonl` names the device that answered (or this PC), and what happened.
+- **Switches.** Settings > Your phone: "Approve installs from this phone" and "Approve app requests from this phone", both on
+  by default, also for a phone paired before this existed; either can be turned off per phone. os.json `pcRepo.remoteApprovals: false` turns every
+  phone approval off. Only paired devices see requests; a revoked phone's queued answers are dropped.
+- **Not routed:** the keystore unlock prompt (it asks for a passphrase, which never leaves the PC).
+
+For OS code: a new prompt goes through `approval_offered` / `approval_answered_here` in the desktop host and an inbox event
+names itself in `InboxEvent::approval_request`; `crates/battalion-desktop/tests/approvals_guard.rs` fails the build when a
+prompt or an answer command bypasses them.
+
 ## Compatibility (APP-COMPAT-1)
 
 The OS publishes a version for each API it offers, and the oldest version of it it still serves

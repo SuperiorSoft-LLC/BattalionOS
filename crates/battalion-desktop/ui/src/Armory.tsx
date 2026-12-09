@@ -603,6 +603,8 @@ export interface PcActions {
   changed(): void;
   /** PUSH-1 (Android): notices from the PC while BattalionOS is closed. Absent: no notices section. */
   notices?: { state: NoticesState | null; fast(on: boolean): void; permission(): void };
+  /** OS-APPROVE-REMOTE-1 (phone): open the Approvals list (every request the paired PCs wait on, any kind). Absent: no button. */
+  approvals?(): void;
 }
 
 /** PCREPO-4: "Add your PC" (paste the text under the PC's QR code), each paired PC with its status and Unpair, and the apps it
@@ -731,6 +733,17 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
               <Button size="sm" variant="outline" onClick={() => pc.notices!.permission()}>Allow notifications</Button>
             </div>
           )}
+        </div>
+      )}
+      {pc.approvals && sources.length > 0 && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border bg-card p-3" aria-label="Approvals from your PC">
+          <span className="flex flex-col">
+            <span className="text-sm font-medium">Approvals</span>
+            <span className="text-xs text-muted-foreground">Installs, agents' app requests and plans your PC waits on.</span>
+          </span>
+          <Button size="sm" variant="outline" onClick={() => pc.approvals!()} data-pc-approvals-open>
+            Open
+          </Button>
         </div>
       )}
       {pc.developerInstalls && info && sources.length > 0 && (

@@ -460,7 +460,7 @@ export const hostOs: Os = {
     reset: () => call<PcRepoStatus>("os_pc_repo_reset"),
     notices: (enabled) => call<PcRepoStatus>("os_pc_repo_notices", { enabled }),
     testNotice: async () => (await call<{ phones: number }>("os_pc_repo_test_notice")).phones,
-    deviceApprove: async (deviceId, enabled) => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_device_approve", { deviceId, enabled })).devices,
+    deviceApprove: async (deviceId, enabled, kind) => (await call<{ devices: PcRepoDevice[] }>("os_pc_repo_device_approve", kind ? { deviceId, enabled, kind } : { deviceId, enabled })).devices,
     approvals: () => call<{ pending: unknown[]; audit: ApprovalAudit[] }>("os_pc_repo_approvals"),
     // destructured: scripts/scan reads a dotted "lan" as a host name
     localRepos: (on, { enabled, lan }) => call<PcRepoStatus>("os_pc_repo_set", { enabled, lan, localRepos: on }),

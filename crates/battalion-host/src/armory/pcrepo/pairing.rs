@@ -129,12 +129,36 @@ pub struct Device {
     pub paired_at: u64,
     #[serde(default)]
     pub last_seen: Option<u64>,
-    /// REMOTE-APPROVE-1: "Approve installs from this phone" (off by default).
+    /// REMOTE-APPROVE-1: "Approve installs from this phone". OS-APPROVE-REMOTE-1 (PM decision 12-08): on by default, also for
+    /// a phone paired before, unless the owner set it ([`Device::approve_installs_set`]); read it through [`Device::gate`].
     #[serde(default)]
     pub approve_installs: bool,
+    /// OS-APPROVE-REMOTE-1: the owner set the install switch (on or off) in Settings > Your phone; until then it is on. A file
+    /// written before this has no such field, so an already-paired phone gets install approvals with no re-pairing.
+    #[serde(default)]
+    pub approve_installs_set: bool,
     /// REMOTE-APPROVE-1: the phone's own OS device key (minisign public line), registered once per pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_key: Option<String>,
+    /// OS-APPROVE-REMOTE-1: "Approve app requests from this phone" (an agent's app actions, Services plans, capability grants).
+    /// On by default, also for a phone paired before this existed (no re-pairing): it is the owner's own paired phone, and
+    /// every answer is still signed by the phone's key. Settings > Your phone turns it off.
+    #[serde(default = "default_true")]
+    pub approve_requests: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Device {
+    /// OS-APPROVE-REMOTE-1: the device's switch for `gate`.
+    pub fn gate(&self, gate: super::approvals::Gate) -> bool {
+        match gate {
+            super::approvals::Gate::Installs => self.approve_installs || !self.approve_installs_set,
+            super::approvals::Gate::Requests => self.approve_requests,
+        }
+    }
 }
 
 /// What the device list shows (no hash).
@@ -145,10 +169,12 @@ pub struct DeviceView {
     pub name: String,
     pub paired_at: u64,
     pub last_seen: Option<u64>,
-    /// REMOTE-APPROVE-1: "Approve installs from this phone".
+    /// REMOTE-APPROVE-1: "Approve installs from this phone" (the effective value: on unless the owner turned it off).
     pub approve_installs: bool,
     /// REMOTE-APPROVE-1: the phone registered its key (it can sign answers).
     pub has_key: bool,
+    /// OS-APPROVE-REMOTE-1: "Approve app requests from this phone".
+    pub approve_requests: bool,
 }
 
 /// REMOTE-APPROVE-1: a key registration the PC refused.
@@ -203,7 +229,7 @@ impl Devices {
             id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
         }
         let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
-        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: false, approve_key: None });
+        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: true, approve_installs_set: false, approve_key: None, approve_requests: true });
         self.save()?;
         Ok((id, secret))
     }
@@ -235,7 +261,7 @@ impl Devices {
     }
 
     pub fn views(&self) -> Vec<DeviceView> {
-        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen, approve_installs: d.approve_installs, has_key: d.approve_key.is_some() }).collect()
+        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen, approve_installs: d.gate(super::approvals::Gate::Installs), has_key: d.approve_key.is_some(), approve_requests: d.approve_requests }).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&Device> {
@@ -244,8 +270,19 @@ impl Devices {
 
     /// REMOTE-APPROVE-1: the switch of one device; `false` = no such device.
     pub fn set_approve(&mut self, id: &str, on: bool) -> io::Result<bool> {
+        self.set_gate(id, super::approvals::Gate::Installs, on)
+    }
+
+    /// OS-APPROVE-REMOTE-1: one of the device's approval switches; `false` = no such device.
+    pub fn set_gate(&mut self, id: &str, gate: super::approvals::Gate, on: bool) -> io::Result<bool> {
         let Some(d) = self.list.iter_mut().find(|d| d.id == id) else { return Ok(false) };
-        d.approve_installs = on;
+        match gate {
+            super::approvals::Gate::Installs => {
+                d.approve_installs = on;
+                d.approve_installs_set = true;
+            }
+            super::approvals::Gate::Requests => d.approve_requests = on,
+        }
         self.save()?;
         Ok(true)
     }
@@ -265,9 +302,14 @@ impl Devices {
         self.save().map_err(|_| KeyError::NoDevice)
     }
 
-    /// REMOTE-APPROVE-1: the devices whose switch is on.
+    /// REMOTE-APPROVE-1: the devices whose install switch is on.
     pub fn approvers(&self) -> Vec<String> {
-        self.list.iter().filter(|d| d.approve_installs).map(|d| d.id.clone()).collect()
+        self.approvers_of(super::approvals::Gate::Installs)
+    }
+
+    /// OS-APPROVE-REMOTE-1: the devices whose switch for `gate` is on.
+    pub fn approvers_of(&self, gate: super::approvals::Gate) -> Vec<String> {
+        self.list.iter().filter(|d| d.gate(gate)).map(|d| d.id.clone()).collect()
     }
 
     /// `true` when the device was there.
@@ -338,6 +380,30 @@ mod tests {
 
     /// CRYPTO-TAG-1: a new device is written with `alg`; a file from before the tag (no `alg`) still authenticates as
     /// SHA-256; an unknown `alg` never does.
+    /// OS-APPROVE-REMOTE-1: a phone paired before (a devices.json with `approveInstalls: false` and no newer fields) gets every
+    /// approval kind with no re-pairing; the owner's own off is kept.
+    #[test]
+    fn an_already_paired_phone_gets_every_approval_kind_and_the_owners_off_is_kept() {
+        use super::super::approvals::Gate;
+        let dir = tempfile::tempdir().unwrap();
+        let old = serde_json::json!({"schema":1,"devices":[{"id":"d1","name":"Pixel","hash":"00","pairedAt":1,"approveInstalls":false}]});
+        std::fs::write(dir.path().join("devices.json"), old.to_string()).unwrap();
+        let mut d = Devices::load(dir.path());
+        assert_eq!(d.list.len(), 1, "the old file loads");
+        assert!(d.get("d1").unwrap().gate(Gate::Installs) && d.get("d1").unwrap().gate(Gate::Requests));
+        assert_eq!(d.approvers_of(Gate::Installs), vec!["d1".to_string()]);
+        assert!(d.views()[0].approve_installs && d.views()[0].approve_requests);
+        assert!(d.set_gate("d1", Gate::Installs, false).unwrap());
+        assert!(d.set_gate("d1", Gate::Requests, false).unwrap());
+        let d = Devices::load(dir.path());
+        assert!(!d.get("d1").unwrap().gate(Gate::Installs) && !d.get("d1").unwrap().gate(Gate::Requests), "the owner's off survives a restart");
+        assert!(d.approvers_of(Gate::Installs).is_empty());
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut fresh = Devices::load(dir2.path());
+        let (id, _) = fresh.add("Tablet", 1).unwrap();
+        assert!(fresh.get(&id).unwrap().gate(Gate::Installs) && fresh.get(&id).unwrap().gate(Gate::Requests), "a new pairing gets every kind");
+    }
+
     #[test]
     fn device_hash_alg_is_written_and_absent_means_sha256() {
         let dir = tempfile::tempdir().unwrap();
