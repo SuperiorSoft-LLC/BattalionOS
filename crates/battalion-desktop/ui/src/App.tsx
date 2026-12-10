@@ -349,9 +349,22 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const onMainSlot = useCallback((wid: string, el: HTMLElement | null) => setMainSlots((s) => (s[wid] === el ? s : { ...s, [wid]: el })), []);
   // COLL-SYNC-7 (phone): the consent sheet of an app that just opened ("<App> wants your PC's <title>. Sync <title> with <PC>?").
   const [syncSheet, setSyncSheet] = useState<SyncSheetEntry[]>([]);
+  // PHONE-SYNC-LIVE-1: on a phone the app runs in its own slot, in front of this page, so a sheet shown here alone is never
+  // seen. When the sheet has entries, the app steps back (as Back does), the shell comes to the front to ask, and the app is
+  // shown again once the sheet is answered (`syncReturn`).
+  const syncReturn = useRef<string | null>(null);
   const askSync = useCallback((id: string, name: string) => {
     if (!phone) return;
-    syncApi.sheet(id, name).then((e) => e.length && setSyncSheet((q) => [...q, ...e]), () => undefined);
+    syncApi.sheet(id, name).then((e) => {
+      if (!e.length) return;
+      setSyncSheet((q) => [...q, ...e]);
+      const c = slotChannel();
+      if (c) {
+        syncReturn.current = id;
+        if (mRef.current.active === id) dispatch({ type: "view-minimize", id });
+        send(c, { op: "front" });
+      }
+    }, () => undefined);
   }, [phone]);
   // AUDIT-FIX-1: the sheet names the app by its display name ("Calendar wants…"), never by its id.
   const showNow = (id: string) => void show(id).then(() => askSync(id, labelOf(mRef.current, id)), (e) => setNotice(`Could not open ${id}: ${errText(e)}`));
@@ -784,7 +797,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         {armory && <Armory m={m} pairOffer={pairOffer} pcTab={pcTab} focus={pcFocus} pcCount={pcNotices.length} pc={os.pcSources ? { list: () => os.pcSources!(), pair: (t, d) => os.pcPair!(t, d), check: (t) => (os.pcPairCheck ? os.pcPairCheck(t) : Promise.reject(new Error("This BattalionOS cannot check pairing codes."))), scan: pairBridge ? () => pairBridge.scan() : undefined, unpair: (id) => os.pcUnpair!(id), autoUpdate: () => os.pcAutoUpdate!(), developerInstalls: os.developerInstalls ? (on) => os.developerInstalls!(on) : undefined, changed: () => void loadCatalog(), approvals: os.pcApprovals && os.pcApprovalAnswer ? () => setApproval({ rid: "", n: Date.now() }) : undefined, notices: noticesBridge ? { state: noticesState, fast: (on) => noticesBridge.fast(on), permission: () => noticesBridge.permission() } : undefined } : undefined} repos={os.localRepos ? { list: () => os.localRepos!(), add: (n) => os.addLocalRepo!(n), rename: (n, to) => os.renameLocalRepo!(n, to), remove: (n) => os.removeLocalRepo!(n), link: os.linkLocalRepo ? (n, p) => os.linkLocalRepo!(n, p) : undefined, changed: () => void loadCatalog() } : undefined} folder={os.installFromFolder ? { install: (req) => os.installFromFolder!(req), changed: () => void loadCatalog(), settled: (id) => dispatch({ type: "op-done", id }), pick: packageBridge ? () => packageBridge.pick() : undefined, incoming: pkgIn } : undefined} osRow={{ info: osInfo, phase: osPhase, install: () => void runOsUpdate(os, setOsPhase, errText), dismiss: () => setOsPhase({ kind: "idle" }), setChannel: os.osUpdateSetChannel ? (c) => void os.osUpdateSetChannel!(c).then(setOsInfo, (e) => setOsPhase({ kind: "failed", error: errText(e) })) : undefined, auto: os.autoUpdateGet && os.autoUpdateSet ? { get: () => os.autoUpdateGet!(), set: (p) => os.autoUpdateSet!(p) } : undefined }} a={{ install, update: (id) => op(id, "update"), updateNow, later, rollback: (id) => op(id, "rollback"), setChannel, switchSource: os.switchSource ? switchSource : undefined, remove: (id) => op(id, "remove"), dismiss: (id) => dispatch({ type: "op-dismissed", id }), open: (id) => void open(id), reload: () => void loadCatalog(), close: () => setArmory(false) }} />}
       </Desktop>
       <Taskbar items={barItems(m)} installedIds={ids} label={label} icon={icon} onOpen={(id) => void open(id)} onTask={task} onArmory={openArmory} onBuiltinArmory={manager ? openPanel : undefined} onConnectPc={phone ? connectPc : undefined} onCheckOs={checkOs} onRepair={phone || !os.armoryRepair ? undefined : repairArmory} onExit={exit} onEnd={phone ? undefined : end} start={start} onStart={setStart} phone={phone} onSettings={phone ? (slotChannel() ? () => setSettings(true) : undefined) : openDesktopSettings} onWin={winOp} onLock={ks.status?.unlocked ? () => void ks.lockNow().catch((e) => setNotice(`Could not lock the keystore: ${errText(e)}`)) : undefined} tray={<>{!phone && <OsNoticeTray n={osNotices} />}<LockButton ks={ks} phone={phone} /></>} />
-      {syncSheet[0] && <SyncConsentSheet api={syncApi} entry={syncSheet[0]} done={(sent) => { const e0 = syncSheet[0]!; setNotice(sent ? `Asked ${e0.pcName} to sync ${e0.title}` : null, "ok"); setSyncSheet((q) => q.slice(1)); }} />}
+      {syncSheet[0] && <SyncConsentSheet api={syncApi} entry={syncSheet[0]} done={(sent) => { const e0 = syncSheet[0]!; setNotice(sent ? `Asked ${e0.pcName} to sync ${e0.title}` : null, "ok"); setSyncSheet((q) => q.slice(1)); const back = syncReturn.current; if (syncSheet.length === 1 && back) { syncReturn.current = null; if (mRef.current.views.includes(back)) void show(back); } }} />}
       {settings && <PhoneSettings sync={syncApi} open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} net={phone ? undefined : os.net} path={phone ? undefined : os.path} onCheckOs={checkOs} />}
       {ks.sheet && <KeystoreView key={ks.sheet.kind} ks={ks} />}
       {!ks.sheet && netAsk.current && <NetOriginSheet key={netAsk.current.rid} req={netAsk.current} answer={netAsk.answer} />}

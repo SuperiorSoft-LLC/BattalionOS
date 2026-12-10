@@ -418,3 +418,35 @@ fn coll_sync_12_after_a_decline_the_phone_asks_again_and_the_pc_prompts_anew() {
     assert_eq!(o[0].state, state::SYNCED, "{o:?}");
     assert_eq!(title(&w.phone_records, "e1").as_deref(), Some("dentist"));
 }
+
+/// PHONE-SYNC-LIVE-1: a PC remembered as "does not speak collections" (checked while it ran an older BattalionOS) is asked
+/// again on the next app open; once it says collections:1 the sheet asks. Before, the remembered "no" stuck for good.
+#[test]
+fn a_pc_remembered_as_old_is_checked_again_on_open() {
+    let w = world();
+    let client = w.phone.root().join("sync").join(pcsync::CLIENT_FILE);
+    std::fs::create_dir_all(client.parent().unwrap()).unwrap();
+    std::fs::write(&client, json!({"schema": 1, "pcs": {w.dev.clone(): {"speaks": false}}}).to_string()).unwrap();
+    let open = pcsync::on_app_open(&w.phone, &registry(), "cal-me", "Calendar", now());
+    assert_eq!(open.sheet.len(), 1, "{open:?}");
+    assert!(pcsync::status(&w.phone, &registry()).iter().all(|v| v.pc_speaks == Some(true)));
+    // The PC kept the build the phone named itself as (X-Battalion-Client), not the HTTP library's default.
+    fn find(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { find(&p, out) } else if p.file_name().is_some_and(|n| n == "devices.json") { out.push(p) }
+        }
+    }
+    let mut found = Vec::new();
+    find(w._dir.path(), &mut found);
+    let text = std::fs::read_to_string(found.first().expect("the PC's devices.json")).unwrap();
+    assert!(text.contains(pcsource::client()) && !text.contains("ureq/"), "{text}");
+}
+
+/// PHONE-SYNC-LIVE-1: every call to a paired PC names the build (`BattalionOS-<side>/<version>`), so the PC's devices.json
+/// and os.log say which phone build called.
+#[test]
+fn pc_calls_name_the_build() {
+    assert!(pcsource::client().starts_with("BattalionOS-"), "{}", pcsource::client());
+    assert_eq!(pcsource::client_string(" 0.1.27-dev.1 ").rsplit('/').next(), Some("0.1.27-dev.1"));
+}

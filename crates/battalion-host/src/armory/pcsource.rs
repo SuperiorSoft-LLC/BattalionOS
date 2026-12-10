@@ -414,6 +414,27 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
     }
 }
 
+/// PHONE-SYNC-LIVE-1: the build this OS names itself as on every call to a paired PC (set once at start, [`set_client_version`]).
+static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The shell's version at start (`package_info().version`): every PC call then carries `X-Battalion-Client:
+/// BattalionOS-<Android|Desktop>/<version>` and the same User-Agent, so the PC's devices.json and os.log name the phone build.
+/// The first call wins.
+pub fn set_client_version(version: &str) {
+    let _ = CLIENT.set(client_string(version));
+}
+
+/// `BattalionOS-Android/<version>` on a phone, `BattalionOS-Desktop/<version>` elsewhere.
+pub fn client_string(version: &str) -> String {
+    let side = if cfg!(target_os = "android") { "Android" } else { "Desktop" };
+    format!("BattalionOS-{side}/{}", version.trim())
+}
+
+/// What a PC call names itself as (the crate version when the shell set none, as in tests).
+pub fn client() -> &'static str {
+    CLIENT.get_or_init(|| client_string(env!("CARGO_PKG_VERSION")))
+}
+
 /// A ureq agent that speaks TLS 1.3 to the PC whose certificate has `pin`, and to nothing else.
 fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Agent> {
     let provider = crate::tls::provider();
@@ -430,6 +451,8 @@ fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Ag
         .timeout_connect(std::time::Duration::from_millis(connect_ms))
         .timeout_read(std::time::Duration::from_millis(read_ms))
         .timeout_write(std::time::Duration::from_millis(read_ms))
+        .user_agent(client())
+        .middleware(|req: ureq::Request, next: ureq::MiddlewareNext| next.handle(req.set("X-Battalion-Client", client())))
         .build())
 }
 

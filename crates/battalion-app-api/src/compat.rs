@@ -64,6 +64,7 @@ pub const OS_APIS: &[OsApi] = &[
     OsApi { name: "bos.armory", version: "1.2.0", oldest: "1.0.0", permissions: &["armory.manage", "armory.pc"], summary: "Install, update and remove apps and the OS (os_armory_*); BattalionOS-signed apps only; 1.1 (ARMORY-PC-1): Your PC (os_armory_pc_*, armory.pc) and the shell's Armory routes; 1.2 (OS-CATALOG-META-1): os_catalog entries carry keywords and docs." },
     OsApi { name: "bos.tools", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "OS-BIN-1: the BattalionOS Path: tools.find / tools.list (process part and page); manifest cli tools placed in the OS tools folder." },
     OsApi { name: "bos.terminal", version: "1.1.0", oldest: "1.0.0", permissions: &["terminal"], summary: "BOS-TERM-1: a command-line program (CLI or TUI) in a BattalionOS terminal window: terminal.open / terminal.close (process part and page); 1.1 (OS-ENV-1): BOS_APP_DATA (and XDG_CONFIG_HOME / XDG_DATA_HOME under it) and the installed apps' exports.env in every session and every process the OS starts." },
+    OsApi { name: "bos.collections", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "PHONE-SYNC-LIVE-1: manifest `collections` (shared records under Collections/<slug>, sync with the paired PC and phone). Gate on this, not on engines.battalionos: the phone OS has its own version line (0.1.x)." },
     OsApi { name: "bos.sdk.crud", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "The CRUD library the OS serves at /_bos/sdk/crud/1/." },
 ];
 
@@ -289,6 +290,19 @@ mod tests {
         let c = check(&[req("bos.net", "1.0.0")], &BTreeMap::new(), &os("0.2.16"), APIS);
         assert_eq!(c.status, CompatStatus::Needs);
         assert!(c.needs[0].starts_with("a newer build of the app (bos.net 1.0.0 is retired"), "{:?}", c.needs);
+    }
+
+    /// PHONE-SYNC-LIVE-1: Calendar 0.4.x gated collections on `engines.battalionos >=0.2.20-dev.2`, which every phone (its own
+    /// 0.1.x line) fails, so phones kept Calendar 0.3.x and never synced. `requires bos.collections` holds on both lines.
+    #[test]
+    fn collections_are_gated_by_the_api_not_the_desktop_version_line() {
+        let phone = os("0.1.26");
+        assert_eq!(check(&[], &eng(">=0.2.20-dev.2"), &phone, OS_APIS).status, CompatStatus::Needs);
+        for v in ["0.1.0", "0.1.27-dev.1", "0.2.20-dev.9"] {
+            assert!(check(&[req("bos.collections", "1.0.0")], &BTreeMap::new(), &os(v), OS_APIS).is_ok(), "{v}");
+        }
+        let older: Vec<OsApi> = OS_APIS.iter().filter(|a| a.name != "bos.collections").cloned().collect();
+        assert_eq!(check(&[req("bos.collections", "1.0.0")], &BTreeMap::new(), &phone, &older).text().as_deref(), Some("Needs bos.collections 1.0.0"));
     }
 
     #[test]

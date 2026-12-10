@@ -512,18 +512,18 @@ pub fn on_app_open(paths: &Paths, registry: &BTreeMap<String, Collection>, app_i
         return out;
     }
     for src in pcs(paths) {
-        let speaks = load(paths).pcs.get(&src.id).and_then(|p| p.speaks);
+        let mut speaks = load(paths).pcs.get(&src.id).and_then(|p| p.speaks);
         for (slug, c) in &synced {
             let link = link_of(paths, &src.id, slug);
             match link.consent.as_str() {
                 GRANTED | PENDING => out.rounds.push(round(paths, &src.id, slug, false, now)),
                 NOT_ASKED => {
-                    // Asked once per open, only when the PC was never checked (an offline PC is checked on the next open).
-                    let speaks = match speaks {
-                        Some(s) => s,
-                        None => check_pc(paths, &src.id).unwrap_or(false),
-                    };
-                    if speaks {
+                    // Asked once per open while the PC is not known to speak collections (never checked, offline, or an older
+                    // PC then). PHONE-SYNC-LIVE-1: a remembered "no" is asked again, so a PC updated since is noticed.
+                    if speaks != Some(true) {
+                        speaks = Some(check_pc(paths, &src.id).unwrap_or(false));
+                    }
+                    if speaks == Some(true) {
                         let text = format!("{app_name} wants your PC's {t}. Sync {t} with {pc}?", t = c.title, pc = src.name);
                         out.sheet.push(SheetEntry { pc: src.id.clone(), pc_name: src.name.clone(), slug: slug.to_string(), title: c.title.clone(), app_id: app_id.into(), text });
                     }

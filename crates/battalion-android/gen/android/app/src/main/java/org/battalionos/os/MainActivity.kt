@@ -251,6 +251,10 @@ class MainActivity : TauriActivity() {
         }
         "open" -> SlotHub.open(this, id, m.optString("url"), m.optString("origin"), m.optString("name", id), m.optJSONObject("files"))
         "close" -> SlotHub.close(id)
+        // PHONE-SYNC-LIVE-1: the shell comes in front of the app's slot to ask the person (the sync sheet); the app's task stays.
+        "front" -> runOnUiThread {
+          try { startActivity(android.content.Intent(this, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) } catch (_: Exception) {}
+        }
         "reply" -> SlotHub.reply(id, m.optJSONObject("message")?.toString() ?: return@addWebMessageListener)
         // AND-4: a native call the host already checked against the app's manifest; the app's own slot runs it.
         "native" -> SlotHub.native(id, m.optString("req"), m.optString("call"), m.optJSONObject("args") ?: JSONObject(), applicationContext)
