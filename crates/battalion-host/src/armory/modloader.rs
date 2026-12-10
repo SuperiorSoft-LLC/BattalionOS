@@ -29,17 +29,27 @@ pub fn test_key(paths: &Paths) -> Option<String> {
 
 /// True when `paths` is a home that is NOT the default home (a sandbox / test home). Test-only hooks check this first.
 pub fn is_test_home(paths: &Paths) -> bool {
+    // A phone has no "default home" folder to compare with (the home is the app's private storage). A test home there is one that
+    // carries the marker file `test-home`, which only `adb shell run-as` on a debuggable build can write into the app's storage.
+    #[cfg(target_os = "android")]
+    {
+        return paths.root().join("test-home").is_file();
+    }
+    #[cfg(not(target_os = "android"))]
     let Some(default) = Paths::default_home() else { return false };
+    #[cfg(not(target_os = "android"))]
     let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']));
-    !same(paths.root(), default.root())
+    #[cfg(not(target_os = "android"))]
+    return !same(paths.root(), default.root());
 }
 
 /// The refusal text for a failed signature check. A signature made by another key and a file changed after signing are
 /// different faults (a wrong publisher vs a damaged or altered download), so the message says which.
-fn refusal(detail: &str) -> String {
-    if detail.contains("different key") {
+fn refusal(kind: &str, errors: &[String]) -> String {
+    let detail = errors.join("; ");
+    if kind == "different key" && errors.iter().all(|e| e.contains("different key")) {
         format!("the module signature is refused: wrong key (signed by a key this OS does not trust)")
-    } else if detail.contains("verification failed") {
+    } else if kind == "verification failed" {
         format!("the module signature is refused: tampered (the file does not match its signature)")
     } else {
         format!("the module signature is refused: {detail}")
@@ -54,13 +64,24 @@ pub fn load_signed(paths: &Paths, dir: &Path, key: &str) -> Result<Verified, Str
     let signature = std::fs::read_to_string(dir.join(format!("{}.minisig", manifest.entry))).map_err(|_| "the module is not signed (no .minisig)".to_string())?;
     let pq = std::fs::read_to_string(dir.join(format!("{}.pq", manifest.entry))).ok().map(|t| t.trim().to_string());
     let sigs = PackageSigs { sig_alg: pq.as_ref().map(|_| battalion_app_api::catalog::SIG_ALG_HYBRID), signature: &signature, signature_pq: pq.as_deref(), intro: None, rotations: &[] };
-    let primary = sig::verify_dual(paths, &entry, &sigs, key);
-    if let Err(e) = primary {
-        // sandbox homes only: a QA-signed module under the extra test key (never the release trust, never the default home)
-        match test_key(paths) {
-            Some(tk) if sig::verify_dual(paths, &entry, &sigs, &tk).is_ok() => {}
-            _ => return Err(refusal(&format!("{e:?}"))),
+    // Every trusted key is tried (the OS key, then in a sandbox home the QA test key). "tampered" = a trusted key matched the
+    // signature's key id but the file does not verify; "wrong key" = no trusted key id matched.
+    let mut keys = vec![key.to_string()];
+    keys.extend(test_key(paths));
+    let mut errors = Vec::new();
+    let mut ok = false;
+    for k in &keys {
+        match sig::verify_dual(paths, &entry, &sigs, k) {
+            Ok(_) => {
+                ok = true;
+                break;
+            }
+            Err(e) => errors.push(format!("{e:?}")),
         }
+    }
+    if !ok {
+        let tampered = errors.iter().any(|e| e.contains("verification failed"));
+        return Err(refusal(if tampered { "verification failed" } else { "different key" }, &errors));
     }
     for r in &manifest.requires {
         if battalion_app_api::compat::os_api(&r.api).is_none() {
@@ -122,6 +143,18 @@ mod tests {
         assert!(load_signed(&paths, &dir, &release).is_ok(), "a sandbox home trusts the extra test key");
         let default = Paths::default_home().unwrap();
         assert!(test_key(&default).is_none(), "the default home never honours it");
+        // the env var is process-wide, so the tamper / wrong-key split is checked here, not in a parallel test
+        // signed by the QA key, file altered: the QA key is trusted here, so it is "tampered", not "wrong key"
+        let (_r, paths, dir, qa) = fixture("qatamper", true, true, "");
+        let release = DeviceKey::generate().unwrap().public_line();
+        std::env::set_var(TEST_KEY_ENV, &qa);
+        let e = load_signed(&paths, &dir, &release).unwrap_err();
+        assert!(e.contains("tampered"), "{e}");
+        // an untrusted publisher's key: neither trusted key matches
+        let (_r, paths, dir, _k) = fixture("qawrong", false, true, "");
+        std::env::set_var(TEST_KEY_ENV, DeviceKey::generate().unwrap().public_line());
+        let e = load_signed(&paths, &dir, &release).unwrap_err();
+        assert!(e.contains("wrong key"), "{e}");
         std::env::remove_var(TEST_KEY_ENV);
     }
 

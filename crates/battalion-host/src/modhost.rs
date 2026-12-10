@@ -104,6 +104,13 @@ fn complete(dir: &Path) -> bool {
     dir.join(&m.entry).is_file() && dir.join(format!("{}.minisig", m.entry)).is_file()
 }
 
+/// The folder has its manifest and entry file but no `.minisig`: a module that was never signed.
+fn unsigned(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("module.json")) else { return false };
+    let Ok(m) = crate::modules::manifest::ModuleManifest::parse(&text) else { return false };
+    dir.join(&m.entry).is_file() && !dir.join(format!("{}.minisig", m.entry)).is_file()
+}
+
 /// One look at `<home>/modules`: every version not tried before that is newer than what its slot serves is verified and
 /// swapped in. A refusal is logged once. Returns what was tried.
 pub fn scan(paths: &Paths, slots: &[Arc<Slot>], key: &str, tried: &mut std::collections::BTreeSet<(String, String)>) -> Vec<(String, String, Result<String, String>)> {
@@ -118,6 +125,10 @@ pub fn scan(paths: &Paths, slots: &[Arc<Slot>], key: &str, tried: &mut std::coll
         }
         // a half-written folder (an installer still copying) is not tried yet: it is looked at again next period
         if !complete(&dir) {
+            if !tried.contains(&(id.clone(), format!("unsigned:{version}"))) && unsigned(&dir) {
+                tried.insert((id.clone(), format!("unsigned:{version}")));
+                crate::oslog::line(format!("modules: {id} {version}: not loaded: not signed"));
+            }
             continue;
         }
         tried.insert((id.clone(), version.clone()));
