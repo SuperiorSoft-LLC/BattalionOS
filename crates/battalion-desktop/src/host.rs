@@ -64,16 +64,14 @@ fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: 
     let schedules = Schedules::new(ScheduleSettings::load(paths));
     let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
     schedules.start(waker);
-    vec![
+    let base: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
         Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
         // OS-CAPS-2: `bodyFile` / `saveTo` stream from and to the app's own folder.
         Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter)).with_files(paths.clone())),
         Arc::new(ScheduleCap::new(schedules)),
         Arc::new(battalion_host::tools::ToolsCap::new(paths.clone())),
-    ]
-    .into_iter()
-    .chain(module_caps(paths))
-    .collect()
+    ];
+    base.into_iter().chain(module_caps(paths)).collect()
 }
 
 /// OS-MODULES-1: the OS notification store (`notices.*`, a swappable module) and the OS's own control of the module host
