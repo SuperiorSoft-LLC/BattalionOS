@@ -32,10 +32,13 @@ object OsUpdate {
   /** Sends one answer to the shell page (set by MainActivity once the shell's channel is up). */
   @Volatile var toShell: ((JSONObject) -> Unit)? = null
 
-  private fun answer(ok: Boolean, error: String? = null, pending: Boolean = false) {
+  // UPDATE-CHANNELS-2: `refused` = the build itself was refused (another publisher, not newer, a wrong hash, Android's conflict);
+  // the OS then remembers it and never offers it again. A cancel, no space or no permission is not a refusal.
+  private fun answer(ok: Boolean, error: String? = null, pending: Boolean = false, refused: Boolean = false) {
     val o = JSONObject().put("ev", "osInstall").put("ok", ok)
     if (error != null) o.put("error", error)
     if (pending) o.put("pending", true)
+    if (refused) o.put("refused", true)
     Log.i(TAG, o.toString())
     toShell?.invoke(o)
   }
@@ -78,6 +81,7 @@ object OsUpdate {
     if (newCerts.isEmpty() || newCerts.intersect(signers(mine)).isEmpty()) {
       return "This update is not signed by the same publisher as the BattalionOS on this phone, so it was refused."
     }
+    // UPDATE-CHANNELS-2: the versionCode encodes dev.N (docs/versions.md), so a newer build always has a higher one.
     if (versionCode(new) <= versionCode(mine)) return "The downloaded update is not newer than this BattalionOS (${mine.versionName})."
     return null
   }
@@ -86,7 +90,7 @@ object OsUpdate {
   fun install(ctx: Context, apkPath: String, sha: String, statusTo: Class<out android.app.Activity> = MainActivity::class.java) {
     val apk = File(apkPath)
     val why = try { refusal(ctx, apk, sha) } catch (e: Exception) { "The update could not be checked: ${e.message}" }
-    if (why != null) return answer(false, why)
+    if (why != null) return answer(false, why, refused = !why.startsWith("The update file is not") && !why.startsWith("The update could not be checked"))
     val pm = ctx.packageManager
     if (Build.VERSION.SDK_INT >= 26 && !pm.canRequestPackageInstalls()) {
       try {
@@ -134,7 +138,7 @@ object OsUpdate {
       PackageInstaller.STATUS_SUCCESS -> answer(true)
       PackageInstaller.STATUS_FAILURE_ABORTED -> answer(false, "You cancelled the update; BattalionOS stays as it is.")
       PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-        answer(false, "Android refused the update: it does not fit the BattalionOS on this phone (${msg ?: "conflict"}).")
+        answer(false, "Android refused the update: it does not fit the BattalionOS on this phone (${msg ?: "conflict"}).", refused = true)
       PackageInstaller.STATUS_FAILURE_STORAGE -> answer(false, "There is not enough free space on the phone to install the update.")
       PackageInstaller.STATUS_FAILURE_BLOCKED -> answer(false, "Android blocked the update (${msg ?: "blocked"}).")
       else -> answer(false, "Android did not install the update (${msg ?: "status $st"}).")

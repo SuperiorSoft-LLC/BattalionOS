@@ -64,6 +64,9 @@ pub struct InstalledApp {
     pub origin: Option<super::Origin>,
     /// OS-CLI-ONLY-1: the installed version ships tools only: no window and no process ([`Manifest::tool_only`]).
     pub tool_only: bool,
+    /// UPDATE-CHANNELS-2: the offered build this device refused to install (its signature, hash or key), kept across restarts;
+    /// while it is the one offered, `available` is empty and the list says why instead.
+    pub refused: Option<super::refused::AppRefused>,
 }
 
 impl Armory {
@@ -103,15 +106,19 @@ impl Armory {
                 let previous = cur.previous.clone().filter(|v| self.paths.version_dir(&id, v).is_ok_and(|d| d.join("app.json").is_file()));
                 // SIG-ROT-OS-1: the pinned key's offer, or (after a recorded publisher rotation) the new key's.
                 let offer_key = self.offer_key(&id, &cur.public_key);
-                let available = self.cached_newer(&id, &cur.version, channel.as_deref(), &offer_key);
-                let channel_version = self.cached_version(&id, channel.as_deref(), &offer_key);
                 let channels = channels_of.remove(&id).unwrap_or_default();
+                // UPDATE-CHANNELS-2: a folder install (channel `local`) shows the newer build its catalog entry offers on that
+                // entry's default channel, the one the person's Update takes (COLL-SYNC-12).
+                let feed_channel = super::refused::feed_channel_of(channel.as_deref(), &channels);
+                let refused = self.cached_refusal(&id, feed_channel.as_deref(), &offer_key);
+                let available = self.cached_newer(&id, &cur.version, feed_channel.as_deref(), &offer_key).filter(|_| refused.is_none());
+                let channel_version = self.cached_version(&id, feed_channel.as_deref(), &offer_key);
                 let local = self.local_install(&id);
                 let manifest = self.installed_manifest(&id, &cur.version);
                 let compat = manifest.as_ref().map(|m| m.compat(&self.os_version, battalion_app_api::OS_APIS));
                 let tool_only = manifest.is_some_and(|m| m.tool_only(&crate::supervisor::platform_key()));
-                let needs = self.cached_needs(&id, &cur.version, channel.as_deref(), &offer_key);
-                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local, compat, needs, origin, tool_only });
+                let needs = self.cached_needs(&id, &cur.version, feed_channel.as_deref(), &offer_key);
+                out.push(InstalledApp { id, version: cur.version, state: cur.state.name().into(), channel, name, icon, available, previous, pending_update, channel_version, channels, local, compat, needs, origin, tool_only, refused });
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));

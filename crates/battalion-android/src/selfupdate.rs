@@ -32,6 +32,8 @@ pub const CONFIRM_NOTE: &str = "Android then shows its own Update confirm once; 
 
 pub struct FeedConfig {
     pub feed: ApkFeed,
+    /// UPDATE-CHANNELS-2: the pre-release feed (`prerelease` in os-feed.json), read on `prerelease` and `nightly`.
+    pub prerelease: Option<ApkFeed>,
     pub every_secs: u64,
 }
 
@@ -39,7 +41,8 @@ pub fn feed_from(text: &str) -> Option<FeedConfig> {
     let v: Value = serde_json::from_str(text).ok()?;
     let url = v.get("url")?.as_str()?.to_string();
     let minutes = v.get("checkEveryMinutes").and_then(Value::as_u64).unwrap_or(240).max(1);
-    Some(FeedConfig { feed: ApkFeed { url, allow_loopback_http: false }, every_secs: minutes * 60 })
+    let prerelease = v.get("prerelease").and_then(Value::as_str).map(|u| ApkFeed { url: u.to_string(), allow_loopback_http: false });
+    Some(FeedConfig { feed: ApkFeed { url, allow_loopback_http: false }, prerelease, every_secs: minutes * 60 })
 }
 
 /// PHONE-LOCAL-UPD-2: the OS feed a paired PC serves for this phone (`/v1/os/<PC_FEED>`, from its local repos' `os/<PC_FEED>`).
@@ -72,6 +75,8 @@ pub fn feed() -> Option<FeedConfig> {
     #[cfg(feature = "test-update")]
     if let Some(u) = option_env!("BOS_ANDROID_TEST_FEED") {
         f.feed = ApkFeed { url: u.to_string(), allow_loopback_http: true };
+        // UPDATE-CHANNELS-2: the test pre-release feed sits beside it (`bos-android-prerelease.json`).
+        f.prerelease = Some(ApkFeed { url: u.replace("bos-android.json", "bos-android-prerelease.json"), allow_loopback_http: true });
     }
     Some(f)
 }
@@ -85,18 +90,29 @@ fn shell_only(window: &WebviewWindow, cmd: &str) -> R<()> {
 }
 
 async fn state_json(app: &AppHandle, host: &Host) -> Value {
-    let (available, installing) = {
+    let (available, installing, error, refused, checking, last_checked) = {
         let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-        (s.available.clone(), s.installing)
+        (s.available.clone(), s.installing, s.error.clone(), s.refused_note.clone(), s.checking, s.last_checked_ms)
     };
     let a = host.armory.clone();
-    let (busy, running) = blocking(move || (a.os_busy_apps(), a.os_running_apps())).await.unwrap_or_default();
+    let (busy, running, channel, channels) = blocking(move || (a.os_busy_apps(), a.os_running_apps(), a.os_channel(), a.os_channels())).await.unwrap_or_default();
+    // UPDATE-CHANNELS-2: the desktop's OS state on the phone: channel and channels (the same set), the last check's problem,
+    // the last refused build, "Checking..." and when the last check ended.
     json!({
         "current": app.package_info().version.to_string(),
         "available": available.map(|u| json!({"version": u.version, "notes": u.notes})),
         "installing": installing, "busy": busy, "running": running,
         "confirmNote": CONFIRM_NOTE,
+        "channel": channel, "channels": channels, "error": error,
+        "refused": refused.map(|(version, reason)| json!({"version": version, "reason": reason})),
+        "checking": checking, "lastChecked": last_checked,
     })
+}
+
+/// UPDATE-CHANNELS-2: the phone's sources for its channel (the desktop's rules: `apk_sources`).
+pub fn sources(armory: &battalion_host::armory::Armory, cfg: &FeedConfig, channel: &str) -> Vec<battalion_host::armory::osupdate::ApkSource> {
+    use battalion_host::armory::osupdate::{apk_sources, PC_APK_FEED, PC_APK_NIGHTLY_FEED};
+    apk_sources(channel, &cfg.feed, cfg.prerelease.as_ref(), &armory.pc_os_feeds(PC_APK_FEED), &armory.pc_os_feeds(PC_APK_NIGHTLY_FEED))
 }
 
 #[tauri::command]
@@ -120,14 +136,59 @@ pub async fn check(app: &AppHandle, host: &Host) {
         return;
     }
     let Some(cfg) = feed() else { return };
+    host.os_update.lock().unwrap_or_else(|p| p.into_inner()).checking = true;
+    let s = state_json(app, host).await;
+    let _ = app.emit(battalion_desktop::events::OS_UPDATE, s);
     let (a, cur) = (host.armory.clone(), app.package_info().version.to_string());
-    match blocking(move || a.os_check_apk_any(&feeds(&a, &cfg.feed), &cur)).await {
-        Ok(Ok(found)) => host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = found,
-        Ok(Err(e)) => eprintln!("os update check: {e}"),
-        Err(e) => eprintln!("os update check: {e}"),
+    let r = blocking(move || {
+        let channel = a.os_channel();
+        let mut r = a.os_check_apk_detail(&sources(&a, &cfg, &channel), &cur);
+        // UPDATE-CHANNELS-2: nightly with no paired PC has no nightly source at all: say so.
+        if channel == battalion_host::armory::osupdate::OS_NIGHTLY_CHANNEL && a.pc_sources().is_empty() {
+            if let Ok(c) = &mut r {
+                c.problems.push("No nightly builds yet: pair a PC whose local repos hold os/android-nightly.json".into());
+            }
+        }
+        (channel, r)
+    })
+    .await;
+    // UPDATE-CHANNELS-2: what a check could not read is shown in the OS row (never only the log).
+    {
+        let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+        match r {
+            Ok((channel, Ok(c))) => {
+                s.available = c.offer;
+                s.error = if c.problems.is_empty() { None } else { Some(battalion_desktop::osupdate::short_error(&friendly(&c.problems.join("; ")))) };
+                s.checked_channel = Some(channel);
+            }
+            Ok((channel, Err(e))) => {
+                eprintln!("os update check: {e}");
+                s.error = Some(battalion_desktop::osupdate::short_error(&format!("Could not check for updates: {}", friendly(&e.to_string()))));
+                if s.checked_channel.as_deref() != Some(channel.as_str()) {
+                    s.available = None;
+                }
+                s.checked_channel = Some(channel);
+            }
+            Err(e) => eprintln!("os update check: {e}"),
+        }
+        s.checking = false;
+        s.last_checked_ms = Some(battalion_desktop::osupdate::now_ms());
     }
     let s = state_json(app, host).await;
     let _ = app.emit(battalion_desktop::events::OS_UPDATE, s);
+}
+
+/// UPDATE-CHANNELS-2: put the phone's OS on another channel (`stable`, `prerelease`, `nightly`, or `local` while a PC is paired),
+/// drop what the old channel offered and check again, as the desktop does.
+pub async fn set_channel(app: &AppHandle, host: &Host, channel: String) -> R<Value> {
+    if host.os_update.lock().unwrap_or_else(|p| p.into_inner()).installing {
+        return Err("an update is running".into());
+    }
+    let a = host.armory.clone();
+    blocking(move || a.set_os_channel(&channel)).await?.map_err(|e| e.to_string())?;
+    host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available = None;
+    check(app, host).await;
+    Ok(state_json(app, host).await)
 }
 
 /// Download and check the APK, then stop the apps. Answers `{apk, sha256, version}`: the shell hands it to Android's installer
@@ -148,7 +209,7 @@ pub async fn install(app: &AppHandle, host: &Host) -> R<Value> {
         let upd = s.available.clone().ok_or("there is no newer BattalionOS to install")?;
         let cfg = feed().ok_or("this build has no update feed")?;
         s.installing = true;
-        (upd.clone(), FeedConfig { feed: feed_of(&upd, cfg.feed), every_secs: cfg.every_secs })
+        (upd.clone(), FeedConfig { feed: feed_of(&upd, cfg.feed), prerelease: None, every_secs: cfg.every_secs })
     };
     let (a, app2, upd2) = (host.armory.clone(), app.clone(), upd.clone());
     let r = blocking(move || {
@@ -193,9 +254,24 @@ pub fn install_wait_ms(os_json: &std::path::Path) -> u64 {
 }
 
 /// Android did not install it (cancelled, wrong signature, no permission): start the apps again, drop the APK, keep the offer.
+/// UPDATE-CHANNELS-2: `refused` (Android or the shell refused the build itself: another certificate, not newer, a wrong hash)
+/// stores the build as refused (kept across restarts) and drops the offer, so it is never offered again; `reason` is shown.
 #[tauri::command]
-pub async fn os_update_abort(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
+pub async fn os_update_abort(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, refused: Option<bool>, reason: Option<String>) -> R<Value> {
     shell_only(&window, "os_update_abort")?;
+    if refused == Some(true) {
+        let upd = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.clone();
+        if let Some(u) = upd {
+            let why = reason.clone().unwrap_or_else(|| "Android refused the update".into());
+            let (a, u2, w2) = (host.armory.clone(), u.clone(), why.clone());
+            if let Ok(Err(e)) = blocking(move || a.os_refuse_apk(&u2, &w2)).await {
+                eprintln!("os update: could not store the refused build: {e}");
+            }
+            let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+            s.refused_note = Some((u.version.clone(), why));
+            s.available = None;
+        }
+    }
     let a = host.armory.clone();
     let failed = blocking(move || {
         if let Ok(rd) = std::fs::read_dir(a.paths().staging()) {
@@ -291,8 +367,6 @@ mod tests {
 /// desktop's Windows-only installer. The answers are this file's own commands' answers.
 pub struct PhoneUpdater;
 
-/// What the Armory app hears when it asks for another update channel: a phone has one feed.
-pub const NO_CHANNELS: &str = "BattalionOS on Android has one update channel";
 
 impl battalion_desktop::os_updater::OsUpdater for PhoneUpdater {
     fn state<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> battalion_desktop::os_updater::Fut<'a> {
@@ -304,8 +378,8 @@ impl battalion_desktop::os_updater::OsUpdater for PhoneUpdater {
             Ok(state_json(app, host).await)
         })
     }
-    fn set_channel<'a>(&'a self, _app: &'a AppHandle, _host: &'a Host, _channel: String) -> battalion_desktop::os_updater::Fut<'a> {
-        Box::pin(async move { Err(NO_CHANNELS.to_string()) })
+    fn set_channel<'a>(&'a self, app: &'a AppHandle, host: &'a Host, channel: String) -> battalion_desktop::os_updater::Fut<'a> {
+        Box::pin(set_channel(app, host, channel))
     }
     fn install<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> battalion_desktop::os_updater::Fut<'a> {
         Box::pin(install(app, host))

@@ -105,9 +105,15 @@ impl Armory {
             return Ok(Available { id: id.into(), installed: cur.version.clone(), available: cur.version, newer: false, stale: false, needs: None });
         }
         let channel = channel.map(str::to_string).or_else(|| self.load_meta(id).map(|m| m.channel)).unwrap_or_else(|| "stable".into());
+        // UPDATE-CHANNELS-2: a folder install (channel `local`) is offered its entry's default channel's build (COLL-SYNC-12).
+        let listed: Vec<String> = entry.app.channels.keys().cloned().collect();
+        let channel = super::refused::feed_channel_of(Some(&channel), &listed).unwrap_or(channel);
         let (feed, stale) = self.feed(&entry.app, &channel)?;
         let needs = feed.compat(&self.os_version, battalion_app_api::OS_APIS).text();
+        // UPDATE-CHANNELS-2: a build this device refused before is no update.
+        let refused = feed.platforms.get(&crate::supervisor::platform_key()).and_then(|p| self.refusal_for(id, &feed.version, &p.sha256)).is_some();
         let newer = needs.is_none()
+            && !refused
             && match (Version::parse(&feed.version), Version::parse(&cur.version)) {
                 (Some(n), Some(o)) => n > o,
                 _ => false,
@@ -158,6 +164,11 @@ impl Armory {
         // APP-COMPAT-1: never a download this OS would refuse.
         self.check_feed_compat(id, &feed)?;
         let plat = self.plan(&entry.app, &feed)?;
+        // UPDATE-CHANNELS-2: a build refused before is refused again at once, with its reason; nothing is downloaded.
+        if let Some(r) = self.refusal_for(id, &new, &plat.sha256) {
+            return Err(ArmoryError::BadSignature(format!("{id} {new} was refused before and is not installed again: {}", r.reason)));
+        }
+        let (refuse_sha, refuse_source) = (plat.sha256.clone(), entry.source.clone());
         // An OS-owned app on a trusted developer source keeps what it kept; under the OS key the key decides.
         let carry = if meta.os_owned && !self.is_os_key(&key) { meta.kept_privileges.clone() } else { Vec::new() };
         let meta = Meta { origin: Some(self.origin_of(&entry, &feed, &plat)), ..meta };
@@ -180,6 +191,12 @@ impl Armory {
             }
             Ok(manifest)
         });
+        // UPDATE-CHANNELS-2: a refused build is remembered (kept across restarts); a working update clears the record.
+        match &r {
+            Ok(_) => self.clear_app_refusal(id),
+            Err(e) if super::refused::is_refusal(e) => self.refuse_app(id, &new, &refuse_sha, &refuse_source, &e.to_string()),
+            Err(_) => {}
+        }
         // COLL-SYNC-12: no longer "Local" once a folder install took its catalog entry's version (as a bundled copy does).
         if r.is_ok() && left_folder {
             if let Ok(d) = self.paths.app_dir(id) {

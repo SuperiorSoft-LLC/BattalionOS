@@ -121,8 +121,10 @@ catalog.json or feed republished into a linked folder, os.json `localRepos` edit
 and Browse reads the catalog again; an installed app offered a newer version shows it at once. On 0.2.16 and before, reopen the
 Armory after a change.
 
-OS updates do not come from here: a release build takes them only from its compiled-in GitHub feed and key (owner decision,
-SVC-APP-1). A build reaches you through the normal release.
+OS updates come from here too, under the release key only: a linked repo's `os/latest.json` is offered on every channel
+(OS-LOCAL-CHANNEL-1, OS-LOCAL-OFFER-1, below) and its `os/nightly.json` on the `nightly` channel (UPDATE-CHANNELS-2). The
+installer must verify under the OS key the device pins; a LocalTest-signed build is passed over when the feed is read, with the
+reason under the BattalionOS row, and never offered ([versions.md](versions.md) for the channels and version numbers).
 
 ## A dev build against the local repo
 

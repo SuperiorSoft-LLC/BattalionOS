@@ -41,6 +41,7 @@ pub mod personal;
 pub mod actions;
 pub mod progress;
 pub mod recover;
+pub mod refused;
 pub mod remove;
 pub mod sources;
 pub mod switch;

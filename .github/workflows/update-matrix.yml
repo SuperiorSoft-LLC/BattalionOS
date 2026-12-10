@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MPL-2.0
+# UPDATE-CHANNELS-2 (Infantry ticket 0a90a84e): the update matrix on every push and pull request, on Windows and Linux. Each
+# cell (desktop OS, phone OS, apps x stable / prerelease / nightly / local) prints PASS / FAIL; any FAIL fails the run.
+# It publishes nothing and installs nothing (no MSI, no APK): every cell runs in a throwaway home with file:// and loopback feeds.
+name: update-matrix
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux build deps (webkit for battalion-desktop)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Update matrix
+        shell: bash
+        run: bash scripts/update-matrix.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-matrix-${{ matrix.os }}
+          path: |
+            target/update-matrix.json
+            target/update-matrix.log

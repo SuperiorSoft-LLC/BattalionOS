@@ -270,6 +270,8 @@ impl Armory {
             Ok((feed, _)) => Ok((feed, false)),
             Err(why) => match std::fs::read_to_string(&cache).ok().and_then(|t| Feed::parse(&t).ok()) {
                 Some(feed) => Ok((feed, true)),
+                // UPDATE-CHANNELS-2: a channel whose feed is not there (404) says so in plain words.
+                None if why.to_string().contains("404") || file_url_path(url).is_some_and(|p| !p.exists()) => Err(ArmoryError::Feed(format!("No builds on the '{channel}' channel of {} yet (its feed {url} is not there)", app.id))),
                 None => Err(why),
             },
         }

@@ -13,8 +13,20 @@ const CONFIG: &str = include_str!("../tauri.conf.json");
 
 /// The platform entry of `latest.json` this build reads.
 pub const PLATFORM: &str = "windows-x86_64";
-/// The Armory checks once a day (and when it opens).
-pub const CHECK_EVERY_SECS: u64 = 24 * 60 * 60;
+/// UPDATE-CHANNELS-2: how often the OS checks its feed (and when the Armory opens): `os.json` -> `"osUpdate":
+/// {"checkEveryMinutes": N}`, default this many minutes (the phone's `checkEveryMinutes` too).
+pub const CHECK_EVERY_MINUTES: u64 = 240;
+
+/// The check interval in seconds from `os.json` (missing, 0 or unreadable: [`CHECK_EVERY_MINUTES`]).
+pub fn check_every_secs(os_json: &std::path::Path) -> u64 {
+    std::fs::read_to_string(os_json)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("osUpdate")?.get("checkEveryMinutes")?.as_u64())
+        .filter(|&n| n > 0)
+        .unwrap_or(CHECK_EVERY_MINUTES)
+        * 60
+}
 /// The id the Armory row and its progress report use. Not an app id: it is never passed to an app command.
 pub const OS_ROW: &str = "battalionos";
 
@@ -91,6 +103,15 @@ pub struct OsUpdateState {
     /// OS-LOCAL-CHANNEL-2: the channel the last check read, so a change of the effective channel (the last local repo removed)
     /// is checked again.
     pub checked_channel: Option<String>,
+    /// UPDATE-CHANNELS-2: a check is reading the feeds now (the OS row says "Checking...").
+    pub checking: bool,
+    /// UPDATE-CHANNELS-2: when the last check ended (ms since the epoch), answered or not ("Last checked ...").
+    pub last_checked_ms: Option<u64>,
+}
+
+/// UPDATE-CHANNELS-2: now, in ms since the epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// OS-LOCAL-CHANNEL-2: the longest problem text the OS row shows (the full text goes to the log).
@@ -169,6 +190,17 @@ mod tests {
         // The pinned key is key id 6F8ADF0B3874237E.
         use base64_text::decode;
         assert!(decode(&f.pubkey).contains("6F8ADF0B3874237E"));
+    }
+
+    #[test]
+    fn the_check_interval_is_a_setting_of_four_hours_by_default() {
+        let d = tempfile::Builder::new().prefix("bos-uc2-every-").tempdir().unwrap();
+        let f = d.path().join("os.json");
+        assert_eq!(check_every_secs(&f), 4 * 60 * 60);
+        std::fs::write(&f, r#"{"osUpdate":{"checkEveryMinutes":30}}"#).unwrap();
+        assert_eq!(check_every_secs(&f), 30 * 60);
+        std::fs::write(&f, r#"{"osUpdate":{"checkEveryMinutes":0}}"#).unwrap();
+        assert_eq!(check_every_secs(&f), 4 * 60 * 60);
     }
 
     #[test]

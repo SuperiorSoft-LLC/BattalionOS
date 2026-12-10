@@ -1189,3 +1189,63 @@ fn an_update_succeeds_while_an_outside_process_runs_from_the_old_version() {
     up3.unwrap();
     assert_eq!(w.current("upd-lock").unwrap().version, "3.0.0");
 }
+
+// ---- UPDATE-CHANNELS-2 (ticket 0a90a84e): update matrix cells for apps (`scripts/update-matrix.*` runs every `matrix_` test). ----
+
+/// A build refused at install (its sha256 does not match the feed) is remembered: no "Update" while it is the offer, a retry is
+/// refused at once with the reason, and a NEW build of the same version (another sha256) is offered and installs.
+#[test]
+fn matrix_app_stable_refused_build_is_remembered_and_a_fixed_build_installs() {
+    let w = World::new("mx-refused");
+    let a = running_v1(&w, "mx-ref");
+    let mut bad = Pkg::new("mx-ref", "2.0.0");
+    bad.sha_wrong = true;
+    w.publish(&bad);
+    assert!(a.check_update("mx-ref", None).unwrap().newer, "offered before anything was refused");
+    assert!(matches!(a.update("mx-ref", &UpdateOptions::default()), Err(ArmoryError::ShaMismatch)));
+    assert_eq!(w.current("mx-ref").unwrap().version, "1.0.0");
+    // Remembered (a new Armory over the same home = a restart).
+    let a = w.armory();
+    assert!(!a.check_update("mx-ref", None).unwrap().newer, "a refused build is no update");
+    let app = a.installed().unwrap().into_iter().find(|x| x.id == "mx-ref").unwrap();
+    assert_eq!(app.available, None);
+    let r = app.refused.expect("the list says it was refused");
+    assert_eq!(r.version, "2.0.0");
+    let e = a.update("mx-ref", &UpdateOptions::default()).unwrap_err().to_string();
+    assert!(e.contains("refused before"), "{e}");
+    // The publisher fixes it: same version, the real sha256.
+    w.publish(&Pkg::new("mx-ref", "2.0.0"));
+    assert!(a.check_update("mx-ref", None).unwrap().newer);
+    a.update("mx-ref", &UpdateOptions::default()).unwrap();
+    assert_eq!(w.current("mx-ref").unwrap().version, "2.0.0");
+    assert!(a.app_refused("mx-ref").is_none(), "a working update clears it");
+    let _ = a.exit_os();
+}
+
+/// A channel the catalog lists but whose feed is not there says so in plain words (the infantry-ai `nightly` case).
+#[test]
+fn matrix_app_nightly_missing_feed_is_a_clear_error() {
+    let w = World::new("mx-404");
+    w.publish_on(&Pkg::new("mx-404", "0.8.8"), "stable", &["stable", "nightly"]);
+    let a = w.armory();
+    a.install("mx-404", "stable").unwrap();
+    a.set_channel("mx-404", "nightly").unwrap();
+    let e = a.check_update("mx-404", None).unwrap_err().to_string();
+    assert!(e.contains("No builds on the 'nightly' channel of mx-404 yet"), "{e}");
+    assert_eq!(a.installed().unwrap()[0].available, None, "and no offer");
+}
+
+/// Channel round trip on an app: stable -> prerelease (newer) -> stable: never a downgrade.
+#[test]
+fn matrix_app_prerelease_switch_both_ways_never_downgrades() {
+    let w = World::new("mx-switch");
+    w.publish_on(&Pkg::new("mx-sw", "0.8.8"), "stable", &["stable", "prerelease"]);
+    w.publish_on(&Pkg::new("mx-sw", "0.8.10"), "prerelease", &["stable", "prerelease"]);
+    let a = w.armory();
+    a.install("mx-sw", "stable").unwrap();
+    a.set_channel("mx-sw", "prerelease").unwrap();
+    a.update("mx-sw", &UpdateOptions::default()).unwrap();
+    a.set_channel("mx-sw", "stable").unwrap();
+    assert!(!a.check_update("mx-sw", None).unwrap().newer);
+    assert_eq!(w.current("mx-sw").unwrap().version, "0.8.10");
+}

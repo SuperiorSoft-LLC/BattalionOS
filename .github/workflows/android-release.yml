@@ -1,8 +1,10 @@
 # BattalionOS Android test build: a signed arm64 APK of crates/battalion-android, published to a GitHub release of
 # THIS repo and to this repo's own update feed. Started by hand (workflow_dispatch) or by pushing an annotated tag
 # bos-android-v<version> (a tag push runs the workflow from the tagged commit, so it need not be on the default branch).
-# Tag push: version = the tag name without "bos-android-v"; versionCode = major*10000 + minor*100 + patch
-# (0.1.1 -> 101; minor and patch must stay below 100; a -suffix is not allowed on a tag push).
+# Tag push: version = the tag name without "bos-android-v" (X.Y.Z or X.Y.Z-dev.N). UPDATE-CHANNELS-2: versionCode is ALWAYS the
+# rule of docs/versions.md (scripts/version-code.sh, battalion-host `version_code`): major*1000000 + minor*10000 + patch*100 + N
+# (N = the dev number 1..98, 99 for a release), so each dev build is above the last and the release is above its dev builds.
+# A X.Y.Z-dev.N build moves the pre-release feed (bos-android.json on bos-android-prerelease); a release moves bos-android-stable.
 #
 # Rules:
 #   1. The release keystore comes from CI secrets only: BOS_ANDROID_KEYSTORE_B64, BOS_ANDROID_KEYSTORE_PASSWORD,
@@ -27,8 +29,8 @@ on:
         description: 'versionName, e.g. 0.1.1 (tag bos-android-v<version>)'
         required: true
       version_code:
-        description: 'versionCode (integer, higher than the last release)'
-        required: true
+        description: 'versionCode: leave empty (the rule of docs/versions.md computes it); a value must equal the rule'
+        required: false
       publish:
         description: 'Publish a GitHub release and update the feed. false = build and sign only; the APK is a workflow artifact.'
         type: boolean
@@ -61,13 +63,20 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             v="${GITHUB_REF_NAME#bos-android-v}"
-            [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::tag $GITHUB_REF_NAME is not bos-android-v<major>.<minor>.<patch>"; exit 1; }
-            ma=$((10#${BASH_REMATCH[1]})); mi=$((10#${BASH_REMATCH[2]})); pa=$((10#${BASH_REMATCH[3]}))
-            (( mi < 100 && pa < 100 )) || { echo "::error::minor and patch must be below 100 for the versionCode rule"; exit 1; }
-            vc=$(( ma*10000 + mi*100 + pa ))
           else
-            v="$IN_VERSION"; vc="$IN_VERSION_CODE"
+            v="$IN_VERSION"
           fi
+          # UPDATE-CHANNELS-2: the versionCode rule (the same as scripts/version-code.sh; this step runs before the checkout).
+          [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-dev\.([0-9]+))?$ ]] || { echo "::error::version $v is not X.Y.Z or X.Y.Z-dev.N (docs/versions.md)"; exit 1; }
+          ma=$((10#${BASH_REMATCH[1]})); mi=$((10#${BASH_REMATCH[2]})); pa=$((10#${BASH_REMATCH[3]})); n=99
+          if [ -n "${BASH_REMATCH[5]}" ]; then n=$((10#${BASH_REMATCH[5]})); (( n >= 1 && n <= 98 )) || { echo "::error::dev.N must be 1..98"; exit 1; }; fi
+          (( mi < 100 && pa < 100 )) || { echo "::error::minor and patch must be below 100 for the versionCode rule"; exit 1; }
+          vc=$(( ma*1000000 + mi*10000 + pa*100 + n ))
+          if [ -n "${IN_VERSION_CODE:-}" ] && [ "$IN_VERSION_CODE" != "$vc" ]; then
+            echo "::error::version_code $IN_VERSION_CODE is not the rule's $vc for $v (leave it empty)"; exit 1
+          fi
+          feed=bos-android-stable; case "$v" in *-*) feed=bos-android-prerelease ;; esac
+          echo "FEED_TAG=$feed" >> "$GITHUB_ENV"
           # A tag push has no inputs: it publishes. Only an explicit publish=false from workflow_dispatch builds without publishing.
           pub=true
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "${IN_PUBLISH:-true}" = false ]; then pub=false; fi
@@ -201,7 +210,7 @@ jobs:
           gh release create "bos-android-v$VERSION" "dist/BattalionOS_${VERSION}_arm64.apk" "dist/BattalionOS_${VERSION}_arm64.apk.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "BattalionOS $VERSION for Android (test build)" --notes "BattalionOS Android test build $VERSION (versionCode $VERSION_CODE), built from $GITHUB_SHA."
-      - name: This repo's own feed (bos-android.json on bos-android-stable)
+      - name: This repo's own feed (bos-android.json on bos-android-stable, or bos-android-prerelease for a dev build)
         if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
@@ -211,7 +220,7 @@ jobs:
           printf '{"version":"%s","versionCode":%s,"url":"%s","sha256":"%s","commit":"%s"}\n' \
             "$VERSION" "$VERSION_CODE" "$url" "$sha" "$GITHUB_SHA" > dist/bos-android.json
           cat dist/bos-android.json
-          gh release view bos-android-stable --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create bos-android-stable --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "BattalionOS for Android: update feed" --notes "bos-android.json: the newest BattalionOS Android test build."
-          gh release upload bos-android-stable dist/bos-android.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "BattalionOS for Android: update feed ($FEED_TAG)" --notes "bos-android.json: the newest BattalionOS Android test build."
+          gh release upload "$FEED_TAG" dist/bos-android.json --repo "$GITHUB_REPOSITORY" --clobber

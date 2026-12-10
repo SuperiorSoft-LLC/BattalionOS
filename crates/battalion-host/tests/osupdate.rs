@@ -619,13 +619,13 @@ impl World {
 fn the_local_channel_is_offered_only_with_a_local_repo_and_picks_the_newest_version() {
     let w = World::new("local-pick");
     let a = w.armory();
-    assert_eq!(a.os_channels(), ["stable", "prerelease"], "no local repo: no local channel");
+    assert_eq!(a.os_channels(), ["stable", "prerelease", "nightly"], "no local repo: no local channel");
     assert!(matches!(a.set_os_channel("local"), Err(ArmoryError::NoChannel { .. })));
     w.local_os(&a, "Builds A", "0.2.19", |m| sign(&key(7), m), None);
     w.local_os(&a, "Builds B", "0.2.21", |m| sign(&key(7), m), None);
     w.local_os(&a, "Builds C", "0.2.20", |m| sign(&key(7), m), None);
     a.add_local_repo("No OS here").unwrap();
-    assert_eq!(a.os_channels(), ["stable", "prerelease", "local"]);
+    assert_eq!(a.os_channels(), ["stable", "prerelease", "nightly", "local"]);
     a.set_os_channel("local").unwrap();
     assert_eq!(w.armory().os_channel(), "local", "kept across starts");
     let feed = w.os_feed();
@@ -674,8 +674,11 @@ fn the_local_channel_refuses_a_localtest_key_and_never_takes_a_key_from_the_feed
     // A LocalTest build: another key, another key id.
     let test_id = [1, 2, 3, 4, 5, 6, 7, 8];
     let dir = w.local_os(&a, "Local", "0.90.1", |m| sign_id(&key(8), test_id, m), None);
-    let u = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
-    let e = a.os_prepare(&feed, &u, &mut |_, _| {}).unwrap_err().to_string();
+    // UPDATE-CHANNELS-2: a LocalTest build is passed over when the feed is read (never offered, then refused at the tap), with
+    // the reason naming both key ids.
+    let c = a.os_check_local_detail(&feed, "0.2.18", &[]).unwrap();
+    assert_eq!(c.offer, None, "a build this OS can never install is not offered");
+    let e = c.problems.join("; ");
     assert!(e.contains("0807060504030201") && e.contains(&format!("{:016X}", u64::from_le_bytes(KEY_ID))), "names both key ids: {e}");
     assert!(e.contains("never brings its own key") && e.contains("LocalTest"), "says why: {e}");
     assert_eq!(a.supervisor().status("alpha").unwrap().pid, Some(pid), "the app was not touched");
@@ -773,7 +776,7 @@ fn removing_the_last_local_repo_stores_the_fallback_channel_so_a_new_repo_does_n
     assert_eq!(stored["channel"], "prerelease", "the channel it was on before local is stored, not `local`: {stored}");
     // Adding a repo later offers `local` again, but the OS stays where it was until the person picks it.
     w.local_os(&a, "Again", "0.9.1", |m| sign(&key(7), m), None);
-    assert_eq!(a.os_channels(), ["stable", "prerelease", "local"]);
+    assert_eq!(a.os_channels(), ["stable", "prerelease", "nightly", "local"]);
     assert_eq!(a.os_channel(), "prerelease");
     // No channel before local: the default.
     a.set_os_channel("stable").unwrap();
@@ -823,7 +826,7 @@ fn an_offer_this_os_refused_is_passed_over_for_the_next_newest() {
     let a = w.armory();
     let feed = w.os_feed();
     w.local_os(&a, "Release", "0.2.20", |m| sign(&key(7), m), None);
-    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign(&key(8), m), None);
     let top = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
     assert_eq!(top.version, "0.2.21");
     assert!(matches!(a.os_prepare(&feed, &top, &mut |_, _| {}), Err(ArmoryError::BadSignature(_))));
@@ -881,7 +884,7 @@ fn a_refused_os_build_stays_refused_after_a_restart() {
     let a = w.armory();
     let feed = w.os_feed();
     w.local_os(&a, "Release", "0.2.20", |m| sign(&key(7), m), None);
-    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign(&key(8), m), None);
     let top = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
     assert_eq!(top.version, "0.2.21");
     let e = a.os_prepare(&feed, &top, &mut |_, _| {}).unwrap_err();
@@ -912,7 +915,7 @@ fn a_fixed_os_build_of_the_same_version_is_offered() {
     let w = World::new("refused-fixed");
     let a = w.armory();
     let feed = w.os_feed();
-    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign(&key(8), m), None);
     let bad = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
     let e = a.os_prepare(&feed, &bad, &mut |_, _| {}).unwrap_err();
     a.os_refuse(&feed, &bad, &e.to_string()).unwrap();
@@ -937,7 +940,7 @@ fn a_stored_os_refusal_is_cleared_when_the_key_or_the_repo_changes() {
     let w = World::new("refused-clear");
     let a = w.armory();
     let feed = w.os_feed();
-    w.local_os(&a, "LocalTest", "0.2.21", |m| sign_id(&key(8), [1, 2, 3, 4, 5, 6, 7, 8], m), None);
+    w.local_os(&a, "LocalTest", "0.2.21", |m| sign(&key(8), m), None);
     let bad = a.os_check_local(&feed, "0.2.18").unwrap().unwrap();
     a.os_refuse(&feed, &bad, "wrong key").unwrap();
     assert_eq!(a.os_refused(&feed).len(), 1);

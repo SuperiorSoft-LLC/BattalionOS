@@ -1,4 +1,5 @@
 {
   "url": "https://github.com/SuperiorSoft-LLC/BattalionOS/releases/download/bos-android-stable/bos-android.json",
+  "prerelease": "https://github.com/SuperiorSoft-LLC/BattalionOS/releases/download/bos-android-prerelease/bos-android.json",
   "checkEveryMinutes": 240
 }

@@ -4,6 +4,23 @@
 Version numbers are not committed: the release workflows stamp them at build time
 ([Releasing](docs/wiki/contributing/releasing.md)). Each section below is the release notes for that release.
 
+## Next release (desktop and Android, not released yet): update channels
+
+- **Updates just work on every channel.** The OS update channels are the same on the PC and the phone: stable, prerelease,
+  nightly, and local while a local repo is added (PC) or a PC is paired (phone). Nightly reads a local repo's
+  `os/nightly.json` for now.
+- The BattalionOS row says "Checking…", when it last checked, and what it could not read (GitHub down, no pre-release feed),
+  and has **Check now**. BattalionOS checks every 4 hours (`os.json` `osUpdate.checkEveryMinutes`) and when the Armory opens.
+- The prerelease channel never quietly falls back to stable: other builds filling the release list are read past, and a
+  failed read is shown.
+- A LocalTest-signed build in a linked repo is no longer offered (it could never install); the reason is shown instead.
+- A build the device refused (wrong key, wrong certificate, wrong hash) is remembered and not offered again, for the OS on
+  the PC, the OS on the phone, and apps. A fixed build of the same version is offered.
+- An app installed from a folder shows "Update" when a source has a newer build under its key.
+- An app channel with no feed says "No builds on the 'nightly' channel yet".
+- Phone dev builds: versions are `<next>-dev.N` and the versionCode encodes N, so each dev build updates the last and the
+  release updates its dev builds ([docs/versions.md](docs/versions.md)).
+
 ## BattalionOS 0.2.19 (desktop, not released yet)
 
 - **BattalionOS terminal.** Command-line tools open in a BattalionOS window of their own, never an outside console

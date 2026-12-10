@@ -79,10 +79,44 @@ struct ApkLatest {
     sha256: String,
 }
 
-/// versionCode = major*10000 + minor*100 + patch (the rule in `.github/workflows/android-release.yml`).
-pub(crate) fn version_code(v: &str) -> Option<u64> {
+/// UPDATE-CHANNELS-2 (docs/versions.md): versionCode = major*1_000_000 + minor*10_000 + patch*100 + N, where N is the dev number of
+/// `X.Y.Z-dev.N` (1..=98) and 99 for the release `X.Y.Z`. So each dev build is above the one before, the release is above all
+/// its dev builds, and the next version's dev.1 is above the release. Minor and patch stay below 100. `scripts/version-code.sh`
+/// computes the same number for the release workflow. Another pre-release form reads as N = 0 (below every dev build).
+pub fn version_code(v: &str) -> Option<u64> {
+    let (base, pre) = match v.trim().trim_start_matches('v').split_once('-') {
+        Some((b, p)) => (b, Some(p)),
+        None => (v.trim().trim_start_matches('v'), None),
+    };
+    let mut it = base.split('.').map(|p| p.parse::<u64>().ok());
+    let (ma, mi, pa) = (it.next()??, it.next()??, it.next()??);
+    if it.next().is_some() || mi >= 100 || pa >= 100 {
+        return None;
+    }
+    let n = match pre {
+        None => 99,
+        Some(p) => match p.strip_prefix("dev.").and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) if (1..=98).contains(&n) => n,
+            _ => 0,
+        },
+    };
+    Some(ma * 1_000_000 + mi * 10_000 + pa * 100 + n)
+}
+
+/// The versionCode rule of the builds before UPDATE-CHANNELS-2 (0.1.x up to 0.1.26): major*10000 + minor*100 + patch, the
+/// pre-release part dropped. A feed whose versionCode is below [`LEGACY_CODE_LIMIT`] was made under it.
+pub(crate) fn legacy_version_code(v: &str) -> Option<u64> {
     let mut it = v.split('-').next()?.split('.').map(|p| p.parse::<u64>().ok());
     Some(it.next()?? * 10_000 + it.next()?? * 100 + it.next()??)
+}
+
+/// A versionCode below this was made under [`legacy_version_code`] (0.1.99 is 199 there; 0.1.0-dev.1 is 10001 now).
+pub const LEGACY_CODE_LIMIT: u64 = 10_000;
+
+/// Is a feed's versionCode `l` above the installed version `current`'s? Under the rule the feed was made with.
+pub(crate) fn code_above(l: u64, current: &str) -> bool {
+    let c = if l < LEGACY_CODE_LIMIT { legacy_version_code(current) } else { version_code(current) };
+    c.is_none_or(|c| l > c)
 }
 
 /// An app that reports work in flight.
@@ -130,8 +164,20 @@ const MAX_OS_FEED: u64 = 256 << 10;
 /// A page of the release list (10 releases with their assets is well under this).
 const MAX_OS_RELEASE_LIST: u64 = 2 << 20;
 
-/// BOS-NIGHTLY-CHANNEL-1: the channels the OS row offers; the first is the default.
-pub const OS_CHANNELS: [&str; 2] = ["stable", "prerelease"];
+/// UPDATE-CHANNELS-2: the release list is read page by page (`&page=N` on an http list that names `per_page=`) until a stable
+/// desktop release is seen, at most this many pages, so other builds' pre-releases (the Android test builds) never push the
+/// desktop pre-release out of sight.
+pub const OS_RELEASE_LIST_PAGES: u32 = 5;
+
+/// BOS-NIGHTLY-CHANNEL-1: the channels the OS row offers; the first is the default. UPDATE-CHANNELS-2: `nightly` too, on the
+/// desktop and the phone alike (the same set everywhere).
+pub const OS_CHANNELS: [&str; 3] = ["stable", "prerelease", "nightly"];
+
+/// UPDATE-CHANNELS-2: the nightly channel. It reads [`OS_NIGHTLY_FEED`] from the local repos (no public nightly is published
+/// yet) on top of what `prerelease` offers, so a device on nightly is never left below a pre-release or a release.
+pub const OS_NIGHTLY_CHANNEL: &str = "nightly";
+/// The nightly OS feed's place inside a local repo folder (the `latest.json` format).
+pub const OS_NIGHTLY_FEED: &str = "os/nightly.json";
 
 /// OS-LOCAL-CHANNEL-1: the channel that reads [`OS_LOCAL_FEED`] from the local repos (the Armory's Local repos list). Offered
 /// only while at least one local repo is added ([`Armory::os_channels`]).
@@ -399,6 +445,66 @@ fn minisign_key_id(text: &str) -> Option<String> {
     Some(format!("{:016X}", u64::from_le_bytes(id)))
 }
 
+/// UPDATE-CHANNELS-2: two checks of one channel side by side (the channel's own and an extra source): the newer offer wins (the
+/// first on a tie); what either could not read is a problem; an error only when both failed.
+pub(crate) fn merge_checks(a: Result<LocalOsCheck>, b: Result<LocalOsCheck>) -> Result<LocalOsCheck> {
+    match (a, b) {
+        (Ok(a), Ok(b)) => {
+            let offer = match (a.offer, b.offer) {
+                (Some(x), Some(y)) => Some(if net::os_newer(&y.version, &x.version).unwrap_or(false) { y } else { x }),
+                (x, y) => x.or(y),
+            };
+            Ok(LocalOsCheck { offer, problems: a.problems.into_iter().chain(b.problems).collect() })
+        }
+        (Ok(mut a), Err(e)) => {
+            a.problems.push(e.to_string());
+            Ok(a)
+        }
+        (Err(e), Ok(mut b)) => {
+            b.problems.insert(0, e.to_string());
+            Ok(b)
+        }
+        (Err(e), Err(f)) => Err(ArmoryError::Feed(format!("{e}; {f}"))),
+    }
+}
+
+/// UPDATE-CHANNELS-2: one source of the phone's OS update. `required` = its failure is shown (the channel's own feed); an
+/// optional one (a paired PC's feed on stable) is quiet when it has nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApkSource {
+    pub feed: ApkFeed,
+    pub required: bool,
+}
+
+/// UPDATE-CHANNELS-2: the paired PC feed names the phone reads (`/v1/os/<name>`): its main feed and its nightly one.
+pub const PC_APK_FEED: &str = "android.json";
+pub const PC_APK_NIGHTLY_FEED: &str = "android-nightly.json";
+
+/// UPDATE-CHANNELS-2: the phone's sources for `channel`, the desktop's rules on the phone:
+/// - `stable`: the release feed (required) and each paired PC's main feed (optional: a PC with no build says nothing);
+/// - `prerelease`: stable's, plus the pre-release feed (required);
+/// - `nightly`: prerelease's, plus each paired PC's nightly feed (required);
+/// - `local`: only the paired PCs' main feeds (required).
+pub fn apk_sources(channel: &str, stable: &ApkFeed, prerelease: Option<&ApkFeed>, pc_main: &[ApkFeed], pc_nightly: &[ApkFeed]) -> Vec<ApkSource> {
+    let req = |f: &ApkFeed| ApkSource { feed: f.clone(), required: true };
+    let opt = |f: &ApkFeed| ApkSource { feed: f.clone(), required: false };
+    if channel == OS_LOCAL_CHANNEL {
+        return pc_main.iter().map(req).collect();
+    }
+    let mut v: Vec<ApkSource> = pc_main.iter().map(opt).collect();
+    v.push(req(stable));
+    if channel == "prerelease" || channel == OS_NIGHTLY_CHANNEL {
+        v.extend(prerelease.map(req));
+    }
+    if channel == OS_NIGHTLY_CHANNEL {
+        v.extend(pc_nightly.iter().map(req));
+    }
+    v
+}
+
+/// UPDATE-CHANNELS-2: the key id the phone's refusals are stored under (an APK has no OS key; Android checks its certificate).
+pub const APK_REFUSAL_KEY: &str = "android-apk";
+
 fn decode_text(b64: &str, what: &str) -> Result<String> {
     use base64::Engine;
     let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| ArmoryError::BadSignature(format!("{what} is not base64: {e}")))?;
@@ -450,25 +556,47 @@ impl Armory {
     /// the OS version compare is the one offered (a stable release that passed the pre-release wins). Either read may fail
     /// alone; both failing is the error. The installer is checked against the same pinned key as on stable.
     pub fn os_check_prerelease(&self, feed: &OsFeed, releases: &str, current: &str) -> Result<Option<OsUpdate>> {
+        self.os_check_prerelease_detail(feed, releases, current).map(|c| c.offer)
+    }
+
+    /// UPDATE-CHANNELS-2: [`Armory::os_check_prerelease`] that says what it could not read. A release list or pre-release feed
+    /// that fails while the stable feed answers is a problem the OS row shows ("showing the stable answer"), never a silent
+    /// stable answer; so is a list that names no desktop release at all on the pages read.
+    pub fn os_check_prerelease_detail(&self, feed: &OsFeed, releases: &str, current: &str) -> Result<LocalOsCheck> {
         let stable = self.os_read_latest(&feed.url);
-        let pre = self.os_newest_prerelease(releases).and_then(|url| self.os_read_latest(&url));
+        let pre = self.os_newest_prerelease(releases).and_then(|url| match url {
+            Some(u) => self.os_read_latest(&u).map(Some),
+            None => Ok(None),
+        });
+        let mut problems = Vec::new();
         let latest = match (stable, pre) {
-            (Ok(s), Ok(p)) => {
+            (Ok(s), Ok(Some(p))) => {
                 if net::os_newer(&p.version, &s.version).unwrap_or(false) {
                     p
                 } else {
                     s
                 }
             }
-            (Ok(s), Err(_)) => s,
-            (Err(_), Ok(p)) => p,
-            (Err(e), Err(_)) => return Err(e),
+            (Ok(s), Ok(None)) => s,
+            (Ok(s), Err(e)) => {
+                problems.push(format!("Could not read the pre-release builds ({e}); showing the stable channel's answer"));
+                s
+            }
+            (Err(e), Ok(Some(p))) => {
+                problems.push(format!("Could not read the stable feed: {e}"));
+                p
+            }
+            (Err(e), Ok(None)) => return Err(e),
+            (Err(e), Err(p)) => return Err(ArmoryError::Feed(format!("{e}; pre-release builds: {p}"))),
         };
-        Self::os_offer(latest, feed, current, &os_skipped_versions(&self.paths))
+        let offer = Self::os_offer(latest, feed, current, &os_skipped_versions(&self.paths))?;
+        Ok(LocalOsCheck { offer, problems })
     }
 
-    /// The `latest.json` URL of the newest non-draft pre-release `v<major.minor.patch[-pre]>` in the release list.
-    fn os_newest_prerelease(&self, releases: &str) -> Result<String> {
+    /// The `latest.json` URL of the newest non-draft pre-release `v<major.minor.patch[-pre]>` in the release list (`None`: the
+    /// list names desktop releases but no newer pre-release). UPDATE-CHANNELS-2: an http list is read page by page until a
+    /// stable desktop release is seen ([`OS_RELEASE_LIST_PAGES`]); a list with no desktop release at all is an error.
+    fn os_newest_prerelease(&self, releases: &str) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Asset {
             name: String,
@@ -484,8 +612,23 @@ impl Armory {
             #[serde(default)]
             assets: Vec<Asset>,
         }
-        let bytes = self.fetch_small(releases, MAX_OS_RELEASE_LIST, "OS release list")?;
-        let list: Vec<Release> = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS release list: {e}")))?;
+        let paged = (releases.starts_with("http://") || releases.starts_with("https://")) && releases.contains("per_page=");
+        let per_page = releases.split("per_page=").nth(1).and_then(|s| s.split('&').next()).and_then(|n| n.parse::<usize>().ok()).unwrap_or(30);
+        let mut list: Vec<Release> = Vec::new();
+        for page in 1..=OS_RELEASE_LIST_PAGES {
+            let url = if page == 1 { releases.to_string() } else { format!("{releases}&page={page}") };
+            let bytes = self.fetch_small(&url, MAX_OS_RELEASE_LIST, "OS release list")?;
+            let one: Vec<Release> = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS release list: {e}")))?;
+            let n = one.len();
+            let stable_seen = one.iter().any(|r| !r.prerelease && !r.draft && r.tag_name.starts_with('v'));
+            list.extend(one);
+            if !paged || stable_seen || n < per_page {
+                break;
+            }
+        }
+        if !list.iter().any(|r| !r.draft && r.tag_name.strip_prefix('v').is_some_and(|v| net::os_newer(v, "0.0.0").is_ok())) {
+            return Err(ArmoryError::Feed(format!("the release list names no BattalionOS desktop release in its first {} entries (other builds fill it)", list.len())));
+        }
         let mut best: Option<(String, String)> = None;
         for r in list.into_iter().filter(|r| r.prerelease && !r.draft) {
             let Some(v) = r.tag_name.strip_prefix('v') else { continue };
@@ -498,7 +641,23 @@ impl Armory {
                 best = Some((v.to_string(), a.browser_download_url));
             }
         }
-        best.map(|(_, u)| u).ok_or_else(|| ArmoryError::Feed("OS release list: no pre-release with a latest.json".into()))
+        Ok(best.map(|(_, u)| u))
+    }
+
+    /// UPDATE-CHANNELS-2: does `upd` (a local repo's offer) name the key this device pins? A LocalTest build does not: it can
+    /// never install, so the check passes over it with this reason (the same words [`Armory::os_download_local`] refuses with).
+    fn os_local_key_check(&self, feed: &OsFeed, upd: &OsUpdate) -> Result<()> {
+        let sig_text = decode_text(&upd.signature, "the installer signature")?;
+        let pinned = os_key(&self.paths, feed)?;
+        if let (Some(signed), Some(trusted)) = (minisign_key_id(&sig_text), minisign_key_id(&pinned)) {
+            if signed != trusted {
+                return Err(ArmoryError::BadSignature(format!(
+                    "BattalionOS {} from the local repo is signed by key {signed}, not by the BattalionOS release key this OS trusts ({trusted}). A local repo never brings its own key, so a LocalTest build cannot update this BattalionOS: publish a release-signed installer.",
+                    upd.version
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// OS-LOCAL-CHANNEL-1: the check on the `local` channel. Every local repo's [`OS_LOCAL_FEED`] is read (from disk; a repo
@@ -517,10 +676,16 @@ impl Armory {
     /// restarts); a stored refusal whose repo now holds another build of that version is dropped. An error only when no feed
     /// gave a valid answer.
     pub fn os_check_local_detail(&self, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
+        self.os_check_local_named(feed, current, refused, OS_LOCAL_FEED)
+    }
+
+    /// UPDATE-CHANNELS-2: [`Armory::os_check_local_detail`] over the local repos' feed at `feed_name` (`os/latest.json` for
+    /// `local`, [`OS_NIGHTLY_FEED`] for `nightly`). The same trust rules: the pinned key decides, a local feed never brings one.
+    fn os_check_local_named(&self, feed: &OsFeed, current: &str, refused: &[String], feed_name: &str) -> Result<LocalOsCheck> {
         let mut found: Vec<(Latest, PathBuf, PathBuf, String)> = Vec::new();
         let mut problems: Vec<String> = Vec::new();
         for r in self.local_repos() {
-            let path = r.dir.join(OS_LOCAL_FEED);
+            let path = r.dir.join(feed_name);
             if !path.is_file() {
                 continue;
             }
@@ -536,7 +701,7 @@ impl Armory {
             }
         }
         if found.is_empty() {
-            let why = if problems.is_empty() { format!("no local repo holds {OS_LOCAL_FEED}") } else { problems.join("; ") };
+            let why = if problems.is_empty() { format!("no local repo holds {feed_name}") } else { problems.join("; ") };
             return Err(ArmoryError::Feed(format!("local OS channel: {why}")));
         }
         // Newest first (a stable sort: two repos with the same version keep the list's order).
@@ -573,6 +738,12 @@ impl Armory {
                         problems.push(format!("{name}: BattalionOS {} was refused before; passed over", upd.version));
                         continue;
                     }
+                    // UPDATE-CHANNELS-2: a build signed by another key than the one this device pins (a LocalTest build) can
+                    // never install here: it is passed over at check time with the reason, never offered and refused at the tap.
+                    if let Err(e) = self.os_local_key_check(feed, &upd) {
+                        problems.push(format!("{name}: {e}; passed over"));
+                        continue;
+                    }
                     upd.intro = None;
                     upd.rotations.clear();
                     upd.ed_rotations.clear();
@@ -594,6 +765,18 @@ impl Armory {
 
     /// OS-LOCAL-OFFER-1: what the local repos offer on their own, whatever the channel (files only, no network). `Ok` with no
     /// offer and no problems when no local repo holds [`OS_LOCAL_FEED`].
+    /// UPDATE-CHANNELS-2: the `nightly` channel: the newest of what `prerelease` offers (`pre`, the channel's own check) and the
+    /// local repos' [`OS_NIGHTLY_FEED`]. No nightly feed yet is said in plain words (a problem), never a lost channel answer.
+    pub fn os_check_nightly(&self, pre: Result<LocalOsCheck>, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
+        let has = self.local_repos().iter().any(|r| r.dir.join(OS_NIGHTLY_FEED).is_file());
+        let nightly = if has {
+            self.os_check_local_named(feed, current, refused, OS_NIGHTLY_FEED)
+        } else {
+            Err(ArmoryError::Feed(format!("No nightly builds yet: no local repo holds {OS_NIGHTLY_FEED}")))
+        };
+        merge_checks(pre, nightly)
+    }
+
     pub fn os_local_offer(&self, feed: &OsFeed, current: &str, refused: &[String]) -> Result<LocalOsCheck> {
         if !self.local_repos().iter().any(|r| r.dir.join(OS_LOCAL_FEED).is_file()) {
             return Ok(LocalOsCheck::default());
@@ -635,7 +818,8 @@ impl Armory {
         }
         let key = os_key_id(&self.paths, feed);
         let repos: Vec<String> = self.local_repos().into_iter().map(|r| r.dir.display().to_string()).collect();
-        let kept: Vec<OsRefused> = all.iter().filter(|r| r.key == key && (!r.from_local_repo || repos.contains(&r.source))).cloned().collect();
+        // UPDATE-CHANNELS-2: the phone's APK refusals share the file; they are kept as they are.
+        let kept: Vec<OsRefused> = all.iter().filter(|r| r.key == APK_REFUSAL_KEY || (r.key == key && (!r.from_local_repo || repos.contains(&r.source)))).cloned().collect();
         if kept.len() != all.len() {
             let _ = store::write_json(&os_refused_path(&self.paths), &OsRefusedFile { builds: kept.clone() });
         }
@@ -687,7 +871,7 @@ impl Armory {
     /// before, else the default), written to `os-channel.json`. Called when a local repo is removed and when the channel is read.
     pub fn os_channel_settle(&self) {
         if let Ok(Some(c)) = store::read_json::<OsChannel>(&self.os_channel_path()) {
-            if c.channel == OS_LOCAL_CHANNEL && self.local_repos().is_empty() {
+            if c.channel == OS_LOCAL_CHANNEL && !self.has_local_source() {
                 self.os_channel_fall_back(c.before);
             }
         }
@@ -703,10 +887,15 @@ impl Armory {
     /// repo is added. A device whose last local repo was removed reads as `stable` again ([`Armory::os_channel`]).
     pub fn os_channels(&self) -> Vec<&'static str> {
         let mut v = OS_CHANNELS.to_vec();
-        if !self.local_repos().is_empty() {
+        if self.has_local_source() {
             v.push(OS_LOCAL_CHANNEL);
         }
         v
+    }
+
+    /// UPDATE-CHANNELS-2: a source the `local` channel reads: a local repo (desktop) or a paired PC (phone).
+    pub fn has_local_source(&self) -> bool {
+        !self.local_repos().is_empty() || !self.pc_sources().is_empty()
     }
 
     pub fn set_os_channel(&self, channel: &str) -> Result<()> {
@@ -809,11 +998,9 @@ impl Armory {
         let bytes = net::fetch_small(&*self.apk_fetcher(feed), &feed.url, MAX_OS_FEED, "OS feed")?;
         let latest: ApkLatest = serde_json::from_slice(&bytes).map_err(|e| ArmoryError::Feed(format!("OS feed: {e}")))?;
         let newer = net::os_newer(&latest.version, current)?;
-                // The feed's versionCode must also be strictly above the installed one: an equal or lower code is never offered.
-        let code_ok = match (latest.version_code, version_code(current)) {
-            (Some(l), Some(c)) => l > c,
-            _ => true,
-        };
+        // The feed's versionCode must be strictly above the installed one. UPDATE-CHANNELS-2: the code encodes dev.N
+        // ([`version_code`]), so X.Y.Z-dev.2 is above dev.1 and the release X.Y.Z is above its dev builds.
+        let code_ok = latest.version_code.is_none_or(|l| code_above(l, current));
         if !newer || !code_ok {
             return Ok(None);
         }
@@ -856,6 +1043,60 @@ impl Armory {
             (false, Some(e)) => Err(e),
             _ => Ok(best),
         }
+    }
+
+    /// UPDATE-CHANNELS-2: the phone's check over its channel's sources: the highest offer wins (the earlier source on a tie);
+    /// a required source that fails is a problem the OS row shows; a build this phone refused before (stored with
+    /// [`Armory::os_refuse_apk`]) is passed over. An error only when no source answered.
+    pub fn os_check_apk_detail(&self, sources: &[ApkSource], current: &str) -> Result<LocalOsCheck> {
+        let refused = self.os_refused_apk();
+        let mut best: Option<OsUpdate> = None;
+        let mut problems = Vec::new();
+        let mut first_err = None;
+        let mut answered = false;
+        for s in sources {
+            match self.os_check_apk(&s.feed, current) {
+                Ok(found) => {
+                    answered = true;
+                    let Some(u) = found else { continue };
+                    if os_is_refused(&refused, &u) {
+                        problems.push(format!("BattalionOS {} was refused before; passed over", u.version));
+                        continue;
+                    }
+                    if best.as_ref().is_none_or(|b| net::os_newer(&u.version, &b.version).unwrap_or(false)) {
+                        best = Some(u);
+                    }
+                }
+                Err(e) => {
+                    if s.required {
+                        problems.push(e.to_string());
+                    }
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match (answered, first_err) {
+            (false, Some(e)) => Err(e),
+            _ => Ok(LocalOsCheck { offer: best, problems }),
+        }
+    }
+
+    /// UPDATE-CHANNELS-2: the APK builds this phone refused (Android refused it: another certificate, not newer, a wrong hash),
+    /// kept across restarts in the same file as the desktop's ([`OS_REFUSED_FILE`]).
+    pub fn os_refused_apk(&self) -> Vec<OsRefused> {
+        let all = store::read_json::<OsRefusedFile>(&os_refused_path(&self.paths)).ok().flatten().map(|f| f.builds).unwrap_or_default();
+        all.into_iter().filter(|r| r.key == APK_REFUSAL_KEY).collect()
+    }
+
+    /// UPDATE-CHANNELS-2: remember that Android refused APK `upd`, so no check offers that build again (a new build of the same
+    /// version, another sha256, is offered as usual).
+    pub fn os_refuse_apk(&self, upd: &OsUpdate, reason: &str) -> std::io::Result<()> {
+        let mut list = store::read_json::<OsRefusedFile>(&os_refused_path(&self.paths)).ok().flatten().map(|f| f.builds).unwrap_or_default();
+        list.retain(|r| !(r.key == APK_REFUSAL_KEY && r.source == upd.source && r.version == upd.version));
+        list.push(OsRefused { version: upd.version.clone(), build: os_build_id(upd), source: upd.source.clone(), from_local_repo: false, key: APK_REFUSAL_KEY.into(), reason: reason.to_string() });
+        let drop = list.len().saturating_sub(OS_REFUSED_KEEP);
+        list.drain(..drop);
+        store::write_json(&os_refused_path(&self.paths), &OsRefusedFile { builds: list })
     }
 
     /// Download the APK into `<home>/staging` and check it against the feed's sha256. A wrong hash, a short download or a
@@ -961,14 +1202,33 @@ impl Armory {
 
 #[cfg(test)]
 mod version_code_tests {
-    use super::version_code;
+    use super::{code_above, legacy_version_code, version_code};
 
     #[test]
-    fn version_code_follows_the_release_formula() {
-        assert_eq!(version_code("0.1.14"), Some(114));
-        assert_eq!(version_code("0.1.15-dev"), Some(115));
-        assert_eq!(version_code("1.2.3"), Some(10_203));
-        assert_eq!(version_code("x"), None);
+    fn the_legacy_version_code_follows_the_old_release_formula() {
+        assert_eq!(legacy_version_code("0.1.14"), Some(114));
+        assert_eq!(legacy_version_code("0.1.15-dev"), Some(115));
+        assert_eq!(legacy_version_code("1.2.3"), Some(10_203));
+        assert_eq!(legacy_version_code("x"), None);
+    }
+
+    /// UPDATE-CHANNELS-2 (docs/versions.md): dev.N is in the code; the release is above its dev builds.
+    #[test]
+    fn version_code_encodes_dev_builds_and_orders_them_before_their_release() {
+        assert_eq!(version_code("0.1.27-dev.1"), Some(12_701));
+        assert_eq!(version_code("0.1.27-dev.2"), Some(12_702));
+        assert_eq!(version_code("0.1.27"), Some(12_799));
+        assert_eq!(version_code("0.1.28-dev.1"), Some(12_801));
+        assert_eq!(version_code("1.2.3"), Some(1_020_399));
+        assert_eq!(version_code("0.1.27-rc"), Some(12_700));
+        assert_eq!(version_code("0.100.0"), None);
+        let order = ["0.1.26", "0.1.27-dev.1", "0.1.27-dev.2", "0.1.27-dev.10", "0.1.27", "0.1.28-dev.1"];
+        for w in order.windows(2) {
+            assert!(version_code(w[1]) > version_code(w[0]), "{} > {}", w[1], w[0]);
+        }
+        // An old-rule feed (code 122) against an old-rule install, and a new-rule feed over a phone on 0.1.22 (legacy code 122).
+        assert!(code_above(123, "0.1.22") && !code_above(122, "0.1.22"));
+        assert!(code_above(12_701, "0.1.22") && code_above(12_799, "0.1.27-dev.2") && !code_above(12_701, "0.1.27-dev.1"));
     }
     /// PHONE-LOCAL-UPD-2: a paired PC's feed names only that PC's files; no other feed names a PC.
     #[test]

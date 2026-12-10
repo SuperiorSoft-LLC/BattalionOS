@@ -365,3 +365,53 @@ fn coll_sync_12_a_pc_that_answers_lists_its_app_before_a_stale_pc_that_lists_the
     assert_eq!(e.source, format!("pc:{}", src.id), "the PC that answered lists it, not the stale one");
     assert!(l.others.iter().any(|o| o.app.id == "hello" && o.source == format!("pc:{}", old_src.id)), "the stale PC's entry is kept as another source");
 }
+
+// ---- UPDATE-CHANNELS-2 (ticket 0a90a84e): update matrix cells (`scripts/update-matrix.*` runs every `matrix_` test). ----
+
+/// A folder install shows "update available" when a source has a newer build under its pinned key (the badge the person taps;
+/// the tap is COLL-SYNC-12's in-place update). Auto-update still leaves it alone.
+#[test]
+fn matrix_app_local_folder_install_shows_the_newer_build_a_source_offers() {
+    let w = World::new("mx-folder");
+    let dist = w._dir.join("handed").join("out");
+    std::fs::create_dir_all(&dist).unwrap();
+    let zip = World::zip("hello", "1.0.0");
+    let pkg = dist.join(format!("hello-1.0.0-{}.bosapp", platform_key()));
+    std::fs::write(&pkg, &zip).unwrap();
+    std::fs::write(dist.join(format!("hello-1.0.0-{}.bosapp.minisig", platform_key())), pc_mock::sign(&w.pc_key, &zip)).unwrap();
+    std::fs::write(dist.join("public.key"), format!("untrusted comment: pc\n{}\n", pub_b64(&w.pc_key))).unwrap();
+    let a = w.armory();
+    a.install_from_path(&pkg, &battalion_host::armory::FolderOptions { allow_unsigned: true, replace_catalog: true }).unwrap();
+    assert_eq!(a.installed().unwrap()[0].available, None);
+    w.publish("hello", "1.1.0");
+    let pc = w.pc();
+    a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    let av = a.check_update("hello", None).unwrap();
+    assert!(av.newer && av.available == "1.1.0", "the folder install is offered the source's build: {av:?}");
+    let app = a.installed().unwrap().into_iter().find(|x| x.id == "hello").unwrap();
+    assert_eq!(app.channel.as_deref(), Some("local"), "still a folder install until the person updates");
+    assert_eq!(app.available.as_deref(), Some("1.1.0"), "the list shows the update badge");
+    // pcRepo.autoUpdate on: a folder install is still never updated by itself.
+    std::fs::write(w.paths.os_json(), {
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(w.paths.os_json()).unwrap()).unwrap();
+        v["pcRepo"] = serde_json::json!({"autoUpdate": true});
+        v.to_string()
+    })
+    .unwrap();
+    assert!(a.pc_auto_updates().is_empty(), "auto-update leaves a folder install alone");
+}
+
+/// The phone's `local` OS channel is offered while a PC is paired (the desktop's: while a local repo is added).
+#[test]
+fn matrix_phone_local_channel_is_offered_while_a_pc_is_paired() {
+    let w = World::new("mx-phone-local");
+    let a = w.armory();
+    assert!(!a.os_channels().contains(&"local"));
+    let pc = w.pc();
+    let src = a.pc_pair(&pc.payload(&[pc.endpoint()]), "Pixel").unwrap();
+    assert_eq!(a.os_channels(), ["stable", "prerelease", "nightly", "local"]);
+    a.set_os_channel("local").unwrap();
+    a.pc_unpair(&src.id).unwrap();
+    a.os_channel_settle();
+    assert_eq!(a.os_channel(), "stable", "the last PC gone: back to the channel before");
+}

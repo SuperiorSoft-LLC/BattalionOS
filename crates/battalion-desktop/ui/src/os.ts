@@ -560,7 +560,7 @@ export const hostOs: Os = {
   osUpdateInstall: async () => {
     // Desktop: the host hands over to the installer and ends. Android (BOS-AND-SELFUPDATE-1): it answers the checked APK, which
     // goes to Android's installer here; when that does not install it, the apps start again and the reason is the error.
-    await handAndroidApk(await call("os_update_install"), () => call("os_update_abort"));
+    await handAndroidApk(await call("os_update_install"), (why) => call("os_update_abort", why ?? {}));
   },
   onOsUpdate(cb) {
     const sub = tauri().event.listen("os://os-update", (e) => cb(e.payload as OsUpdateInfo));
@@ -571,7 +571,7 @@ export const hostOs: Os = {
     const r = await call<unknown>("os_frame_armory", { id, cmd, args });
     // AND-UPD-1: on Android the Armory app's OS install answers the checked APK (selfupdate.rs); it goes to Android's installer
     // here, as for the shell's own update. Elsewhere the answer is passed on as it was.
-    return cmd === "os_armory_os_install" ? handAndroidApk(r, () => call("os_update_abort")) : r;
+    return cmd === "os_armory_os_install" ? handAndroidApk(r, (why) => call("os_update_abort", why ?? {})) : r;
   },
   onArmoryEvent(cb) {
     const map: [string, ArmoryEvent][] = [["os://armory-progress", "os_armory_progress"], ["os://app-state", "os_armory_changed"], ["os://os-update", "os_armory_os_update"]];

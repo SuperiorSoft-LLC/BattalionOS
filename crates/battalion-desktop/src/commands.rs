@@ -115,7 +115,9 @@ pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
         .iter()
         .map(|(a, p, m, pc)| json!({"manager": m, "armoryPc": pc, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
             // APP-COMPAT-1: the installed version's compatibility, what a newer version needs, and where it came from.
-            "compat": a.compat, "needs": a.needs, "origin": a.origin, "toolOnly": a.tool_only}))
+            "compat": a.compat, "needs": a.needs, "origin": a.origin, "toolOnly": a.tool_only,
+            // UPDATE-CHANNELS-2: the offered build this device refused (version, reason), shown instead of an Update.
+            "refused": a.refused.as_ref().map(|r| json!({"version": r.version, "reason": r.reason}))}))
         .collect::<Vec<_>>()))
 }
 
@@ -1450,9 +1452,9 @@ fn os_version(app: &AppHandle) -> String {
 /// What the Armory shows about the OS: the version, a newer one if the last check found it, and what the confirm needs to name
 /// (apps that report work in flight, apps that will be stopped). Never reads the network.
 pub(crate) async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
-    let (available, installing, error, refused) = {
+    let (available, installing, error, refused, checking, last_checked) = {
         let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-        (s.available.clone(), s.installing, s.error.clone(), s.refused_note.clone())
+        (s.available.clone(), s.installing, s.error.clone(), s.refused_note.clone(), s.checking, s.last_checked_ms)
     };
     let a = host.armory.clone();
     let (busy, running) = blocking(move || (a.os_busy_apps(), a.os_running_apps())).await.unwrap_or_default();
@@ -1460,7 +1462,9 @@ pub(crate) async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
     let (channel, channels) = blocking(move || (a.os_channel(), a.os_channels())).await.unwrap_or_else(|_| ("stable".into(), battalion_host::armory::osupdate::OS_CHANNELS.to_vec()));
     json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running, "channel": channel, "channels": channels,
         // OS-LOCAL-CHANNEL-2: what the last check could not read, and the last refused installer (version and the real reason).
-        "error": error, "refused": refused.map(|(version, reason)| json!({"version": version, "reason": reason}))})
+        "error": error, "refused": refused.map(|(version, reason)| json!({"version": version, "reason": reason})),
+        // UPDATE-CHANNELS-2: "Checking..." while a check reads the feeds, and when the last one ended.
+        "checking": checking, "lastChecked": last_checked})
 }
 
 /// What the OS knows about its own update now. No network.
@@ -1483,7 +1487,14 @@ pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<
 pub async fn check_os_update(app: &AppHandle, host: &Host) {
     let Some(feed) = crate::osupdate::feed() else { return };
     let (a, cur) = (host.armory.clone(), os_version(app));
-    let refused = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).refused.clone();
+    let refused = {
+        let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+        s.checking = true;
+        s.refused.clone()
+    };
+    // UPDATE-CHANNELS-2: the OS row says "Checking..." at once.
+    let state = os_update_json(app, host).await;
+    let _ = app.emit(crate::events::OS_UPDATE, state);
     // BOS-NIGHTLY-CHANNEL-1: the prerelease channel also reads the newest pre-release; stable reads the feed alone, as before.
     // OS-LOCAL-CHANNEL-1: the local channel reads os/latest.json from the local repos; the installer still needs the pinned key.
     // OS-LOCAL-CHANNEL-2: the local channel passes over a bad feed (and an offer refused before) for the next newest valid one,
@@ -1493,9 +1504,23 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
     let r = blocking(move || {
         let channel = a.os_channel();
         // OS-LOCAL-OFFER-1: stable and prerelease also offer a newer build a local repo holds.
-        let r = match (channel.as_str(), list) {
-            (battalion_host::armory::osupdate::OS_LOCAL_CHANNEL, _) => a.os_check_local_detail(&feed, &cur, &refused2),
-            ("prerelease", Some(l)) => a.os_with_local(a.os_check_prerelease(&feed, &l, &cur), &feed, &cur, &refused2),
+        // UPDATE-CHANNELS-2: prerelease says what it could not read (never a silent stable answer); nightly is prerelease's
+        // answer plus the local repos' os/nightly.json.
+        let pre = |a: &battalion_host::armory::Armory| {
+            let c = match &list {
+                Some(l) => a.os_check_prerelease_detail(&feed, l, &cur),
+                None => a.os_check(&feed, &cur).map(|offer| battalion_host::armory::osupdate::LocalOsCheck { offer, problems: Vec::new() }),
+            };
+            let probs = c.as_ref().map(|c| c.problems.clone()).unwrap_or_default();
+            a.os_with_local(c.map(|c| c.offer), &feed, &cur, &refused2).map(|mut m| {
+                m.problems.splice(0..0, probs);
+                m
+            })
+        };
+        let r = match channel.as_str() {
+            battalion_host::armory::osupdate::OS_LOCAL_CHANNEL => a.os_check_local_detail(&feed, &cur, &refused2),
+            "prerelease" => pre(&a),
+            battalion_host::armory::osupdate::OS_NIGHTLY_CHANNEL => a.os_check_nightly(pre(&a), &feed, &cur, &refused2),
             _ => a.os_with_local(a.os_check(&feed, &cur), &feed, &cur, &refused2),
         }
         .map(|c| (c.offer, c.problems));
@@ -1526,6 +1551,8 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
             }
             Err(e) => eprintln!("os update check: {e}"),
         }
+        s.checking = false;
+        s.last_checked_ms = Some(crate::osupdate::now_ms());
     }
     let state = os_update_json(app, host).await;
     let _ = app.emit(crate::events::OS_UPDATE, state);

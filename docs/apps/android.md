@@ -135,7 +135,10 @@ The TLS stays pinned end to end: the forwarder only passes the bytes on.
 
 ## BattalionOS itself from the PC (PHONE-LOCAL-UPD-2)
 
-The phone's OS update reads two sources: each paired PC first, then the release feed (`os-feed.json`). The highest version
+UPDATE-CHANNELS-2: the phone has the desktop's OS channels (stable, prerelease, nightly, local while a PC is paired; Armory >
+BattalionOS > Channel) and the rules of [versions.md](../versions.md). On stable the phone's OS update reads two sources: each
+paired PC first, then the release feed (`os-feed.json`). Nightly also reads each PC's `os/android-nightly.json`; local reads
+only the PCs. The highest version
 offered wins and its APK is read from the source that offered it. Whatever the source, the feed's `versionCode` must be
 above the installed one, the APK must match the feed's `sha256`, and Android itself checks that the APK is signed with the
 installed app's certificate, so the update is in place and keeps the data.

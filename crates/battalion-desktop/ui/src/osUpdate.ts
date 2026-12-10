@@ -77,7 +77,8 @@ export function osReadyText(info: OsUpdateInfo | null, putOff: string | null): s
 }
 
 /** What Android's installer step answered (`bosUpdate`, OsUpdate.kt). */
-export interface AndroidInstallResult { ok: boolean; error?: string }
+/** UPDATE-CHANNELS-2: `refused` = Android (or the check before it) refused the build itself; the OS remembers it. */
+export interface AndroidInstallResult { ok: boolean; error?: string; refused?: boolean }
 
 /** The channel the Android host gives the shell page for its own update (absent elsewhere). */
 export type UpdateChannel = HostChannel;
@@ -96,10 +97,10 @@ export function androidInstall(c: UpdateChannel, apk: string, sha256: string, wa
   return request<AndroidInstallResult>(c, { op: "osInstall", apk, sha256 }, {
     timeoutMs: waitMs > 0 ? waitMs : INSTALL_WAIT_MS,
     match: (m) => {
-      const r = m as { ev?: string; ok?: boolean; error?: string; pending?: boolean } | null;
+      const r = m as { ev?: string; ok?: boolean; error?: string; pending?: boolean; refused?: boolean } | null;
       if (!r || r.ev !== "osInstall") return undefined;
       if (r.pending) return WAIT;
-      return { ok: r.ok === true, error: r.error };
+      return { ok: r.ok === true, error: r.error, refused: r.refused === true };
     },
     onTimeout: () => ({ ok: false, error: "Android's installer did not answer." }),
   });
@@ -121,11 +122,12 @@ export async function runOsUpdate(api: OsUpdateApi, set: (p: OsPhase) => void, e
 
 /** AND-UPD-1: an OS install answer that names a checked APK (Android) goes to Android's installer; when that does not install it,
  *  `abort` starts the apps again and the reason is the error. Any other answer (desktop, or no installer channel) is returned. */
-export async function handAndroidApk(r: unknown, abort: () => Promise<unknown>, c: UpdateChannel | null = updateChannel()): Promise<unknown> {
+export async function handAndroidApk(r: unknown, abort: (why?: { refused: boolean; reason?: string }) => Promise<unknown>, c: UpdateChannel | null = updateChannel()): Promise<unknown> {
   const a = r as { apk?: string; sha256?: string; installWaitMs?: number } | null;
   if (!a?.apk || !c) return r;
   const res = await androidInstall(c, a.apk, a.sha256 ?? "", a.installWaitMs);
   if (res.ok) return null;
-  await abort().catch(() => {});
+  // UPDATE-CHANNELS-2: a refused build is remembered by the OS (never offered again); the reason goes with it.
+  await abort({ refused: res.refused === true, reason: res.error }).catch(() => {});
   throw new Error(res.error ?? "Android did not install the update.");
 }

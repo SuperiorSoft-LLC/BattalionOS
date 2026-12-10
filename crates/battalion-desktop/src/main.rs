@@ -346,7 +346,7 @@ fn main() {
                         std::thread::sleep(std::time::Duration::from_secs(every));
                         continue;
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(battalion_desktop::osupdate::CHECK_EVERY_SECS));
+                    std::thread::sleep(std::time::Duration::from_secs(battalion_desktop::osupdate::check_every_secs(&host.armory.paths().os_json())));
                 }
             });
             // UPDATE-LIVE-1: an update "Later" was chosen for applies by itself the next moment its app is idle (not in safe mode).
