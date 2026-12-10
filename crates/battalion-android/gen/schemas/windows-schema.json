@@ -219,6 +219,18 @@
           "markdownDescription": "Enables the os_armory_repair command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_auto_update_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-auto-update-get",
+          "markdownDescription": "Enables the os_auto_update_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_auto_update_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-auto-update-set",
+          "markdownDescription": "Enables the os_auto_update_set command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_badge command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-badge",
@@ -1021,6 +1033,18 @@
           "type": "string",
           "const": "deny-os-armory-repair",
           "markdownDescription": "Denies the os_armory_repair command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_auto_update_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-auto-update-get",
+          "markdownDescription": "Denies the os_auto_update_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_auto_update_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-auto-update-set",
+          "markdownDescription": "Denies the os_auto_update_set command without any pre-configured scope."
         },
         {
           "description": "Denies the os_badge command without any pre-configured scope.",
