@@ -292,6 +292,19 @@ mod tests {
         assert!(c.needs[0].starts_with("a newer build of the app (bos.net 1.0.0 is retired"), "{:?}", c.needs);
     }
 
+    /// PHONE-SYNC-LIVE-1: Calendar 0.4.x gated collections on `engines.battalionos >=0.2.20-dev.2`, which every phone (its own
+    /// 0.1.x line) fails, so phones kept Calendar 0.3.x and never synced. `requires bos.collections` holds on both lines.
+    #[test]
+    fn collections_are_gated_by_the_api_not_the_desktop_version_line() {
+        let phone = os("0.1.26");
+        assert_eq!(check(&[], &eng(">=0.2.20-dev.2"), &phone, OS_APIS).status, CompatStatus::Needs);
+        for v in ["0.1.0", "0.1.27-dev.1", "0.2.20-dev.9"] {
+            assert!(check(&[req("bos.collections", "1.0.0")], &BTreeMap::new(), &os(v), OS_APIS).is_ok(), "{v}");
+        }
+        let older: Vec<OsApi> = OS_APIS.iter().filter(|a| a.name != "bos.collections").cloned().collect();
+        assert_eq!(check(&[req("bos.collections", "1.0.0")], &BTreeMap::new(), &phone, &older).text().as_deref(), Some("Needs bos.collections 1.0.0"));
+    }
+
     #[test]
     fn engines_says_the_lowest_os_that_fits() {
         assert_eq!(check(&[], &eng(">=0.3.0"), &os("0.2.16"), APIS).text().as_deref(), Some("Needs BattalionOS ≥ 0.3.0"));
