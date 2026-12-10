@@ -130,3 +130,20 @@ additive-only ABI). Same ideas as section 6; its host is the proof that drain-sw
   lead engine is wasmtime pending the spike, wasmi the fallback; step 0 (trait objects, `modules/`) is built and tested.
 - **Approved by the PM:** Notifications first, the bus as `Capability`/`Dispatch` (the "Bus::call" of the Infantry doc is
   `Dispatch::call` here), WASM lead with trait-object step 0, the Android Pulley/.cwasm spike.
+
+## 12. Phase 2 results (2026-12-10, branch os-modules-1)
+
+Built and proven: `battalion-host::modules` (Slot/SwapCap, swap with drain, state handover, health, rollback window, trap and
+fuel handling), the `notices.` module, the phone's PC-notice fetch/ack on the bus (`armory/pcnotices.rs`, `notices_jni.rs`), the
+`module.json` manifest and signed loader (`armory/modloader.rs`, `sig::verify_dual`), the `bos.notices` API entry, and a
+wasmtime runtime behind cargo feature `wasm` (`modules/wasm.rs`: core-wasm JSON ABI, fuel and memory caps).
+
+Android spike: wasmtime's Cranelift JIT builds for x86_64 and aarch64 Android and RUNS on the x86_64 emulator (API 36): the
+5 wasm tests pass there, and the module bytes hash the same as on Windows (one artifact). So Pulley / `.cwasm` is NOT needed for
+that target; it stays the fallback for a device whose policy denies executable memory. Not verified: a real ARM phone (only the
+aarch64 build compiles; no arm device or emulator was available).
+
+Not done: the PC side's queue (`pcrepo/notices.rs`, producers `approvals.rs`, `collections.rs`) still calls its queue directly;
+the real notices module as a `.wasm` file; wiring `ModuleHost` loading from `<home>/modules` into the desktop and Android start-up;
+the full-app sandbox run (BATTALION_HOME) and its swap proof; the OS-feed carrying module versions. The `wasm` feature is off
+by default, so no shipped build changes yet.

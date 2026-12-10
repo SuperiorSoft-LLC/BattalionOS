@@ -191,4 +191,13 @@ mod tests {
         assert!(WasmModuleImpl::new("1.0.0", &imp, &st).err().unwrap().contains("import nothing"));
         assert!(WasmModuleImpl::new("1.0.0", b"hello", &st).err().unwrap().contains("not a wasm module"));
     }
+
+    /// The proof the artifact is one file everywhere: the same module bytes hash the same on every platform this test runs on.
+    #[test]
+    fn the_module_bytes_are_the_same_on_every_platform() {
+        use sha2::{Digest, Sha256};
+        let h: String = Sha256::digest(guest(r#"{"ok":"v1"}"#, "")).iter().map(|b| format!("{b:02x}")).collect();
+        println!("MODULE-SHA256 {h}");
+        assert_eq!(h, "9bbdd7a3b53147f16a73109c5fe2f3795e079a332c14849a9e0588006153277c");
+    }
 }
