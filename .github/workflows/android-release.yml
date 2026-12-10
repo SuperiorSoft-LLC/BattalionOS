@@ -39,9 +39,19 @@ on:
         type: boolean
         required: false
         default: false
+      modules_run:
+        description: 'OS-MODULES-1 (with wasm): run id of a finished os-modules workflow run; its signed modules are embedded, not rebuilt'
+        required: false
+        default: ''
+      debuggable:
+        description: 'QA test APK: build the release APK debuggable so adb shell run-as works. Refused with publish=true.'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: android-release
@@ -56,6 +66,8 @@ jobs:
       IN_VERSION_CODE: ${{ inputs.version_code }}
       IN_PUBLISH: ${{ inputs.publish }}
       IN_WASM: ${{ inputs.wasm }}
+      IN_MODULES_RUN: ${{ inputs.modules_run }}
+      IN_DEBUGGABLE: ${{ inputs.debuggable }}
       KS_B64: ${{ secrets.BOS_ANDROID_KEYSTORE_B64 }}
       KS_PASS: ${{ secrets.BOS_ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.BOS_ANDROID_KEY_ALIAS }}
@@ -79,6 +91,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "${IN_PUBLISH:-true}" = false ]; then pub=false; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"; echo "VERSION_CODE=$vc" >> "$GITHUB_ENV"; echo "PUBLISH=$pub" >> "$GITHUB_ENV"
           echo "version $v, versionCode $vc, publish $pub"
+          if [ "${IN_DEBUGGABLE:-false}" = true ] && [ "$pub" = true ]; then echo "::error::debuggable=true is a QA build and is never published: run it with publish=false"; exit 1; fi
+          if [ "${IN_DEBUGGABLE:-false}" = true ]; then echo "ORG_GRADLE_PROJECT_bosDebuggable=true" >> "$GITHUB_ENV"; fi
       - name: Require the signing secrets and a plain version
         run: |
           set -euo pipefail
@@ -134,22 +148,24 @@ jobs:
           & ./packaging/fetch-bundled.ps1 -OutDir $out -Platform android-aarch64
           & ./packaging/check-carried.ps1 -Dir $out -Platform android-aarch64
           "BOS_BUNDLED_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # OS-MODULES-1: a wasm build carries the same signed OS modules as the desktop MSI (packaging/build-modules.ps1, signed with the OS
-      # key and verified under it); build.rs compiles the folder named by BOS_MODULES_DIR in, the phone lays them under <home>/modules.
-      - name: Build and sign the OS modules for the phone (packaging/build-modules.ps1)
+      # OS-MODULES-1: the phone embeds the SAME signed modules as the desktop: built once by the os-modules workflow, downloaded here
+      # (modules_run = its run id), checked against its hashes; build.rs compiles the folder named by BOS_MODULES_DIR in.
+      - name: Download the shared signed OS modules (os-modules run ${{ inputs.modules_run }})
+        if: ${{ inputs.wasm }}
+        uses: actions/download-artifact@v4
+        with:
+          name: os-modules
+          path: ${{ runner.temp }}/os-modules
+          run-id: ${{ inputs.modules_run }}
+          github-token: ${{ github.token }}
+      - name: Check the embedded modules are the shared bytes (packaging/check-modules-equal.ps1)
         if: ${{ inputs.wasm }}
         shell: pwsh
-        env:
-          BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
-          BATTALION_UPDATER_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
-          $key = Join-Path $env:RUNNER_TEMP 'bos-updater-mod.key'
-          [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
+          if (-not $env:IN_MODULES_RUN) { throw 'wasm needs modules_run: the run id of the os-modules workflow' }
           $out = Join-Path $env:RUNNER_TEMP 'os-modules'
-          try { & ./packaging/build-modules.ps1 -OutDir $out -KeyFile $key }
-          finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+          & ./packaging/check-modules-equal.ps1 -A (Join-Path $out 'modules.sha256') -Dir (Join-Path $out 'modules')
           "BOS_MODULES_DIR=$(Join-Path $out 'modules')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # OS-MODULES-1: the module hashes of this job; packaging/check-modules-equal.ps1 compares the desktop and the phone file.
       - name: Keep the module hashes
         if: ${{ inputs.wasm }}
         uses: actions/upload-artifact@v4

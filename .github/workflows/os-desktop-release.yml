@@ -44,9 +44,14 @@ on:
         type: boolean
         required: false
         default: false
+      modules_run:
+        description: 'OS-MODULES-1 (with wasm): run id of a finished os-modules workflow run; its signed modules are embedded, not rebuilt'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: os-desktop-release
@@ -63,6 +68,7 @@ jobs:
       IN_PRERELEASE: ${{ inputs.prerelease }}
       IN_DRY_RUN: ${{ inputs.dry_run }}
       IN_WASM: ${{ inputs.wasm }}
+      IN_MODULES_RUN: ${{ inputs.modules_run }}
     steps:
       - uses: actions/checkout@v4
       - name: Version and notes from the tag or the inputs
@@ -105,20 +111,27 @@ jobs:
           BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
           & ./packaging/fetch-bundled.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled')
-      # OS-MODULES-1 step 5: the OS modules (modules/<id>, wasm32) built and signed with the OS key, verified, into the bundled folder
-      # (bundled\modules + modules-index.json); release-os.ps1 lays them in the MSI and names them in latest.json.
-      - name: Build and sign the OS modules (packaging/build-modules.ps1)
+      # OS-MODULES-1: the OS modules are NOT built here: the ONE os-modules job built and signed them (workflow os-modules); this run
+      # downloads that artifact (modules_run = its run id) into the bundled folder (bundled\\modules + modules-index.json), and
+      # release-os.ps1 lays them in the MSI and names them in latest.json. The folder is then checked against the shared hashes.
+      - name: Download the shared signed OS modules (os-modules run ${{ inputs.modules_run }})
+        if: ${{ inputs.wasm }}
+        uses: actions/download-artifact@v4
+        with:
+          name: os-modules
+          path: ${{ runner.temp }}/os-modules-shared
+          run-id: ${{ inputs.modules_run }}
+          github-token: ${{ github.token }}
+      - name: Embed the shared modules and check they are the same bytes (packaging/check-modules-equal.ps1)
         if: ${{ inputs.wasm }}
         shell: pwsh
-        env:
-          BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
-          BATTALION_UPDATER_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
-          $key = Join-Path $env:RUNNER_TEMP 'bos-updater-mod.key'
-          [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
-          try { & ./packaging/build-modules.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled') -KeyFile $key }
-          finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
-      # OS-MODULES-1: the module hashes of this job; packaging/check-modules-equal.ps1 compares the desktop and the phone file.
+          if (-not $env:IN_MODULES_RUN) { throw 'wasm needs modules_run: the run id of the os-modules workflow' }
+          $shared = Join-Path $env:RUNNER_TEMP 'os-modules-shared'
+          $bundled = Join-Path $env:RUNNER_TEMP 'bundled'
+          New-Item -ItemType Directory -Force $bundled | Out-Null
+          Copy-Item -Path (Join-Path $shared '*') -Destination $bundled -Recurse -Force
+          & ./packaging/check-modules-equal.ps1 -A (Join-Path $shared 'modules.sha256') -Dir (Join-Path $bundled 'modules')
       - name: Keep the module hashes
         if: ${{ inputs.wasm }}
         uses: actions/upload-artifact@v4

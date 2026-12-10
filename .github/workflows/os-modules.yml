@@ -1,0 +1,42 @@
+# OS-MODULES-1: the ONE job that builds and signs the OS modules (packaging/build-modules.ps1). The desktop and the Android
+# workflows do not rebuild them: each is started with modules_run = this run's id, downloads the artifact `os-modules`, embeds it,
+# and runs packaging/check-modules-equal.ps1 on the folder it embeds. So both platforms carry the same bytes by construction.
+# Run this first (workflow_dispatch), then pass its run id to os-desktop-release and android-release.
+name: os-modules
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and sign the OS modules (packaging/build-modules.ps1)
+        shell: pwsh
+        env:
+          BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BATTALION_UPDATER_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          if (-not $env:BOS_UPDATER_PRIVATE_KEY) { throw 'secret BOS_UPDATER_PRIVATE_KEY is missing' }
+          $key = Join-Path $env:RUNNER_TEMP 'bos-updater-mod.key'
+          [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
+          try { & ./packaging/build-modules.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'os-modules') -KeyFile $key }
+          finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+          Get-Content (Join-Path $env:RUNNER_TEMP 'os-modules\modules.sha256')
+      - name: Keep the signed modules (the artifact both platforms embed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-modules
+          path: ${{ runner.temp }}/os-modules
+          if-no-files-found: error
+          retention-days: 14
