@@ -39,6 +39,11 @@ on:
         type: boolean
         required: false
         default: false
+      wasm:
+        description: 'OS-MODULES-1: build the wasm module runtime and carry the signed OS modules (bundled\modules, latest.json modules)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -57,6 +62,7 @@ jobs:
       IN_NOTES: ${{ inputs.notes }}
       IN_PRERELEASE: ${{ inputs.prerelease }}
       IN_DRY_RUN: ${{ inputs.dry_run }}
+      IN_WASM: ${{ inputs.wasm }}
     steps:
       - uses: actions/checkout@v4
       - name: Version and notes from the tag or the inputs
@@ -99,6 +105,19 @@ jobs:
           BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
         run: |
           & ./packaging/fetch-bundled.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled')
+      # OS-MODULES-1 step 5: the OS modules (modules/<id>, wasm32) built and signed with the OS key, verified, into the bundled folder
+      # (bundled\modules + modules-index.json); release-os.ps1 lays them in the MSI and names them in latest.json.
+      - name: Build and sign the OS modules (packaging/build-modules.ps1)
+        if: ${{ inputs.wasm }}
+        shell: pwsh
+        env:
+          BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BATTALION_UPDATER_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'bos-updater-mod.key'
+          [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
+          try { & ./packaging/build-modules.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled') -KeyFile $key }
+          finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
       # BOS-P0-2: each MSI build is packaging/release-os.ps1, which installs the UI's packages (SVC-APP-1: apps/services left
       # this repository, so the UI no longer needs its packages). No separate step here.
       - name: Build and sign one MSI per suite, write latest.json (packaging/release-suites.ps1)
@@ -113,7 +132,8 @@ jobs:
           $env:BATTALION_UPDATER_KEY_FILE = $key
           try {
             $notes = ([string](Get-Content (Join-Path $env:RUNNER_TEMP 'notes.txt') -Raw)).Trim()
-            & ./packaging/release-suites.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes -Bundled (Join-Path $env:RUNNER_TEMP 'bundled')
+            $wasm = @{}; if ($env:IN_WASM -eq 'true') { $wasm.Wasm = $true }
+            & ./packaging/release-suites.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes -Bundled (Join-Path $env:RUNNER_TEMP 'bundled') @wasm
           } finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
       # SUITES-1 dry run: show the first-run.json inside each MSI (admin extract), keep the MSIs as a workflow artifact.
       - name: Show each MSI's first-run.json
@@ -126,6 +146,12 @@ jobs:
             $fr = Get-ChildItem $x -Recurse -Filter 'first-run.json' | Select-Object -First 1
             "== $($m.Name) ($($m.Length) bytes, sig: $(Test-Path "$($m.FullName).sig")) =="
             if ($fr) { Get-Content $fr.FullName -Raw } else { throw "$($m.Name) carries no first-run.json" }
+            # OS-MODULES-1: a wasm build carries its signed modules (bundled\modules\<id>\<version>\module.wasm + .minisig).
+            if ($env:IN_WASM -eq 'true') {
+              $mods = @(Get-ChildItem $x -Recurse -Filter 'module.wasm' | Where-Object { $_.FullName -match '[\\/]bundled[\\/]modules[\\/]' })
+              if (-not $mods) { throw "$($m.Name) carries no bundled\modules" }
+              foreach ($w in $mods) { if (-not (Test-Path "$($w.FullName).minisig")) { throw "$($w.FullName) has no .minisig" }; "  module: $($w.Directory.Parent.Name) $($w.Directory.Name) sha256 $((Get-FileHash $w.FullName -Algorithm SHA256).Hash.ToLower())" }
+            }
           }
       - name: Keep the suite MSIs (dry run)
         if: ${{ inputs.dry_run }}
@@ -141,7 +167,7 @@ jobs:
           $v = '${{ steps.ver.outputs.version }}'
           $out = Join-Path $env:RUNNER_TEMP 'out'
           # SUITES-1: every suite MSI and its .sig, plus the default suite under today's name and latest.json (the updater feed).
-          $files = @(Get-ChildItem $out -File | Where-Object { $_.Name -like '*.msi' -or $_.Name -like '*.msi.sig' -or $_.Name -eq 'latest.json' } | ForEach-Object FullName)
+          $files = @(Get-ChildItem $out -File | Where-Object { $_.Name -like '*.msi' -or $_.Name -like '*.msi.sig' -or $_.Name -eq 'latest.json' -or $_.Name -like '*.wasm' -or $_.Name -like '*.wasm.minisig' } | ForEach-Object FullName)
           # BOS-NIGHTLY-CHANNEL-1: a pre-release keeps the tag v<version> and the asset name latest.json (the prerelease channel
           # finds it in the release list) and is never latest, so the stable feed above is untouched.
           $mark = @(if ($env:IN_PRERELEASE -eq 'true') { '--prerelease'; '--latest=false' } else { '--latest' })

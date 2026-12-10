@@ -84,6 +84,13 @@ fn module_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::
     let slots = vec![notices.clone()];
     let key = crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default();
     if !key.is_empty() {
+        // OS-MODULES-1 step 5: the signed modules this build carries (`bundled/modules/<id>/<version>`, packaging/build-modules.ps1) are
+        // laid down under <home>/modules first, each only if it verifies under the OS key; an installed version is left as it is.
+        if let Some(b) = bundled_dir().map(|d| d.join("modules")).filter(|d| d.is_dir()) {
+            for (label, r) in boot::lay_down_bundled(paths, &key, &b) {
+                battalion_host::oslog::line(format!("modules: bundled {label}: {}", r.map(|(i, v)| format!("installed {i} {v}")).unwrap_or_else(|e| format!("not installed ({e})"))));
+            }
+        }
         for (id, v, r) in boot::boot(paths, &slots, &key) {
             battalion_host::oslog::line(format!("modules: {id} {v}: {}", r.map(|s| format!("serving {s}")).unwrap_or_else(|e| format!("not loaded ({e})"))));
         }

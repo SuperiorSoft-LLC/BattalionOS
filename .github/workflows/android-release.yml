@@ -34,6 +34,11 @@ on:
         type: boolean
         required: false
         default: true
+      wasm:
+        description: 'OS-MODULES-1: build with the wasm module runtime (cargo feature wasm of battalion-android)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -50,6 +55,7 @@ jobs:
       IN_VERSION: ${{ inputs.version }}
       IN_VERSION_CODE: ${{ inputs.version_code }}
       IN_PUBLISH: ${{ inputs.publish }}
+      IN_WASM: ${{ inputs.wasm }}
       KS_B64: ${{ secrets.BOS_ANDROID_KEYSTORE_B64 }}
       KS_PASS: ${{ secrets.BOS_ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.BOS_ANDROID_KEY_ALIAS }}
@@ -147,7 +153,8 @@ jobs:
           # ANDROID-CI-CACHE-1: up to 3 tries, 60 s apart, retried ONLY when the log shows a Maven 429.
           for try in 1 2 3; do
             set +e
-            cargo tauri android build --apk --target aarch64 --config "$cfg" 2>&1 | tee "$RUNNER_TEMP/apk-build.log"
+            feat=(); [ "${IN_WASM:-false}" = true ] && feat=(--features wasm)
+            cargo tauri android build --apk --target aarch64 --config "$cfg" "${feat[@]}" 2>&1 | tee "$RUNNER_TEMP/apk-build.log"
             rc=${PIPESTATUS[0]}
             set -e
             [ "$rc" -eq 0 ] && break

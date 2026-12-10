@@ -175,5 +175,14 @@ feature `battalion-android/wasm`).
 (`load_signed`) and only then moves them to `<home>/modules/<id>/<version>`, so the watcher never sees an unsigned or half-written
 folder. `lay_down_bundled` does this at first start for the modules the OS carries; `install_from_index` does it for the OS feed's
 `{"modules":[{"manifest","wasm","sig","pq"?}]}` list with an injected `fetch` (one bad entry never stops the rest). NOT built yet: the
-CI step that signs and packs the bundle (needs `BOS_UPDATER_PRIVATE_KEY`), the feed's real `modules` field and the HTTP fetch in the
-Packages module; call `install_from_index` from there.
+HTTP fetch in the Packages module; call `install_from_index` from there.
+
+**Step 5 (CI side, done).** `packaging/build-modules.ps1` builds each module (`modules/<id>`, wasm32), signs `module.wasm` with the OS
+key (the Tauri signer, the MSI's key and password, decoded to the minisign text the OS verifies), checks it against the OS public key
+(`packaging/verify-minisig.mjs`) and writes `<bundled>/modules/<id>/<version>/{module.json,module.wasm,module.wasm.minisig}`,
+`modules-index.json`, and the same file under a flat name (`<id>-<version>.wasm` + `.minisig`). `release-os.ps1 -Wasm -Bundled
+<folder>` lays `modules\` into the MSI as `bundled\modules\` (refused without `-Wasm`) and writes the feed's `modules` list
+(`{id, version, manifest, wasm, sig, sha256}`, the urls next to the MSI's); `release-suites.ps1 -Wasm` passes it through. The
+`os-desktop-release` workflow input `wasm` runs both and its dry run checks every MSI carries `bundled\modules` with signatures;
+`android-release` input `wasm` builds the APK with the runtime (the phone does not carry the module file yet). At start the desktop
+calls `lay_down_bundled` on `<exe dir>/bundled/modules` before `boot` (`battalion-desktop/src/host.rs::module_caps`).

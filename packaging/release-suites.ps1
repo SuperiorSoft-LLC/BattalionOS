@@ -15,7 +15,9 @@ param(
     [string]$Notes = '',
     [string]$Bundled,
     [string]$Catalog,
-    [switch]$TestBuild
+    [switch]$TestBuild,
+    # OS-MODULES-1: the wasm module runtime (release-os.ps1 -Wasm); -Bundled may then carry the signed modules (build-modules.ps1).
+    [switch]$Wasm
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -40,12 +42,15 @@ foreach ($s in $suites) {
     $relArgs = @{ Version = $Version; OutDir = $work; Notes = $Notes; FirstRun = $plan }
     if ($Bundled) { $relArgs.Bundled = $Bundled }
     if ($TestBuild) { $relArgs.TestBuild = $true }
+    if ($Wasm) { $relArgs.Wasm = $true }
     & (Join-Path $here 'release-os.ps1') @relArgs
     $name = "BattalionOS_${Version}_$($s.id)_x64.msi"
     Copy-Item (Join-Path $work $legacy) (Join-Path $OutDir $name) -Force
     Copy-Item (Join-Path $work "$legacy.sig") (Join-Path $OutDir "$name.sig") -Force
     if ($s.id -eq $default) {
         Copy-Item (Join-Path $work $legacy), (Join-Path $work "$legacy.sig"), (Join-Path $work 'latest.json') $OutDir -Force
+        # OS-MODULES-1: the module files latest.json names travel with it.
+        Get-ChildItem $work -File | Where-Object { $_.Name -like '*.wasm' -or $_.Name -like '*.wasm.minisig' } | Copy-Item -Destination $OutDir -Force
     }
     Remove-Item -Recurse -Force $work
 }

@@ -115,6 +115,12 @@ try {
                 if (-not (Test-Path -LiteralPath "$($p.FullName).minisig")) { throw "-Bundled: $($p.Name) has no .minisig beside it" }
                 Copy-Item -LiteralPath $p.FullName, "$($p.FullName).minisig" $stage
             }
+            # OS-MODULES-1 step 5: the signed OS modules (packaging/build-modules.ps1) go beside them as bundled\modules\<id>\<version>\;
+            # the OS lays them down under <home>\modules at start (modhost::lay_down_bundled, verified under the OS key).
+            if (Test-Path -LiteralPath (Join-Path $Bundled 'modules') -PathType Container) {
+                if (-not $Wasm) { throw "-Bundled: $Bundled carries OS modules (modules\) but this build has no wasm runtime: pass -Wasm" }
+                Copy-Item -LiteralPath (Join-Path $Bundled 'modules') (Join-Path $stage 'modules') -Recurse
+            }
             $msiConf.bundle | Add-Member -NotePropertyName resources -NotePropertyValue ([ordered]@{ '../../packaging/.bundled/' = 'bundled/' }) -Force
         } elseif ($TestBuild) {
             Write-Warning 'no -Bundled: this test MSI carries no Armory (the OS opens with no app store; Repair Armory has nothing to repair from)'
@@ -164,6 +170,16 @@ $latest = [ordered]@{
     notes    = $Notes
     pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     platforms = [ordered]@{ 'windows-x86_64' = [ordered]@{ signature = $sig; url = $BaseUrl + $msiName } }
+}
+# OS-MODULES-1 step 5: the feed names the OS modules this build carries, each version with its manifest and the urls of its signed
+# file (modhost::install_from_index reads `modules`: manifest, wasm, sig); the files go out beside the MSI under flat names.
+$modIndex = if ($Bundled) { Join-Path $Bundled 'modules-index.json' } else { '' }
+if ($modIndex -and (Test-Path -LiteralPath $modIndex)) {
+    $mods = @((Get-Content -LiteralPath $modIndex -Raw | ConvertFrom-Json).modules | ForEach-Object {
+        Copy-Item -LiteralPath (Join-Path $Bundled $_.wasm), (Join-Path $Bundled $_.sig) $OutDir -Force
+        [ordered]@{ id = $_.id; version = $_.version; manifest = $_.manifest; wasm = $BaseUrl + $_.wasm; sig = $BaseUrl + $_.sig; sha256 = $_.sha256 }
+    })
+    $latest['modules'] = $mods
 }
 $latest | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $OutDir 'latest.json') -Encoding utf8
 Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PATH, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
