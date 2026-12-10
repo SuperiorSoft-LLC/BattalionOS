@@ -36,9 +36,10 @@ fn no_test_builds_a_temp_path_by_hand() {
     }
     assert!(files.len() > 10, "guard found too few files: {}", files.len());
     // Places that may call it, each with its reason. Everything else (tests above all) uses a self-removing guard.
-    let allowed: [(&str, &str); 3] = [
+    let allowed: [(&str, &str); 4] = [
         ("battalion-desktop/src/main.rs", "not a test: the OS's fallback home when no data folder is set"),
         ("battalion-host/src/test_dir.rs", "the guard itself documents what it reads"),
+        ("battalion-host/tests/common/mod.rs", "tmp_filesystem only reads which volume the env temp dir is on; it creates nothing"),
         ("battalion-host/tests/tmp_hygiene.rs", "this guard checks that a TestDir sits under the env temp dir"),
     ];
     let mut hits = Vec::new();

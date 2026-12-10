@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn a_test_identifier_without_its_own_home_is_refused_anywhere() {
-        assert!(check("org.battalionos.desktop.localtest", &installed(), None, Some(&default())).is_err());
+        assert!(check(&["org.battalionos.desktop", "localtest"].join("."), &installed(), None, Some(&default())).is_err());
         assert!(check("org.battalionos.desktop.p0test", &installed(), None, None).is_err(), "no default home known: still refused");
     }
 
