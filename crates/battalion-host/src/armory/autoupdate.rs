@@ -138,6 +138,26 @@ pub fn os_decision(auto: &AutoUpdate, c: &OsContext) -> Result<(), Hold> {
     Ok(())
 }
 
+/// AUTO-UPDATE-LIVE-1: how long the desktop loop waits before its next check + automatic pass: `local_ms` (the
+/// `osLocalCheckMs` setting) on the `local` channel, the daily `default_secs` on any other channel or when the setting is 0.
+pub fn check_every_secs(channel: &str, local_ms: u64, default_secs: u64) -> u64 {
+    if channel == super::osupdate::OS_LOCAL_CHANNEL && local_ms > 0 {
+        (local_ms / 1000).max(1)
+    } else {
+        default_secs
+    }
+}
+
+/// AUTO-UPDATE-LIVE-1: the line `os-update.log` gets for one automatic pass's OS decision (one per pass, so a build that does
+/// not install says why). `offer` = the offered version, if any.
+pub fn decision_line(current: &str, channel: &str, offer: Option<&str>, d: &Result<(), Hold>, by: &str) -> String {
+    match (offer, d) {
+        (None, _) => format!("auto ({by}): channel {channel}: nothing newer than {current}"),
+        (Some(v), Ok(())) => format!("auto ({by}): channel {channel}: installing {current} -> {v}"),
+        (Some(v), Err(h)) => format!("auto ({by}): channel {channel}: {v} waits ({h:?}), running {current}"),
+    }
+}
+
 /// May apps be updated by themselves now? (Quiet hours and "when idle" apply to apps too.)
 pub fn apps_decision(auto: &AutoUpdate, hour: u8, idle: bool) -> Result<(), Hold> {
     if !auto.apps {
@@ -295,6 +315,39 @@ mod tests {
         assert_eq!((a.quiet_start, a.quiet_end), (None, None));
         let b = AutoUpdate { quiet_start: Some(25), quiet_end: Some(3), ..on() }.clean();
         assert_eq!((b.quiet_start, b.quiet_end), (None, None));
+    }
+
+    #[test]
+    fn the_real_home_defaults_install_unattended_with_no_hold() {
+        // AUTO-UPDATE-LIVE-1: no stored file on the owner's PC = install by itself, at any hour, at the keyboard or away.
+        let d = AutoUpdate::defaults_for(true);
+        assert!(d.os && d.apps && !d.idle_only && d.quiet_start.is_none() && d.quiet_end.is_none());
+        let o = offer("0.2.21", "s");
+        for (hour, idle) in [(3, false), (12, false), (23, true)] {
+            let mut c = ctx(&o, &[]);
+            c.hour = hour;
+            c.idle = idle;
+            assert_eq!(os_decision(&d, &c), Ok(()), "hour {hour} idle {idle}");
+        }
+    }
+
+    #[test]
+    fn the_local_channel_checks_every_quarter_hour_the_others_daily() {
+        assert_eq!(check_every_secs("local", 15 * 60_000, 86_400), 900);
+        assert_eq!(check_every_secs("local", 0, 86_400), 86_400, "0 = daily");
+        assert_eq!(check_every_secs("stable", 15 * 60_000, 86_400), 86_400);
+        assert_eq!(check_every_secs("prerelease", 15 * 60_000, 86_400), 86_400);
+        assert_eq!(crate::armory::Settings::default().os_local_check_ms, 15 * 60_000);
+    }
+
+    #[test]
+    fn every_decision_has_a_log_line() {
+        assert_eq!(decision_line("0.2.20-dev.5", "local", None, &Err(Hold::NotNewer), "timer"), "auto (timer): channel local: nothing newer than 0.2.20-dev.5");
+        assert_eq!(decision_line("0.2.20-dev.5", "local", Some("0.2.20-dev.7"), &Ok(()), "timer"), "auto (timer): channel local: installing 0.2.20-dev.5 -> 0.2.20-dev.7");
+        assert_eq!(
+            decision_line("0.2.20-dev.5", "local", Some("0.2.20-dev.7"), &Err(Hold::QuietHours), "sources"),
+            "auto (sources): channel local: 0.2.20-dev.7 waits (QuietHours), running 0.2.20-dev.5"
+        );
     }
 
     #[test]

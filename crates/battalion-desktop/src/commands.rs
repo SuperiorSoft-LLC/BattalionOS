@@ -1539,6 +1539,16 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
 /// only files and loopback); otherwise it only tells the shell and the Armory the new state. No network for an unchanged
 /// stable or prerelease channel.
 pub async fn os_sources_changed(app: &AppHandle, host: &Host) {
+    os_sources_recheck(app, host).await;
+    // AUTO-UPDATE-LIVE-1: a build a local repo just published installs now (as the person's setting allows), not at the next
+    // timer pass (once a day before): the same pass the timer runs, logged in os-update.log.
+    let installing = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).installing;
+    if !installing {
+        crate::auto_update::tick(app, host, "sources").await;
+    }
+}
+
+async fn os_sources_recheck(app: &AppHandle, host: &Host) {
     let a = host.armory.clone();
     let channel = blocking(move || a.os_channel()).await.unwrap_or_default();
     let (checked, installing) = {

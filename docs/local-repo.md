@@ -228,3 +228,9 @@ never a downgrade, never a build this device refused, and the helper rolls back 
 the pending build as an `os.update` request over the approval seam ("Update PC now"); an approval runs the same path, ignoring
 quiet hours, and the phone gets a notice at the start and, after the restart, the result. NEVER run msiexec on a dev PC to
 prove it: use the stand-in installer in a sandbox home.
+
+When it runs (AUTO-UPDATE-LIVE-1): at start, after every change of the local repos the OS notices (a build published to
+`os/latest.json` installs within seconds), and on a timer: every `armory.osLocalCheckMs` (os.json, default 15 min, 0 = daily)
+on the `local` channel, once a day on the others. Every pass writes one `auto (timer|sources): ...` line to
+`<home>/logs/os-update.log` (and os.log): nothing newer, installing X -> Y, or why the build waits (`QuietHours`, `NotIdle`,
+`Off`, `Refused`, `Sandbox`). With no `auto-update.json` nothing holds an install: no quiet hours and no "only when away".

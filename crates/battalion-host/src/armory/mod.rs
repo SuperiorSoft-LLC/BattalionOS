@@ -139,6 +139,9 @@ pub struct Settings {
     /// paired PC shares from its other local repos, which are signed by their own publisher keys, not the PC's. Each install
     /// shows that key's fingerprint first and pins it like any install. Off: those entries are not listed (installed ones stay).
     pub developer_installs: bool,
+    /// AUTO-UPDATE-LIVE-1: on the `local` OS channel the OS reads its feed (and runs "Install updates automatically") this
+    /// often, besides at start and on every change of the local repos. The other channels keep the daily check. 0 = daily.
+    pub os_local_check_ms: u64,
 }
 
 impl Default for Settings {
@@ -172,6 +175,7 @@ impl Default for Settings {
             max_screenshots: 8,
             max_screenshot_bytes: 1 << 20,
             developer_installs: false,
+            os_local_check_ms: 15 * 60_000,
         }
     }
 }

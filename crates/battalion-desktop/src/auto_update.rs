@@ -159,23 +159,55 @@ fn write_last(host: &Host, run: &LastRun) {
     let _ = battalion_host::store::write_json(&host.armory.paths().root().join(LAST_FILE), run);
 }
 
+/// AUTO-UPDATE-LIVE-1: one line in `<home>/logs/os-update.log` (where the update helper writes its steps), and in os.log, so
+/// every automatic decision leaves evidence on the PC.
+fn log(host: &Host, msg: &str) {
+    use std::io::Write;
+    let logs = host.armory.paths().logs();
+    let _ = std::fs::create_dir_all(&logs);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("os-update.log")) {
+        let _ = writeln!(f, "{} {msg}", battalion_host::oslog::utc_now());
+    }
+    battalion_host::oslog::line(msg);
+}
+
+/// One pass at a time: the timer, a change of the local repos and a phone may all ask at once.
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct Running;
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// One pass: look at the offered OS build and the apps' updates and act on what the person's setting allows. Called after every
-/// OS check.
-pub async fn tick(app: &AppHandle, host: &Host) {
+/// OS check: the timer's (`by` = `timer`) and, AUTO-UPDATE-LIVE-1, the one a change of the local repos runs (`sources`).
+pub async fn tick(app: &AppHandle, host: &Host, by: &str) {
+    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        log(host, &format!("auto ({by}): a pass is already running, skipped"));
+        return;
+    }
+    let _running = Running;
     let auto = host.armory.auto_update();
-    let has_offer = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();
-    if has_offer {
+    let (offer, channel, error) = {
+        let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+        (s.available.as_ref().map(|u| u.version.clone()), s.checked_channel.clone().unwrap_or_default(), s.error.clone())
+    };
+    let current = app.package_info().version.to_string();
+    if let Some(e) = &error {
+        log(host, &format!("auto ({by}): channel {channel}: the check said: {e}"));
+    }
+    if offer.is_some() {
         // The phone's "Update PC now" is offered whatever the setting says: the person decides there.
         offer_to_phones(app, host);
-        match decide(app, host, &auto, false) {
-            Ok(()) => {
-                let to = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.as_ref().map(|u| u.version.clone()).unwrap_or_default();
-                run_install(app, host, &to, "timer").await;
-            }
-            Err(h) => eprintln!("auto update: the OS build waits ({h:?})"),
-        }
     }
-    update_apps(app, host, &auto).await;
+    let d = if offer.is_some() { decide(app, host, &auto, false) } else { Err(Hold::NotNewer) };
+    log(host, &battalion_host::armory::autoupdate::decision_line(&current, &channel, offer.as_deref(), &d, by));
+    if let (Some(to), Ok(())) = (&offer, &d) {
+        run_install(app, host, to, by).await;
+    }
+    update_apps(app, host, &auto, by).await;
 }
 
 /// Hand the offered build to the update helper. On success the OS exits and the helper starts the new one; the next start
@@ -187,7 +219,7 @@ async fn run_install(app: &AppHandle, host: &Host, to: &str, by: &str) {
     if let Err(e) = crate::commands::install_os_update(app, host).await {
         let _ = std::fs::remove_file(host.armory.paths().root().join(LAST_FILE));
         tell_phones(host, "PC update did not start", &e, "pc-update");
-        eprintln!("auto update: {e}");
+        log(host, &format!("auto ({by}): the update to {to} did not start: {e}"));
     }
 }
 
@@ -218,8 +250,9 @@ pub fn phone_request_ok(app: &AppHandle, host: &Host, version: &str) -> Result<(
     decide(app, host, &auto, true).map_err(|h| format!("not now: {h:?}"))
 }
 
-async fn update_apps(app: &AppHandle, host: &Host, auto: &AutoUpdate) {
-    if apps_decision(auto, local_hour(), idle_secs() >= IDLE_AFTER_SECS).is_err() {
+async fn update_apps(app: &AppHandle, host: &Host, auto: &AutoUpdate, by: &str) {
+    if let Err(h) = apps_decision(auto, local_hour(), idle_secs() >= IDLE_AFTER_SECS) {
+        log(host, &format!("auto ({by}): app updates wait ({h:?})"));
         return;
     }
     let a = host.armory.clone();
@@ -230,10 +263,11 @@ async fn update_apps(app: &AppHandle, host: &Host, auto: &AutoUpdate) {
         // Silent and in place, data kept: a busy app is put to "Later" and applies at its next idle moment.
         match crate::commands::update_app(app, host, id.clone(), Some(false)).await {
             Ok(v) if v.get("notReady").and_then(|b| b.as_bool()) == Some(true) => {
+                log(host, &format!("auto ({by}): app {id} is busy, its update applies when it is idle"));
                 let _ = crate::commands::update_later(app, host, id.clone()).await;
             }
-            Ok(_) => {}
-            Err(e) => eprintln!("auto update: app {id}: {e}"),
+            Ok(_) => log(host, &format!("auto ({by}): app {id} updated")),
+            Err(e) => log(host, &format!("auto ({by}): app {id}: {e}")),
         }
     }
 }

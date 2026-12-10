@@ -340,7 +340,7 @@ fn main() {
                 loop {
                     tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(&h3, &host));
                     // AUTO-UPDATE-1: install what the person's "Install updates automatically" setting allows, offer the rest to the phones.
-                    tauri::async_runtime::block_on(battalion_desktop::auto_update::tick(&h3, &host));
+                    tauri::async_runtime::block_on(battalion_desktop::auto_update::tick(&h3, &host, "timer"));
                     // BOS-LOCALREPO-1: a test build may poll and install at once (always None in a release build).
                     if let Some(every) = battalion_desktop::osupdate::test_poll_secs() {
                         let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();
@@ -352,7 +352,13 @@ fn main() {
                         std::thread::sleep(std::time::Duration::from_secs(every));
                         continue;
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(battalion_desktop::osupdate::CHECK_EVERY_SECS));
+                    // AUTO-UPDATE-LIVE-1: the local channel checks every `osLocalCheckMs` (15 min), the others once a day.
+                    let every = battalion_host::armory::autoupdate::check_every_secs(
+                        &host.armory.os_channel(),
+                        host.armory.settings().os_local_check_ms,
+                        battalion_desktop::osupdate::CHECK_EVERY_SECS,
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(every));
                 }
             });
             // UPDATE-LIVE-1: an update "Later" was chosen for applies by itself the next moment its app is idle (not in safe mode).
