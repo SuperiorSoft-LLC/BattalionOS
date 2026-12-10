@@ -44,6 +44,11 @@ on:
         type: boolean
         required: false
         default: false
+      modules_only:
+        description: 'OS-MODULES-1: run ONLY the shared module job (build + sign the OS modules, upload artifact os-modules) and skip the MSI; its run id is then modules_run for desktop and Android'
+        type: boolean
+        required: false
+        default: false
       modules_run:
         description: 'OS-MODULES-1 (with wasm): run id of a finished os-modules workflow run; its signed modules are embedded, not rebuilt'
         required: false
@@ -58,7 +63,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # OS-MODULES-1: the ONE module build (same steps as os-modules.yml, which a new-file rule keeps from being dispatched before it is on
+  # the default branch). modules_only=true runs just this job and skips the MSI.
+  modules:
+    if: ${{ inputs.modules_only }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and sign the OS modules (packaging/build-modules.ps1)
+        shell: pwsh
+        env:
+          BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BATTALION_UPDATER_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          if (-not $env:BOS_UPDATER_PRIVATE_KEY) { throw 'secret BOS_UPDATER_PRIVATE_KEY is missing' }
+          $key = Join-Path $env:RUNNER_TEMP 'bos-updater-mod.key'
+          [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
+          try { & ./packaging/build-modules.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'os-modules') -KeyFile $key }
+          finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+          Get-Content (Join-Path $env:RUNNER_TEMP 'os-modules\modules.sha256')
+      - name: Keep the signed modules (the artifact both platforms embed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-modules
+          path: ${{ runner.temp }}/os-modules
+          if-no-files-found: error
+          retention-days: 14
   windows:
+    if: ${{ !inputs.modules_only }}
     runs-on: windows-latest
     timeout-minutes: 120
     env:
