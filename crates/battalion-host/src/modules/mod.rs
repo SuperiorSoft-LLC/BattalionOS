@@ -41,11 +41,13 @@ pub struct ModuleSettings {
     pub wasm_fuel: u64,
     /// The most memory a wasm module may grow to (MiB).
     pub wasm_memory_mb: usize,
+    /// One OS log line per served call (`modules: <cmd> by <version>: ok id=<n>`), so a swap's "no lost call" is checkable. Off by default.
+    pub log_calls: bool,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false }
     }
 }
 
@@ -188,6 +190,13 @@ impl Slot {
         };
         let out = catch_unwind(AssertUnwindSafe(|| act.module.call(caller, cmd, args))).unwrap_or_else(|_| Err(CapError::new("trap", "the module panicked")));
         let failed = matches!(&out, Err(e) if e.code == "trap" || e.code == "internal");
+        if self.settings.log_calls {
+            let what = match &out {
+                Ok(v) => format!("ok{}", v.get("id").map(|i| format!(" id={i}")).unwrap_or_default()),
+                Err(e) => format!("err {}", e.code),
+            };
+            crate::oslog::line(format!("modules: {cmd} by {}: {what}", act.module.version()));
+        }
         let mut g = self.lock();
         g.inflight -= 1;
         self.cv.notify_all();

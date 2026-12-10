@@ -18,6 +18,18 @@ pub struct Verified {
     pub bytes: Vec<u8>,
 }
 
+/// Env var naming one extra trusted module key (public line), for QA-signed test modules in a sandbox home.
+pub const TEST_KEY_ENV: &str = "BATTALION_MODULE_TEST_KEY";
+
+/// The extra test key, honoured ONLY when the home is not the default home (the same rule as the home guard).
+pub fn test_key(paths: &Paths) -> Option<String> {
+    let k = std::env::var(TEST_KEY_ENV).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
+    let default = Paths::default_home()?;
+    let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']));
+    if same(paths.root(), default.root()) { return None; }
+    Some(k)
+}
+
 /// Verify the module folder `dir` against the pinned Ed25519 `key`.
 pub fn load_signed(paths: &Paths, dir: &Path, key: &str) -> Result<Verified, String> {
     let text = std::fs::read_to_string(dir.join("module.json")).map_err(|e| format!("module.json: {e}"))?;
@@ -26,7 +38,14 @@ pub fn load_signed(paths: &Paths, dir: &Path, key: &str) -> Result<Verified, Str
     let signature = std::fs::read_to_string(dir.join(format!("{}.minisig", manifest.entry))).map_err(|_| "the module is not signed (no .minisig)".to_string())?;
     let pq = std::fs::read_to_string(dir.join(format!("{}.pq", manifest.entry))).ok().map(|t| t.trim().to_string());
     let sigs = PackageSigs { sig_alg: pq.as_ref().map(|_| battalion_app_api::catalog::SIG_ALG_HYBRID), signature: &signature, signature_pq: pq.as_deref(), intro: None, rotations: &[] };
-    sig::verify_dual(paths, &entry, &sigs, key).map_err(|e| format!("the module signature is refused: {e:?}"))?;
+    let primary = sig::verify_dual(paths, &entry, &sigs, key);
+    if let Err(e) = primary {
+        // sandbox homes only: a QA-signed module under the extra test key (never the release trust, never the default home)
+        match test_key(paths) {
+            Some(tk) if sig::verify_dual(paths, &entry, &sigs, &tk).is_ok() => {}
+            _ => return Err(format!("the module signature is refused: {e:?}")),
+        }
+    }
     for r in &manifest.requires {
         if battalion_app_api::compat::os_api(&r.api).is_none() {
             return Err(format!("the module requires '{}', which this OS does not publish", r.api));
@@ -73,6 +92,19 @@ mod tests {
         assert!(load_signed(&paths, &dir, &key).unwrap_err().contains("refused"));
         let (_r, paths, dir, _k) = fixture("wrongkey", false, true, "");
         assert!(load_signed(&paths, &dir, &DeviceKey::generate().unwrap().public_line()).unwrap_err().contains("refused"));
+    }
+
+    #[test]
+    fn a_qa_test_key_is_trusted_only_in_a_sandbox_home() {
+        let (_r, paths, dir, qa) = fixture("qakey", false, true, "");
+        let release = DeviceKey::generate().unwrap().public_line();
+        std::env::remove_var(TEST_KEY_ENV);
+        assert!(load_signed(&paths, &dir, &release).is_err(), "no test key set: the release key alone decides");
+        std::env::set_var(TEST_KEY_ENV, &qa);
+        assert!(load_signed(&paths, &dir, &release).is_ok(), "a sandbox home trusts the extra test key");
+        let default = Paths::default_home().unwrap();
+        assert!(test_key(&default).is_none(), "the default home never honours it");
+        std::env::remove_var(TEST_KEY_ENV);
     }
 
     #[test]

@@ -35,7 +35,7 @@ impl Module for Notices {
                 g.1.push(json!({ "id": id, "title": title, "body": args.get("body").cloned().unwrap_or(Value::Null) }));
                 Ok(json!({ "id": id }))
             }
-            "notices.list" => Ok(json!({ "notices": g.1.clone() })),
+            "notices.list" => Ok(json!({ "notices": g.1.clone(), "seq": g.0 })),
             "notices.ack" => {
                 let id = args.get("id").and_then(Value::as_u64).ok_or_else(|| CapError::bad_args("id is required"))?;
                 let before = g.1.len();

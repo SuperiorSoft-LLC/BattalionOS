@@ -9,6 +9,27 @@
 pub mod collsync_jni;
 pub mod selfupdate;
 /// PHONE-ARMORY-1: the apps this build carries (build.rs, from BOS_BUNDLED_DIR); empty in a dev build.
+/// OS-MODULES-1: the signed OS modules this APK carries (build.rs, BOS_MODULES_DIR); empty in a dev build without them.
+pub mod carried_modules {
+    include!(concat!(env!("OUT_DIR"), "/carried_modules.rs"));
+
+    /// Write them under `<dir>/modules/<id>/<version>/` (a file already there with the same bytes is left alone). The host's
+    /// `lay_down_bundled` then installs each one that verifies under the OS key. Runs before the host starts, so the first start serves them.
+    pub fn stage(dir: &std::path::Path) -> std::io::Result<usize> {
+        let mut n = 0;
+        for (rel, bytes) in CARRIED_MODULES {
+            let path = dir.join("modules").join(rel);
+            if std::fs::read(&path).is_ok_and(|b| b == *bytes) {
+                continue;
+            }
+            std::fs::create_dir_all(path.parent().expect("a module file has a folder"))?;
+            std::fs::write(&path, bytes)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+}
+
 pub mod carried {
     include!(concat!(env!("OUT_DIR"), "/carried.rs"));
 }
@@ -151,6 +172,11 @@ pub fn run() {
             // desktop's ensure / Repair Armory read them there.
             let carried_dir = paths.root().join(battalion_host::armory::BUNDLED_DIR);
             battalion_desktop::host::set_bundled_dir(carried_dir.clone());
+            match carried_modules::stage(&carried_dir) {
+                Ok(n) if n > 0 => oslog::line(format!("carried modules: {n} file(s) written to {}", carried_dir.join("modules").display())),
+                Ok(_) => {}
+                Err(e) => oslog::line(format!("carried modules: {e}")),
+            }
             // BOS-DEFAULT-INF: the plan's apps are installed on the first open, as on the desktop (once; a removed app stays removed).
             let host = Host::new(paths, &app.package_info().version.to_string()).with_first_run_plan(PLAN);
             if let Some(id) = &plan.hold {

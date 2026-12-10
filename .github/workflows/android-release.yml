@@ -134,6 +134,21 @@ jobs:
           & ./packaging/fetch-bundled.ps1 -OutDir $out -Platform android-aarch64
           & ./packaging/check-carried.ps1 -Dir $out -Platform android-aarch64
           "BOS_BUNDLED_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # OS-MODULES-1: a wasm build carries the same signed OS modules as the desktop MSI (packaging/build-modules.ps1, signed with the OS
+      # key and verified under it); build.rs compiles the folder named by BOS_MODULES_DIR in, the phone lays them under <home>/modules.
+      - name: Build and sign the OS modules for the phone (packaging/build-modules.ps1)
+        if: ${{ inputs.wasm }}
+        shell: pwsh
+        env:
+          BOS_UPDATER_PRIVATE_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BATTALION_UPDATER_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'bos-updater-mod.key'
+          [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
+          $out = Join-Path $env:RUNNER_TEMP 'os-modules'
+          try { & ./packaging/build-modules.ps1 -OutDir $out -KeyFile $key }
+          finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+          "BOS_MODULES_DIR=$(Join-Path $out 'modules')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build the APK (arm64)

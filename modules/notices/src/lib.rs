@@ -62,9 +62,9 @@ pub extern "C" fn call(ptr: i32, len: i32) -> i64 {
             },
             "notices.list" => {
                 #[cfg(feature = "v2")]
-                let v = json!({ "notices": s.items, "count": s.items.len() });
+                let v = json!({ "notices": s.items, "count": s.items.len(), "seq": s.next });
                 #[cfg(not(feature = "v2"))]
-                let v = json!({ "notices": s.items });
+                let v = json!({ "notices": s.items, "seq": s.next });
                 json!({ "ok": v })
             }
             "notices.ack" => match args.get("id").and_then(Value::as_u64) {

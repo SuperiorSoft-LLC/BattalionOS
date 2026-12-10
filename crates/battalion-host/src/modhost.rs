@@ -21,6 +21,18 @@ fn ver(v: &str) -> (u64, u64, u64) {
     (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
+/// The sha256 (hex) of the `module.wasm` file the slot serves now (`<home>/modules/<id>/<version>/`), or null when the compiled-in
+/// version serves. Desktop and phone report it the same way, so one module on both is a comparison of two strings.
+fn served_sha256(paths: &Paths, slot: &Slot) -> Value {
+    use sha2::{Digest, Sha256};
+    let id = slot.prefix().trim_end_matches('.');
+    let file = paths.root().join("modules").join(id).join(slot.version()).join("module.wasm");
+    match std::fs::read(file) {
+        Ok(b) => Value::String(Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect()),
+        Err(_) => Value::Null,
+    }
+}
+
 /// The installed `(id, version, dir)`, oldest first.
 pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
     let mut out = Vec::new();
@@ -227,7 +239,7 @@ impl Capability for ModulesCap {
     fn call(&self, _caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
         match cmd {
-            "modules.status" => Ok(json!({ "modules": self.slots.iter().map(|s| json!({ "prefix": s.prefix(), "version": s.version(), "previous": s.previous() })).collect::<Vec<_>>() })),
+            "modules.status" => Ok(json!({ "modules": self.slots.iter().map(|s| json!({ "prefix": s.prefix(), "version": s.version(), "previous": s.previous(), "sha256": served_sha256(&self.paths, s) })).collect::<Vec<_>>() })),
             "modules.swap" => {
                 let (Some(id), Some(version)) = (s("id"), s("version")) else { return Err(CapError::bad_args("id and version are required")) };
                 swap_installed(&self.paths, &self.slots, &self.key, &id, &version).map(|v| json!({ "version": v })).map_err(|e| CapError::new("refused", e))
