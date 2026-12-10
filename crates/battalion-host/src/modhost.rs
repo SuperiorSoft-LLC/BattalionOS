@@ -120,6 +120,90 @@ pub fn watch(paths: Paths, slots: Vec<Arc<Slot>>, key: String, every_ms: u64) {
     });
 }
 
+/// The files of one module version, as they come from the bundle or the feed.
+pub struct ModuleFiles {
+    pub manifest_json: String,
+    pub wasm: Vec<u8>,
+    pub minisig: String,
+    pub pq: Option<String>,
+}
+
+/// OS-MODULES-1 step 5: put one module version under `<home>/modules/<id>/<version>` ONLY if it verifies under the OS key.
+/// The files are staged in `<home>/modules-staging` (outside the folder the watcher reads), checked with `load_signed`,
+/// then moved in whole, so the watcher never sees a half-written or unsigned folder. An already installed version is left.
+pub fn install_module(paths: &Paths, key: &str, f: &ModuleFiles) -> Result<(String, String), String> {
+    let m = crate::modules::manifest::ModuleManifest::parse(&f.manifest_json)?;
+    if !battalion_app_api::manifest::valid_id(&m.id) || m.version.contains(['/', '\\']) || m.version.contains("..") || m.entry.contains(['/', '\\']) || m.entry.contains("..") {
+        return Err("the module id, version or entry is not valid".into());
+    }
+    let dest = paths.root().join("modules").join(&m.id).join(&m.version);
+    if dest.exists() {
+        return Ok((m.id, m.version));
+    }
+    let stage = paths.root().join("modules-staging").join(format!("{}-{}-{}", m.id, m.version, std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let r = (|| {
+        std::fs::write(stage.join("module.json"), &f.manifest_json).map_err(|e| e.to_string())?;
+        std::fs::write(stage.join(&m.entry), &f.wasm).map_err(|e| e.to_string())?;
+        std::fs::write(stage.join(format!("{}.minisig", m.entry)), &f.minisig).map_err(|e| e.to_string())?;
+        if let Some(pq) = &f.pq {
+            std::fs::write(stage.join(format!("{}.pq", m.entry)), pq).map_err(|e| e.to_string())?;
+        }
+        modloader::load_signed(paths, &stage, key)?;
+        std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::rename(&stage, &dest).map_err(|e| e.to_string())
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    r.map(|_| (m.id, m.version))
+}
+
+/// First start: lay down the modules the OS carries (`<bundle>/<id>/<version>/{module.json,module.wasm,module.wasm.minisig}`)
+/// that are not installed yet. A folder that does not verify is skipped with its reason.
+pub fn lay_down_bundled(paths: &Paths, key: &str, bundle: &std::path::Path) -> Vec<(String, Result<(String, String), String>)> {
+    let mut out = Vec::new();
+    let Ok(ids) = std::fs::read_dir(bundle) else { return out };
+    for id in ids.flatten().filter(|e| e.path().is_dir()) {
+        let Ok(vs) = std::fs::read_dir(id.path()) else { continue };
+        for v in vs.flatten().filter(|e| e.path().is_dir()) {
+            let d = v.path();
+            let label = format!("{}/{}", id.file_name().to_string_lossy(), v.file_name().to_string_lossy());
+            let r = (|| {
+                let manifest_json = std::fs::read_to_string(d.join("module.json")).map_err(|e| format!("module.json: {e}"))?;
+                let m = crate::modules::manifest::ModuleManifest::parse(&manifest_json)?;
+                Ok(ModuleFiles {
+                    wasm: std::fs::read(d.join(&m.entry)).map_err(|e| format!("{}: {e}", m.entry))?,
+                    minisig: std::fs::read_to_string(d.join(format!("{}.minisig", m.entry))).map_err(|_| "the module is not signed (no .minisig)".to_string())?,
+                    pq: std::fs::read_to_string(d.join(format!("{}.pq", m.entry))).ok(),
+                    manifest_json,
+                })
+                .and_then(|f| install_module(paths, key, &f))
+            })();
+            out.push((label, r));
+        }
+    }
+    out
+}
+
+/// The OS feed's module list: `{"modules":[{"manifest": "<module.json text>", "wasm": "<url>", "sig": "<url>", "pq": "<url>"?}]}`.
+/// `fetch` gets each url (the Packages module's HTTP; injected so this has no network of its own). Each entry goes through
+/// [`install_module`]; one bad entry never stops the rest. The running OS's watcher then swaps what was installed.
+pub fn install_from_index(paths: &Paths, key: &str, index_json: &str, fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Vec<Result<(String, String), String>> {
+    let Ok(v) = serde_json::from_str::<Value>(index_json) else { return vec![Err("the module list is not JSON".into())] };
+    let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| "not text".to_string());
+    v["modules"].as_array().cloned().unwrap_or_default().iter().map(|e| {
+        let url = |k: &str| e.get(k).and_then(Value::as_str).map(String::from);
+        let (Some(manifest_json), Some(w), Some(sg)) = (url("manifest"), url("wasm"), url("sig")) else { return Err("a module entry needs manifest, wasm and sig".to_string()) };
+        let pq = match url("pq") {
+            Some(u) => Some(text(fetch(&u)?)?),
+            None => None,
+        };
+        install_module(paths, key, &ModuleFiles { manifest_json, wasm: fetch(&w)?, minisig: text(fetch(&sg)?)?, pq })
+    }).collect()
+}
+
 /// The OS's own control of the module host: `modules.status`, `modules.swap {id, version}`, `modules.rollback {prefix}`.
 pub struct ModulesCap {
     paths: Paths,
@@ -155,5 +239,92 @@ impl Capability for ModulesCap {
             }
             _ => Err(CapError::new("unknown", format!("'{cmd}' is not a modules call"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::armory::devicekey::DeviceKey;
+
+    fn json(version: &str) -> String {
+        format!(r#"{{"id":"notices","version":"{version}","category":"notifications","prefix":"notices.","provides":[{{"api":"bos.notices","version":"1.0.0"}}],"runtime":"wasm","entry":"module.wasm"}}"#)
+    }
+    fn files(key: &DeviceKey, version: &str, tamper: bool) -> ModuleFiles {
+        let wasm = b"\0asm\x01\0\0\0".to_vec();
+        let minisig = key.sign(&wasm, "t");
+        ModuleFiles { manifest_json: json(version), wasm: if tamper { b"\0asm\x01\0\0\0evil".to_vec() } else { wasm }, minisig, pq: None }
+    }
+    fn home(name: &str) -> (crate::test_dir::TestDir, Paths) {
+        let root = crate::test_dir::TestDir::new(&format!("bos-modhost-{name}"));
+        let paths = Paths::new(root.join("home"));
+        paths.ensure().unwrap();
+        (root, paths)
+    }
+
+    #[test]
+    fn a_signed_module_is_installed_once_and_a_bad_one_changes_nothing() {
+        let (_r, paths) = home("install");
+        let key = DeviceKey::generate().unwrap();
+        let line = key.public_line();
+        assert_eq!(install_module(&paths, &line, &files(&key, "1.2.0", false)).unwrap(), ("notices".into(), "1.2.0".into()));
+        assert!(paths.root().join("modules/notices/1.2.0/module.wasm").exists());
+        assert!(install_module(&paths, &line, &files(&key, "1.2.0", false)).is_ok(), "the same version again is a no-op");
+        let e = install_module(&paths, &line, &files(&key, "1.3.0", true)).unwrap_err();
+        assert!(e.contains("refused"), "{e}");
+        assert!(!paths.root().join("modules/notices/1.3.0").exists(), "a refused module is not installed");
+        assert!(std::fs::read_dir(paths.root().join("modules-staging")).map(|d| d.count()).unwrap_or(0) == 0, "no staging left behind");
+        let other = DeviceKey::generate().unwrap();
+        assert!(install_module(&paths, &other.public_line(), &files(&key, "1.4.0", false)).is_err(), "a module signed by another key is refused");
+        assert_eq!(installed(&paths).len(), 1);
+    }
+
+    #[test]
+    fn a_feed_with_a_newer_module_installs_it_and_a_bad_signature_is_refused() {
+        let (_r, paths) = home("feed");
+        let key = DeviceKey::generate().unwrap();
+        let line = key.public_line();
+        let good = files(&key, "1.2.5", false);
+        let bad = files(&key, "1.2.6", true);
+        let index = serde_json::json!({"modules": [
+            {"manifest": good.manifest_json, "wasm": "u/good.wasm", "sig": "u/good.sig"},
+            {"manifest": bad.manifest_json, "wasm": "u/bad.wasm", "sig": "u/bad.sig"},
+            {"manifest": json("1.2.7")},
+        ]}).to_string();
+        let fetch = |u: &str| -> Result<Vec<u8>, String> {
+            match u {
+                "u/good.wasm" => Ok(good.wasm.clone()),
+                "u/good.sig" => Ok(good.minisig.clone().into_bytes()),
+                "u/bad.wasm" => Ok(bad.wasm.clone()),
+                "u/bad.sig" => Ok(bad.minisig.clone().into_bytes()),
+                _ => Err("404".into()),
+            }
+        };
+        let r = install_from_index(&paths, &line, &index, &fetch);
+        assert_eq!(r.len(), 3);
+        assert!(r[0].is_ok() && r[1].is_err() && r[2].is_err(), "{r:?}");
+        let on_disk: Vec<String> = installed(&paths).into_iter().map(|a| a.1).collect();
+        assert_eq!(on_disk, vec!["1.2.5".to_string()], "only the verified version is on disk");
+        assert!(install_from_index(&paths, &line, "nope", &fetch)[0].is_err());
+    }
+
+    #[test]
+    fn the_bundle_is_laid_down_at_first_start_and_not_again() {
+        let (r, paths) = home("bundle");
+        let key = DeviceKey::generate().unwrap();
+        let line = key.public_line();
+        let b = files(&key, "1.1.0", false);
+        let d = r.join("bundle/notices/1.1.0");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("module.json"), &b.manifest_json).unwrap();
+        std::fs::write(d.join("module.wasm"), &b.wasm).unwrap();
+        std::fs::write(d.join("module.wasm.minisig"), &b.minisig).unwrap();
+        let out = lay_down_bundled(&paths, &line, &r.join("bundle"));
+        assert!(out.iter().all(|o| o.1.is_ok()), "{out:?}");
+        assert!(paths.root().join("modules/notices/1.1.0/module.json").exists());
+        assert!(lay_down_bundled(&paths, &DeviceKey::generate().unwrap().public_line(), &r.join("bundle")).iter().all(|o| o.1.is_ok()), "already installed: left alone");
+        let (_r2, paths2) = home("bundle2");
+        assert!(lay_down_bundled(&paths2, &DeviceKey::generate().unwrap().public_line(), &r.join("bundle"))[0].1.is_err(), "a bundle the key does not verify is skipped");
+        assert!(installed(&paths2).is_empty());
     }
 }

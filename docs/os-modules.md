@@ -170,3 +170,10 @@ changes nothing; a version that was rolled back is not tried again.
 sandbox instance home (it refuses any path that is not a sandbox instance). `-Feature v2|bad` picks the 1.2.0 or the trapping
 build, `-Tamper` and `-NoSign` make the folders the OS must refuse. Android: `scripts/android-dev-build.sh --wasm` (cargo
 feature `battalion-android/wasm`).
+
+**Step 5 (host side, done).** `modhost::install_module` stages a module's files in `<home>/modules-staging`, verifies them under the OS key
+(`load_signed`) and only then moves them to `<home>/modules/<id>/<version>`, so the watcher never sees an unsigned or half-written
+folder. `lay_down_bundled` does this at first start for the modules the OS carries; `install_from_index` does it for the OS feed's
+`{"modules":[{"manifest","wasm","sig","pq"?}]}` list with an injected `fetch` (one bad entry never stops the rest). NOT built yet: the
+CI step that signs and packs the bundle (needs `BOS_UPDATER_PRIVATE_KEY`), the feed's real `modules` field and the HTTP fetch in the
+Packages module; call `install_from_index` from there.
