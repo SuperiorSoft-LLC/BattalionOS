@@ -235,6 +235,12 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     let bearer = req.header("authorization").and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer "))).unwrap_or("");
     let Some(device) = shared.devices.lock().unwrap().authenticate(bearer, now) else { return error(401, NOT_PAIRED) };
     shared.tag(conn, &device);
+    // SYNC-LIVE-1: which phone build is calling, and every collection call in the OS log (the only trace of a sync).
+    let client = req.header("x-battalion-client").or_else(|| req.header("user-agent")).unwrap_or("");
+    shared.devices.lock().unwrap().note_client(&device, client);
+    if req.path.starts_with(super::collections::PREFIX) {
+        crate::oslog::line(format!("pcrepo: {} {} from device {device} ({})", req.method, req.path, if client.is_empty() { "no client string" } else { client }));
+    }
     if !shared.allow_request(&device, now) {
         return error(429, "too many requests from this device; try again in a minute");
     }

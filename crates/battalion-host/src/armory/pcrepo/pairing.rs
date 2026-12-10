@@ -24,6 +24,8 @@ const MINUTE_MS: u64 = 60_000;
 pub const DEVICES_FILE: &str = "devices.json";
 /// CRYPTO-TAG-1: the `alg` of a device's stored secret hash, and what an absent `alg` means.
 pub const HASH_ALG_SHA256: &str = "sha256";
+/// SYNC-LIVE-1: the longest client string kept per device.
+pub const CLIENT_MAX: usize = 160;
 /// How stale `lastSeen` on disk may get before a request writes it again.
 const LAST_SEEN_WRITE_MS: u64 = 60_000;
 
@@ -140,6 +142,10 @@ pub struct Device {
     /// REMOTE-APPROVE-1: the phone's own OS device key (minisign public line), registered once per pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_key: Option<String>,
+    /// SYNC-LIVE-1: what the phone last called itself (its `User-Agent`, or `X-Battalion-Client`), so a PC can tell an old
+    /// phone build from a new one. Cut to [`CLIENT_MAX`] characters; absent until the phone's first request after this build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
     /// OS-APPROVE-REMOTE-1: "Approve app requests from this phone" (an agent's app actions, Services plans, capability grants).
     /// On by default, also for a phone paired before this existed (no re-pairing): it is the owner's own paired phone, and
     /// every answer is still signed by the phone's key. Settings > Your phone turns it off.
@@ -233,7 +239,7 @@ impl Devices {
         let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
         // PM decision, owner intent 12-08 (AUDIT-FIX-1, CODE-AUDIT-1 finding 2): kept on purpose: a newly paired phone approves installs and
         // app requests by default (the person turns either off per phone in Settings).
-        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: true, approve_installs_set: false, approve_key: None, approve_requests: true });
+        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: true, approve_installs_set: false, approve_key: None, client: None, approve_requests: true });
         self.save()?;
         Ok((id, secret))
     }
@@ -258,6 +264,20 @@ impl Devices {
             let _ = self.save();
         }
         Some(id)
+    }
+
+    /// SYNC-LIVE-1: remember the client string a device sent; writes only when it changed.
+    pub fn note_client(&mut self, id: &str, client: &str) {
+        let c: String = client.chars().filter(|c| !c.is_control()).take(CLIENT_MAX).collect();
+        if c.is_empty() {
+            return;
+        }
+        if let Some(d) = self.list.iter_mut().find(|d| d.id == id) {
+            if d.client.as_deref() != Some(c.as_str()) {
+                d.client = Some(c);
+                let _ = self.save();
+            }
+        }
     }
 
     pub fn contains(&self, id: &str) -> bool {
