@@ -65,7 +65,7 @@ pub const OS_APIS: &[OsApi] = &[
     OsApi { name: "bos.tools", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "OS-BIN-1: the BattalionOS Path: tools.find / tools.list (process part and page); manifest cli tools placed in the OS tools folder." },
     OsApi { name: "bos.terminal", version: "1.1.0", oldest: "1.0.0", permissions: &["terminal"], summary: "BOS-TERM-1: a command-line program (CLI or TUI) in a BattalionOS terminal window: terminal.open / terminal.close (process part and page); 1.1 (OS-ENV-1): BOS_APP_DATA (and XDG_CONFIG_HOME / XDG_DATA_HOME under it) and the installed apps' exports.env in every session and every process the OS starts." },
     OsApi { name: "bos.collections", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "PHONE-SYNC-LIVE-1: manifest `collections` (shared records under Collections/<slug>, sync with the paired PC and phone). Gate on this, not on engines.battalionos: the phone OS has its own version line (0.1.x)." },
-    OsApi { name: "bos.notices", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "OS-MODULES-1: the PC notices on a phone (notices.fetch, notices.ack): the first OS module, served by a swappable module; the OS calls it, an app only names it in `requires`." },
+    OsApi { name: "bos.notices", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "OS-MODULES-1: the OS notification store (notices.post, notices.list, notices.ack): the first OS module, one signed wasm file that is swapped while the OS runs; the OS calls it, an app only names it in `requires`." },
     OsApi { name: "bos.sdk.crud", version: "1.0.0", oldest: "1.0.0", permissions: &[], summary: "The CRUD library the OS serves at /_bos/sdk/crud/1/." },
 ];
 

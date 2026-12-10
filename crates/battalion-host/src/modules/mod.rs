@@ -8,6 +8,7 @@
 //! window; too many errors in it switch back and mark that version bad. Numbers are os.json `modules` ([`ModuleSettings`]).
 //! The core names no module.
 
+pub mod boot;
 pub mod manifest;
 pub mod notices;
 #[cfg(feature = "wasm")]
@@ -136,6 +137,14 @@ impl Slot {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
         Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new() }))
+    }
+
+    pub fn prefix(&self) -> &'static str {
+        self.prefix
+    }
+
+    pub fn settings(&self) -> &ModuleSettings {
+        &self.settings
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -281,3 +290,8 @@ impl Capability for SwapCap {
 
 #[cfg(test)]
 mod tests;
+
+/// The OS notification store's slot (`notices.`): the compiled-in version until a signed module file replaces it.
+pub fn notices_slot(paths: &Paths) -> Arc<Slot> {
+    Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts")
+}
