@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it } from "vitest";
-import { answer, appActionEventFor, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, PHONE_ONLY, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
+import { answer, appActionEventFor, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, PHONE_ONLY, slotReplies, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
 import { ARMORY_SHELL_COMMANDS } from "../src/armoryRoutes";
 
 const winA = { name: "frame-a" };
@@ -393,5 +393,15 @@ describe("OPEN-WITH-1: open with", () => {
     expect(r).toEqual({ to: winB, origin: "http://127.0.0.1:5002", message: { bos: 1, event: "os_open_file", path: "docs/a.md" } });
     expect(openFileEventFor(frames, { id: "app-z", path: "x" })).toBeNull();
     expect(openFileEventFor(frames, { id: "app-a" })).toBeNull();
+  });
+});
+
+// 216582d4: on a phone the app's "window" is its slot token; a watched change reaches THAT slot (the shell sends it as a reply).
+describe("fs changes on a phone slot", () => {
+  it("routes os_fs_changed to the slot of the app that watches", () => {
+    const a = { slot: "cal" }, b = { slot: "notes" };
+    const frames: FrameEntry[] = [{ id: "cal", origin: "http://cal.bos.localhost", window: a }, { id: "notes", origin: "http://notes.bos.localhost", window: b }];
+    const r = fsEventFor(frames, { id: "cal", watch: "w-1", path: "Collections/events/records/e1.json", change: "created" });
+    expect(slotReplies(frames, r ? [r] : [])).toEqual([{ id: "cal", message: { bos: 1, event: "os_fs_changed", watch: "w-1", path: "Collections/events/records/e1.json", change: "created" } }]);
   });
 });

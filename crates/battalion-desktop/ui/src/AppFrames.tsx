@@ -427,11 +427,15 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
   useEffect(
     () =>
       os.onFrameFsChanged((payload) => {
-        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
+        // 216582d4: on a phone the app runs in its slot (no frame window here), so the change goes to its slot, as the armory
+        // events above do; before, it was dropped and a sync round's records showed only after the app was reopened.
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
         const r = fsEventFor(frames, payload);
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (!r) return;
+        if (slots) for (const x of slotReplies(frames, [r])) send(slots, { op: "reply", id: x.id, message: x.message });
+        else (r.to as Window).postMessage(r.message, r.origin);
       }),
-    [os],
+    [os, slots],
   );
 
   // OPEN-WITH-1: a file was handed to an app: told to THAT app's frame only (a frame not open yet takes it when its page loads).
