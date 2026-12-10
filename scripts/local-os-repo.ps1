@@ -197,7 +197,7 @@ function Do-PublishRelease {
 }
 
 function Do-Build([string]$v) {
-    if ($v -notmatch '^\d+\.\d+\.\d+$') { Fail '-Version must be major.minor.patch' }
+    if ($v -notmatch '^d+.d+.d+(-dev.d+)?$') { Fail '-Version must be major.minor.patch[-dev.N]' }
     if (-not (Test-Path $key)) { Do-Keys }
     Check-Disk
     $sha = (& git -C $repo rev-parse --verify "$Ref^{commit}").Trim()
