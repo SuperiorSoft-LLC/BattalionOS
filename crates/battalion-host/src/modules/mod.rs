@@ -8,6 +8,7 @@
 //! window; too many errors in it switch back and mark that version bad. Numbers are os.json `modules` ([`ModuleSettings`]).
 //! The core names no module.
 
+pub mod manifest;
 pub mod notices;
 
 use crate::caps::{Caller, CapError, Capability};
