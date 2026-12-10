@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # OS-MODULES-1: build one OS module (modules/<id>, wasm32), sign it with the local TEST key and drop it into a sandbox
 # instance's `<home>\modules\<id>\<version>\`. A running OS (watcher, setting modules.watchMs) swaps it in live.
-# Never touches an owner home: -Home must be an instance folder under the local test repo (checked below).
+# Never touches an owner home: -SandboxHome must be a sandbox instance folder (checked below).
 #
 #   pwsh scripts/install-os-module.ps1 -SandboxHome <instance home> -Key <local-test.key> -Version 1.2.0 [-Feature v2|bad] [-Id notices]
 #   -Tamper    flips one byte after signing   (the OS must refuse it)
@@ -20,7 +20,6 @@ $repo = Split-Path -Parent $PSScriptRoot
 if ($SandboxHome -match 'BattalionOS\\?$' -or $SandboxHome -notmatch 'local-repo-test|instance|sandbox|QA_') { throw "refusing: $SandboxHome does not look like a sandbox instance home" }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "version must be x.y.z" }
 $src = Join-Path $repo "modules\$Id"
-$cargoTarget = Join-Path $repo "target\modules-$Id" + $(if ($Feature) { "-$Feature" } else { '' })
 $cargoTarget = Join-Path $repo ("target\modules-$Id" + $(if ($Feature) { "-$Feature" } else { '' }))
 $args_ = @('build', '--release', '--target', 'wasm32-unknown-unknown', '--quiet')
 if ($Feature) { $args_ += @('--features', $Feature) }
