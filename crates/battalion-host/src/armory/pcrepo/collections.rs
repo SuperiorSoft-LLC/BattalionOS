@@ -455,7 +455,7 @@ impl Shared {
                 if before.is_some_and(|b| seq > b) {
                     let n = notices::NewNotice { kind: KIND_COLLECTION.into(), title: format!("{title} changed on your PC"), text: format!("Syncing {title} with your PC."), tag: Some(format!("collection-{slug}")), route: Some(format!("collection:{slug}")) };
                     let s = &self.settings;
-                    sent += self.notices.lock().unwrap().push(std::slice::from_ref(&d), &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)?;
+                    sent += self.notices.push(std::slice::from_ref(&d), &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)?;
                 }
             }
         }

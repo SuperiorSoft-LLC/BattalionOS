@@ -50,6 +50,7 @@ pub mod repo;
 pub mod server;
 pub mod tls;
 pub mod notices;
+pub mod noticebus;
 pub mod approvals;
 pub mod collections;
 
@@ -222,7 +223,7 @@ pub(crate) struct Shared {
     next_conn: AtomicU64,
     active: AtomicUsize,
     rate: Mutex<HashMap<String, VecDeque<u64>>>,
-    notices: Mutex<notices::Queue>,
+    notices: noticebus::NoticeBus,
     approvals: Mutex<approvals::Approvals>,
     /// PC-TAILNET-1: the port the server listens on (0 = not listening), so `/v1/hello` can name the current endpoints.
     port: AtomicU16,
@@ -329,7 +330,7 @@ impl PcRepo {
                 next_conn: AtomicU64::new(1),
                 active: AtomicUsize::new(0),
                 rate: Mutex::new(HashMap::new()),
-                notices: Mutex::new(queue),
+                notices: noticebus::NoticeBus::new(queue),
                 approvals: Mutex::new(approvals),
                 port: AtomicU16::new(0),
                 consent: Mutex::new(consent),
@@ -426,7 +427,7 @@ impl PcRepo {
             devices: self.shared.devices.lock().unwrap().views().len(),
             pair_code_until: self.shared.codes.lock().unwrap().live_until(now_ms()),
             notices,
-            queued_notices: self.shared.notices.lock().unwrap().queued(),
+            queued_notices: self.shared.notices.queued(),
             local_repos,
             collections,
         }
@@ -460,7 +461,7 @@ impl PcRepo {
         let removed = self.shared.devices.lock().unwrap().remove(device_id)?;
         self.shared.close_connections(|d| d == Some(device_id));
         self.shared.rate.lock().unwrap().remove(device_id);
-        self.shared.notices.lock().unwrap().drop_device(device_id)?;
+        self.shared.notices.drop_device(device_id)?;
         self.shared.approvals.lock().unwrap().drop_device(device_id, "revoked", now_ms());
         // COLL-SYNC-4: every collection of that device stops (its data stays); its pending sync requests close.
         for rid in self.shared.consent.lock().unwrap().drop_device(device_id)? {
@@ -473,7 +474,7 @@ impl PcRepo {
     /// "Reset phone sharing": every device is deleted and the TLS certificate is re-made (old pins point at nothing).
     pub fn reset(&self) -> io::Result<Status> {
         self.shared.devices.lock().unwrap().clear()?;
-        self.shared.notices.lock().unwrap().clear()?;
+        self.shared.notices.clear()?;
         self.shared.approvals.lock().unwrap().clear()?;
         self.shared.consent.lock().unwrap().clear()?;
         self.shared.coll_seen.lock().unwrap().clear();
@@ -531,15 +532,15 @@ impl Shared {
         }
         let devices: Vec<String> = self.devices.lock().unwrap().views().into_iter().map(|d| d.id).collect();
         let s = &self.settings;
-        self.notices.lock().unwrap().push(&devices, n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+        self.notices.push(&devices, n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
     }
 
     pub(crate) fn pending_notices(&self, device: &str) -> Vec<notices::Notice> {
-        self.notices.lock().unwrap().pending(device, now_ms(), self.settings.notice_ttl_ms)
+        self.notices.pending(device, now_ms(), self.settings.notice_ttl_ms)
     }
 
     pub(crate) fn ack_notices(&self, device: &str, ids: &[String]) -> io::Result<usize> {
-        self.notices.lock().unwrap().ack(device, ids)
+        self.notices.ack(device, ids)
     }
 
     /// One look at "My apps": a notice for each new app or version since the last look. The first look (no
@@ -736,7 +737,7 @@ impl Shared {
             a.offer(request, devices.clone(), self.settings.approval_request_ttl_ms)?;
         }
         let s = &self.settings;
-        self.notices.lock().unwrap().push(&devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+        self.notices.push(&devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
     }
 
     /// OS-APPROVE-REMOTE-1: the expired requests leave the pending list, and the phones' shown notices are dismissed.
@@ -750,7 +751,7 @@ impl Shared {
     fn push_closed(&self, devices: &[String], rid: &str, text: &str) -> io::Result<usize> {
         let s = &self.settings;
         let n = notices::NewNotice { kind: approvals::KIND_APPROVAL_CLOSED.into(), title: "Request answered".into(), text: text.into(), tag: Some(format!("approve-{rid}")), route: None };
-        self.notices.lock().unwrap().push(devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
+        self.notices.push(devices, &n, now_ms(), s.notices_per_device, s.notice_ttl_ms)
     }
 }
 
