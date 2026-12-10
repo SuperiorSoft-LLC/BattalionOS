@@ -1,11 +1,19 @@
 # OS-MODULES-1: the ONE job that builds and signs the OS modules (packaging/build-modules.ps1). The desktop and the Android
 # workflows do not rebuild them: each is started with modules_run = this run's id, downloads the artifact `os-modules`, embeds it,
 # and runs packaging/check-modules-equal.ps1 on the folder it embeds. So both platforms carry the same bytes by construction.
-# Run this first (workflow_dispatch), then pass its run id to os-desktop-release and android-release.
+# Run this first (workflow_dispatch, or the push trigger below on branch os-modules-1), then pass its run id to os-desktop-release and android-release.
 name: os-modules
 
 on:
   workflow_dispatch:
+  # A new workflow file is not dispatchable until it is on the default branch, and nothing is pushed to main from here. A push to
+  # the os-modules-1 branch that touches the module build starts it instead (the run id is then on the Actions page / gh run list).
+  push:
+    branches: [os-modules-1]
+    paths:
+      - .github/workflows/os-modules.yml
+      - packaging/build-modules.ps1
+      - packaging/modules/**
 
 permissions:
   contents: read
