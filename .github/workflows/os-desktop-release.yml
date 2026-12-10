@@ -118,6 +118,13 @@ jobs:
           [IO.File]::WriteAllText($key, $env:BOS_UPDATER_PRIVATE_KEY)
           try { & ./packaging/build-modules.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'bundled') -KeyFile $key }
           finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+      # OS-MODULES-1: the module hashes of this job; packaging/check-modules-equal.ps1 compares the desktop and the phone file.
+      - name: Keep the module hashes
+        if: ${{ inputs.wasm }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-modules-sha256-desktop
+          path: ${{ runner.temp }}/bundled/modules.sha256
       # BOS-P0-2: each MSI build is packaging/release-os.ps1, which installs the UI's packages (SVC-APP-1: apps/services left
       # this repository, so the UI no longer needs its packages). No separate step here.
       - name: Build and sign one MSI per suite, write latest.json (packaging/release-suites.ps1)

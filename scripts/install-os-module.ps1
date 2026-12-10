@@ -28,19 +28,19 @@ try { $env:CARGO_TARGET_DIR = $cargoTarget; & cargo @args_; if ($LASTEXITCODE) {
 $wasm = Get-ChildItem (Join-Path $cargoTarget 'wasm32-unknown-unknown\release') -Filter '*.wasm' | Select-Object -First 1
 if (-not $wasm) { throw "no .wasm built" }
 $dir = Join-Path $SandboxHome "modules\$Id\$Version"
-New-Item -ItemType Directory -Force $dir | Out-Null
+if (Test-Path $dir) { throw "$dir already exists: pick a new version (an installed version is never overwritten)" }
 $prefix = "$Id."
 $json = '{"id":"' + $Id + '","version":"' + $Version + '","category":"notifications","prefix":"' + $prefix + '","provides":[{"api":"bos.' + $Id + '","version":"1.0.0"}],"runtime":"wasm","entry":"module.wasm"}'
-$stage = Join-Path ([IO.Path]::GetTempPath()) ("osmod-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory $stage | Out-Null
+# stage next to the target in a dot-folder (the host never reads a dot-folder as a version), then ONE rename: the watcher
+# sees the version folder only when all three files are in it
+$stage = Join-Path $SandboxHome ("modules\$Id\.stage-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $stage | Out-Null
 try {
     Copy-Item $wasm.FullName (Join-Path $stage 'module.wasm')
     if (-not $NoSign) { & node (Join-Path $repo 'scripts\local-repo\sign-file.mjs') (Join-Path $stage 'module.wasm') $Key | Out-Null; if ($LASTEXITCODE) { throw "sign failed" } }
     if ($Tamper) { $b = [IO.File]::ReadAllBytes((Join-Path $stage 'module.wasm')); $b[$b.Length - 1] = $b[$b.Length - 1] -bxor 1; [IO.File]::WriteAllBytes((Join-Path $stage 'module.wasm'), $b) }
-    # the manifest goes in last: the watcher treats a folder as installed once its files verify
-    Copy-Item (Join-Path $stage 'module.wasm') $dir -Force
-    if (Test-Path (Join-Path $stage 'module.wasm.minisig')) { Copy-Item (Join-Path $stage 'module.wasm.minisig') $dir -Force }
-    [IO.File]::WriteAllText((Join-Path $dir 'module.json'), $json)
+    [IO.File]::WriteAllText((Join-Path $stage 'module.json'), $json)
+    Move-Item $stage $dir
 } finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
 "installed $Id $Version into $dir"
 "sha256 " + (Get-FileHash (Join-Path $dir 'module.wasm') -Algorithm SHA256).Hash.ToLower()

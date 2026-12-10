@@ -98,6 +98,8 @@ fn module_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::
     boot::watch(paths.clone(), slots.clone(), key.clone(), battalion_host::modules::ModuleSettings::load(paths).watch_ms);
     let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key))];
     caps.extend(slots.into_iter().map(|s| Arc::new(SwapCap(s)) as Arc<dyn battalion_host::caps::Capability>));
+    // test homes only (never the default home): modules.* / notices.* callable from a file, no GUI (modules.probeMs, default off)
+    boot::probe(paths.clone(), caps.clone(), battalion_host::modules::ModuleSettings::load(paths).probe_ms);
     caps
 }
 

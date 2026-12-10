@@ -36,8 +36,14 @@ foreach ($id in $Ids) {
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "modules\$id\Cargo.toml: version '$version' is not x.y.z" }
     $target = Join-Path $repo "target\modules-$id"
     Push-Location $src
-    try { $env:CARGO_TARGET_DIR = $target; & cargo build --release --target wasm32-unknown-unknown --quiet; if ($LASTEXITCODE) { throw "modules\${id}: cargo build failed" } }
-    finally { Pop-Location; Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue }
+    # ONE artifact for every platform: the wasm must not depend on where it was built (the desktop and Android jobs build on
+    # different runners; checkout and cargo paths leak into the bytes, which gave 87605 vs 87597). Remap them to fixed names.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+    $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $HOME '.rustup' }
+    $oldFlags = $env:RUSTFLAGS
+    $remap = @("--remap-path-prefix=$repo=/bos", "--remap-path-prefix=$cargoHome=/cargo", "--remap-path-prefix=$rustupHome=/rustup") | ForEach-Object { $_ }
+    try { $env:CARGO_TARGET_DIR = $target; $env:RUSTFLAGS = (($oldFlags, ($remap -join ' ')) -join ' ').Trim(); & cargo build --release --locked --target wasm32-unknown-unknown --quiet; if ($LASTEXITCODE) { throw "modules\${id}: cargo build failed" } }
+    finally { Pop-Location; Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue; if ($null -eq $oldFlags) { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue } else { $env:RUSTFLAGS = $oldFlags } }
     $wasm = Get-ChildItem (Join-Path $target 'wasm32-unknown-unknown\release') -Filter '*.wasm' -File | Select-Object -First 1
     if (-not $wasm) { throw "modules\${id}: no .wasm built" }
     $dir = Join-Path $OutDir "modules\$id\$version"
@@ -67,5 +73,7 @@ foreach ($id in $Ids) {
     $index += [ordered]@{ id = $id; version = $version; manifest = $manifestText; wasm = $flat; sig = "$flat.minisig"; sha256 = $sha }
     "module $id $version signed and verified: sha256 $sha"
 }
+# one line per module, "<id> <version> <sha256>": the desktop and the Android job each write it; packaging/check-modules-equal.ps1 compares them
+($index | ForEach-Object { "$($_.id) $($_.version) $($_.sha256)" }) | Set-Content (Join-Path $OutDir 'modules.sha256') -Encoding ascii
 ([ordered]@{ modules = @($index) } | ConvertTo-Json -Depth 6) | Set-Content (Join-Path $OutDir 'modules-index.json') -Encoding utf8
 "modules bundle in ${OutDir}\modules (index: modules-index.json)"

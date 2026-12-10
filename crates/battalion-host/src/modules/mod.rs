@@ -43,11 +43,14 @@ pub struct ModuleSettings {
     pub wasm_memory_mb: usize,
     /// One OS log line per served call (`modules: <cmd> by <version>: ok id=<n>`), so a swap's "no lost call" is checkable. Off by default.
     pub log_calls: bool,
+    /// TEST HOMES ONLY (never the default home): how often the OS answers a request file in `<home>/test-probe/` (0 = off, the
+    /// default). It lets a headless test call `modules.*` / `notices.*` and read the answer without the GUI (see `modhost::probe`).
+    pub probe_ms: u64,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0 }
     }
 }
 

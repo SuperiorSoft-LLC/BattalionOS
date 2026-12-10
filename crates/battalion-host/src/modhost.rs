@@ -10,7 +10,7 @@ use crate::armory::modloader::{self, Verified};
 use crate::caps::{Caller, CapError, Capability};
 use crate::Paths;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const PERMISSION: &str = "os.modules";
@@ -37,9 +37,9 @@ fn served_sha256(paths: &Paths, slot: &Slot) -> Value {
 pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
     let mut out = Vec::new();
     let Ok(ids) = std::fs::read_dir(paths.root().join("modules")) else { return out };
-    for id in ids.flatten().filter(|e| e.path().is_dir()) {
+    for id in ids.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
         let Ok(vs) = std::fs::read_dir(id.path()) else { continue };
-        for v in vs.flatten().filter(|e| e.path().is_dir()) {
+        for v in vs.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
             out.push((id.file_name().to_string_lossy().into(), v.file_name().to_string_lossy().into(), v.path()));
         }
     }
@@ -97,16 +97,27 @@ pub fn boot(paths: &Paths, slots: &[Arc<Slot>], key: &str) -> Vec<(String, Strin
     out
 }
 
+/// All three files of a module version are there: `module.json`, the entry it names, and that entry's `.minisig`.
+fn complete(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("module.json")) else { return false };
+    let Ok(m) = crate::modules::manifest::ModuleManifest::parse(&text) else { return false };
+    dir.join(&m.entry).is_file() && dir.join(format!("{}.minisig", m.entry)).is_file()
+}
+
 /// One look at `<home>/modules`: every version not tried before that is newer than what its slot serves is verified and
 /// swapped in. A refusal is logged once. Returns what was tried.
 pub fn scan(paths: &Paths, slots: &[Arc<Slot>], key: &str, tried: &mut std::collections::BTreeSet<(String, String)>) -> Vec<(String, String, Result<String, String>)> {
     let mut out = Vec::new();
-    for (id, version, _) in installed(paths) {
+    for (id, version, dir) in installed(paths) {
         if tried.contains(&(id.clone(), version.clone())) {
             continue;
         }
         let Some(slot) = slots.iter().find(|s| s.prefix() == format!("{id}.")) else { continue };
         if ver(&version) <= ver(&slot.version()) {
+            continue;
+        }
+        // a half-written folder (an installer still copying) is not tried yet: it is looked at again next period
+        if !complete(&dir) {
             continue;
         }
         tried.insert((id.clone(), version.clone()));
@@ -130,6 +141,49 @@ pub fn watch(paths: Paths, slots: Vec<Arc<Slot>>, key: String, every_ms: u64) {
             scan(&paths, &slots, &key, &mut tried);
         }
     });
+}
+
+/// TEST HOMES ONLY: a headless way to call the OS's module calls. A test (or `adb shell run-as` on a debuggable phone build)
+/// writes `<home>/test-probe/<rid>.json` = `{"cmd":"notices.post","args":{...}}`; within `probeMs` the OS makes the call as the
+/// OS itself, writes `<rid>.out.json` = `{"ok":<value>}` or `{"error":{"code","message"}}` and removes the request. Off unless
+/// os.json `modules.probeMs` > 0, and never in the default home (the person's own).
+pub fn probe(paths: Paths, caps: Vec<Arc<dyn crate::caps::Capability>>, every_ms: u64) {
+    if every_ms == 0 || !modloader::is_test_home(&paths) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("bos-probe".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(every_ms));
+        probe_once(&paths, &caps);
+    });
+}
+
+/// Answer every pending request of `<home>/test-probe/` once. Returns how many were answered.
+pub fn probe_once(paths: &Paths, caps: &[Arc<dyn crate::caps::Capability>]) -> usize {
+    let dir = paths.root().join("test-probe");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
+    let me = Caller { id: "os".into(), permissions: vec![PERMISSION.into()] };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(rid) = name.strip_suffix(".json").filter(|r| !r.ends_with(".out") && !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) else { continue };
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        let Ok(req) = serde_json::from_str::<Value>(&text) else { continue }; // half-written: looked at again next period
+        let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
+        let args = req.get("args").cloned().unwrap_or(json!({}));
+        let out = match caps.iter().find(|c| cmd.starts_with(c.prefix())) {
+            None => json!({"error": {"code": "unknown", "message": format!("no capability serves '{cmd}'")}}),
+            Some(c) => match c.call(&me, cmd, &args) {
+                Ok(v) => json!({ "ok": v }),
+                Err(er) => json!({"error": {"code": er.code, "message": er.message}}),
+            },
+        };
+        let tmp = dir.join(format!("{rid}.out.tmp"));
+        if std::fs::write(&tmp, out.to_string()).is_ok() && std::fs::rename(&tmp, dir.join(format!("{rid}.out.json"))).is_ok() {
+            let _ = std::fs::remove_file(e.path());
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The files of one module version, as they come from the bundle or the feed.
@@ -177,9 +231,9 @@ pub fn install_module(paths: &Paths, key: &str, f: &ModuleFiles) -> Result<(Stri
 pub fn lay_down_bundled(paths: &Paths, key: &str, bundle: &std::path::Path) -> Vec<(String, Result<(String, String), String>)> {
     let mut out = Vec::new();
     let Ok(ids) = std::fs::read_dir(bundle) else { return out };
-    for id in ids.flatten().filter(|e| e.path().is_dir()) {
+    for id in ids.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
         let Ok(vs) = std::fs::read_dir(id.path()) else { continue };
-        for v in vs.flatten().filter(|e| e.path().is_dir()) {
+        for v in vs.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
             let d = v.path();
             let label = format!("{}/{}", id.file_name().to_string_lossy(), v.file_name().to_string_lossy());
             let r = (|| {
@@ -272,6 +326,48 @@ mod tests {
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         (root, paths)
+    }
+
+    #[test]
+    fn a_probe_request_is_answered_and_a_half_written_one_waits() {
+        struct Echo;
+        impl crate::caps::Capability for Echo {
+            fn prefix(&self) -> &'static str { "echo." }
+            fn permission(&self) -> Option<&'static str> { None }
+            fn call(&self, _c: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+                if cmd == "echo.fail" { Err(CapError::new("refused", "no")) } else { Ok(json!({"cmd": cmd, "args": args})) }
+            }
+        }
+        let (_r, paths) = home("probe");
+        let caps: Vec<Arc<dyn crate::caps::Capability>> = vec![Arc::new(Echo)];
+        let dir = paths.root().join("test-probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a1.json"), r#"{"cmd":"echo.say","args":{"x":1}}"#).unwrap();
+        std::fs::write(dir.join("a2.json"), r#"{"cmd":"echo.fail"}"#).unwrap();
+        std::fs::write(dir.join("a3.json"), r#"{"cmd":"echo.sa"#).unwrap(); // half written
+        std::fs::write(dir.join("a4.json"), r#"{"cmd":"zzz.x"}"#).unwrap();
+        assert_eq!(probe_once(&paths, &caps), 3);
+        let out = |r: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join(format!("{r}.out.json"))).unwrap()).unwrap();
+        assert_eq!(out("a1")["ok"]["args"]["x"], 1);
+        assert_eq!(out("a2")["error"]["code"], "refused");
+        assert_eq!(out("a4")["error"]["code"], "unknown");
+        assert!(!dir.join("a1.json").exists() && dir.join("a3.json").exists() && !dir.join("a3.out.json").exists());
+    }
+
+    #[test]
+    fn a_half_written_folder_is_not_complete_and_is_ignored_while_staging() {
+        let (_r, paths) = home("half");
+        let dir = paths.root().join("modules/notices/1.9.0");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!complete(&dir), "empty folder");
+        std::fs::write(dir.join("module.json"), json("1.9.0")).unwrap();
+        assert!(!complete(&dir), "manifest only");
+        std::fs::write(dir.join("module.wasm"), b"x").unwrap();
+        assert!(!complete(&dir), "no signature yet");
+        std::fs::write(dir.join("module.wasm.minisig"), b"x").unwrap();
+        assert!(complete(&dir));
+        std::fs::create_dir_all(paths.root().join("modules/notices/.stage-1")).unwrap();
+        assert_eq!(installed(&paths).len(), 1, "a dot-folder is a staging folder, never a version");
     }
 
     #[test]

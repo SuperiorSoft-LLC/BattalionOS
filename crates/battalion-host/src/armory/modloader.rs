@@ -24,10 +24,26 @@ pub const TEST_KEY_ENV: &str = "BATTALION_MODULE_TEST_KEY";
 /// The extra test key, honoured ONLY when the home is not the default home (the same rule as the home guard).
 pub fn test_key(paths: &Paths) -> Option<String> {
     let k = std::env::var(TEST_KEY_ENV).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
-    let default = Paths::default_home()?;
+    is_test_home(paths).then_some(k)
+}
+
+/// True when `paths` is a home that is NOT the default home (a sandbox / test home). Test-only hooks check this first.
+pub fn is_test_home(paths: &Paths) -> bool {
+    let Some(default) = Paths::default_home() else { return false };
     let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']));
-    if same(paths.root(), default.root()) { return None; }
-    Some(k)
+    !same(paths.root(), default.root())
+}
+
+/// The refusal text for a failed signature check. A signature made by another key and a file changed after signing are
+/// different faults (a wrong publisher vs a damaged or altered download), so the message says which.
+fn refusal(detail: &str) -> String {
+    if detail.contains("different key") {
+        format!("the module signature is refused: wrong key (signed by a key this OS does not trust)")
+    } else if detail.contains("verification failed") {
+        format!("the module signature is refused: tampered (the file does not match its signature)")
+    } else {
+        format!("the module signature is refused: {detail}")
+    }
 }
 
 /// Verify the module folder `dir` against the pinned Ed25519 `key`.
@@ -43,7 +59,7 @@ pub fn load_signed(paths: &Paths, dir: &Path, key: &str) -> Result<Verified, Str
         // sandbox homes only: a QA-signed module under the extra test key (never the release trust, never the default home)
         match test_key(paths) {
             Some(tk) if sig::verify_dual(paths, &entry, &sigs, &tk).is_ok() => {}
-            _ => return Err(format!("the module signature is refused: {e:?}")),
+            _ => return Err(refusal(&format!("{e:?}"))),
         }
     }
     for r in &manifest.requires {
@@ -89,9 +105,11 @@ mod tests {
         let (_r, paths, dir, key) = fixture("unsigned", false, false, "");
         assert!(load_signed(&paths, &dir, &key).unwrap_err().contains("not signed"));
         let (_r, paths, dir, key) = fixture("tamper", true, true, "");
-        assert!(load_signed(&paths, &dir, &key).unwrap_err().contains("refused"));
+        let e = load_signed(&paths, &dir, &key).unwrap_err();
+        assert!(e.contains("refused") && e.contains("tampered"), "{e}");
         let (_r, paths, dir, _k) = fixture("wrongkey", false, true, "");
-        assert!(load_signed(&paths, &dir, &DeviceKey::generate().unwrap().public_line()).unwrap_err().contains("refused"));
+        let e = load_signed(&paths, &dir, &DeviceKey::generate().unwrap().public_line()).unwrap_err();
+        assert!(e.contains("refused") && e.contains("wrong key"), "{e}");
     }
 
     #[test]

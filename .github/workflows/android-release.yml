@@ -149,6 +149,13 @@ jobs:
           try { & ./packaging/build-modules.ps1 -OutDir $out -KeyFile $key }
           finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
           "BOS_MODULES_DIR=$(Join-Path $out 'modules')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # OS-MODULES-1: the module hashes of this job; packaging/check-modules-equal.ps1 compares the desktop and the phone file.
+      - name: Keep the module hashes
+        if: ${{ inputs.wasm }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-modules-sha256-android
+          path: ${{ runner.temp }}/os-modules/modules.sha256
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build the APK (arm64)
