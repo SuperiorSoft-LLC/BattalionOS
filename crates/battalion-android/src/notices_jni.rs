@@ -4,7 +4,7 @@
 //! same phone code the Armory uses (`pcsource::fetch_pc_notices` / `ack_pc_notices`: pinned TLS 1.3, the device secret). A
 //! panic never crosses into Java: it answers "nothing".
 
-use battalion_host::armory::pcsource::{ack_pc_notices, fetch_pc_notices};
+use battalion_host::armory::pcnotices;
 use battalion_host::Paths;
 use jni::objects::{JClass, JString};
 use jni::sys::{jint, jstring};
@@ -18,7 +18,7 @@ fn text(env: &mut JNIEnv, s: &JString) -> String {
 #[no_mangle]
 pub extern "system" fn Java_org_battalionos_os_PcNotices_nativeFetch(mut env: JNIEnv, _class: JClass, home: JString) -> jstring {
     let home = text(&mut env, &home);
-    let out = std::panic::catch_unwind(|| serde_json::to_string(&fetch_pc_notices(&Paths::new(home))).unwrap_or_else(|_| "[]".into())).unwrap_or_else(|_| "[]".into());
+    let out = std::panic::catch_unwind(|| pcnotices::fetch_text(&Paths::new(home))).unwrap_or_else(|_| "[]".into());
     env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
@@ -27,7 +27,7 @@ pub extern "system" fn Java_org_battalionos_os_PcNotices_nativeFetch(mut env: JN
 pub extern "system" fn Java_org_battalionos_os_PcNotices_nativeAck(mut env: JNIEnv, _class: JClass, home: JString, pc: JString, ids: JString) -> jint {
     let (home, pc, ids) = (text(&mut env, &home), text(&mut env, &pc), text(&mut env, &ids));
     let ids: Vec<String> = serde_json::from_str(&ids).unwrap_or_default();
-    std::panic::catch_unwind(|| ack_pc_notices(&Paths::new(home), &pc, &ids) as jint).unwrap_or(0)
+    std::panic::catch_unwind(|| pcnotices::ack(&Paths::new(home), &pc, &ids) as jint).unwrap_or(0)
 }
 
 /// COLL-SYNC-6 `PcNotices.nativeSync(home, notices)`: runs the collection rounds the fetched notices ask for (`pc.collection`);
