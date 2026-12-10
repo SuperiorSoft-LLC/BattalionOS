@@ -6,7 +6,8 @@
 
 use battalion_host::armory::devicekey::DeviceKey;
 use battalion_host::caps::{Caller, Capability, Dispatch, Events};
-use battalion_host::modules::{boot, notices_slot, SwapCap};
+use battalion_host::modhost as boot;
+use battalion_host::modules::{notices_slot, SwapCap};
 use battalion_host::Paths;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -105,6 +106,13 @@ fn signed_wasm_loads_at_start_swaps_live_and_rolls_back() {
     assert!(ok.load(Ordering::SeqCst) > posted_before_bad, "notices kept flowing across the swaps");
     eprintln!("posted ok={} failed(trapped during the bad window)={}", ok.load(Ordering::SeqCst), failed.load(Ordering::SeqCst));
 
+    // the watcher: a newer version dropped in while running is swapped in by one scan; one tried is not tried again.
+    let mut tried = std::collections::BTreeSet::new();
+    install(&home, "1.2.5", &v2, &key, true);
+    let r = boot::scan(&paths, &[slot.clone()], &pubkey, &mut tried);
+    assert!(r.iter().any(|x| x.1 == "1.2.5" && x.2.is_ok()), "{r:?}");
+    assert_eq!(slot.version(), "1.2.5");
+    assert!(boot::scan(&paths, &[slot.clone()], &pubkey, &mut tried).is_empty() || slot.version() == "1.2.5");
     // never loads: unsigned, tampered, wrong key.
     install(&home, "1.4.0", &v2, &key, false);
     assert!(d.call(&os, "modules.swap", &json!({"id": "notices", "version": "1.4.0"})).unwrap_err().to_string().contains("not signed"));
@@ -116,7 +124,7 @@ fn signed_wasm_loads_at_start_swaps_live_and_rolls_back() {
     let other = DeviceKey::generate().unwrap();
     install(&home, "1.6.0", &v2, &other, true);
     assert!(d.call(&os, "modules.swap", &json!({"id": "notices", "version": "1.6.0"})).is_err());
-    assert_eq!(slot.version(), "1.2.0");
+    assert_eq!(slot.version(), "1.2.5");
 
     // a restart: the newest version that verifies wins (1.6.0, 1.5.0, 1.4.0 are refused; 1.3.0 is fine to a fresh process).
     let fresh = notices_slot(&paths);

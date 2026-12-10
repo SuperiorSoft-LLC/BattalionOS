@@ -8,7 +8,6 @@
 //! window; too many errors in it switch back and mark that version bad. Numbers are os.json `modules` ([`ModuleSettings`]).
 //! The core names no module.
 
-pub mod boot;
 pub mod manifest;
 pub mod notices;
 #[cfg(feature = "wasm")]
@@ -36,6 +35,8 @@ pub struct ModuleSettings {
     pub rollback_ms: u64,
     /// Errors (or traps) of the new version inside the window that trigger the rollback.
     pub max_errors: usize,
+    /// How often the OS looks in `<home>/modules` for a newer signed version to swap in (0 = never).
+    pub watch_ms: u64,
     /// The most work one wasm call may do (wasmtime fuel units).
     pub wasm_fuel: u64,
     /// The most memory a wasm module may grow to (MiB).
@@ -44,7 +45,7 @@ pub struct ModuleSettings {
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, wasm_fuel: 200_000_000, wasm_memory_mb: 64 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64 }
     }
 }
 

@@ -19,6 +19,7 @@ pub mod job;
 pub mod journal;
 pub mod keyvault;
 pub mod lock;
+pub mod modhost;
 pub mod modules;
 pub mod net;
 pub mod openwith;

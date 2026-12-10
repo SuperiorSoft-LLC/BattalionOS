@@ -78,7 +78,8 @@ fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: 
 /// (`modules.*`). The modules installed under `<home>/modules` are loaded here, off the UI thread's critical path, and a
 /// signature that does not verify under the OS key never loads.
 fn module_caps(paths: &Paths) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
-    use battalion_host::modules::{boot, notices_slot, SwapCap};
+    use battalion_host::modhost as boot;
+    use battalion_host::modules::{notices_slot, SwapCap};
     use std::sync::Arc;
     let slots = vec![notices_slot(paths)];
     let key = crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default();
@@ -87,6 +88,7 @@ fn module_caps(paths: &Paths) -> Vec<std::sync::Arc<dyn battalion_host::caps::Ca
             battalion_host::oslog::line(format!("modules: {id} {v}: {}", r.map(|s| format!("serving {s}")).unwrap_or_else(|e| format!("not loaded ({e})"))));
         }
     }
+    boot::watch(paths.clone(), slots.clone(), key.clone(), battalion_host::modules::ModuleSettings::load(paths).watch_ms);
     let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key))];
     caps.extend(slots.into_iter().map(|s| Arc::new(SwapCap(s)) as Arc<dyn battalion_host::caps::Capability>));
     caps

@@ -36,6 +36,8 @@
 # INTEG-13: -Version may be <next release>-dev.<N> (a local QA build); the MSI ProductVersion is mapped by msi-version.ps1 so
 # dev.1 < dev.2 < ... < the release under Windows Installer's numeric compare (docs/local-repo.md).
 param(
+    # OS-MODULES-1: also build the wasm module runtime (cargo feature `wasm`): modules under <home>\modules load and swap live.
+    [switch]$Wasm,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-dev\.\d+)?$')][string]$Version,
     [Parameter(Mandatory)][string]$OutDir,
     [string]$Notes = '',
@@ -130,6 +132,7 @@ try {
             pnpm --dir ui build; if ($LASTEXITCODE) { throw 'ui build failed' }
             $tauriArgs = @('dlx', '@tauri-apps/cli@2', 'build', '--config', "../../packaging/.build-config-$Version.json", '--bundles', 'msi')
             if ($TestBuild) { $tauriArgs += @('--features', 'test-update') }
+            if ($Wasm) { $i = [array]::IndexOf($tauriArgs, '--features'); if ($i -ge 0) { $tauriArgs[$i + 1] += ',wasm' } else { $tauriArgs += @('--features', 'wasm') } }
             pnpm @tauriArgs
             if ($LASTEXITCODE) { throw 'MSI build failed' }
         } finally { Pop-Location; Remove-Item $conf -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }

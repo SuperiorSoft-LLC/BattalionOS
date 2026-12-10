@@ -80,9 +80,8 @@ mod tests {
 
     #[test]
     fn with_no_paired_pc_fetch_is_empty_and_ack_is_zero_through_the_bus() {
-        let dir = std::env::temp_dir().join(format!("bos-pcn-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let paths = Paths::new(dir.to_string_lossy().to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().to_path_buf());
         assert_eq!(fetch_text(&paths), "[]");
         assert_eq!(ack(&paths, "nope", &["1".into()]), 0);
         assert_eq!(slot(&paths).version(), VERSION);

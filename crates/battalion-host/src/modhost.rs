@@ -5,7 +5,7 @@
 //! OS runs. Every file goes through [`crate::armory::modloader::load_signed`] (the OS key) first: nothing unsigned loads.
 //! Without the `wasm` feature a module file is refused with a clear message and the compiled-in version keeps serving.
 
-use super::{Module, Slot};
+use crate::modules::{Module, Slot};
 use crate::armory::modloader::{self, Verified};
 use crate::caps::{Caller, CapError, Capability};
 use crate::Paths;
@@ -37,7 +37,7 @@ pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
 
 #[cfg(feature = "wasm")]
 fn make(v: &Verified, slot: &Slot) -> Result<Arc<dyn Module>, String> {
-    Ok(Arc::new(super::wasm::WasmModuleImpl::new(&v.manifest.version, &v.bytes, &slot.settings())?))
+    Ok(Arc::new(crate::modules::wasm::WasmModuleImpl::new(&v.manifest.version, &v.bytes, &slot.settings())?))
 }
 
 #[cfg(not(feature = "wasm"))]
@@ -83,6 +83,41 @@ pub fn boot(paths: &Paths, slots: &[Arc<Slot>], key: &str) -> Vec<(String, Strin
         }
     }
     out
+}
+
+/// One look at `<home>/modules`: every version not tried before that is newer than what its slot serves is verified and
+/// swapped in. A refusal is logged once. Returns what was tried.
+pub fn scan(paths: &Paths, slots: &[Arc<Slot>], key: &str, tried: &mut std::collections::BTreeSet<(String, String)>) -> Vec<(String, String, Result<String, String>)> {
+    let mut out = Vec::new();
+    for (id, version, _) in installed(paths) {
+        if tried.contains(&(id.clone(), version.clone())) {
+            continue;
+        }
+        let Some(slot) = slots.iter().find(|s| s.prefix() == format!("{id}.")) else { continue };
+        if ver(&version) <= ver(&slot.version()) {
+            continue;
+        }
+        tried.insert((id.clone(), version.clone()));
+        let r = swap_installed(paths, slots, key, &id, &version);
+        crate::oslog::line(format!("modules: {id} {version}: {}", r.as_ref().map(|s| format!("serving {s}")).unwrap_or_else(|e| format!("not loaded ({e})"))));
+        out.push((id, version, r));
+    }
+    out
+}
+
+/// The watcher: a thread that calls [`scan`] every `every_ms` (os.json `modules.watchMs`). A new version dropped into
+/// `<home>/modules` is live in the running OS within one period; the slot's own rollback guards it.
+pub fn watch(paths: Paths, slots: Vec<Arc<Slot>>, key: String, every_ms: u64) {
+    if every_ms == 0 || key.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("bos-modules".into()).spawn(move || {
+        let mut tried = std::collections::BTreeSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(every_ms));
+            scan(&paths, &slots, &key, &mut tried);
+        }
+    });
 }
 
 /// The OS's own control of the module host: `modules.status`, `modules.swap {id, version}`, `modules.rollback {prefix}`.
