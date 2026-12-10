@@ -177,3 +177,23 @@ fn the_slot_is_a_capability_in_dispatch() {
     let l = d.call(&caller(), "notices.list", &json!({})).unwrap();
     assert_eq!(l["notices"][0]["title"], "hi");
 }
+
+/// OS-MODULES-1: modules talk only through the bus. A module file (every file under `modules/` except `mod.rs` and the
+/// tests) imports no other part of the host except the bus types (`crate::caps`) and `crate::Paths`.
+#[test]
+fn modules_import_no_other_module_of_the_host() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("modules");
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name == "mod.rs" || name == "tests.rs" || !name.ends_with(".rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(e.path()).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let l = line.trim_start();
+            let uses = l.starts_with("use crate::") || l.contains("crate::armory") || l.contains("crate::collsync") || l.contains("crate::net::");
+            let allowed = l.starts_with("use crate::caps::") || l.starts_with("use crate::Paths") || l.starts_with("use super::");
+            assert!(!uses || allowed, "{name}:{}: a module may use only the bus (crate::caps), not `{l}`", n + 1);
+        }
+    }
+}
