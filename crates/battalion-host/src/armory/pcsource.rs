@@ -1144,7 +1144,7 @@ impl Armory {
             .iter()
             .filter(|e| e.source.starts_with(PC_SOURCE_PREFIX))
             // UPDATE-CHANNELS-2: a folder install is updated only by the person's Update, never automatically (COLL-SYNC-12).
-            .filter(|e| installed.iter().any(|i| i.id == e.app.id && i.local.is_none()))
+            .filter(|e| installed.iter().any(|i| i.id == e.app.id) && self.local_install(&e.app.id).is_none())
             .filter(|e| self.check_update(&e.app.id, None).is_ok_and(|a| a.newer))
             .map(|e| e.app.id.clone())
             .collect()
