@@ -48,7 +48,9 @@ export type SlotOp =
   | { op: "close"; id: string }
   | { op: "reply"; id: string; message: unknown }
   | { op: "native"; id: string; req: string; call: string; args: unknown }
-  | { op: "config"; inUse: number };
+  | { op: "config"; inUse: number }
+  /** PHONE-SYNC-LIVE-1: the shell page comes to the front (over an app's slot) to ask the person something, e.g. the sync sheet. */
+  | { op: "front" };
 
 /** AND-6: the "Apps open at once" setting the host reports (`inUse` of `max` slots), or null when it says nothing usable. */
 export function slotLimit(ev: { inUse?: unknown; max?: unknown }): { inUse: number; max: number } | null {

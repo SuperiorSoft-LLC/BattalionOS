@@ -130,6 +130,8 @@ impl Host {
     /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
     /// Armory judges each app's `minOs` and APP-COMPAT-1 `engines.battalionos` against it.
     pub fn new(paths: Paths, os_version: &str) -> Host {
+        // PHONE-SYNC-LIVE-1: every call to a paired PC names this build (X-Battalion-Client), so the PC can tell which phone calls.
+        battalion_host::armory::pcsource::set_client_version(os_version);
         let sup = Supervisor::new(paths.clone());
         let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), os_version));
         // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding

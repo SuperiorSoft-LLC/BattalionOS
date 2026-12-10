@@ -238,7 +238,8 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     // SYNC-LIVE-1: which phone build is calling, and every collection call in the OS log (the only trace of a sync).
     let client = req.header("x-battalion-client").or_else(|| req.header("user-agent")).unwrap_or("");
     shared.devices.lock().unwrap().note_client(&device, client);
-    if req.path.starts_with(super::collections::PREFIX) {
+    // PHONE-SYNC-LIVE-1: /v1/hello too, the call a phone makes to learn whether this PC speaks collections before it asks.
+    if req.path.starts_with(super::collections::PREFIX) || req.path == "/v1/hello" {
         crate::oslog::line(format!("pcrepo: {} {} from device {device} ({})", req.method, req.path, if client.is_empty() { "no client string" } else { client }));
     }
     if !shared.allow_request(&device, now) {

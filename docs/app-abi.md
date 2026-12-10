@@ -171,6 +171,7 @@ against; the same rule judges a page app and an app with a Rust process part.
 | `bos.terminal` | `terminal.*`: a CLI or TUI in a BattalionOS terminal window (BOS-TERM-1) | `terminal` |
 | `bos.tools` | `tools.*`: the BattalionOS Path (find a tool by name, list them); manifest `cli` tools in the OS tools folder (OS-BIN-1) | none |
 | `bos.armory` | `os_armory_*` (BattalionOS-signed apps only); 1.1 (ARMORY-PC-1): Your PC, `os_armory_pc_*` and the shell's Armory routes; 1.2 (OS-CATALOG-META-1): `os_catalog` entries carry `keywords` and `docs` | `armory.manage`, `armory.pc` |
+| `bos.collections` | manifest `collections`: shared records in `Collections/<slug>`, synced between a paired PC and phone (PHONE-SYNC-LIVE-1) | none |
 | `bos.sdk.<lib>` | an OS library at `/_bos/sdk/<lib>/<major>/` | none |
 
 - **Compatible** = every required version lies in `[oldest, current]` of an API this OS has, and `engines.battalionos` (a
@@ -178,6 +179,9 @@ against; the same rule judges a page app and an app with a Rust process part.
 - **Needs**: a version above the current one, or an API the OS lacks, shows "Needs bos.net 2.0.0"; an engines range the OS is
   below shows "Needs BattalionOS ≥ x". A version below `oldest` needs a newer build of the app. Install and update are not
   offered; the Armory never starts a download it would refuse.
+- `engines.battalionos` is judged against the version of the OS build the app runs on. The phone OS has its own version line
+  (0.1.x) next to the desktop's (0.2.x), so a range like `>=0.2.20` refuses the app on every phone. Gate a feature both
+  sides must have with `requires` (an API, for example `bos.collections`), not with `engines` (PHONE-SYNC-LIVE-1).
 - **Legacy**: no `requires` and no `engines` = treated as compatible, shown with a muted "no compatibility info".
 - The packer copies `requires` and `engines` into each feed, so an offered version is judged before any download; the
   installed manifest is checked again at install.
