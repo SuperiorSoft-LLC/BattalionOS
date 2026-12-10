@@ -100,7 +100,7 @@ export function androidInstall(c: UpdateChannel, apk: string, sha256: string, wa
       const r = m as { ev?: string; ok?: boolean; error?: string; pending?: boolean; refused?: boolean } | null;
       if (!r || r.ev !== "osInstall") return undefined;
       if (r.pending) return WAIT;
-      return { ok: r.ok === true, error: r.error, refused: r.refused === true };
+      return { ok: r.ok === true, error: r.error, ...(r.refused === true ? { refused: true } : {}) };
     },
     onTimeout: () => ({ ok: false, error: "Android's installer did not answer." }),
   });

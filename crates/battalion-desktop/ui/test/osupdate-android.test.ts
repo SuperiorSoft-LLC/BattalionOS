@@ -72,3 +72,15 @@ describe("AND-UPD-1: the Armory app's OS install on Android", () => {
     expect(aborted).toBe(1);
   });
 });
+
+// UPDATE-CHANNELS-2: a build Android refused (another publisher, not newer) is reported as refused, so the OS remembers it.
+describe("UPDATE-CHANNELS-2: a refused APK", () => {
+  it("passes refused and the reason to the abort, so the OS never offers that build again", async () => {
+    const c: UpdateChannel = { postMessage: () => {}, onmessage: null };
+    const aborts: unknown[] = [];
+    const p = handAndroidApk({ apk: "/data/x.apk", sha256: "ab" }, async (why) => void aborts.push(why), c);
+    c.onmessage!({ data: JSON.stringify({ ev: "osInstall", ok: false, refused: true, error: "This update is not signed by the same publisher" }) });
+    await expect(p).rejects.toThrow(/same publisher/);
+    expect(aborts).toEqual([{ refused: true, reason: "This update is not signed by the same publisher" }]);
+  });
+});

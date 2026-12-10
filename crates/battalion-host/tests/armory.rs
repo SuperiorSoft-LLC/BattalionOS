@@ -1222,7 +1222,7 @@ fn matrix_app_stable_refused_build_is_remembered_and_a_fixed_build_installs() {
     let _ = a.exit_os();
 }
 
-/// A channel the catalog lists but whose feed is not there says so in plain words (the infantry-ai `nightly` case).
+/// A channel the catalog lists but whose feed is not there says so in plain words (a catalog that lists `nightly` before any nightly is published).
 #[test]
 fn matrix_app_nightly_missing_feed_is_a_clear_error() {
     let w = World::new("mx-404");
