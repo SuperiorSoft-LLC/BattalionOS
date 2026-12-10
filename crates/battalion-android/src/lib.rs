@@ -156,6 +156,13 @@ pub fn run() {
             if let Some(id) = &plan.hold {
                 host.sup.hold(id);
             }
+            // UPDATE-CHANNELS-2, proof builds only (`test-update`): BOS_ANDROID_TEST_OS_KEY at build time (base64 of a minisign .pub)
+            // is trusted as the OS publisher key, as the desktop test build's BATTALION_OS_UPDATE_PUBKEY is, so a locally signed
+            // Armory can be carried. A release build has no such door.
+            #[cfg(feature = "test-update")]
+            if let Some(k) = option_env!("BOS_ANDROID_TEST_OS_KEY") {
+                host.armory.trust_os_key_first(k);
+            }
             app.manage(host);
             // PHONE-PICKER-BUG-1 add-on: a page's keystore.* / net.* prompts and schedule wakes reach the shell through the app handle
             // (as on the desktop), and the keystore's lock state (the idle lock too) goes to the shell and every page.

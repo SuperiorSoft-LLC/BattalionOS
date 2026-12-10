@@ -132,7 +132,8 @@ pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<
 pub async fn check(app: &AppHandle, host: &Host) {
     // BOS-AND-UPD-OLDER-1: a dev build (app id `.dev`, debug key) can never install the release APK over itself, and its
     // conf version is not its versionName, so it would be offered "updates" it cannot take. It reads no feed.
-    if is_dev_build(&app.config().identifier) {
+    // UPDATE-CHANNELS-2: a proof build (`test-update`, its feed fixed at build time) reads its test feed even as the dev app.
+    if is_dev_build(&app.config().identifier) && !cfg!(feature = "test-update") {
         return;
     }
     let Some(cfg) = feed() else { return };

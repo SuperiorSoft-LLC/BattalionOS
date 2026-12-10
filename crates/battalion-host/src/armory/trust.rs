@@ -45,6 +45,16 @@ impl Armory {
         }
     }
 
+    /// UPDATE-CHANNELS-2: trust `key` as THE OS publisher key, ahead of any trusted before (a proof build's test key, so its
+    /// carried apps verify; only a `test-update` build calls this).
+    pub fn trust_os_key_first(&self, key: &str) {
+        if let Some(line) = key_line(key) {
+            let mut keys = self.os_keys.write().unwrap_or_else(|p| p.into_inner());
+            keys.retain(|k| k != &line);
+            keys.insert(0, line);
+        }
+    }
+
     /// The OS publisher key line, when the host gave one.
     pub fn os_key(&self) -> Option<String> {
         self.os_keys.read().unwrap_or_else(|p| p.into_inner()).first().cloned()
