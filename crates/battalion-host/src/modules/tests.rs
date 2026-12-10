@@ -1,0 +1,179 @@
+use super::notices::Notices;
+use super::*;
+use serde_json::json;
+
+struct Fault {
+    v: &'static str,
+    init: bool,
+    health: bool,
+    fail_calls: bool,
+    panic: bool,
+}
+impl Module for Fault {
+    fn version(&self) -> String {
+        self.v.into()
+    }
+    fn init(&self) -> Result<(), String> {
+        if self.init { Ok(()) } else { Err("no init".into()) }
+    }
+    fn health(&self) -> Result<(), String> {
+        if self.health { Ok(()) } else { Err("sick".into()) }
+    }
+    fn call(&self, _: &Caller, _: &str, _: &Value) -> Result<Value, CapError> {
+        if self.panic {
+            panic!("boom");
+        }
+        if self.fail_calls { Err(CapError::new("internal", "bad")) } else { Ok(json!(self.v)) }
+    }
+}
+fn fault(v: &'static str) -> Fault {
+    Fault { v, init: true, health: true, fail_calls: false, panic: false }
+}
+fn caller() -> Caller {
+    Caller { id: "t".into(), permissions: vec![] }
+}
+fn slot(m: Arc<dyn Module>, s: ModuleSettings) -> Arc<Slot> {
+    Slot::new("x.", None, m, s).unwrap()
+}
+fn quick() -> ModuleSettings {
+    ModuleSettings { drain_ms: 300, swap_wait_ms: 1000, rollback_ms: 60_000, max_errors: 2 }
+}
+
+#[test]
+fn swap_moves_state_and_version() {
+    let s = slot(Arc::new(Notices::new("1.0.0")), quick());
+    s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
+    s.swap(Arc::new(Notices::new("1.1.0"))).unwrap();
+    assert_eq!(s.version(), "1.1.0");
+    assert_eq!(s.previous().as_deref(), Some("1.0.0"));
+    let l = s.call(&caller(), "notices.list", &json!({})).unwrap();
+    assert_eq!(l["notices"].as_array().unwrap().len(), 1);
+    let id = s.call(&caller(), "notices.post", &json!({"title": "b"})).unwrap();
+    assert_eq!(id["id"], 2, "the counter moved over too");
+}
+
+#[test]
+fn unhealthy_or_uninitialised_module_never_serves() {
+    let s = slot(Arc::new(fault("1")), quick());
+    let sick = Fault { health: false, ..fault("2") };
+    assert!(matches!(s.swap(Arc::new(sick)), Err(SwapError::Health(_))));
+    let dead = Fault { init: false, ..fault("3") };
+    assert!(matches!(s.swap(Arc::new(dead)), Err(SwapError::Init(_))));
+    assert_eq!(s.version(), "1");
+    assert_eq!(s.call(&caller(), "x.a", &json!({})).unwrap(), json!("1"));
+}
+
+#[test]
+fn state_that_is_not_understood_stops_the_swap() {
+    struct Bad;
+    impl Module for Bad {
+        fn version(&self) -> String { "bad".into() }
+        fn call(&self, _: &Caller, _: &str, _: &Value) -> Result<Value, CapError> { Ok(json!(null)) }
+        fn import_state(&self, _: &[u8]) -> Result<(), String> { Err("no".into()) }
+    }
+    let s = slot(Arc::new(Notices::new("1.0.0")), quick());
+    assert!(matches!(s.swap(Arc::new(Bad)), Err(SwapError::State(_))));
+    assert_eq!(s.version(), "1.0.0");
+}
+
+#[test]
+fn errors_in_the_window_roll_back_and_the_version_is_not_retried() {
+    let s = slot(Arc::new(fault("1")), quick());
+    s.swap(Arc::new(Fault { fail_calls: true, ..fault("2") })).unwrap();
+    for _ in 0..2 {
+        let _ = s.call(&caller(), "x.a", &json!({}));
+    }
+    assert_eq!(s.version(), "1", "rolled back after max_errors");
+    assert_eq!(s.call(&caller(), "x.a", &json!({})).unwrap(), json!("1"));
+    assert_eq!(s.swap(Arc::new(fault("2"))), Err(SwapError::BadVersion("2".into())));
+}
+
+#[test]
+fn a_panicking_module_is_a_trap_not_a_crash() {
+    let s = slot(Arc::new(fault("1")), quick());
+    s.swap(Arc::new(Fault { panic: true, ..fault("2") })).unwrap();
+    let e = s.call(&caller(), "x.a", &json!({})).unwrap_err();
+    assert_eq!(e.code, "trap");
+    let _ = s.call(&caller(), "x.a", &json!({}));
+    assert_eq!(s.version(), "1");
+}
+
+#[test]
+fn rollback_by_hand_and_with_nothing_to_roll_back() {
+    let s = slot(Arc::new(fault("1")), quick());
+    assert_eq!(s.rollback(), Err(SwapError::NothingToRollBack));
+    s.swap(Arc::new(fault("2"))).unwrap();
+    s.rollback().unwrap();
+    assert_eq!(s.version(), "1");
+}
+
+#[test]
+fn the_window_closes() {
+    let s = slot(Arc::new(fault("1")), ModuleSettings { rollback_ms: 30, ..quick() });
+    s.swap(Arc::new(fault("2"))).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(s.previous(), None);
+    assert_eq!(s.rollback(), Err(SwapError::NothingToRollBack));
+}
+
+#[test]
+fn a_call_during_a_swap_waits_and_is_served_by_the_new_module() {
+    struct Slow(Arc<std::sync::atomic::AtomicBool>);
+    impl Module for Slow {
+        fn version(&self) -> String { "2".into() }
+        fn call(&self, _: &Caller, _: &str, _: &Value) -> Result<Value, CapError> { Ok(json!("2")) }
+        fn health(&self) -> Result<(), String> {
+            self.0.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(())
+        }
+    }
+    let s = slot(Arc::new(fault("1")), quick());
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (s2, st2) = (s.clone(), started.clone());
+    let t = std::thread::spawn(move || s2.swap(Arc::new(Slow(st2))));
+    while !started.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let got = s.call(&caller(), "x.a", &json!({})).unwrap();
+    assert_eq!(got, json!("2"));
+    t.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_call_that_will_not_finish_makes_the_swap_give_up() {
+    struct Hang(Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicBool>);
+    impl Module for Hang {
+        fn version(&self) -> String { "1".into() }
+        fn call(&self, _: &Caller, _: &str, _: &Value) -> Result<Value, CapError> {
+            self.0.store(true, Ordering::SeqCst);
+            while !self.1.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(json!(1))
+        }
+    }
+    let (entered, release) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let s = slot(Arc::new(Hang(entered.clone(), release.clone())), ModuleSettings { drain_ms: 60, ..quick() });
+    let s2 = s.clone();
+    let t = std::thread::spawn(move || s2.call(&caller(), "x.a", &json!({})));
+    while !entered.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(s.swap(Arc::new(fault("2"))), Err(SwapError::Drain));
+    assert_eq!(s.version(), "1");
+    release.store(true, Ordering::SeqCst);
+    t.join().unwrap().unwrap();
+    s.swap(Arc::new(fault("2"))).unwrap();
+}
+
+#[test]
+fn the_slot_is_a_capability_in_dispatch() {
+    use crate::caps::{Dispatch, Events};
+    let s = Slot::new("notices.", None, Arc::new(Notices::new("1.0.0")), quick()).unwrap();
+    let d = Dispatch::new(vec![Arc::new(SwapCap(s.clone()))], Events::new(8));
+    d.call(&caller(), "notices.post", &json!({"title": "hi"})).unwrap();
+    s.swap(Arc::new(Notices::new("1.1.0"))).unwrap();
+    let l = d.call(&caller(), "notices.list", &json!({})).unwrap();
+    assert_eq!(l["notices"][0]["title"], "hi");
+}

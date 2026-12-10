@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MPL-2.0
+//! OS-MODULES-1: an OS feature as a swappable module (docs/plans/OS-MODULES-PLAN.md).
+//!
+//! A [`Slot`] owns one command prefix (`notices.`) and the module instance serving it. [`SwapCap`] is the slot as a
+//! [`Capability`], so it sits in `Dispatch` like any other and `Dispatch` does not change: the indirection lives here.
+//! [`Slot::swap`] does: init the new one, close the gate (new calls wait, bounded), drain in-flight calls, hand the state
+//! over, health-check, switch, open the gate. Any failure leaves the old module serving. The old one is kept for a rollback
+//! window; too many errors in it switch back and mark that version bad. Numbers are os.json `modules` ([`ModuleSettings`]).
+//! The core names no module.
+
+pub mod notices;
+
+use crate::caps::{Caller, CapError, Capability};
+use crate::Paths;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// The numbers of the module host (os.json `modules`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModuleSettings {
+    /// The longest a swap waits for in-flight calls to finish.
+    pub drain_ms: u64,
+    /// The longest a call that arrives during a swap waits before it is answered `busy`.
+    pub swap_wait_ms: u64,
+    /// How long the old version stays loaded after a swap, ready for rollback.
+    pub rollback_ms: u64,
+    /// Errors (or traps) of the new version inside the window that trigger the rollback.
+    pub max_errors: usize,
+}
+
+impl Default for ModuleSettings {
+    fn default() -> Self {
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3 }
+    }
+}
+
+impl ModuleSettings {
+    pub fn load(paths: &Paths) -> ModuleSettings {
+        battalion_app_api::settings::section(&paths.os_json(), "modules")
+    }
+}
+
+/// One version of one OS feature. Values are JSON, the bus's type, so a Rust and a wasm module look the same.
+pub trait Module: Send + Sync {
+    fn version(&self) -> String;
+    /// Called once before the module serves anything (and before a swap's gate closes).
+    fn init(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError>;
+    /// The swap's canary: an `Err` stops the swap and the old module keeps serving.
+    fn health(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Opaque, self-versioned bytes for the next version. Empty = no state.
+    fn export_state(&self) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+    fn import_state(&self, _state: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Why a swap or rollback did not happen. The old module is serving in every case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwapError {
+    /// A swap is already running.
+    Busy,
+    /// This version was rolled back before and is not tried again.
+    BadVersion(String),
+    Init(String),
+    Drain,
+    State(String),
+    Health(String),
+    NothingToRollBack,
+}
+
+impl std::fmt::Display for SwapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SwapError::Busy => write!(f, "a swap is already running"),
+            SwapError::BadVersion(v) => write!(f, "version {v} was rolled back before"),
+            SwapError::Init(e) => write!(f, "the new module did not start: {e}"),
+            SwapError::Drain => write!(f, "in-flight calls did not finish in time"),
+            SwapError::State(e) => write!(f, "the state did not hand over: {e}"),
+            SwapError::Health(e) => write!(f, "the new module is not healthy: {e}"),
+            SwapError::NothingToRollBack => write!(f, "there is no previous version to go back to"),
+        }
+    }
+}
+
+struct Active {
+    module: Arc<dyn Module>,
+    version: String,
+    errors: AtomicUsize,
+    since: Instant,
+}
+
+struct State {
+    cur: Arc<Active>,
+    prev: Option<Arc<Active>>,
+    swapping: bool,
+    inflight: usize,
+    bad: BTreeSet<String>,
+}
+
+/// One prefix and the module serving it.
+pub struct Slot {
+    prefix: &'static str,
+    permission: Option<&'static str>,
+    settings: ModuleSettings,
+    st: Mutex<State>,
+    cv: Condvar,
+}
+
+fn active(module: Arc<dyn Module>) -> Arc<Active> {
+    Arc::new(Active { version: module.version(), module, errors: AtomicUsize::new(0), since: Instant::now() })
+}
+
+impl Slot {
+    /// A slot serving `module` (already `init`ed by the caller or here).
+    pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
+        module.init()?;
+        let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new() }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.st.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The version serving now.
+    pub fn version(&self) -> String {
+        self.lock().cur.version.clone()
+    }
+
+    /// The version kept for rollback, while its window is open.
+    pub fn previous(&self) -> Option<String> {
+        let mut g = self.lock();
+        self.expire(&mut g);
+        g.prev.as_ref().map(|p| p.version.clone())
+    }
+
+    fn expire(&self, g: &mut State) {
+        if g.prev.is_some() && g.cur.since.elapsed() >= Duration::from_millis(self.settings.rollback_ms) {
+            g.prev = None;
+        }
+    }
+
+    /// Serve one call through the current module. A call during a swap waits (bounded); a module that traps or errs
+    /// counts against the rollback window.
+    pub fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+        let act = {
+            let mut g = self.lock();
+            let deadline = Instant::now() + Duration::from_millis(self.settings.swap_wait_ms);
+            while g.swapping {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(CapError::new("busy", format!("'{}' is being updated, try again", self.prefix)));
+                }
+                g = self.cv.wait_timeout(g, deadline - now).unwrap_or_else(|p| p.into_inner()).0;
+            }
+            g.inflight += 1;
+            g.cur.clone()
+        };
+        let out = catch_unwind(AssertUnwindSafe(|| act.module.call(caller, cmd, args))).unwrap_or_else(|_| Err(CapError::new("trap", "the module panicked")));
+        let failed = matches!(&out, Err(e) if e.code == "trap" || e.code == "internal");
+        let mut g = self.lock();
+        g.inflight -= 1;
+        self.cv.notify_all();
+        if failed && Arc::ptr_eq(&g.cur, &act) && g.prev.is_some() && act.since.elapsed() < Duration::from_millis(self.settings.rollback_ms) {
+            let n = act.errors.fetch_add(1, Ordering::SeqCst) + 1;
+            if n >= self.settings.max_errors {
+                drop(g);
+                let _ = self.rollback();
+            }
+        }
+        out
+    }
+
+    /// Replace the module. On any `Err` the old module is still serving and nothing was lost.
+    pub fn swap(&self, new: Arc<dyn Module>) -> Result<(), SwapError> {
+        let version = new.version();
+        {
+            let g = self.lock();
+            if g.swapping {
+                return Err(SwapError::Busy);
+            }
+            if g.bad.contains(&version) {
+                return Err(SwapError::BadVersion(version));
+            }
+        }
+        new.init().map_err(SwapError::Init)?;
+        self.switch(active(new), false)
+    }
+
+    /// Go back to the previous version (kept for the rollback window) and mark the current one bad.
+    pub fn rollback(&self) -> Result<(), SwapError> {
+        let prev = {
+            let mut g = self.lock();
+            self.expire(&mut g);
+            g.prev.clone().ok_or(SwapError::NothingToRollBack)?
+        };
+        self.switch(prev, true)
+    }
+
+    fn switch(&self, next: Arc<Active>, back: bool) -> Result<(), SwapError> {
+        let mut g = self.lock();
+        if g.swapping {
+            return Err(SwapError::Busy);
+        }
+        g.swapping = true;
+        let old = g.cur.clone();
+        let deadline = Instant::now() + Duration::from_millis(self.settings.drain_ms);
+        let open = |mut g: MutexGuard<'_, State>, this: &Slot| {
+            g.swapping = false;
+            this.cv.notify_all();
+        };
+        while g.inflight > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                open(g, self);
+                return Err(SwapError::Drain);
+            }
+            g = self.cv.wait_timeout(g, deadline - now).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        // The gate is closed and nothing is in flight: nobody changes the state under us. The module calls run unlocked.
+        drop(g);
+        let moved = (|| {
+            let state = old.module.export_state().map_err(SwapError::State)?;
+            if !state.is_empty() || !back {
+                next.module.import_state(&state).map_err(SwapError::State)?;
+            }
+            next.module.health().map_err(SwapError::Health)
+        })();
+        let mut g = self.lock();
+        if let Err(e) = moved {
+            open(g, self);
+            return Err(e);
+        }
+        if back {
+            g.bad.insert(old.version.clone());
+            g.prev = None;
+            g.cur = Arc::new(Active { module: next.module.clone(), version: next.version.clone(), errors: AtomicUsize::new(0), since: Instant::now() });
+        } else {
+            g.prev = Some(old);
+            g.cur = next;
+        }
+        open(g, self);
+        Ok(())
+    }
+}
+
+/// A [`Slot`] as a capability: put it in `Dispatch::new(vec![...])`.
+pub struct SwapCap(pub Arc<Slot>);
+
+impl Capability for SwapCap {
+    fn prefix(&self) -> &'static str {
+        self.0.prefix
+    }
+    fn permission(&self) -> Option<&'static str> {
+        self.0.permission
+    }
+    fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+        self.0.call(caller, cmd, args)
+    }
+}
+
+#[cfg(test)]
+mod tests;
