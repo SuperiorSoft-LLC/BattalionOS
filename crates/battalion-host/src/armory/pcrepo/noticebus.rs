@@ -73,12 +73,21 @@ impl Module for QueueModule {
 /// What `Shared` holds: the slot, with the old queue's signatures.
 pub struct NoticeBus {
     slot: Arc<Slot>,
+    /// OS-MODULES-1 step 4(b): the OS notification store (`notices.`). Every notice a producer posts is also posted there,
+    /// so the store holds what the OS shows, whichever version serves it. `None` until the host attaches it.
+    mirror: Mutex<Option<Arc<Slot>>>,
 }
 
 impl NoticeBus {
     pub fn new(q: Queue) -> NoticeBus {
         let slot = Slot::new(PREFIX, None, Arc::new(QueueModule::new(q, VERSION)), ModuleSettings::default()).expect("the queue module starts");
-        NoticeBus { slot }
+        NoticeBus { slot, mirror: Mutex::new(None) }
+    }
+
+    /// Attach the `notices.` slot; each notice pushed from now on is mirrored into it (best effort: a failing store never
+    /// stops the phone queue).
+    pub fn set_mirror(&self, slot: Arc<Slot>) {
+        *self.mirror.lock().unwrap_or_else(|p| p.into_inner()) = Some(slot);
     }
 
     /// The slot, for the host to swap the version behind it.
@@ -91,8 +100,16 @@ impl NoticeBus {
     }
 
     pub fn push(&self, devices: &[String], n: &NewNotice, now: u64, cap: usize, ttl_ms: u64) -> io::Result<usize> {
+        self.mirror_post(n, cap);
         let v = self.call("pcqueue.push", json!({ "devices": devices, "kind": n.kind, "title": n.title, "text": n.text, "tag": n.tag, "route": n.route, "now": now, "cap": cap, "ttl": ttl_ms }))?;
         Ok(v["sent"].as_u64().unwrap_or(0) as usize)
+    }
+
+    fn mirror_post(&self, n: &NewNotice, limit: usize) {
+        let slot = self.mirror.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(slot) = slot {
+            let _ = slot.call(&Caller { id: "os".into(), permissions: Vec::new() }, "notices.post", &json!({ "title": n.title, "body": n.text, "limit": limit.max(1) }));
+        }
     }
 
     pub fn pending(&self, device: &str, now: u64, ttl_ms: u64) -> Vec<Notice> {
@@ -140,6 +157,22 @@ mod tests {
         assert_eq!(b.pending("d1", 1002, 60_000).len(), 0);
         assert_eq!(b.pending("d2", 1002, 60_000).len(), 1);
         assert!(b.push(&["d1".into()], &n(""), 1, 10, 1000).is_err(), "an empty title is refused as before");
+    }
+
+    #[test]
+    fn a_producer_posts_the_slot_swaps_and_the_consumer_still_reads_it() {
+        use crate::modules::notices::{Notices, PREFIX};
+        let (_d, b) = bus();
+        let store = Slot::new(PREFIX, None, Arc::new(Notices::new("1.0.0")), ModuleSettings::default()).unwrap();
+        b.set_mirror(store.clone());
+        let os = Caller { id: "os".into(), permissions: Vec::new() };
+        b.push(&["d1".into()], &n("one"), 1000, 10, 60_000).unwrap();
+        store.swap(Arc::new(Notices::new("1.0.1"))).unwrap();
+        b.push(&["d1".into()], &n("two"), 1001, 10, 60_000).unwrap();
+        let list = store.call(&os, "notices.list", &json!({})).unwrap();
+        let titles: Vec<&str> = list["notices"].as_array().unwrap().iter().map(|x| x["title"].as_str().unwrap()).collect();
+        assert!(titles.contains(&"two"), "a notice posted after the swap reaches the new version: {titles:?}");
+        assert_eq!(b.pending("d1", 1002, 60_000).len(), 2, "the phone queue is unchanged");
     }
 
     #[test]

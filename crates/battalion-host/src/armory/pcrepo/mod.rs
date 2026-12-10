@@ -307,6 +307,11 @@ impl rustls::server::ResolvesServerCert for NoCert {
 }
 
 impl PcRepo {
+    /// OS-MODULES-1: also post every notice this repo queues to the OS notification store (the `notices.` slot).
+    pub fn mirror_notices_to(&self, slot: Arc<crate::modules::Slot>) {
+        self.shared.notices.set_mirror(slot);
+    }
+
     pub fn new(paths: Paths) -> PcRepo {
         let settings = Settings::load(&paths);
         Self::with_settings(paths, settings)

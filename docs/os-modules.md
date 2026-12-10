@@ -147,3 +147,26 @@ Not done: the PC side's queue (`pcrepo/notices.rs`, producers `approvals.rs`, `c
 the real notices module as a `.wasm` file; wiring `ModuleHost` loading from `<home>/modules` into the desktop and Android start-up;
 the full-app sandbox run (BATTALION_HOME) and its swap proof; the OS-feed carrying module versions. The `wasm` feature is off
 by default, so no shipped build changes yet.
+
+## 13. Slots and settings added after step 7 (backend follow-up)
+
+| Prefix | Served by | Notes |
+|---|---|---|
+| `pcqueue.` | compiled-in `QueueModule` (`armory/pcrepo/noticebus.rs`) | The PC's per-device notice queue (push, pending, ack, queued, drop_device, clear). Producers and the server's fetch/ack call the slot, so a version swap keeps what is waiting. |
+| `pcnotices.` | built in Rust (`armory/pcnotices.rs`) | The phone's fetch/ack of PC notices. Stays built in: it needs network I/O and a wasm module has no imports (decision 4(b), below). |
+| `notices.` | compiled-in 1.0.0 or a signed wasm from `<home>/modules/notices/<ver>/` | The OS notification store: `notices.post`, `notices.list`, `notices.ack`. Capped by `limit` (default 500, oldest first). |
+| `modules.` | `ModulesCap` (permission `os.modules`, no app manifest can name it) | `modules.status`, `modules.swap`, `modules.rollback`. |
+
+**Step 4(b), decided.** `pcnotices.` and `pcqueue.` stay built in. Every notice the PC queue takes (`NoticeBus::push`, which every
+producer goes through) is also posted to `notices.post` (`PcRepo::mirror_notices_to`, `limit` = setting `notices_per_device`), so the
+store holds what the OS shows whichever version serves it, and a swap of either slot loses nothing. No new trust surface: a wasm
+`pcnotices.` would need host imports (`host.http`), which is not built; if it is, it needs a threat note here first.
+
+**Setting `modules.watchMs`** (default 2000, 0 = off): how often the running OS looks in `<home>/modules` for a newer version
+that verifies under the OS key and swaps it in live (`modhost::watch`). A refused folder logs a `not loaded (...)` line and
+changes nothing; a version that was rolled back is not tried again.
+
+**Test helper.** `scripts/install-os-module.ps1` builds `modules/<id>`, signs it with the local test key and drops it into a
+sandbox instance home (it refuses any path that is not a sandbox instance). `-Feature v2|bad` picks the 1.2.0 or the trapping
+build, `-Tamper` and `-NoSign` make the folders the OS must refuse. Android: `scripts/android-dev-build.sh --wasm` (cargo
+feature `battalion-android/wasm`).

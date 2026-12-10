@@ -54,7 +54,7 @@ pub struct Host {
 
 /// OS-GAP-NET-1: the capabilities an app's page reaches (`keystore.*`, `net.*`, `schedule.*`), the same on every device: the keystore
 /// unlocks only on the OS's own sheet, an origin is allowed only on the OS's own sheet, and the OS's one timer wakes the app.
-fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
+fn page_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
     use battalion_host::caps::{KeystoreCap, UnlockPrompter};
     use battalion_host::net::{NetCap, NetSettings, OriginPrompter};
     use battalion_host::schedule::{ScheduleCap, ScheduleSettings, Schedules, Waker};
@@ -71,17 +71,17 @@ fn page_caps(paths: &Paths, vault: &battalion_host::keyvault::KeyVault, grants: 
         Arc::new(ScheduleCap::new(schedules)),
         Arc::new(battalion_host::tools::ToolsCap::new(paths.clone())),
     ];
-    base.into_iter().chain(module_caps(paths)).collect()
+    base.into_iter().chain(module_caps(paths, notices)).collect()
 }
 
 /// OS-MODULES-1: the OS notification store (`notices.*`, a swappable module) and the OS's own control of the module host
 /// (`modules.*`). The modules installed under `<home>/modules` are loaded here, off the UI thread's critical path, and a
 /// signature that does not verify under the OS key never loads.
-fn module_caps(paths: &Paths) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
+fn module_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
     use battalion_host::modhost as boot;
-    use battalion_host::modules::{notices_slot, SwapCap};
+    use battalion_host::modules::SwapCap;
     use std::sync::Arc;
-    let slots = vec![notices_slot(paths)];
+    let slots = vec![notices.clone()];
     let key = crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default();
     if !key.is_empty() {
         for (id, v, r) in boot::boot(paths, &slots, &key) {
@@ -98,11 +98,11 @@ fn module_caps(paths: &Paths) -> Vec<std::sync::Arc<dyn battalion_host::caps::Ca
 /// from now on. OS-GAP-NET-1: also `net.*` (origins the person allows, asked on the OS's own sheet) and `schedule.*` (the OS's one
 /// timer wakes the app); an app's page reaches `keystore.*`, `net.*` and `schedule.*` through the same dispatch (`os_frame_cap`).
 #[cfg(not(target_os = "android"))]
-fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
+fn start_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
     use battalion_host::caps::{CapsServer, CapsSettings, Dispatch, Events};
     use std::sync::Arc;
     let settings = CapsSettings::load(paths);
-    let mut caps = page_caps(paths, vault, grants);
+    let mut caps = page_caps(paths, notices, vault, grants);
     let events = Events::new(settings.max_events);
     // OS-CAPS-2: transfers tell their app their progress (`ssh.progress`) on the same events.
     caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths)).with_events(events.clone())));
@@ -124,10 +124,10 @@ fn start_caps(paths: &Paths, sup: &Supervisor, vault: &battalion_host::keyvault:
 /// PHONE-PICKER-BUG-1 add-on: a phone's apps are pages only (no process parts), so no capability server: the pages' capabilities
 /// (`page_caps`) behind a dispatch of their own, reached through `os_frame_cap` like on the desktop.
 #[cfg(target_os = "android")]
-fn start_caps(paths: &Paths, _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
+fn start_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>, _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
     use battalion_host::caps::{CapsSettings, Dispatch, Events};
     let settings = CapsSettings::load(paths);
-    (None, Some(std::sync::Arc::new(Dispatch::new(page_caps(paths, vault, grants), Events::new(settings.max_events)))))
+    (None, Some(std::sync::Arc::new(Dispatch::new(page_caps(paths, notices, vault, grants), Events::new(settings.max_events)))))
 }
 
 /// OS-BIN-1: at start, off the UI thread: the OS tools folder follows every app's current version (`tools::sync_all`), and the
@@ -166,9 +166,12 @@ impl Host {
         // COLL-SYNC-4: the collections the installed apps declare, read fresh whenever the share server needs them.
         let reg = armory.clone();
         pc_repo.set_collections_source(std::sync::Arc::new(move || reg.collections().unwrap_or_default()));
+        // OS-MODULES-1: the OS notification store; every notice the PC queue takes is mirrored into it.
+        let notices = battalion_host::modules::notices_slot(&paths);
+        pc_repo.mirror_notices_to(notices.clone());
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
-        let (caps, cap_dispatch) = start_caps(&paths, &sup, &vault, &net_grants);
+        let (caps, cap_dispatch) = start_caps(&paths, &notices, &sup, &vault, &net_grants);
         start_tools(&paths);
         Host {
             pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants }
