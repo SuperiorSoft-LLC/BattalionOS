@@ -112,3 +112,21 @@ verifies it, installs under `<home>/modules/<id>/<version>/`, loads it, and the 
 - wasmi + core-wasm JSON ABI, not wasmtime/WIT. EXPENSIVE to reverse once third parties ship modules: the ABI freezes at the first release. Keep it at ~6 functions.
 - Not splitting crates yet. Cheap to reverse.
 - Notifications first, Sync second.
+
+## 11. Prior art: Infantry AI's plugin host, and what we may reuse (PM review 2026-12-10)
+
+Infantry AI (separate repo, Apache-2.0) has `infantry-plugin-host` (wasmtime 50, component model, WASI 0.2, grants as linker
+entries, a breaker `Guard`, hot swap where the old version drains in a retire thread) and `infantry-plugin-wit` (a frozen,
+additive-only ABI). Same ideas as section 6; its host is the proof that drain-swap works with wasmtime.
+- **Licensing:** its crates are Apache-2.0, wasmtime is Apache-2.0 WITH LLVM-exception, wasmi is MIT/Apache-2.0. BOS core is
+  MPL-2.0. Apache-2.0 code may be included in an MPL-2.0 work (keep the notices and SPDX headers; the file stays Apache-2.0).
+  So reuse is allowed on licence. Not allowed on dependencies: `infantry-plugin-host` depends on `infantry-core` (its event bus,
+  settings) and the Infantry WIT world; BOS must not depend on the Infantry repo. So: copy ideas and small pieces
+  (the retire/drain thread, the strike/cooldown guard shape), never the crate. No path or git dependency on Infantry.
+- **Runtime, after PM approval:** the lead is wasmtime (same engine as the prior art; component model optional). The Android
+  question becomes the spike the PM approved: wasmtime's Pulley interpreter or `.cwasm` precompiled per target, no JIT. If the
+  spike fails (size, W^X), the fallback is wasmi (section 4). The ABI in section 4 (core wasm, JSON in/out, six functions)
+  works on both, which is why it was chosen; this keeps the engine swappable behind it. Section 10's wasmi line is amended: the
+  lead engine is wasmtime pending the spike, wasmi the fallback; step 0 (trait objects, `modules/`) is built and tested.
+- **Approved by the PM:** Notifications first, the bus as `Capability`/`Dispatch` (the "Bus::call" of the Infantry doc is
+  `Dispatch::call` here), WASM lead with trait-object step 0, the Android Pulley/.cwasm spike.
