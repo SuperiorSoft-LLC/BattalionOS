@@ -139,6 +139,10 @@ jobs:
           # package.json, so CI runs the Tauri CLI through cargo (cargo-tauri, installed above), not pnpm.
           sed -i 's/val executable = """pnpm"""/val executable = """cargo"""/' gen/android/buildSrc/src/main/java/org/battalionos/os/kotlin/BuildTask.kt
           grep -q 'val executable = """cargo"""' gen/android/buildSrc/src/main/java/org/battalionos/os/kotlin/BuildTask.kt
+          # 216582d4 (version string): package_info() is compiled from tauri.conf.json; --config only reached Gradle's versionName,
+          # so the OS called itself 0.1.0 (X-Battalion-Client, the PC's Connections, app compat). Stamp the file itself.
+          jq --arg v "$VERSION" '.version = $v' tauri.conf.json > "$RUNNER_TEMP/tauri.conf.json" && mv "$RUNNER_TEMP/tauri.conf.json" tauri.conf.json
+          grep -q "\"version\": \"$VERSION\"" tauri.conf.json
           cfg="{\"version\":\"$VERSION\",\"bundle\":{\"android\":{\"versionCode\":$VERSION_CODE}}}"
           # ANDROID-CI-CACHE-1: up to 3 tries, 60 s apart, retried ONLY when the log shows a Maven 429.
           for try in 1 2 3; do
