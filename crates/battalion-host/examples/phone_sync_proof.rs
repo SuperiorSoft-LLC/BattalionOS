@@ -57,8 +57,13 @@ fn main() {
         use sha2::Digest;
         format!("{:x}", sha2::Sha256::digest(&package))
     };
-    let requires = serde_json::json!([{"api": "bos.collections", "version": "1.0.0"}]);
-    std::fs::write(dir.join("stable.json"), serde_json::json!({"version": version, "contract": 1, "requires": requires, "platforms": {"android-aarch64": {"url": file, "signature": sig, "size": package.len(), "sha256": sha}}}).to_string()).unwrap();
+    // The feed's compat fields, as the real feed of that version has them (`--feed-extra '{"engines":{...}}'`); default 0.4.2's.
+    let extra: serde_json::Value = arg(&args, "--feed-extra").map(|t| serde_json::from_str(&t).expect("--feed-extra is JSON")).unwrap_or_else(|| serde_json::json!({"requires": [{"api": "bos.collections", "version": "1.0.0"}]}));
+    let mut feed = serde_json::json!({"version": version, "contract": 1, "platforms": {"android-aarch64": {"url": file, "signature": sig, "size": package.len(), "sha256": sha}}});
+    for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+        feed[k] = v;
+    }
+    std::fs::write(dir.join("stable.json"), feed.to_string()).unwrap();
     let catalog = serde_json::json!({"schema": 2, "apps": [{"id": app, "name": name, "publicKey": key.public_line(), "contract": {"min": 1, "max": 1}, "channels": {"stable": format!("apps/{app}/stable.json")}, "platforms": ["android-aarch64"]}]});
     std::fs::write(my.join("catalog.json"), catalog.to_string()).unwrap();
 
