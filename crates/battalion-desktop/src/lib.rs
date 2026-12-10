@@ -7,6 +7,7 @@ pub mod armory_calls;
 pub mod badge;
 pub mod events;
 pub mod frame_calls;
+pub mod home_guard;
 pub mod instance;
 pub mod launch;
 pub mod update_helper;
