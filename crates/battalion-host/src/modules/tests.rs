@@ -36,7 +36,7 @@ fn slot(m: Arc<dyn Module>, s: ModuleSettings) -> Arc<Slot> {
     Slot::new("x.", None, m, s).unwrap()
 }
 fn quick() -> ModuleSettings {
-    ModuleSettings { drain_ms: 300, swap_wait_ms: 1000, rollback_ms: 60_000, max_errors: 2 }
+    ModuleSettings { drain_ms: 300, swap_wait_ms: 1000, rollback_ms: 60_000, max_errors: 2, ..ModuleSettings::default() }
 }
 
 #[test]

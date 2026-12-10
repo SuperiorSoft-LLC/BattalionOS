@@ -10,6 +10,8 @@
 
 pub mod manifest;
 pub mod notices;
+#[cfg(feature = "wasm")]
+pub mod wasm;
 
 use crate::caps::{Caller, CapError, Capability};
 use crate::Paths;
@@ -33,11 +35,15 @@ pub struct ModuleSettings {
     pub rollback_ms: u64,
     /// Errors (or traps) of the new version inside the window that trigger the rollback.
     pub max_errors: usize,
+    /// The most work one wasm call may do (wasmtime fuel units).
+    pub wasm_fuel: u64,
+    /// The most memory a wasm module may grow to (MiB).
+    pub wasm_memory_mb: usize,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, wasm_fuel: 200_000_000, wasm_memory_mb: 64 }
     }
 }
 
