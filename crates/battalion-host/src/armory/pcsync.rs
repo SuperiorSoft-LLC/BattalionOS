@@ -326,6 +326,26 @@ pub fn not_now(paths: &Paths, pc: &str, slug: &str) {
 /// One round of `slug` with PC `pc`. `force` ("Sync now") ignores the back-off. Only a granted collection moves data; a
 /// pending one is asked again first (the PC may have answered since).
 pub fn round(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Outcome {
+    let o = round_inner(paths, pc, slug, force, now);
+    // SYNC-LIVE-1: the round's result in `logs/sync.log` (nothing for a skipped round).
+    use collsync::synclog as log;
+    let keep = collsync::Settings::load(paths).log_lines;
+    if o.pulled > 0 {
+        log::append(paths, keep, pc, slug, log::PULL, &format!("{} records", o.pulled));
+    }
+    if o.pushed > 0 {
+        log::append(paths, keep, pc, slug, log::PUSH, &format!("{} records", o.pushed));
+    }
+    if !o.conflicts.is_empty() {
+        log::append(paths, keep, pc, slug, log::CONFLICT, &format!("{} need a pick", o.conflicts.len()));
+    }
+    if matches!(o.state.as_str(), state::OFFLINE | state::ERROR | state::WRONG_PC | state::OLD_PC | state::UNPAIRED) {
+        log::append(paths, keep, pc, slug, log::ERROR, o.message.as_deref().unwrap_or(&o.state));
+    }
+    o
+}
+
+fn round_inner(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Outcome {
     let settings = collsync::Settings::load(paths);
     let link = link_of(paths, pc, slug);
     if !force && link.next_try > now {

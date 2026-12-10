@@ -257,7 +257,9 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     }
     // COLL-SYNC-4: the collections the person allowed this device (reads and the record writes of a sync).
     if req.path == super::collections::PREFIX || req.path.starts_with(&format!("{}/", super::collections::PREFIX)) {
-        return shared.collection_route(&device, req);
+        let resp = shared.collection_route(&device, req);
+        log_collection_call(&shared.paths, &device, req, resp.status);
+        return resp;
     }
     if req.method != "GET" {
         return error(405, "read-only: use GET");
@@ -461,4 +463,25 @@ mod tests {
         assert_eq!((p.path.as_str(), p.query.as_str(), p.body.len()), ("/v1/collections/things/push", "a=1", MAX_PAIR_BODY + 1));
         assert!(read_request(&mut push.as_bytes(), &mut Vec::new(), 1024, MAX_PAIR_BODY).is_err());
     }
+}
+
+/// SYNC-LIVE-1: one line of `logs/sync.log` per data call a phone makes (pull, push, resolve) and per refused call.
+fn log_collection_call(paths: &crate::paths::Paths, device: &str, req: &Request, status: u16) {
+    use crate::collsync::synclog as log;
+    let rest = req.path.strip_prefix(super::collections::PREFIX).unwrap_or("");
+    let parts: Vec<&str> = rest.split('/').collect();
+    let (slug, op) = match parts.as_slice() {
+        ["", slug, op] => (*slug, *op),
+        ["", "request"] => ("", "request"),
+        _ => return,
+    };
+    let kind = match (req.method.as_str(), op, status) {
+        (_, _, s) if s >= 400 => log::ERROR,
+        ("GET", "changes" | "heads", _) => log::PULL,
+        ("POST", "push" | "keep", _) => log::PUSH,
+        ("POST", "resolve", _) => log::CONFLICT,
+        _ => return,
+    };
+    let keep = crate::collsync::Settings::load(paths).log_lines;
+    log::append(paths, keep, device, slug, kind, &format!("{} {op} -> {status}", req.method));
 }

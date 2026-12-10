@@ -22,6 +22,7 @@ mod memory;
 mod migrate;
 mod rev;
 pub mod serve;
+pub mod synclog;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +61,8 @@ pub struct Settings {
     pub retry_base_ms: u64,
     /// COLL-SYNC-5 (phone): the longest wait between automatic rounds after failures.
     pub retry_max_ms: u64,
+    /// SYNC-LIVE-1: the lines kept in `logs/sync.log` (the activity list of Settings > Sync).
+    pub log_lines: usize,
 }
 
 impl Default for Settings {
@@ -74,6 +77,7 @@ impl Default for Settings {
             max_revisions: 20,
             retry_base_ms: 30_000,
             retry_max_ms: 15 * 60_000,
+            log_lines: 200,
         }
     }
 }

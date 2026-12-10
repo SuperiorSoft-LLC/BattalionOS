@@ -5,7 +5,7 @@ import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button, EmptyState, Field, Switch } from "../kit";
 import { PickSheet } from "./PickSheet";
-import { consentOn, linkLine, linkOn, needPickText, pcConsentText, recordName, SHARE_HINT, SHARE_LABEL, type SyncApi, type SyncDeleted, type SyncLink, type SyncStatus } from "./sync";
+import { consentOn, linkLine, linkOn, needPickText, pcConsentText, recordName, seenText, SHARE_HINT, SHARE_LABEL, type SyncApi, type SyncDeleted, type SyncLink, type SyncStatus } from "./sync";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -78,6 +78,26 @@ export function SyncSettings({ api }: { api: SyncApi }) {
           <Deleted api={api} slug={c.slug} refresh={refresh} />
         </div>
       ))}
+      {status.enabled !== false && !!status.connections?.length && (
+        <div className="rounded-lg border bg-card p-3" aria-label="Connections">
+          <div className="font-medium">Connections</div>
+          {status.connections.map((c) => (
+            <div key={c.id} className="text-xs text-muted-foreground" data-sync-connection={c.id}>
+              {c.name} · {c.client ?? "version unknown"} · {seenText(c.lastSeen, now)}{c.doing ? ` · ${c.doing}` : ""}
+            </div>
+          ))}
+        </div>
+      )}
+      {status.enabled !== false && !!status.log?.length && (
+        <div className="rounded-lg border bg-card p-3" aria-label="Sync activity">
+          <div className="font-medium">Sync activity</div>
+          <div className="max-h-48 overflow-auto font-mono text-xs text-muted-foreground">
+            {[...status.log].reverse().map((l, i) => (
+              <div key={i} data-sync-log={l.kind}>{new Date(l.at).toLocaleTimeString()} · {l.device} · {l.slug || "-"} · {l.kind} · {l.detail}</div>
+            ))}
+          </div>
+        </div>
+      )}
       {pick && <PickSheet api={api} {...pick} onClose={() => setPick(null)} onChanged={refresh} />}
     </div>
   );

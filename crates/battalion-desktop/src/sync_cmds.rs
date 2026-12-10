@@ -84,7 +84,22 @@ pub async fn os_sync_status(window: WebviewWindow, host: State<'_, Host>) -> R<V
                 (count > 0).then(|| json!({"peer": collsync::MIGRATION_PEER, "slug": slug, "title": title, "conflicts": count}))
             })
             .collect();
-        json!({"phone": phone, "pc": {"share": pc.share().collections, "consents": consents}, "migrations": migrations, "migrationPicks": migration_picks})
+        // SYNC-LIVE-1: Connections (each paired device, its client string, last seen, what it did last) and the activity log.
+        let sync_on = collsync::Settings::load(&paths).enabled;
+        let log = if sync_on { collsync::synclog::read(&paths) } else { Vec::new() };
+        let recent = collsync::now_ms().saturating_sub(30_000);
+        let connections: Vec<Value> = if sync_on {
+            pc.devices()
+                .into_iter()
+                .map(|d| {
+                    let doing = log.iter().rev().find(|l| l["device"] == d.id.as_str() && l["at"].as_u64().unwrap_or(0) >= recent && (l["kind"] == "pull" || l["kind"] == "push")).map(|l| format!("{}ing {}", l["kind"].as_str().unwrap_or(""), l["slug"].as_str().unwrap_or("")));
+                    json!({"id": d.id, "name": d.name, "client": d.client, "lastSeen": d.last_seen, "doing": doing})
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        json!({"enabled": sync_on, "connections": connections, "log": log, "phone": phone, "pc": {"share": pc.share().collections, "consents": consents}, "migrations": migrations, "migrationPicks": migration_picks})
     })
     .await
 }

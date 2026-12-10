@@ -183,6 +183,8 @@ pub struct DeviceView {
     pub has_key: bool,
     /// OS-APPROVE-REMOTE-1: "Approve app requests from this phone".
     pub approve_requests: bool,
+    /// SYNC-LIVE-1: the client string the phone last sent (its OS version).
+    pub client: Option<String>,
 }
 
 /// REMOTE-APPROVE-1: a key registration the PC refused.
@@ -285,7 +287,7 @@ impl Devices {
     }
 
     pub fn views(&self) -> Vec<DeviceView> {
-        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen, approve_installs: d.gate(super::approvals::Gate::Installs), has_key: d.approve_key.is_some(), approve_requests: d.approve_requests }).collect()
+        self.list.iter().map(|d| DeviceView { id: d.id.clone(), name: d.name.clone(), paired_at: d.paired_at, last_seen: d.last_seen, approve_installs: d.gate(super::approvals::Gate::Installs), has_key: d.approve_key.is_some(), approve_requests: d.approve_requests, client: d.client.clone() }).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&Device> {

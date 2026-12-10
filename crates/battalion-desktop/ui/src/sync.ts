@@ -15,7 +15,11 @@ export interface SyncLink {
 export interface SyncConsent { deviceId: string; deviceName: string; slug: string; title: string; state: string; records: number; at: number }
 /** COLL-SYNC-9: a collection whose one-time migration kept records that still need a pick (the pick sheet's `peer` is "migration"). */
 export interface MigrationPick { peer: string; slug: string; title: string; conflicts: number }
-export interface SyncStatus { phone: SyncLink[]; pc: { share: boolean; consents: SyncConsent[] }; migrations: unknown; migrationPicks?: MigrationPick[] }
+/** SYNC-LIVE-1: one paired device on the Connections list: its OS version (client string), last seen, what it is doing now. */
+export interface SyncConnection { id: string; name: string; client: string | null; lastSeen: number | null; doing: string | null }
+/** SYNC-LIVE-1: one line of logs/sync.log. */
+export interface SyncLogLine { at: number; device: string; slug: string; kind: "pull" | "push" | "conflict" | "error"; detail: string }
+export interface SyncStatus { enabled?: boolean; connections?: SyncConnection[]; log?: SyncLogLine[]; phone: SyncLink[]; pc: { share: boolean; consents: SyncConsent[] }; migrations: unknown; migrationPicks?: MigrationPick[] }
 /** One record that needs a pick: both versions whole, and the field labels of collection.json. */
 export interface SyncConflict { id: string; mine: Record<string, unknown> | null; theirs: Record<string, unknown> | null; labels: Record<string, string> }
 export interface SyncDeleted { id: string; values: Record<string, unknown> | null }
@@ -116,3 +120,13 @@ export function pickCall(c: SyncConflict, peer: string, slug: string, pick: Pick
 
 /** The total that needs a pick on this device, for the notice "N need a pick". */
 export const totalConflicts = (s: SyncStatus): number => s.phone.reduce((n, l) => n + l.conflicts, 0) + (s.migrationPicks ?? []).reduce((n, m) => n + m.conflicts, 0);
+
+/** "online" within two minutes of the last request, else "last seen 5 min ago" / "never seen". */
+export function seenText(at: number | null | undefined, now: number): string {
+  if (!at) return "never seen";
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 120) return "online";
+  if (s < 3600) return `last seen ${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `last seen ${Math.floor(s / 3600)} h ago`;
+  return `last seen ${Math.floor(s / 86400)} d ago`;
+}
