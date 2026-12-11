@@ -177,7 +177,7 @@ path leaves the folder (symlink, junction), checks the `Host` header (rebinding)
 
 `capabilities/main.json` (label `main`): every command. `capabilities/app.json` (label `app-*`, remote
 URL `http://127.0.0.1:*/*`): `os_window_info`, `os_app_status`, `os_app_health`, `os_close_app_window`, `os_badge`, `os_show_desktop`.
-`capabilities/login.json` (label `login`): `os_window_info`, `os_login_done`, `os_login_users`, `os_login_submit`.
+`capabilities/login.json` (label `login`): `os_window_info`, `os_login_done`, `os_login_users`, `os_login_submit`, `os_login_guest`.
 Every command checks the label again in Rust: an `app-a` window cannot act on app `b`.
 
 ## Commands (all `async`; blocking work runs on a blocking thread; errors are strings)
@@ -235,6 +235,8 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 | `os_users_add` | `id`, `name`, `role` | main, `os.users.manage` | UR-8A: adds a person (`id` a valid slug, not taken; `name` 1 to 64 characters; `role` a role of `etc/roles.json`, never `owner`). Refused on a home never migrated. `{id, name, role, hasPassword}` |
 | `os_users_remove` | `id`, `wipe?` | main, `os.users.manage` | UR-8A: removes the record and their sign-in secrets. Their `users/<id>/` data is kept unless `wipe` is true. Never the owner, never yourself, never the last person holding `os.users.manage` |
 | `os_users_set_role` | `id`, `role` | main, `os.users.manage` | UR-8A: another role for a person. The owner's role is fixed and `owner` is not assignable; the last holder of `os.users.manage` cannot lose it |
+| `os_users_password_set` | `id`, `password` | main, `os.users.manage` | UR-FIX-1: an owner or admin sets or resets another person's password (argon2id through the password provider, `login.minPasswordChars` applies). Only the owner sets the owner's; a guest has none. Never logs or returns the secret. |
+| `os_login_guest` | none | login | UR-FIX-1: the Guest button: signs the guest in with no password. Only while `login.guestEnabled` is on and only on a local transport (the same rule as `auto`); the one `guest` record is made on first use. The guest's `users/<id>/` is wiped when another person signs in over them. `{user}` |
 | `os_guest_set` | `enabled` | main, `os.users.manage` | UR-8A: `login.guestEnabled`. `{guestEnabled}`. A guest's `users/<id>/` tree is wiped when they sign out (a sign-in of another person at the login window); the record stays |
 | `os_users_backups_list` | - | main, `os.users.manage` | UR-8B: the UR-2 migration backups under `backup/`, newest first: `[{name, timestamp, size}]` (`name` = `user-migration-<ms>`, `timestamp` ms, `size` bytes). Other folders are not listed |
 | `os_users_backup_delete` | `name` | main, `os.users.manage` | UR-8B: deletes one backup folder. Only `user-migration-<digits>` directly under `backup/`; a path, `..`, a link, a file or any other name is refused. Nothing deletes a backup by itself |

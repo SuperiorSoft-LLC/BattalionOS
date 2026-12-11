@@ -5,7 +5,7 @@
 // (`os.users.manage`); a refusal shows as the card's error.
 import { useCallback, useEffect, useState } from "react";
 import { Button, Chip, ConfirmBlock, Field, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from "../kit";
-import { ASSIGNABLE_ROLES, canEdit, isOwner, roleChoices, sortUsers, uniqueId, formatSize, type BackupRow, type UserRow, type UsersApi } from "./users";
+import { ASSIGNABLE_ROLES, canEdit, canSetPassword, isOwner, roleChoices, sortUsers, uniqueId, formatSize, type BackupRow, type UserRow, type UsersApi } from "./users";
 
 export function UsersSettings({ api }: { api: UsersApi }) {
   const [rows, setRows] = useState<UserRow[] | null>(null);
@@ -16,6 +16,8 @@ export function UsersSettings({ api }: { api: UsersApi }) {
   const [role, setRole] = useState<string>("user");
   const [removing, setRemoving] = useState<UserRow | null>(null);
   const [wipe, setWipe] = useState(false);
+  const [pwFor, setPwFor] = useState<UserRow | null>(null);
+  const [pw, setPw] = useState("");
   const [backups, setBackups] = useState<BackupRow[]>([]);
   const [deleting, setDeleting] = useState<BackupRow | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +47,7 @@ export function UsersSettings({ api }: { api: UsersApi }) {
                   <SelectTrigger size="sm" aria-label={`Role of ${u.name}`} className="w-28"><SelectValue /></SelectTrigger>
                   <SelectContent>{roleChoices(u.role).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
                 </Select>
+                {canSetPassword(u, me) && <Button size="sm" variant="outline" onClick={() => (setPw(""), setPwFor(u))} aria-label={`Set password of ${u.name}`} data-user-password>{u.hasPassword ? "Reset password" : "Set password"}</Button>}
                 <Button size="sm" variant="outline" onClick={() => (setWipe(false), setRemoving(u))} aria-label={`Remove ${u.name}`} data-user-remove>Remove</Button>
               </span>
             ) : (
@@ -58,6 +61,12 @@ export function UsersSettings({ api }: { api: UsersApi }) {
           onConfirm={() => { const u = removing; setRemoving(null); void run(api.remove(u.id, wipe)); }}
           text={<span className="flex flex-col gap-2">Remove {removing.name}? They can no longer sign in.
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={wipe} onChange={(e) => setWipe(e.target.checked)} data-user-wipe /> Also delete their data</label></span>} />
+      )}
+      {pwFor && (
+        <ConfirmBlock label="Set password" confirm="Set password" onCancel={() => (setPw(""), setPwFor(null))}
+          onConfirm={() => { const u = pwFor, p = pw; if (!p) return; setPw(""); setPwFor(null); void run(api.setPassword(u.id, p)); }}
+          text={<span className="flex flex-col gap-2">New password for {pwFor.name}. They use it at their next sign-in.
+            <Input type="password" value={pw} aria-label="New password" autoComplete="new-password" data-user-password-field onChange={(e) => setPw(e.target.value)} /></span>} />
       )}
       <Field id="users-add" label="Add a person" hint="They sign in with their own name; set their password at first sign-in.">
         <div className="flex flex-wrap items-center gap-2">

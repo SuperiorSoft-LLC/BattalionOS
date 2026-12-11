@@ -4,7 +4,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { UsersSettings } from "../src/UsersSettings";
-import { canEdit, formatSize, roleChoices, slugFor, sortUsers, uniqueId, type UserRow, type UsersApi } from "../src/users";
+import { canEdit, canSetPassword, formatSize, roleChoices, slugFor, sortUsers, uniqueId, type UserRow, type UsersApi } from "../src/users";
 
 const row = (id: string, role: string, name = id): UserRow => ({ id, name, role, hasPassword: false });
 
@@ -36,7 +36,7 @@ describe("who can be changed", () => {
 describe("the card", () => {
   it("says it is reading before the list arrives", () => {
     const never = new Promise<never>(() => {});
-    const api: UsersApi = { list: () => never, add: () => never, remove: () => never, setRole: () => never, setGuest: () => never, loginStatus: () => never, setLogin: () => never, backups: () => never, deleteBackup: () => never };
+    const api: UsersApi = { list: () => never, add: () => never, remove: () => never, setRole: () => never, setPassword: () => never, setGuest: () => never, loginStatus: () => never, setLogin: () => never, backups: () => never, deleteBackup: () => never };
     expect(renderToStaticMarkup(h(UsersSettings, { api }))).toContain("Reading…");
   });
 });
@@ -46,5 +46,15 @@ describe("the backups row", () => {
     expect(formatSize(0)).toBe("0 B");
     expect(formatSize(1536)).toBe("1.5 KB");
     expect(formatSize(5 * 1024 * 1024)).toBe("5.0 MB");
+  });
+});
+
+describe("UR-FIX-1: set password", () => {
+  it("is offered for anyone editable but a guest, never the owner or oneself", () => {
+    expect(canSetPassword(row("kim", "user"), "owner")).toBe(true);
+    expect(canSetPassword(row("kim", "admin"), "owner")).toBe(true);
+    expect(canSetPassword(row("g", "guest"), "owner")).toBe(false);
+    expect(canSetPassword(row("owner", "owner"), "kim")).toBe(false);
+    expect(canSetPassword(row("kim", "user"), "kim")).toBe(false);
   });
 });

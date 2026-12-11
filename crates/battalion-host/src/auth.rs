@@ -23,6 +23,8 @@ use zeroize::Zeroizing;
 
 /// The password provider's id (the `provider` of its `auth` entry).
 pub const PASSWORD: &str = "password";
+/// UR-FIX-1: the passwordless guest sign-in ([`sign_in_guest`]); not a provider, nothing is enrolled.
+pub const GUEST: &str = "guest";
 
 /// What a person presents. Never printed (Debug is redacted) and wiped on drop.
 #[non_exhaustive]
@@ -321,6 +323,23 @@ pub fn sign_in(paths: &SystemPaths, providers: &Providers, uid: &UserId, provide
     }
     p.verify(&Ctx { paths, users: &users, transport }, uid, credential)?;
     Principal::of(&users, &roles, uid, provider).map_err(AuthError::SignIn)
+}
+
+/// UR-FIX-1: sign a guest in with no password. Only on a local transport and only while `login.guestEnabled` is on (doc 8.3, the
+/// same rule as `auto`); the record's role must be `guest`. Anyone else must use a real method.
+pub fn sign_in_guest(paths: &SystemPaths, uid: &UserId, transport: Transport) -> Result<Principal, AuthError> {
+    if transport != Transport::Local {
+        return Err(AuthError::SignIn(SignInError::NotLocal));
+    }
+    let (users, roles) = load(paths)?;
+    if !users.login.guest_enabled {
+        return Err(AuthError::SignIn(SignInError::GuestOff));
+    }
+    let rec = &users.users[record_index(&users, uid)?];
+    if rec.role != userreg::GUEST_ROLE {
+        return Err(AuthError::Wrong);
+    }
+    Principal::of(&users, &roles, uid, GUEST).map_err(AuthError::SignIn)
 }
 
 /// What [`reset_login`] did.

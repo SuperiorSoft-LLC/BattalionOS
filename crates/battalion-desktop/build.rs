@@ -29,6 +29,8 @@ const COMMANDS: &[&str] = &[
     "os_users_add",
     "os_users_remove",
     "os_users_set_role",
+    "os_users_password_set",
+    "os_login_guest",
     "os_guest_set",
     // UR-8B: the migration backups (main, `os.users.manage`).
     "os_users_backups_list",

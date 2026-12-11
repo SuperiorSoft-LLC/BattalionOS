@@ -239,7 +239,7 @@ desktop and cannot be closed until a sign-in; `os_lock`, `os_login_status`, `os_
 the OS unlocking does not unlock it. `bos-app users reset-login <uid>`: login off, `defaultUser` = `<uid>`, no secret read or
 changed. UR-8A (`usermgmt.rs`): `os_users_list`, `os_users_add`, `os_users_remove` (`wipe?`), `os_users_set_role`, `os_guest_set`, all main and
 `os.users.manage`; the owner is never removed or re-roled, the last holder of `os.users.manage` stays, and a guest's `users/<id>/` is wiped when
-another person signs in over them. UR-8B: `os_users_backups_list` and `os_users_backup_delete` (only `backup/user-migration-<ts>`), `os_login_status` carries `guestEnabled`. Not built: the idle lock (`login.lockAfterMs`), the Settings card (UR-8).
+another person signs in over them. UR-8B: `os_users_backups_list` and `os_users_backup_delete` (only `backup/user-migration-<ts>`), `os_login_status` carries `guestEnabled`. UR-FIX-1: `os_users_password_set` (admin sets another person's password; only the owner sets the owner's), `os_login_guest` (passwordless guest sign-in, local transport only and only with `login.guestEnabled`), `users.json` `created` is milliseconds everywhere (seconds read on load are scaled). Not built: the idle lock (`login.lockAfterMs`), the Settings card (UR-8).
 
 ## 5. Browser-ready (not built; nothing here may block it)
 

@@ -114,7 +114,18 @@ impl Roles {
 
 /// Load `etc/users.json`. A missing file is the default (one owner); a damaged one is an error, never silently replaced.
 pub fn load_users(paths: &SystemPaths) -> std::io::Result<Users> {
-    Ok(store::read_json::<Users>(&paths.users_json())?.unwrap_or_default())
+    let mut users = store::read_json::<Users>(&paths.users_json())?.unwrap_or_default();
+    for u in &mut users.users {
+        u.created = created_ms(u.created);
+    }
+    Ok(users)
+}
+
+/// UR-FIX-1: `created` is milliseconds since the epoch everywhere. An older record may hold seconds (UR-8A wrote them); a value
+/// that is a plausible Unix-seconds time (2001 to 5138) is read as seconds and scaled, anything else is already milliseconds
+/// (or the unset 0). The file is rewritten in ms the next time the registry is saved.
+pub fn created_ms(v: u64) -> u64 {
+    if (1_000_000_000..100_000_000_000).contains(&v) { v * 1000 } else { v }
 }
 pub fn save_users(paths: &SystemPaths, users: &Users) -> std::io::Result<()> {
     store::write_json(&paths.users_json(), users)

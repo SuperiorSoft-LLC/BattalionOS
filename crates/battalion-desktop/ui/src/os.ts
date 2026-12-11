@@ -478,6 +478,7 @@ export const hostOs: Os = {
     add: (id, name, role) => call<UserRow>("os_users_add", { id, name, role }),
     remove: (id, wipe) => call<void>("os_users_remove", { id, wipe: !!wipe }),
     setRole: (id, role) => call<void>("os_users_set_role", { id, role }),
+    setPassword: (id, password) => call<void>("os_users_password_set", { id, password }),
     setGuest: (enabled) => call<{ guestEnabled: boolean }>("os_guest_set", { enabled }).then((r) => r.guestEnabled),
     loginStatus: () => call<{ enabled: boolean; user: string; guestEnabled?: boolean }>("os_login_status"),
     setLogin: (enabled) => call<{ enabled: boolean }>("os_login_set", { enabled }),

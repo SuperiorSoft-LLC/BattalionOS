@@ -10,6 +10,8 @@ export interface UsersApi {
   /** Their data is kept unless `wipe`. */
   remove(id: string, wipe?: boolean): Promise<void>;
   setRole(id: string, role: string): Promise<void>;
+  /** `os_users_password_set`: set or reset another person's password (UR-FIX-1). */
+  setPassword(id: string, password: string): Promise<void>;
   /** Returns whether guest sign-in is now on. */
   setGuest(enabled: boolean): Promise<boolean>;
   /** `os_login_status`: login on/off and who is signed in; `guestEnabled` when the host reports it. */
@@ -54,6 +56,9 @@ export const roleChoices = (current: string): string[] => (ASSIGNABLE_ROLES.incl
 
 /** Whether the row may be removed or have its role changed: never the owner's, and never the signed-in person's own row. */
 export const canEdit = (u: UserRow, me: string): boolean => !isOwner(u) && u.id !== me;
+
+/** Whether the row offers "Set password": anyone the card can edit except a guest (a guest signs in without a password). */
+export const canSetPassword = (u: UserRow, me: string): boolean => canEdit(u, me) && u.role !== "guest";
 
 /** Owner first, then by name. */
 export const sortUsers = (rows: UserRow[]): UserRow[] => [...rows].sort((a, b) => Number(isOwner(b)) - Number(isOwner(a)) || a.name.localeCompare(b.name));

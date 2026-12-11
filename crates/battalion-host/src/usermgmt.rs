@@ -127,6 +127,22 @@ pub fn set_role(paths: &SystemPaths, id: &str, role: &str) -> Result<(), String>
     Ok(())
 }
 
+/// UR-FIX-1: set or reset `id`'s password (argon2id through the password provider, `login.minPasswordChars` applies). The caller
+/// has checked `os.users.manage`; here: only the owner sets the owner's password, and a guest has none (they sign in without).
+pub fn set_password(paths: &SystemPaths, providers: &Providers, actor: &str, id: &str, password: &str) -> Result<(), String> {
+    need_migrated(paths)?;
+    let uid = UserId::new(id).map_err(|_| format!("'{id}' is not a valid user id"))?;
+    if uid.is_owner() && actor != OWNER_ID {
+        return Err("only the owner sets the owner's password".into());
+    }
+    let (users, _) = load(paths).map_err(|e| e.to_string())?;
+    let rec = users.users.iter().find(|u| u.id == id).ok_or_else(|| AuthError::UnknownUser(id.to_string()).to_string())?;
+    if rec.role == GUEST_ROLE {
+        return Err("a guest signs in without a password".into());
+    }
+    auth::enroll(paths, providers, &uid, PASSWORD, &auth::Credential::secret(password)).map_err(|e| e.to_string())
+}
+
 /// `login.guestEnabled`: the shipped `guest` role can sign in only while this is on.
 pub fn set_guest(paths: &SystemPaths, enabled: bool) -> Result<bool, String> {
     need_migrated(paths)?;
@@ -136,6 +152,23 @@ pub fn set_guest(paths: &SystemPaths, enabled: bool) -> Result<bool, String> {
         save(paths, &users)?;
     }
     Ok(enabled)
+}
+
+/// UR-FIX-1: the id of the guest record, made on first use (`guest-1`, role `guest`, no sign-in method). The first record whose
+/// role is `guest` is the one used again, so guest sign-ins do not pile up records; the data under it is wiped at sign-out.
+pub fn ensure_guest(paths: &SystemPaths, now: u64) -> Result<String, String> {
+    need_migrated(paths)?;
+    let (mut users, _) = load(paths).map_err(|e| e.to_string())?;
+    if let Some(g) = users.users.iter().find(|u| u.role == GUEST_ROLE) {
+        return Ok(g.id.clone());
+    }
+    let id = "guest-1".to_string();
+    if users.users.iter().any(|u| u.id == id) {
+        return Err("the id 'guest-1' is taken by a person who is not a guest".into());
+    }
+    users.users.push(UserRecord { id: id.clone(), name: "Guest".into(), role: GUEST_ROLE.into(), created: now, auth: vec![] });
+    save(paths, &users)?;
+    Ok(id)
 }
 
 /// Is `id` a person whose role is `guest`?
@@ -293,6 +326,83 @@ mod tests {
         assert!(set_role(&p, "kim", "user").is_err());
         set_role(&p, "sam", "admin").unwrap();
         remove(&p, &ps, "kim", false, "sam").unwrap();
+    }
+    #[test]
+    fn admin_sets_another_persons_password_and_they_sign_in() {
+        use crate::auth::{sign_in, Credential, PASSWORD};
+        use crate::Transport;
+        let (_d, p) = home("pwset");
+        let ps = Providers::shipped();
+        add(&p, "alice", "Alice", "user", 1).unwrap();
+        add(&p, "kim", "Kim", "admin", 1).unwrap();
+        let alice = UserId::new("alice").unwrap();
+        assert!(sign_in(&p, &ps, &alice, PASSWORD, &Credential::secret("hunter2hunter2"), Transport::Local).is_err(), "no password yet");
+        set_password(&p, &ps, "kim", "alice", "hunter2hunter2").unwrap();
+        assert!(list(&p, &ps).unwrap().iter().find(|r| r.id == "alice").unwrap().has_password);
+        let who = sign_in(&p, &ps, &alice, PASSWORD, &Credential::secret("hunter2hunter2"), Transport::Local).unwrap();
+        assert_eq!(who.uid.as_str(), "alice");
+        // A reset replaces the old one.
+        set_password(&p, &ps, "kim", "alice", "another-pass-9").unwrap();
+        assert!(sign_in(&p, &ps, &alice, PASSWORD, &Credential::secret("hunter2hunter2"), Transport::Local).is_err());
+        assert!(sign_in(&p, &ps, &alice, PASSWORD, &Credential::secret("another-pass-9"), Transport::Local).is_ok());
+        assert!(set_password(&p, &ps, "kim", "alice", "short").is_err(), "min length rule");
+        assert!(set_password(&p, &ps, "kim", "nobody", "long-enough-pw").is_err(), "unknown person");
+    }
+    #[test]
+    fn only_the_owner_sets_the_owners_password() {
+        let (_d, p) = home("pwowner");
+        let ps = Providers::shipped();
+        add(&p, "kim", "Kim", "admin", 1).unwrap();
+        assert!(set_password(&p, &ps, "kim", "owner", "long-enough-pw").unwrap_err().contains("only the owner"));
+        set_password(&p, &ps, "owner", "owner", "long-enough-pw").unwrap();
+    }
+    #[test]
+    fn a_guest_takes_no_password() {
+        let (_d, p) = home("pwguest");
+        add(&p, "visitor", "Visitor", "guest", 1).unwrap();
+        assert!(set_password(&p, &Providers::shipped(), "owner", "visitor", "long-enough-pw").is_err());
+    }
+    #[test]
+    fn guest_sign_in_is_local_only_and_only_with_guest_on() {
+        use crate::auth::sign_in_guest;
+        use crate::principal::SignInError;
+        use crate::Transport;
+        let (_d, p) = home("gsign");
+        let id = ensure_guest(&p, 5).unwrap();
+        assert_eq!(ensure_guest(&p, 6).unwrap(), id, "one guest record is reused");
+        let g = UserId::new(&id).unwrap();
+        add(&p, "sam", "Sam", "user", 1).unwrap();
+        assert_eq!(sign_in_guest(&p, &g, Transport::Local), Err(AuthError::SignIn(SignInError::GuestOff)), "guest off");
+        set_guest(&p, true).unwrap();
+        assert_eq!(sign_in_guest(&p, &g, Transport::Remote), Err(AuthError::SignIn(SignInError::NotLocal)), "remote refused");
+        assert_eq!(sign_in_guest(&p, &g, Transport::Local).unwrap().uid.as_str(), id);
+        assert!(sign_in_guest(&p, &UserId::new("sam").unwrap(), Transport::Local).is_err(), "a non-guest needs a real method");
+        set_guest(&p, false).unwrap();
+        assert!(sign_in_guest(&p, &g, Transport::Local).is_err(), "off again");
+    }
+    #[test]
+    fn guest_sign_out_wipes_the_guests_rows_only() {
+        let (_d, p) = home("gwipe");
+        set_guest(&p, true).unwrap();
+        let id = ensure_guest(&p, 5).unwrap();
+        add(&p, "sam", "Sam", "user", 1).unwrap();
+        let (g, s) = (row(&p, &id, "g.txt"), row(&p, "sam", "s.txt"));
+        assert!(wipe_if_guest(&p, &id).unwrap());
+        assert!(!g.exists() && s.exists());
+    }
+    #[test]
+    fn created_seconds_are_read_as_milliseconds() {
+        let (_d, p) = home("created");
+        let mut u = userreg::load_users(&p).unwrap();
+        for (id, c) in [("secs", 1_700_000_000u64), ("ms", 1_700_000_000_123), ("zero", 0)] {
+            u.users.push(UserRecord { id: id.into(), name: id.into(), role: "user".into(), created: c, auth: vec![] });
+        }
+        userreg::save_users(&p, &u).unwrap();
+        let r = userreg::load_users(&p).unwrap();
+        let c = |id: &str| r.users.iter().find(|u| u.id == id).unwrap().created;
+        assert_eq!(c("secs"), 1_700_000_000_000);
+        assert_eq!(c("ms"), 1_700_000_000_123);
+        assert_eq!(c("zero"), 0);
     }
     #[test]
     fn guest_flag_and_wipe_touch_only_the_guest() {

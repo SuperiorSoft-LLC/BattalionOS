@@ -1550,7 +1550,7 @@ pub async fn os_users_add(window: WebviewWindow, host: State<'_, Host>, id: Stri
     authorize_shell(window.label(), "os_users_add").map_err(|e| e.to_string())?;
     crate::access::authorize_os(window.label(), &host.principal(), "os_users_add").map_err(|e| e.to_string())?;
     let paths = host.paths.clone();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let r = blocking(move || battalion_host::usermgmt::add(&paths, &id, &name, &role, now)).await??;
     battalion_host::oslog::line(format!("users: added '{}' as {}", r.id, r.role));
     Ok(json!({ "id": r.id, "name": r.name, "role": r.role, "hasPassword": r.has_password }))
@@ -1577,6 +1577,25 @@ pub async fn os_users_set_role(window: WebviewWindow, host: State<'_, Host>, id:
     let paths = host.paths.clone();
     let line = format!("users: '{id}' is now {role}");
     blocking(move || battalion_host::usermgmt::set_role(&paths, &id, &role)).await??;
+    battalion_host::oslog::line(line);
+    Ok(())
+}
+
+/// UR-FIX-1: an owner or admin sets or resets another person's password (`password` is hashed with argon2id by the password
+/// provider; `login.minPasswordChars` applies). Only the owner sets the owner's. Never logs or returns the secret. Main,
+/// `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_password_set(window: WebviewWindow, host: State<'_, Host>, id: String, password: String) -> R<()> {
+    authorize_shell(window.label(), "os_users_password_set").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_password_set").map_err(|e| e.to_string())?;
+    let (paths, me) = (host.paths.clone(), host.principal().uid.to_string());
+    let line = format!("users: password set for '{id}'");
+    let password = battalion_host::auth::Credential::secret(password);
+    blocking(move || {
+        let battalion_host::auth::Credential::Secret(pw) = &password else { return Err("no password given".to_string()) };
+        battalion_host::usermgmt::set_password(&paths, &battalion_host::auth::Providers::shipped(), &me, &id, pw)
+    })
+    .await??;
     battalion_host::oslog::line(line);
     Ok(())
 }
@@ -1638,6 +1657,7 @@ pub async fn os_login_users(window: WebviewWindow, host: State<'_, Host>) -> R<V
         "locked": host.login.lock().unwrap_or_else(|p| p.into_inner()).locked(),
         "current": host.principal().uid.as_str(),
         "users": list,
+        "guestEnabled": users.login.guest_enabled,
     }))
 }
 
@@ -1656,6 +1676,36 @@ pub async fn os_login_submit(window: WebviewWindow, app: AppHandle, host: State<
         battalion_host::auth::AuthError::Wrong => "the password did not match".to_string(),
         e => e.to_string(),
     })?;
+    finish_sign_in(&window, &app, &host, who).await
+}
+
+/// UR-FIX-1: the Guest button of the login window. Signs a guest in with no password: only while `login.guestEnabled` is on and
+/// only on a local transport (the same rule as `auto`). Uses the one guest record (made on first use); the guest's data is
+/// wiped when someone else signs in over them (UR-8A). Login window only.
+#[tauri::command]
+pub async fn os_login_guest(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
+    if window.label() != crate::access::LOGIN {
+        return Err("os_login_guest is for the login window only".into());
+    }
+    let paths = host.paths.clone();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let who = blocking(move || {
+        let users = battalion_host::userreg::load_users(&paths.system()).map_err(|e| e.to_string())?;
+        if !users.login.guest_enabled {
+            return Err(battalion_host::principal::SignInError::GuestOff.to_string());
+        }
+        let id = battalion_host::usermgmt::ensure_guest(&paths, now)?;
+        let uid = battalion_host::UserId::new(&id).map_err(|e| e.to_string())?;
+        battalion_host::auth::sign_in_guest(&paths, &uid, battalion_host::Transport::Local).map_err(|e| e.to_string())
+    })
+    .await??;
+    finish_sign_in(&window, &app, &host, who).await
+}
+
+/// The common end of a login-window sign-in: switch the session to `who`, wipe a guest left behind, unlock, tell the shell and
+/// close the window.
+async fn finish_sign_in(window: &WebviewWindow, app: &AppHandle, host: &Host, who: battalion_host::principal::Principal) -> R<Value> {
+    let uid = who.uid.clone();
     let stop_apps = battalion_host::userreg::load_users(&host.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
     let on_switch = host.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
     // UR-8A: a guest signing out loses their data: their apps stop, then `users/<guest>/` is wiped (their rows only).
