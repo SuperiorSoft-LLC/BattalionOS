@@ -256,6 +256,8 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_update_set_channel", &[UPDATE]),
     ("os_update_state", &[]),
     ("os_users_add", &[USERS]),
+    ("os_users_backup_delete", &[USERS]),
+    ("os_users_backups_list", &[USERS]),
     ("os_users_list", &[USERS]),
     ("os_users_remove", &[USERS]),
     ("os_users_set_role", &[USERS]),
@@ -479,7 +481,7 @@ mod tests {
         assert!(authorize_os("main", &p("guest"), "os_start_app").is_ok());
         assert!(authorize_os("main", &p("guest"), "os_install_app").is_err());
         // UR-8A: every users command needs os.users.manage: the admin and the owner pass, a user and a guest do not.
-        for c in ["os_users_list", "os_users_add", "os_users_remove", "os_users_set_role", "os_guest_set"] {
+        for c in ["os_users_list", "os_users_add", "os_users_remove", "os_users_set_role", "os_guest_set", "os_users_backups_list", "os_users_backup_delete"] {
             assert!(authorize_os("main", &p("admin"), c).is_ok(), "{c}: admin");
             assert!(authorize_os("main", &p("owner"), c).is_ok(), "{c}: owner");
             assert!(authorize_os("main", &p("user"), c).is_err(), "{c}: user refused");

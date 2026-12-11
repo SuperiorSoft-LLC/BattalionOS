@@ -1483,7 +1483,7 @@ pub async fn os_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host
     lock_session(&app, &host)
 }
 
-/// UR-7: the login state for the shell: `{enabled, locked, user, methods, providers, lockOnOsLock, minPasswordChars}`. Never a
+/// UR-7: the login state for the shell: `{enabled, locked, user, methods, providers, lockOnOsLock, minPasswordChars, guestEnabled}`. Never a
 /// secret. Main.
 #[tauri::command]
 pub async fn os_login_status(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
@@ -1499,6 +1499,7 @@ pub async fn os_login_status(window: WebviewWindow, host: State<'_, Host>) -> R<
         "providers": host.auth.ids(),
         "lockOnOsLock": users.login.lock_on_os_lock,
         "minPasswordChars": users.login.min_password_chars,
+        "guestEnabled": users.login.guest_enabled,
     }))
 }
 
@@ -1576,6 +1577,30 @@ pub async fn os_users_set_role(window: WebviewWindow, host: State<'_, Host>, id:
     let paths = host.paths.clone();
     let line = format!("users: '{id}' is now {role}");
     blocking(move || battalion_host::usermgmt::set_role(&paths, &id, &role)).await??;
+    battalion_host::oslog::line(line);
+    Ok(())
+}
+
+/// UR-8B: the migration's backups (`backup/user-migration-<ts>/`), newest first: `[{name, timestamp, size}]` (timestamp in ms,
+/// size in bytes). Main, `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_backups_list(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_users_backups_list").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_backups_list").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let rows = blocking(move || battalion_host::usermgmt::backups_list(&paths)).await??;
+    Ok(Value::Array(rows.into_iter().map(|r| json!({ "name": r.name, "timestamp": r.timestamp, "size": r.size })).collect()))
+}
+
+/// UR-8B: delete one migration backup by folder name. Only a `user-migration-<ts>` folder directly under `backup/`; anything
+/// else is refused. Main, `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_backup_delete(window: WebviewWindow, host: State<'_, Host>, name: String) -> R<()> {
+    authorize_shell(window.label(), "os_users_backup_delete").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_backup_delete").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let line = format!("users: deleted backup '{name}'");
+    blocking(move || battalion_host::usermgmt::backup_delete(&paths, &name)).await??;
     battalion_host::oslog::line(line);
     Ok(())
 }

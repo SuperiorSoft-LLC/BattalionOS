@@ -15,6 +15,19 @@ export interface UsersApi {
   /** `os_login_status`: login on/off and who is signed in; `guestEnabled` when the host reports it. */
   loginStatus(): Promise<{ enabled: boolean; user: string; guestEnabled?: boolean }>;
   setLogin(enabled: boolean): Promise<{ enabled: boolean }>;
+  /** `os_users_backups_list`: the migration's backups, newest first. */
+  backups(): Promise<BackupRow[]>;
+  /** `os_users_backup_delete`: one backup by folder name. */
+  deleteBackup(name: string): Promise<void>;
+}
+export interface BackupRow { name: string; timestamp: number; size: number }
+
+/** "1.5 MB" for a byte count. */
+export function formatSize(bytes: number): string {
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let n = bytes, i = 0;
+  while (n >= 1024 && i < u.length - 1) (n /= 1024, i++);
+  return `${i === 0 ? n : n.toFixed(1)} ${u[i]}`;
 }
 
 /** The roles a person can be given (never `owner`): the shipped ones; the host refuses a role etc/roles.json does not have. */

@@ -166,6 +166,71 @@ pub fn wipe_if_guest(paths: &SystemPaths, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The folder-name prefix of a migration backup (`backup/user-migration-<ms>/`, UR-2).
+pub const BACKUP_PREFIX: &str = "user-migration-";
+
+/// One migration backup: its folder name, when it was made (ms, read from the name), and its size in bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupRow {
+    pub name: String,
+    pub timestamp: u64,
+    pub size: u64,
+}
+
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0, // a link is not followed
+        })
+        .sum()
+}
+
+/// A backup name this module will act on: `user-migration-<digits>` and nothing else (no separator, no `..`).
+fn valid_backup_name(name: &str) -> bool {
+    name.strip_prefix(BACKUP_PREFIX).is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// UR-8B: the migration's backups under `backup/`, newest first. Only `user-migration-<ts>` folders count.
+pub fn backups_list(paths: &SystemPaths) -> Result<Vec<BackupRow>, String> {
+    let dir = paths.backup_dir();
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("could not read {}: {e}", dir.display())),
+    };
+    let mut rows: Vec<BackupRow> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let real_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            (real_dir && valid_backup_name(&name)).then(|| BackupRow {
+                timestamp: name[BACKUP_PREFIX.len()..].parse().unwrap_or(0),
+                size: dir_size(&e.path()),
+                name,
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then(a.name.cmp(&b.name)));
+    Ok(rows)
+}
+
+/// UR-8B: delete one migration backup by folder name. Refuses anything that is not `user-migration-<digits>` directly under
+/// `backup/` (so no path, no `..`), a link, or a missing folder. Never deletes anything else.
+pub fn backup_delete(paths: &SystemPaths, name: &str) -> Result<(), String> {
+    if !valid_backup_name(name) {
+        return Err(format!("'{name}' is not a migration backup"));
+    }
+    let dir = paths.backup_dir().join(name);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|_| format!("no backup named '{name}'"))?;
+    if !meta.file_type().is_dir() {
+        return Err(format!("'{name}' is not a backup folder"));
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete {}: {e}", dir.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +309,28 @@ mod tests {
         assert!(!g.exists() && s.exists() && o.exists());
         assert!(wipe_user_data(&p, &UserId::owner()).is_err());
         assert!(userreg::load_users(&p).unwrap().users.iter().any(|u| u.id == "visitor"), "the record stays");
+    }
+    #[test]
+    fn backups_list_and_delete_only_migration_backups() {
+        let (_d, p) = home("bk");
+        assert!(backups_list(&p).unwrap().is_empty(), "no backup dir yet");
+        let b = p.backup_dir();
+        for (n, body) in [("user-migration-100", "abc"), ("user-migration-200", "hello!")] {
+            std::fs::create_dir_all(b.join(n).join("files")).unwrap();
+            std::fs::write(b.join(n).join("files").join("a.txt"), body).unwrap();
+        }
+        std::fs::create_dir_all(b.join("other-backup")).unwrap();
+        std::fs::write(b.join("user-migration-300"), b"a file, not a dir").unwrap();
+        let rows = backups_list(&p).unwrap();
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["user-migration-200", "user-migration-100"]);
+        assert_eq!((rows[0].timestamp, rows[0].size), (200, 6));
+        for bad in ["other-backup", "../etc", "user-migration-100/files", "user-migration-100/..", "..", "", "user-migration-", "user-migration-1x", "user-migration-300", "user-migration-999"] {
+            assert!(backup_delete(&p, bad).is_err(), "{bad:?} refused");
+        }
+        assert!(b.join("other-backup").exists() && b.join("user-migration-100/files/a.txt").exists());
+        backup_delete(&p, "user-migration-100").unwrap();
+        assert!(!b.join("user-migration-100").exists());
+        assert!(b.join("user-migration-200").exists() && b.join("other-backup").exists() && p.users_json().exists());
     }
     #[test]
     fn not_migrated_writes_nothing() {

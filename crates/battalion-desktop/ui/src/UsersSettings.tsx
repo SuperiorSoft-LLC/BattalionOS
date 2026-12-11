@@ -5,7 +5,7 @@
 // (`os.users.manage`); a refusal shows as the card's error.
 import { useCallback, useEffect, useState } from "react";
 import { Button, Chip, ConfirmBlock, Field, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from "../kit";
-import { ASSIGNABLE_ROLES, canEdit, isOwner, roleChoices, sortUsers, uniqueId, type UserRow, type UsersApi } from "./users";
+import { ASSIGNABLE_ROLES, canEdit, isOwner, roleChoices, sortUsers, uniqueId, formatSize, type BackupRow, type UserRow, type UsersApi } from "./users";
 
 export function UsersSettings({ api }: { api: UsersApi }) {
   const [rows, setRows] = useState<UserRow[] | null>(null);
@@ -16,10 +16,13 @@ export function UsersSettings({ api }: { api: UsersApi }) {
   const [role, setRole] = useState<string>("user");
   const [removing, setRemoving] = useState<UserRow | null>(null);
   const [wipe, setWipe] = useState(false);
+  const [backups, setBackups] = useState<BackupRow[]>([]);
+  const [deleting, setDeleting] = useState<BackupRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   const run = (p: Promise<unknown>) => p.then(() => (setError(null), load()), (e) => setError(String(e)));
   const load = useCallback(() => {
     void api.list().then((r) => setRows(sortUsers(r)), (e) => setError(String(e)));
+    void api.backups().then(setBackups, () => {});
     void api.loginStatus().then((s) => (setLogin(s.enabled), setMe(s.user), s.guestEnabled !== undefined && setGuest(s.guestEnabled)), () => {});
   }, [api]);
   useEffect(load, [load]);
@@ -72,6 +75,23 @@ export function UsersSettings({ api }: { api: UsersApi }) {
       <Field id="users-guest" label="Allow guests" hint="A guest signs in with no password; their data is deleted when they sign out.">
         <Switch id="users-guest" checked={guest === true} onCheckedChange={(on) => void api.setGuest(on).then((g) => (setGuest(g), setError(null)), (e) => setError(String(e)))} aria-label="Allow guests" />
       </Field>
+      {backups.length > 0 && (
+        <Field id="users-backups" label="Migration backups" hint="Copies made when your data moved to a per-person folder. Nothing deletes them for you.">
+          <ul className="flex flex-col gap-2" role="list" id="users-backups">
+            {backups.map((b) => (
+              <li key={b.name} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2" data-backup={b.name}>
+                <span className="min-w-0 truncate text-sm">{b.timestamp ? new Date(b.timestamp).toLocaleString() : b.name} · {formatSize(b.size)}</span>
+                <Button size="sm" variant="outline" onClick={() => setDeleting(b)} aria-label={`Delete backup ${b.name}`} data-backup-delete>Delete</Button>
+              </li>
+            ))}
+          </ul>
+        </Field>
+      )}
+      {deleting && (
+        <ConfirmBlock label="Delete backup" confirm="Delete" destructive onCancel={() => setDeleting(null)}
+          onConfirm={() => { const b = deleting; setDeleting(null); void run(api.deleteBackup(b.name)); }}
+          text={<span>Delete this backup ({formatSize(deleting.size)})? It cannot be restored afterwards.</span>} />
+      )}
       {error && <p className="text-sm text-danger" role="alert">{error}</p>}
     </div>
   );

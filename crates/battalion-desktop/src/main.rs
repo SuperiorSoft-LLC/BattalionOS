@@ -238,6 +238,8 @@ fn main() {
             os_users_remove,
             os_users_set_role,
             os_guest_set,
+            os_users_backups_list,
+            os_users_backup_delete,
             os_update_app,
             os_update_later,
             os_set_app_channel,

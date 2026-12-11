@@ -85,7 +85,7 @@ export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErro
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
 import type { PathApi, PathView } from "./path";
-import type { UserRow, UsersApi } from "./users";
+import type { BackupRow, UserRow, UsersApi } from "./users";
 import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
@@ -481,6 +481,8 @@ export const hostOs: Os = {
     setGuest: (enabled) => call<{ guestEnabled: boolean }>("os_guest_set", { enabled }).then((r) => r.guestEnabled),
     loginStatus: () => call<{ enabled: boolean; user: string; guestEnabled?: boolean }>("os_login_status"),
     setLogin: (enabled) => call<{ enabled: boolean }>("os_login_set", { enabled }),
+    backups: () => call<BackupRow[]>("os_users_backups_list"),
+    deleteBackup: (name) => call<void>("os_users_backup_delete", { name }),
   },
   path: {
     get: () => call<PathView>("os_path_get"),
