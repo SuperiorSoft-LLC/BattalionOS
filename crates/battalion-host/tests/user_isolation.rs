@@ -389,3 +389,28 @@ fn switching_the_signed_in_user_switches_the_sync_instance() {
     assert!(read("sam").contains("dirty"));
     assert!(!p.sync_dir().join("client.json").exists());
 }
+
+/// UR-FIX-4: a user switch locks the previous user's vault, and only theirs.
+#[test]
+fn switching_user_locks_the_previous_users_vault_only() {
+    let d = common::TestDir::new("bos-urfix4");
+    let p = Paths::new(d.join("home"));
+    p.ensure().unwrap();
+    let cheap = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
+    let host_vault = KeyVault::open_with(&p, &cheap);
+    let alice = UserId::new("alice").unwrap();
+    host_vault.create("owner passphrase ok").unwrap();
+    let mine = host_vault.for_user(&alice);
+    mine.create("alice passphrase ok").unwrap();
+    assert!(mine.status().unlocked && host_vault.status().unlocked);
+    // alice signs out (the owner signs in): hers locks, the owner's is unchanged.
+    host_vault.lock_user(&alice);
+    assert!(!mine.status().unlocked, "alice's vault is locked");
+    assert!(host_vault.status().unlocked, "the owner's vault is not changed by alice's sign-out");
+    assert_eq!(host_vault.for_user(&alice).unlock("wrong passphrase!!").unwrap_err().code(), "wrong-passphrase");
+    host_vault.for_user(&alice).unlock("alice passphrase ok").unwrap();
+    assert!(mine.status().unlocked, "signing back in needs the unlock again");
+    // A vault never opened is not opened to be locked; login off (owner only) locks nothing else.
+    host_vault.lock_user(&UserId::new("bob").unwrap());
+    assert!(host_vault.status().unlocked && mine.status().unlocked);
+}

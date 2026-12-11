@@ -1709,6 +1709,10 @@ async fn finish_sign_in(window: &WebviewWindow, app: &AppHandle, host: &Host, wh
     let uid = who.uid.clone();
     let stop_apps = battalion_host::userreg::load_users(&host.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
     let on_switch = host.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
+    // UR-FIX-4: the previous user's vault is locked before the next user gets control; signing back in unlocks again.
+    if let battalion_host::principal::OnSwitch::Stop(prev) | battalion_host::principal::OnSwitch::KeepRunning(prev) = &on_switch {
+        host.vault.lock_user(prev);
+    }
     // UR-8A: a guest signing out loses their data: their apps stop, then `users/<guest>/` is wiped (their rows only).
     if let battalion_host::principal::OnSwitch::Stop(prev) | battalion_host::principal::OnSwitch::KeepRunning(prev) = &on_switch {
         let (paths, prev) = (host.paths.clone(), prev.clone());

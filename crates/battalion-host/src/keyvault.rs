@@ -255,6 +255,16 @@ impl KeyVault {
         }
     }
 
+    /// UR-FIX-4: lock the vault of `uid` only (a user switch or sign-out drops the previous user's secrets). A vault never
+    /// opened in this run is not opened just to lock it; other users' vaults are untouched.
+    pub fn lock_user(&self, uid: &crate::paths::UserId) {
+        if self.home.user() == *uid {
+            self.lock();
+        } else if let Some(v) = self.others.lock().unwrap_or_else(|p| p.into_inner()).get(uid) {
+            v.lock();
+        }
+    }
+
     /// The vault itself (the OS's own signers; never handed to an app).
     pub fn keystore(&self) -> Arc<Keystore> {
         self.ks.clone()
