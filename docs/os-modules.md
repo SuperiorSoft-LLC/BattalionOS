@@ -53,7 +53,7 @@ wire type), so a module in wasm and one in Rust look the same. Timeouts, caller 
 | Runtime | Where | Hot swap of NEW code | Notes |
 |---|---|---|---|
 | R0 in-process trait object | all | no (rebuild) | the step-0 fallback, and how every module runs today |
-| R1 WASM (core wasm, JSON in/out ABI) | all | yes | the lead. Engine: **wasmi** (interpreter, pure Rust, no JIT, builds for Android/iOS/Windows/browser) rather than wasmtime |
+| R1 WASM (core wasm, JSON in/out ABI) | all | yes | the lead. Engine as first chosen: wasmi (interpreter, pure Rust, no JIT); the code now uses **wasmtime** (section 11), wasmi is the fallback |
 | native dylib | desktop only | yes, desktop only | rejected: Android forbids loading downloaded native code; breaks "one artifact" |
 
 Why wasmi over wasmtime: Android W^X/SELinux policy blocks the JIT on some devices and wasmtime adds ~10 MB; the first modules
@@ -109,7 +109,7 @@ verifies it, installs under `<home>/modules/<id>/<version>/`, loads it, and the 
 ## 10. Decisions the architect made (owner may override in the morning)
 
 - Reuse `Capability`/`Dispatch`/`OS_APIS` as the bus, not a new one. Cheap to reverse.
-- wasmi + core-wasm JSON ABI, not wasmtime/WIT. EXPENSIVE to reverse once third parties ship modules: the ABI freezes at the first release. Keep it at ~6 functions.
+- core-wasm JSON ABI on **wasmtime** (the code uses wasmtime; section 11 amends the first pick, wasmi stays the fallback), not WIT. EXPENSIVE to reverse once third parties ship modules: the ABI freezes at the first release. Keep it at ~6 functions.
 - Not splitting crates yet. Cheap to reverse.
 - Notifications first, Sync second.
 
@@ -186,3 +186,11 @@ key (the Tauri signer, the MSI's key and password, decoded to the minisign text 
 `os-desktop-release` workflow input `wasm` runs both and its dry run checks every MSI carries `bundled\modules` with signatures;
 `android-release` input `wasm` builds the APK with the runtime (the phone does not carry the module file yet). At start the desktop
 calls `lay_down_bundled` on `<exe dir>/bundled/modules` before `boot` (`battalion-desktop/src/host.rs::module_caps`).
+
+## 13. Module test key (OS-MODULES-2)
+
+Test modules are signed with a QA key. The OS trusts it only when the home is a test home AND the build is debuggable (a debug
+build, or one built with `BOS_DEBUGGABLE=true`, which the android-release `debuggable` input sets and never with publish=true).
+Sources, first hit wins: env `BATTALION_MODULE_TEST_KEY`; os.json `{"modules": {"testKey": "<public line>"}}`; the text of the
+`test-home` marker file (a phone app cannot get an env var). A release build ignores all three, and a normal home ignores them in
+every build. A wrong-key and a tampered module stay separate refusals.

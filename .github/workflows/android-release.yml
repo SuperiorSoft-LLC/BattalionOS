@@ -92,7 +92,7 @@ jobs:
           echo "VERSION=$v" >> "$GITHUB_ENV"; echo "VERSION_CODE=$vc" >> "$GITHUB_ENV"; echo "PUBLISH=$pub" >> "$GITHUB_ENV"
           echo "version $v, versionCode $vc, publish $pub"
           if [ "${IN_DEBUGGABLE:-false}" = true ] && [ "$pub" = true ]; then echo "::error::debuggable=true is a QA build and is never published: run it with publish=false"; exit 1; fi
-          if [ "${IN_DEBUGGABLE:-false}" = true ]; then echo "ORG_GRADLE_PROJECT_bosDebuggable=true" >> "$GITHUB_ENV"; fi
+          if [ "${IN_DEBUGGABLE:-false}" = true ]; then echo "ORG_GRADLE_PROJECT_bosDebuggable=true" >> "$GITHUB_ENV"; echo "BOS_DEBUGGABLE=true" >> "$GITHUB_ENV"; fi
       - name: Require the signing secrets and a plain version
         run: |
           set -euo pipefail
