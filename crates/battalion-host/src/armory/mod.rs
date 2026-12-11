@@ -196,6 +196,8 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArmoryError {
     BadId(String),
+    /// UR-5: the signed-in user's rights do not allow this install.
+    Denied(String),
     /// No catalog could be read and nothing was cached.
     Offline(String),
     Fetch { url: String, reason: String },
@@ -261,6 +263,7 @@ impl std::fmt::Display for ArmoryError {
         use ArmoryError::*;
         match self {
             BadId(i) => write!(f, "app id '{i}' is not allowed"),
+            Denied(m) => f.write_str(m),
             Offline(m) => write!(f, "no catalog available (offline, nothing cached): {m}"),
             Fetch { url, reason } => write!(f, "could not fetch {url}: {reason}"),
             NotInCatalog(i) => write!(f, "app '{i}' is not in any catalog"),

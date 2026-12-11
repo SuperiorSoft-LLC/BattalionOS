@@ -34,7 +34,7 @@ fn install(p: &Paths) {
     std::fs::create_dir_all(&vdir).unwrap();
     let m = json!({ "manifest": 1, "id": APP, "name": APP, "version": "1.0.0", "publisher": "Test", "contract": { "min": 1, "max": 1 }, "ui": { "entry": "index.html" }, "permissions": ["keystore"] });
     std::fs::write(vdir.join("app.json"), m.to_string()).unwrap();
-    let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new() };
+    let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
     store::write_json(&p.current_json(APP).unwrap(), &cur).unwrap();
 }
 

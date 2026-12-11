@@ -426,7 +426,7 @@ impl Armory {
     /// `current.json` and the sidecar go back to `old`, stopped.
     pub(crate) fn roll_back_files(&self, id: &str, cur_path: &Path, old: &str, previous: Option<String>, meta: &Meta) -> Result<()> {
         let key = self.load_current(id)?.map(|c| c.public_key).unwrap_or_default();
-        let back = Current { version: old.to_string(), previous, state: AppState::Stopped, public_key: key };
+        let back = Current { version: old.to_string(), previous, state: AppState::Stopped, public_key: key, owner: None };
         store::write_json(cur_path, &back)?;
         store::write_json(&meta_path(&self.paths, id)?, meta)?;
         Ok(())
@@ -457,7 +457,7 @@ impl Armory {
             self.sup.stop(id).map_err(|e| ArmoryError::WrongState(e.to_string()))?;
         }
         self.report(Progress::stage(id, "rollback", "switch"));
-        let back = Current { version: prev.clone(), previous: Some(cur.version.clone()), state: AppState::Stopped, public_key: cur.public_key.clone() };
+        let back = Current { version: prev.clone(), previous: Some(cur.version.clone()), state: AppState::Stopped, public_key: cur.public_key.clone(), owner: None };
         store::write_json(&cur_path, &back)?;
         store::write_json(&meta_path(&self.paths, id)?, &Meta { previous_state_schema: Some(meta.state_schema), ..meta })?;
         self.sync_tools(id); // OS-BIN-1: the previous version's tools back in the OS tools folder

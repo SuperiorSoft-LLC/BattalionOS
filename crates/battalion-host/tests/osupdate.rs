@@ -93,7 +93,7 @@ impl World {
             "process": { platform_key(): { "library": common::LIB_IN_PACKAGE, "args": [], "readyTimeoutMs": 5000, "stopTimeoutMs": 3000 } }
         });
         std::fs::write(vdir.join("app.json"), manifest.to_string()).unwrap();
-        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new() };
+        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
         store::write_json(&self.paths.current_json(id).unwrap(), &cur).unwrap();
         sup.start(id).unwrap();
     }

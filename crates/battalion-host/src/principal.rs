@@ -43,6 +43,9 @@ impl Principal {
     pub fn of(users: &Users, roles: &Roles, uid: &UserId, method: &str) -> Result<Principal, SignInError> {
         let rec = users.users.iter().find(|u| u.id == uid.as_str()).ok_or_else(|| SignInError::UnknownUser(uid.to_string()))?;
         let role = if uid.is_owner() { userreg::OWNER_ROLE.to_string() } else { rec.role.clone() };
+        if role == userreg::GUEST_ROLE && !users.login.guest_enabled {
+            return Err(SignInError::GuestOff);
+        }
         let rights = RIGHTS.iter().filter(|r| roles.has_right(&role, r)).map(|r| r.to_string()).collect();
         Ok(Principal { uid: uid.clone(), role, rights, method: method.to_string() })
     }
@@ -72,6 +75,8 @@ pub enum SignInError {
     UnknownUser(String),
     /// `etc/users.json` or `etc/roles.json` cannot be read; never replaced by a default.
     Registry(String),
+    /// UR-5: the user's role is `guest` and the owner has not turned guests on (`login.guestEnabled`).
+    GuestOff,
 }
 
 impl std::fmt::Display for SignInError {
@@ -81,6 +86,7 @@ impl std::fmt::Display for SignInError {
             SignInError::LoginOn => f.write_str("login is on: sign in with a sign-in method"),
             SignInError::UnknownUser(u) => write!(f, "user '{u}' is not in etc/users.json"),
             SignInError::Registry(e) => write!(f, "the user registry cannot be read: {e}"),
+            SignInError::GuestOff => f.write_str("guest sign-in is off; the owner can turn it on"),
         }
     }
 }
@@ -224,5 +230,18 @@ mod tests {
         // stopAppsOnSwitch on: the previous user's apps are to be stopped and they are not background.
         assert_eq!(s.switch(sam.clone(), true), OnSwitch::Stop(UserId::owner()));
         assert!(s.background().is_empty(), "sam is current again and the owner's apps are stopped");
+    }
+
+    #[test]
+    fn guest_is_off_until_the_owner_turns_it_on() {
+        let mut users = Users::default();
+        users.users.push(userreg::UserRecord { id: "guest-1".into(), name: "Guest".into(), role: "guest".into(), created: 0, auth: vec![] });
+        let roles = Roles::default();
+        let g = UserId::new("guest-1").unwrap();
+        assert!(!users.login.guest_enabled, "shipped off");
+        assert_eq!(Principal::of(&users, &roles, &g, "x"), Err(SignInError::GuestOff));
+        users.login.guest_enabled = true;
+        let p = Principal::of(&users, &roles, &g, "x").unwrap();
+        assert!(p.holds("os.apps.use") && !p.holds("os.apps.install.self") && !p.holds("os.update"));
     }
 }

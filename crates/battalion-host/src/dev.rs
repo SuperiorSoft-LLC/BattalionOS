@@ -136,7 +136,7 @@ mod dev_only {
         crate::tools::check_clash(paths, &m, &platform_key()).map_err(|e| e.to_string())?;
         crate::store::write_json(&app_dir.join("dev.json"), &DevApp { dir: dir.display().to_string(), dev_url: url, env: env.clone() }).map_err(|e| e.to_string())?;
         // A registration is always stopped: the OS of this run starts it.
-        let cur = Current { version: m.version.clone(), previous: None, state: AppState::Stopped, public_key: String::new() };
+        let cur = Current { version: m.version.clone(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
         crate::store::write_json(&cur_path, &cur).map_err(|e| e.to_string())?;
         // BOS-DEV-TOOLS-1: its commands go onto the BattalionOS Path, the way install puts them there.
         crate::tools::sync(paths, &id, &platform_key()).map_err(|e| e.to_string())?;

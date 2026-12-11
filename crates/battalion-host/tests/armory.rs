@@ -1189,3 +1189,55 @@ fn an_update_succeeds_while_an_outside_process_runs_from_the_old_version() {
     up3.unwrap();
     assert_eq!(w.current("upd-lock").unwrap().version, "3.0.0");
 }
+
+// ---- UR-5: install scopes -----------------------------------------------------------------
+
+fn who(role: &str) -> battalion_host::Principal {
+    use battalion_host::userreg::{Roles, UserRecord, Users};
+    let mut users = Users::default();
+    users.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: role.into(), created: 0, auth: vec![] });
+    battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("sam").unwrap(), "test").unwrap()
+}
+
+#[test]
+fn an_admin_installs_system_wide_and_current_json_has_no_owner() {
+    let w = World::new("ur5-admin");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.install_scoped("demo-one", "stable", &who("admin")).unwrap();
+    assert_eq!(w.current("demo-one").unwrap().owner, None);
+}
+
+#[test]
+fn a_plain_user_installs_privately_from_a_trusted_source_and_current_json_records_them() {
+    let w = World::new("ur5-user-trusted");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.trust_os_key(&pub_b64(&key(7)));
+    a.install_scoped("demo-one", "stable", &who("user")).unwrap();
+    assert_eq!(w.current("demo-one").unwrap().owner.as_deref(), Some("sam"));
+}
+
+#[test]
+fn a_plain_user_cannot_install_from_an_untrusted_source_and_nothing_is_downloaded() {
+    let w = World::new("ur5-user-untrusted");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    let e = a.install_scoped("demo-one", "stable", &who("user")).unwrap_err();
+    assert!(matches!(e, ArmoryError::Denied(_)), "{e}");
+    assert!(w.current("demo-one").is_none(), "refused before any install");
+}
+
+#[test]
+fn a_guest_cannot_install_at_all() {
+    let w = World::new("ur5-guest");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.trust_os_key(&pub_b64(&key(7)));
+    use battalion_host::userreg::{Roles, UserRecord, Users};
+    let mut users = Users::default();
+    users.login.guest_enabled = true;
+    users.users.push(UserRecord { id: "g1".into(), name: "G".into(), role: "guest".into(), created: 0, auth: vec![] });
+    let g = battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("g1").unwrap(), "test").unwrap();
+    assert!(matches!(a.install_scoped("demo-one", "stable", &g), Err(ArmoryError::Denied(_))));
+}

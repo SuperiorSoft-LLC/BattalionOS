@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const OWNER_ROLE: &str = "owner";
+/// The shipped guest role (off until `login.guestEnabled`).
+pub const GUEST_ROLE: &str = "guest";
 /// Every right the code knows (3.1). The owner holds all of them, always.
 pub const RIGHTS: &[&str] = &[
     "os.users.manage",
@@ -31,10 +33,14 @@ pub struct LoginSettings {
     /// UR-4 (owner question 5): stop the previous user's apps on a desktop user switch. Off: they keep running.
     #[serde(default)]
     pub stop_apps_on_switch: bool,
+    /// UR-5 (owner question 2): the `guest` role is shipped but off. A user whose role is `guest` cannot sign in until the owner
+    /// turns this on.
+    #[serde(default)]
+    pub guest_enabled: bool,
 }
 impl Default for LoginSettings {
     fn default() -> Self {
-        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true, stop_apps_on_switch: false }
+        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true, stop_apps_on_switch: false, guest_enabled: false }
     }
 }
 

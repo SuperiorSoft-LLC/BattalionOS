@@ -51,7 +51,7 @@ impl Home {
             "process": { platform_key(): { "library": LIB_IN_PACKAGE, "args": args, "readyTimeoutMs": ready_timeout_ms, "stopTimeoutMs": 3000 } }
         });
         std::fs::write(vdir.join("app.json"), manifest.to_string()).unwrap();
-        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new() };
+        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
         store::write_json(&self.paths.current_json(id).unwrap(), &cur).unwrap();
     }
     fn state(&self, id: &str) -> AppState {
@@ -558,7 +558,7 @@ fn a_page_only_app_runs_as_its_page_and_stops() {
             m["ui"] = serde_json::json!({ "entry": "ui/index.html" });
         }
         std::fs::write(vdir.join("app.json"), m.to_string()).unwrap();
-        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new() };
+        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
         store::write_json(&h.paths.current_json(id).unwrap(), &cur).unwrap();
     };
     install("page-app", true);

@@ -113,7 +113,7 @@ impl Armory {
         // A process of the new version may be up; stop it before its files go.
         let _ = self.sup.stop(id);
         let restored_meta = meta.map(|m| Meta { state_schema: m.previous_state_schema.unwrap_or(m.state_schema), previous_state_schema: None, ..m });
-        let back = crate::state::Current { version: old.to_string(), previous: None, state: AppState::Stopped, public_key: cur.public_key.clone() };
+        let back = crate::state::Current { version: old.to_string(), previous: None, state: AppState::Stopped, public_key: cur.public_key.clone(), owner: None };
         store::write_json(&cur_path, &back)?;
         if let Some(m) = restored_meta {
             store::write_json(&meta_path(&self.paths, id)?, &m)?;

@@ -92,6 +92,7 @@ pub async fn os_window_info(window: WebviewWindow, host: State<'_, Host>) -> R<V
 #[tauri::command]
 pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_list_apps").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_list_apps").map_err(|e| e.to_string())?;
     list_apps(&app, &host).await
 }
 
@@ -138,6 +139,7 @@ pub async fn os_app_health(window: WebviewWindow, host: State<'_, Host>, id: Str
 #[tauri::command]
 pub async fn os_start_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_start_app").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_start_app").map_err(|e| e.to_string())?;
     // UPDATE-LIVE-1: an update "Later" was chosen for is applied before the app starts (the app is not running: nothing waits).
     let (a, pid) = (host.armory.clone(), id.clone());
     if let Ok(Ok(Some(u))) = blocking(move || a.apply_pending(&pid)).await {
@@ -153,6 +155,7 @@ pub async fn os_start_app(window: WebviewWindow, app: AppHandle, host: State<'_,
 #[tauri::command]
 pub async fn os_stop_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_stop_app").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_stop_app").map_err(|e| e.to_string())?;
     Ok(status_json(&stop_app(&app, &host, &id).await?))
 }
 
@@ -192,6 +195,7 @@ pub(crate) fn exit_app(app: &AppHandle, id: &str) {
 #[tauri::command]
 pub async fn os_open_app_window(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<()> {
     authorize_shell(window.label(), "os_open_app_window").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_open_app_window").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let paths = host.paths.clone();
     let id2 = id.clone();
@@ -216,6 +220,7 @@ pub async fn os_open_app_window(window: WebviewWindow, app: AppHandle, host: Sta
 #[tauri::command]
 pub async fn os_app_page(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_app_page").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_app_page").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let (paths, sup, pages) = (host.paths.clone(), host.sup.clone(), host.pages.clone());
     // AUDIT-FIX-1: page_of runs the COLL-SYNC-8 migration before the frame gets the url (desktop frame and phone slot alike).
@@ -1048,6 +1053,7 @@ pub(crate) fn catalog_json(l: &battalion_host::armory::Listing, offered: Vec<((b
 #[tauri::command]
 pub async fn os_install_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, channel: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_install_app").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_install_app").map_err(|e| e.to_string())?;
     install_app(&app, &host, id, channel).await
 }
 
@@ -1055,13 +1061,15 @@ pub async fn os_install_app(window: WebviewWindow, app: AppHandle, host: State<'
 pub(crate) async fn install_app(app: &AppHandle, host: &Host, id: String, channel: Option<String>) -> R<Value> {
     let a = host.armory.clone();
     let id2 = id.clone();
+    // UR-5: system-wide for a user holding `os.apps.install`; private (trusted sources only) for `os.apps.install.self`.
+    let who = host.principal();
     let r = blocking(move || {
         // LOCAL-REPO-1: no channel given and the app has no stable one (a local prerelease-only app): its first channel.
         let ch = match channel {
             Some(c) => c,
             None => a.find(&id).map(|e| default_channel(&e.app).to_string()).unwrap_or_else(|_| "stable".into()),
         };
-        a.install(&id, &ch)
+        a.install_scoped(&id, &ch, &who)
     })
     .await?
     .map_err(|e| e.to_string());
@@ -1149,6 +1157,7 @@ async fn announce(app: &AppHandle, host: &Host, id: &str) {
 #[tauri::command]
 pub async fn os_update_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, now: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_update_app").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_update_app").map_err(|e| e.to_string())?;
     update_app(&app, &host, id, now).await
 }
 
@@ -1184,6 +1193,7 @@ fn update_err(id2: String, e: ArmoryError) -> R<Value> {
 #[tauri::command]
 pub async fn os_switch_app_source(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: String) -> R<Value> {
     authorize_shell(window.label(), "os_switch_app_source").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_switch_app_source").map_err(|e| e.to_string())?;
     switch_app_source(&app, &host, id, source, fingerprint).await
 }
 
@@ -1212,6 +1222,7 @@ pub(crate) async fn switch_app_source(app: &AppHandle, host: &Host, id: String, 
 #[tauri::command]
 pub async fn os_update_app_local(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_update_app_local").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_update_app_local").map_err(|e| e.to_string())?;
     update_app_local(&app, &host, id, source, fingerprint).await
 }
 
@@ -1243,6 +1254,7 @@ pub(crate) async fn update_app_local(app: &AppHandle, host: &Host, id: String, s
 #[tauri::command]
 pub async fn os_app_back_to_release(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_app_back_to_release").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_app_back_to_release").map_err(|e| e.to_string())?;
     app_back_to_release(&app, &host, id).await
 }
 
@@ -1270,6 +1282,7 @@ pub(crate) async fn app_back_to_release(app: &AppHandle, host: &Host, id: String
 #[tauri::command]
 pub async fn os_set_app_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, channel: String) -> R<()> {
     authorize_shell(window.label(), "os_set_app_channel").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_set_app_channel").map_err(|e| e.to_string())?;
     set_app_channel(&app, &host, id, channel).await
 }
 
@@ -1344,6 +1357,7 @@ pub async fn apply_pending_updates(app: &AppHandle, host: &Host) {
 #[tauri::command]
 pub async fn os_rollback_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_rollback_app").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_rollback_app").map_err(|e| e.to_string())?;
     rollback_app(&app, &host, id).await
 }
 
@@ -1361,6 +1375,7 @@ pub(crate) async fn rollback_app(app: &AppHandle, host: &Host, id: String) -> R<
 #[tauri::command]
 pub async fn os_remove_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_remove_app").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_remove_app").map_err(|e| e.to_string())?;
     remove_app(&app, &host, id).await
 }
 
@@ -1487,6 +1502,7 @@ pub async fn os_update_state(window: WebviewWindow, app: AppHandle, host: State<
 #[tauri::command]
 pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_update_check").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_update_check").map_err(|e| e.to_string())?;
     check_os_update(&app, &host).await;
     Ok(os_update_json(&app, &host).await)
 }
@@ -1602,6 +1618,7 @@ async fn os_sources_recheck(app: &AppHandle, host: &Host) {
 #[tauri::command]
 pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, channel: String) -> R<Value> {
     authorize_shell(window.label(), "os_update_set_channel").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_update_set_channel").map_err(|e| e.to_string())?;
     set_os_channel(&app, &host, channel).await
 }
 
@@ -1632,6 +1649,7 @@ pub async fn os_auto_update_get(window: WebviewWindow, host: State<'_, Host>) ->
 #[tauri::command]
 pub async fn os_auto_update_set(window: WebviewWindow, host: State<'_, Host>, os: Option<bool>, apps: Option<bool>, quiet_start: Option<i64>, quiet_end: Option<i64>, idle_only: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_auto_update_set").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_auto_update_set").map_err(|e| e.to_string())?;
     let a = host.armory.clone();
     blocking(move || {
         let mut cur = a.auto_update();
@@ -1667,6 +1685,7 @@ fn auto_update_json(a: &battalion_host::armory::Armory) -> Value {
 #[tauri::command]
 pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_update_install").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_update_install").map_err(|e| e.to_string())?;
     install_os_update(&app, &host).await
 }
 
@@ -2255,6 +2274,7 @@ pub(crate) async fn local_repos(host: &Host) -> R<Value> {
 #[tauri::command]
 pub async fn os_local_repo_add(window: WebviewWindow, host: State<'_, Host>, name: String) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_add").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_local_repo_add").map_err(|e| e.to_string())?;
     local_repo_add(&host, name).await
 }
 
@@ -2269,6 +2289,7 @@ pub(crate) async fn local_repo_add(host: &Host, name: String) -> R<Value> {
 #[tauri::command]
 pub async fn os_local_repo_rename(window: WebviewWindow, host: State<'_, Host>, name: String, new_name: String) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_rename").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_local_repo_rename").map_err(|e| e.to_string())?;
     local_repo_rename(&host, name, new_name).await
 }
 
@@ -2283,6 +2304,7 @@ pub(crate) async fn local_repo_rename(host: &Host, name: String, new_name: Strin
 #[tauri::command]
 pub async fn os_local_repo_remove(window: WebviewWindow, host: State<'_, Host>, name: String) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_remove").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_local_repo_remove").map_err(|e| e.to_string())?;
     local_repo_remove(&host, name).await
 }
 
@@ -2309,6 +2331,7 @@ pub async fn os_pc_repo_status(window: WebviewWindow, host: State<'_, Host>) -> 
 #[tauri::command]
 pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool, lan: Option<bool>, local_repos: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_set").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_repo_set").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
     Ok(json!(blocking(move || {
         if let Some(on) = local_repos {
@@ -2324,6 +2347,7 @@ pub async fn os_pc_repo_set(window: WebviewWindow, host: State<'_, Host>, enable
 #[tauri::command]
 pub async fn os_pc_repo_pair(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_pair").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_repo_pair").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
     Ok(json!(blocking(move || pc.pair()).await?.map_err(|e| e.to_string())?))
 }
@@ -2332,6 +2356,7 @@ pub async fn os_pc_repo_pair(window: WebviewWindow, host: State<'_, Host>) -> R<
 #[tauri::command]
 pub async fn os_pc_repo_pair_cancel(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_pair_cancel").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_repo_pair_cancel").map_err(|e| e.to_string())?;
     host.pc_repo.cancel_pair();
     Ok(json!({"ok": true}))
 }
@@ -2345,6 +2370,7 @@ pub async fn os_pc_repo_devices(window: WebviewWindow, host: State<'_, Host>) ->
 #[tauri::command]
 pub async fn os_pc_repo_revoke(window: WebviewWindow, host: State<'_, Host>, device_id: String) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_revoke").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_repo_revoke").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
     let removed = blocking(move || pc.revoke(&device_id)).await?.map_err(|e| e.to_string())?;
     Ok(json!({"removed": removed}))
@@ -2354,6 +2380,7 @@ pub async fn os_pc_repo_revoke(window: WebviewWindow, host: State<'_, Host>, dev
 #[tauri::command]
 pub async fn os_pc_repo_reset(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_reset").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_repo_reset").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
     Ok(json!(blocking(move || pc.reset()).await?.map_err(|e| e.to_string())?))
 }
@@ -2384,6 +2411,7 @@ pub async fn os_pc_repo_test_notice(window: WebviewWindow, host: State<'_, Host>
 #[tauri::command]
 pub async fn os_pc_repo_device_approve(window: WebviewWindow, host: State<'_, Host>, device_id: String, enabled: bool, kind: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_repo_device_approve").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_repo_device_approve").map_err(|e| e.to_string())?;
     use battalion_host::armory::pcrepo::approvals::Gate;
     // OS-APPROVE-REMOTE-1: `kind` "requests" = "Approve app requests from this phone"; absent or "installs" = the install switch.
     let gate = match kind.as_deref() {
@@ -2421,6 +2449,7 @@ pub async fn os_pc_approvals(window: WebviewWindow, host: State<'_, Host>) -> R<
 #[tauri::command]
 pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>, pc: String, rid: String, approve: bool) -> R<Value> {
     authorize_shell(window.label(), "os_pc_approval_answer").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_approval_answer").map_err(|e| e.to_string())?;
     let paths = host.paths.clone();
     blocking(move || {
         use battalion_host::armory::pcsource::{answer_pc_approval, fetch_pc_approvals};
@@ -2465,6 +2494,7 @@ async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option
 #[tauri::command]
 pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_install_from_folder").map_err(|e| e.to_string())?;
     // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
     #[cfg(target_os = "android")]
     {
@@ -2514,6 +2544,7 @@ pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: Stri
 #[tauri::command]
 pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, name: String, path: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_local_repo_link").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_local_repo_link").map_err(|e| e.to_string())?;
     let path = match path {
         Some(p) => p,
         None => match shell_pick(&window, false, "Choose a local repo folder (with catalog.json)").await? {
@@ -2595,6 +2626,7 @@ pub(crate) fn pc_pair_check(payload: &str) -> R<Value> {
 #[tauri::command]
 pub async fn os_pc_pair(window: WebviewWindow, host: State<'_, Host>, payload: String, device_name: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_pair").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_pair").map_err(|e| e.to_string())?;
     pc_pair(&host, payload, device_name).await
 }
 
@@ -2609,6 +2641,7 @@ pub(crate) async fn pc_pair(host: &Host, payload: String, device_name: Option<St
 #[tauri::command]
 pub async fn os_pc_unpair(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_pc_unpair").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_unpair").map_err(|e| e.to_string())?;
     pc_unpair(&host, id).await
 }
 
@@ -2624,6 +2657,7 @@ pub(crate) async fn pc_unpair(host: &Host, id: String) -> R<Value> {
 #[tauri::command]
 pub async fn os_pc_auto_update(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_pc_auto_update").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_auto_update").map_err(|e| e.to_string())?;
     pc_auto_update(&app, &host).await
 }
 
@@ -2723,6 +2757,7 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
 #[tauri::command]
 pub async fn os_armory_repair(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_armory_repair").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_armory_repair").map_err(|e| e.to_string())?;
     let dir = crate::host::bundled_dir().ok_or("BattalionOS cannot find its install folder")?;
     let a = host.armory.clone();
     let d2 = dir.clone();
@@ -2943,6 +2978,7 @@ pub async fn os_pc_collection_requests(window: WebviewWindow, host: State<'_, Ho
 #[tauri::command]
 pub async fn os_pc_collection_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, device_id: String, slug: String, allow: bool) -> R<Value> {
     authorize_shell(window.label(), "os_pc_collection_answer").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_collection_answer").map_err(|e| e.to_string())?;
     let pc = host.pc_repo.clone();
     let (d, sl) = (device_id.clone(), slug.clone());
     let prompt = blocking(move || pc.collection_prompts().into_iter().find(|p| p.device_id == d && p.slug == sl)).await?;
@@ -3366,6 +3402,7 @@ fn path_view(paths: &battalion_host::Paths) -> Value {
 #[tauri::command]
 pub async fn os_path_set_folders(window: WebviewWindow, host: State<'_, Host>, folders: Vec<String>) -> R<Value> {
     authorize_shell(window.label(), "os_path_set_folders").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_path_set_folders").map_err(|e| e.to_string())?;
     let paths = host.paths.clone();
     blocking(move || battalion_host::tools::set_folders(&paths, &folders).map(|_| path_view(&paths)).map_err(|e| e.to_string())).await?
 }

@@ -620,7 +620,7 @@ mod tests {
         std::fs::create_dir_all(v.join("ui")).unwrap();
         std::fs::copy(fx.join("app.json"), v.join("app.json")).unwrap();
         std::fs::copy(fx.join("ui/index.html"), v.join("ui/index.html")).unwrap();
-        let cur = battalion_host::Current { version: "1.0.0".into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new() };
+        let cur = battalion_host::Current { version: "1.0.0".into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new(), owner: None };
         let cj = paths.current_json("page-app").unwrap();
         std::fs::create_dir_all(cj.parent().unwrap()).unwrap();
         std::fs::write(&cj, serde_json::to_vec(&cur).unwrap()).unwrap();
@@ -655,7 +655,7 @@ mod tests {
         let json = format!(r#"{{"manifest":1,"id":"cal-app","name":"Calendar","version":"{version}","contract":{{"min":1,"max":1}},"ui":{{"entry":"ui/index.html"}}{coll}}}"#);
         std::fs::write(v.join("app.json"), json).unwrap();
         std::fs::write(v.join("ui/index.html"), "<!doctype html><title>cal</title>").unwrap();
-        let cur = battalion_host::Current { version: version.into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new() };
+        let cur = battalion_host::Current { version: version.into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new(), owner: None };
         let cj = paths.current_json("cal-app").unwrap();
         std::fs::create_dir_all(cj.parent().unwrap()).unwrap();
         std::fs::write(&cj, serde_json::to_vec(&cur).unwrap()).unwrap();

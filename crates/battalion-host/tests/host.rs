@@ -132,7 +132,7 @@ fn journal_ignores_a_torn_last_line() {
 fn state_is_persisted_and_illegal_moves_leave_the_file_alone() {
     let d = tmp("state");
     let path = d.join("current.json");
-    let mut cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Absent, public_key: "RWQ".into() };
+    let mut cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Absent, public_key: "RWQ".into(), owner: None };
     for s in [AppState::Downloading, AppState::Verifying, AppState::Installed, AppState::Stopped] {
         cur.transition(&path, s).unwrap();
     }

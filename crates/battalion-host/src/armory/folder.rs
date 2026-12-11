@@ -292,7 +292,7 @@ impl Armory {
         let (j, tx): (Journal, u64) = self.begin_tx(id, "install", &m.version)?;
         let r = (|| -> Result<()> {
             let cur_path = self.paths.current_json(id)?;
-            let mut cur = Current { version: m.version.clone(), previous: None, state: AppState::Absent, public_key: key };
+            let mut cur = Current { version: m.version.clone(), previous: None, state: AppState::Absent, public_key: key, owner: None };
             // Downloaded and verified already (the picked file was checked before this): same states as a catalog install.
             cur.transition(&cur_path, AppState::Downloading)?;
             cur.transition(&cur_path, AppState::Verifying)?;

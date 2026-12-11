@@ -149,7 +149,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let m = serde_json::json!({"manifest": 1, "id": id, "name": id, "version": "1.0.0", "contract": {"min": 1, "max": 1}, "ui": {"entry": "index.html"}, "exports": {"env": exports}});
         std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
-        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new() };
+        let cur = Current { version: "1.0.0".into(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
         crate::store::write_json(&paths.current_json(id).unwrap(), &cur).unwrap();
     }
 

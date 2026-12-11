@@ -24,6 +24,15 @@ pub(crate) enum Place {
     Copy,
 }
 
+/// UR-5: where an install lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallScope {
+    /// Every user sees it (`os.apps.install`).
+    System,
+    /// Only this user (`os.apps.install.self`); recorded as `owner` in `current.json`.
+    Private(String),
+}
+
 static JOURNAL_GATE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +159,38 @@ impl Armory {
         r
     }
 
+    /// UR-5: install `id` for `who`. A system-wide install (`os.apps.install`) leaves `current.json` without an owner. A plain
+    /// user holding only `os.apps.install.self` installs privately, from a trusted source only (a package signed with a key the
+    /// OS trusts, [`Armory::is_os_key`]); `current.json` then records the user as `owner`. No right, or an untrusted source for
+    /// a private install: refused before anything is downloaded.
+    pub fn install_scoped(&self, id: &str, channel: &str, who: &crate::Principal) -> Result<Installed> {
+        let scope = self.install_scope(id, who)?;
+        let done = self.install(id, channel)?;
+        if let InstallScope::Private(uid) = scope {
+            let path = self.paths.current_json(id)?;
+            if let Some(mut cur) = Current::load(&path)? {
+                cur.owner = Some(uid);
+                crate::store::write_json(&path, &cur)?;
+            }
+        }
+        Ok(done)
+    }
+
+    /// The scope `who` may install `id` in (see [`Self::install_scoped`]); an error when none.
+    pub fn install_scope(&self, id: &str, who: &crate::Principal) -> Result<InstallScope> {
+        if who.holds("os.apps.install") {
+            return Ok(InstallScope::System);
+        }
+        if !who.holds("os.apps.install.self") {
+            return Err(ArmoryError::Denied(format!("user '{}' may not install apps (needs os.apps.install or os.apps.install.self)", who.uid)));
+        }
+        let entry = self.find(id)?;
+        if !self.is_os_key(&entry.app.public_key) {
+            return Err(ArmoryError::Denied(format!("'{id}' comes from a source that is not trusted; a private install takes trusted sources only (an admin installs it system-wide)")));
+        }
+        Ok(InstallScope::Private(who.uid.to_string()))
+    }
+
     /// REF-NEW-1: after a failed new install with nothing of the app left (no `current.json`), remove the folder
     /// the lock created. Call it with the app lock dropped.
     pub(crate) fn tidy_empty_app_dir(&self, id: &str) {
@@ -234,7 +275,7 @@ impl Armory {
         let id = app.id.as_str();
         let cur_path = self.paths.current_json(id)?;
         let key = app.public_key.trim().to_string();
-        let mut cur = Current { version: feed.version.clone(), previous: None, state: AppState::Absent, public_key: key.clone() };
+        let mut cur = Current { version: feed.version.clone(), previous: None, state: AppState::Absent, public_key: key.clone(), owner: None };
         let (dir, manifest) = self.fetch_and_check(app, feed, plat, &key, None, "install", &[], &mut |step| {
             self.step(j, tx, step)?;
             match step {
