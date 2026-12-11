@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! WEB-1: where each Tauri command's body lives. A command is in exactly one place: the transport-neutral shell table
-//! (`battalion_host::shell::ShellApi::commands`, its Tauri command a one-line adapter), [`DESKTOP_ONLY`] (it needs a native window,
-//! dialog, tray, the OS updater or the desktop's page server, so a server has no use for it), or [`NOT_YET_MOVED`] (it needs no
-//! window in what it does, but its body still reaches the desktop's `AppHandle` to emit `os://*` events or to close and repaint app
-//! windows; it moves when the shell grows that seam). The guard `tests/shell_table_guard.rs` fails when a command is in none of
-//! the three, or in two. Design: `docs/web-version.md` sections 1.2 and 8 (WEB-1).
+//! (`battalion_host::shell::ShellApi::commands`, its Tauri command a one-line adapter) or [`DESKTOP_ONLY`] (it needs a native
+//! window, dialog, tray, the OS updater or the desktop's page server, so a server has no use for it). WEB-1B moved the last
+//! commands that needed no window (their `os://*` emits are shell events the desktop forwards through a listener, their window
+//! effects `ShellHooks`), so there is no third list. The guard `tests/shell_table_guard.rs` fails when a command is in neither
+//! place, or in both. Design: `docs/web-version.md` sections 1.2 and 8 (WEB-1).
 
 /// Commands that stay in `battalion-desktop`, each with its reason.
 pub const DESKTOP_ONLY: &[(&str, &str)] = &[
@@ -66,42 +66,4 @@ pub const DESKTOP_ONLY: &[(&str, &str)] = &[
     ("os_update_check", "the desktop OS updater (MSI)"),
     ("os_update_install", "the desktop OS updater: downloads and runs the MSI, then exits"),
     ("os_update_set_channel", "the desktop OS updater's channel"),
-];
-
-/// Commands that need no window in what they do but are not in the shell table yet, each with what still ties them to the desktop.
-pub const NOT_YET_MOVED: &[(&str, &str)] = &[
-    ("os_list_apps", "drops a stopped app's badge and repaints its native taskbar icon (AppHandle)"),
-    ("os_badge", "keeps the badge and paints the native taskbar icon (AppHandle)"),
-    ("os_frame_badge", "keeps the badge and paints the native taskbar icon (AppHandle)"),
-    ("os_start_app", "restores the app's native windows and announces the change (after_change, AppHandle)"),
-    ("os_stop_app", "closes the app's native windows and announces the change (after_change, AppHandle)"),
-    ("os_install_app", "announces the change (after_change, AppHandle), on failure too"),
-    ("os_update_app", "closes the app's surfaces and announces the change (AppHandle)"),
-    ("os_update_app_local", "closes the app's surfaces and announces the change (AppHandle)"),
-    ("os_switch_app_source", "closes the app's surfaces and announces the change (AppHandle)"),
-    ("os_app_back_to_release", "closes the app's surfaces and announces the change (AppHandle)"),
-    ("os_set_app_channel", "announces the change (AppHandle)"),
-    ("os_update_later", "announces the change (AppHandle)"),
-    ("os_rollback_app", "closes the app's surfaces and announces the change (AppHandle)"),
-    ("os_remove_app", "closes the app's native windows and page server, announces the change (AppHandle)"),
-    ("os_armory_repair", "closes the repaired apps' surfaces and announces the change (AppHandle)"),
-    ("os_pc_auto_update", "announces each update (AppHandle)"),
-    ("os_frame_armory", "dispatches to the app install/update bodies above (AppHandle)"),
-    ("os_first_run_retry", "the first run emits its progress event (AppHandle)"),
-    ("os_keystore_create", "emits the shell keystore event and the capability event (keystore_changed, AppHandle)"),
-    ("os_keystore_unlock", "emits the shell keystore event and the capability event (keystore_changed, AppHandle)"),
-    ("os_keystore_lock", "emits the shell keystore event and the capability event (lock_keystore, AppHandle)"),
-    ("os_keystore_settings", "emits the shell keystore event and the capability event (keystore_changed, AppHandle)"),
-    ("os_frame_fs", "its watches poll in a thread that emits watch events (AppHandle); the watch and job tables are desktop statics"),
-    ("os_frame_fs_close", "drops the desktop's fs watch and open-with tables (statics beside os_frame_fs)"),
-    ("os_frame_open_with", "opens the app and hands it the file (APP_OPEN and OPEN_FILE events, AppHandle)"),
-    ("os_open_with_pick", "opens the app and hands it the file (APP_OPEN and OPEN_FILE events, AppHandle)"),
-    ("os_frame_open_file_take", "reads the desktop's open-with grant table (static beside os_frame_open_with)"),
-    ("os_frame_notify", "emits the OS_NOTICE event to main (AppHandle) and uses the frame rules of frame_calls.rs"),
-    ("os_frame_phone_call", "the frame rules of frame_calls.rs (still in this crate)"),
-    ("os_net_origin_answer", "answers the desktop's origin prompt channel (a static) and audits it for the phones"),
-    ("os_action_answer", "opens the app and hands it the approved action (APP_OPEN and APP_ACTION events, AppHandle)"),
-    ("os_frame_action_done", "emits the ACTION_REQUEST event (AppHandle)"),
-    ("os_personal_answer", "announces the installed personal app (after_change, AppHandle)"),
-    ("os_pc_collection_answer", "emits the collection events (AppHandle)"),
 ];

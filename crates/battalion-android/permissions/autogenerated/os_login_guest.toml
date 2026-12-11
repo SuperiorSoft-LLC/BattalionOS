@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-login-guest"
+description = "Enables the os_login_guest command without any pre-configured scope."
+commands.allow = ["os_login_guest"]
+
+[[permission]]
+identifier = "deny-os-login-guest"
+description = "Denies the os_login_guest command without any pre-configured scope."
+commands.deny = ["os_login_guest"]

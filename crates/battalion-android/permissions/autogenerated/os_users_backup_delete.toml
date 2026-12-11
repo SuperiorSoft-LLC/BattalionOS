@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-users-backup-delete"
+description = "Enables the os_users_backup_delete command without any pre-configured scope."
+commands.allow = ["os_users_backup_delete"]
+
+[[permission]]
+identifier = "deny-os-users-backup-delete"
+description = "Denies the os_users_backup_delete command without any pre-configured scope."
+commands.deny = ["os_users_backup_delete"]

@@ -46,8 +46,8 @@ fn os_app_page_runs_the_migration_before_the_frame_gets_its_url() {
         assert!(migrate < on.find(built).unwrap_or_else(|| panic!("no {built}")), "the migration runs before {built}");
     }
     assert!(body_of(&host, "pub fn page_of(").contains("page_of_on("));
-    // The app's own window runs the same helper.
-    assert!(body_of(&host, "pub fn open_app_window(").contains("migrate_collections(&host.paths, id, &m)"));
+    // The app's own window runs the same helper, on the signed-in user's home (UR-FIX-2: their Files and app store).
+    assert!(body_of(&host, "pub fn open_app_window(").contains("migrate_collections(&host.user_paths(), id, &m)"));
 }
 
 #[test]

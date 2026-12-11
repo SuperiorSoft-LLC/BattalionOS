@@ -4,16 +4,10 @@
 
 use crate::access::{authorize_app, authorize_self, authorize_shell, caller_of, Caller};
 use crate::host::Host;
-use battalion_host::armory::{ArmoryError, RemoveOptions, UpdateOptions};
-use battalion_host::supervisor::AppStatus;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow};
 
 type R<T> = Result<T, String>;
-
-fn status_json(s: &AppStatus) -> Value {
-    json!({"id": s.id, "state": s.state, "pid": s.pid, "url": s.url, "paused": s.paused, "restarts": s.restarts, "lastError": s.last_error})
-}
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> R<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
@@ -28,11 +22,7 @@ pub(crate) async fn shell_call(window: &WebviewWindow, host: &Host, cmd: &'stati
     blocking(move || shell.call(&ctx, cmd, args)).await?.map_err(|e| e.message)
 }
 
-/// WEB-1: a shell body the Armory app's calls share (`armory_call`), on the blocking pool.
-async fn shell_body<T: Send + 'static>(host: &Host, f: impl FnOnce(&battalion_host::shell::ShellApi) -> T + Send + 'static) -> R<T> {
-    let shell = host.shell.clone();
-    blocking(move || f(&shell)).await
-}
+
 
 /// BOS-LAYOUT-1: how far (logical px: top, right, bottom, left) a window reaches past its monitor's work area. An undecorated window
 /// on Windows keeps its resize frame, so maximized it covers the work area grown by that frame on every side (and the BOS taskbar at
@@ -105,35 +95,8 @@ pub async fn os_window_info(window: WebviewWindow, host: State<'_, Host>) -> R<V
 }
 
 #[tauri::command]
-pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_list_apps").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_list_apps").map_err(|e| e.to_string())?;
-    list_apps(&app, &host).await
-}
-
-/// BOS-ARMORY-APP-1: the body of `os_list_apps`, shared with the Armory app's `os_armory_list`. `manager`: the app holds
-/// `armory.manage` (signed by the OS key): the shell's "Open Armory" opens it and its icon carries the update mark.
-pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
-    let a = host.armory.clone();
-    let who = host.principal();
-    let list = blocking(move || a.installed_for(&who).map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); let m = a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_MANAGE); let pc = m && a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_PC); (x, p, m, pc) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
-    // A badge belongs to a running app: one whose app is no longer running is dropped here.
-    let badge_of = |a: &battalion_host::armory::InstalledApp| {
-        if a.state == "running" {
-            host.badges.get(&a.id)
-        } else {
-            if host.badges.set(&a.id, None) {
-                paint_badge(app, &a.id, None);
-            }
-            None
-        }
-    };
-    Ok(json!(list
-        .iter()
-        .map(|(a, p, m, pc)| json!({"manager": m, "armoryPc": pc, "id": a.id, "version": a.version, "state": a.state, "channel": a.channel, "name": a.name, "icon": a.icon, "available": a.available, "previous": a.previous, "pendingUpdate": a.pending_update, "channels": a.channels, "channelVersion": a.channel_version, "local": folder_of(a), "personal": p.as_ref().map(|p| json!({"agent": p.agent, "repo": p.repo})), "badge": badge_of(a),
-            // APP-COMPAT-1: the installed version's compatibility, what a newer version needs, and where it came from.
-            "compat": a.compat, "needs": a.needs, "origin": a.origin, "toolOnly": a.tool_only}))
-        .collect::<Vec<_>>()))
+pub async fn os_list_apps(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_list_apps", json!({})).await
 }
 
 #[tauri::command]
@@ -147,43 +110,16 @@ pub async fn os_app_health(window: WebviewWindow, host: State<'_, Host>, id: Str
 }
 
 #[tauri::command]
-pub async fn os_start_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_start_app").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_start_app").map_err(|e| e.to_string())?;
-    let (a0, who, vid) = (host.armory.clone(), host.principal(), id.clone());
-    blocking(move || a0.ensure_visible(&vid, &who)).await?.map_err(|e| e.to_string())?; // UR-5B: another user's private app
-    // UPDATE-LIVE-1: an update "Later" was chosen for is applied before the app starts (the app is not running: nothing waits).
-    let (a, pid) = (host.armory.clone(), id.clone());
-    if let Ok(Ok(Some(u))) = blocking(move || a.apply_pending(&pid)).await {
-        updated(&app, &host, &u).await;
-    }
-    let sup = host.sup.clone();
-    let id2 = id.clone();
-    let s = blocking(move || sup.start(&id)).await?.map_err(|e| e.to_string())?;
-    restore_native_of(&app, &host, &id2).await;
-    Ok(status_json(&s))
+pub async fn os_start_app(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_start_app", json!({"id": id})).await
 }
 
 #[tauri::command]
-pub async fn os_stop_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_stop_app").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_stop_app").map_err(|e| e.to_string())?;
-    Ok(status_json(&stop_app(&app, &host, &id).await?))
+pub async fn os_stop_app(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_stop_app", json!({"id": id})).await
 }
 
-/// Stop app `id` the normal way (its `stop`, the timeout, then its job), clear its badge, close its windows and drop its file watches.
-async fn stop_app(app: &AppHandle, host: &Host, id: &str) -> R<AppStatus> {
-    let sup = host.sup.clone();
-    let id2 = id.to_string();
-    let s = blocking(move || sup.stop(&id2)).await?.map_err(|e| e.to_string())?;
-    if host.badges.set(id, None) {
-        paint_badge(app, id, None);
-    }
-    close_native_of(app, host, id).await;
-    // FS-API-2: a stopped app keeps no file watches.
-    drop_fs_watches(id);
-    Ok(s)
-}
+
 
 /// BOS-EXIT-TASKBAR-2 (owner: "minimize keeps it in the taskbar, exit removes it from the task bar and its processes until it reopens
 /// again"): the app's main window was closed (its X, the taskbar, a native window's own close), so the app exits: it stops and its
@@ -191,8 +127,9 @@ async fn stop_app(app: &AppHandle, host: &Host, id: &str) -> R<AppStatus> {
 pub(crate) fn exit_app(app: &AppHandle, id: &str) {
     let (app, id) = (app.clone(), id.to_string());
     tauri::async_runtime::spawn(async move {
-        let host = app.state::<Host>();
-        match stop_app(&app, &host, &id).await {
+        let shell = app.state::<Host>().shell.clone();
+        let id2 = id.clone();
+        match blocking(move || shell.stop_app(&id2)).await.and_then(|r| r) {
             Ok(s) => {
                 let _ = app.emit(crate::events::APP_STATE, json!({"id": id, "state": s.state}));
             }
@@ -248,14 +185,8 @@ pub async fn os_app_page(window: WebviewWindow, app: AppHandle, host: State<'_, 
 /// The badge of the app whose frame sent the message. The shell names the app from the frame (never from the message); an app
 /// window sets its own badge with `os_badge`. Main only.
 #[tauri::command]
-pub async fn os_frame_badge(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, count: Option<u64>, text: Option<String>) -> R<()> {
-    authorize_shell(window.label(), "os_frame_badge").map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let badge = crate::badge::parse(count, text.as_deref())?;
-    if host.badges.set(&id, badge.clone()) {
-        paint_badge(&app, &id, badge.as_deref());
-    }
-    Ok(())
+pub async fn os_frame_badge(window: WebviewWindow, host: State<'_, Host>, id: String, count: Option<u64>, text: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_badge", json!({"id": id, "count": count, "text": text})).await
 }
 
 /// BOS-25: the native calls of an app's page in a frame. The shell asks for the app of the frame that sent the message (never from
@@ -325,34 +256,12 @@ pub async fn os_frame_open_external(window: WebviewWindow, host: State<'_, Host>
 /// `tag?`, `route?`; a repeat with the same tag replaces the shown one). A click is `os_notice_click`. Needs `notifications`; at
 /// most `NOTIFY_PER_MINUTE` a minute per app.
 #[tauri::command]
-pub async fn os_frame_notify(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<()> {
-    crate::access::authorize_frame(window.label(), "os_frame_notify", &id).map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let (paths, id2) = (host.paths.clone(), id.clone());
-    let (perms, name) = blocking(move || crate::host::permissions_and_name(&paths, &id2)).await??;
-    crate::frame_calls::require(&id, &perms, crate::frame_calls::NOTIFY)?;
-    let n = crate::frame_calls::notice(&args.unwrap_or(Value::Null))?;
-    #[cfg(target_os = "android")]
-    {
-        let _ = (app, name, n);
-        Err("a phone notice is the app slot's own (os_frame_phone_call)".into())
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::frame_calls::take_notice(&id)?;
-        // PUSH-1: the same notice is queued for the paired phones ("Send notifications to my phone"; nothing when off).
-        let (pc, phone) = (host.pc_repo.clone(), phone_notice(&id, &name, &n));
-        let _ = blocking(move || pc.notify(&phone)).await;
-        // To the shell only: another app's window never hears this app's notice.
-        app.emit_to("main", crate::events::OS_NOTICE, os_notice(&id, &name, &n)).map_err(|e| e.to_string())
-    }
+pub async fn os_frame_notify(window: WebviewWindow, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_notify", json!({"id": id, "args": args})).await
 }
 
-/// OS-NOTIFY-1: the payload of `os://os-notice`, the in-OS notice the shell draws (`app` is the app's name, its id when unnamed).
-pub fn os_notice(id: &str, name: &str, n: &crate::frame_calls::Notice) -> Value {
-    let app = if name.trim().is_empty() { id } else { name };
-    json!({"id": id, "app": app, "title": n.title, "text": n.text, "tag": n.tag, "route": n.route})
-}
+/// OS-NOTIFY-1 / PUSH-1: the payloads of an app's notice (WEB-1B: in `battalion_host::shell` with `os_frame_notify`).
+pub use battalion_host::shell::{os_notice, phone_notice};
 
 /// OS-NOTIFY-1: the person clicked an in-OS notice of app `id` (its toast or its row in the tray list). As a click on the old
 /// host toast: BattalionOS comes to the front, the app opens (`os://app-open`) and `os://frame-notify-click` `{id, tag, route}`
@@ -367,348 +276,19 @@ pub async fn os_notice_click(window: WebviewWindow, app: AppHandle, id: String, 
     app.emit(crate::events::FRAME_NOTIFY_CLICK, json!({"id": id, "tag": tag, "route": route})).map_err(|e| e.to_string())
 }
 
-/// PUSH-1: an app's desktop notice as the phone gets it: the app's name before the title, a tap opens the app (`app:<id>`,
-/// with the app's own tag and route after it), and a repeat with the app's tag replaces the pending one.
-pub fn phone_notice(id: &str, name: &str, n: &crate::frame_calls::Notice) -> battalion_host::armory::pcrepo::notices::NewNotice {
-    battalion_host::armory::pcrepo::notices::NewNotice {
-        kind: battalion_host::armory::pcrepo::notices::KIND_APP.into(),
-        title: if name.trim().is_empty() { n.title.clone() } else { format!("{name}: {}", n.title) },
-        text: n.text.clone(),
-        tag: n.tag.as_ref().map(|t| format!("app-{id}-{t}")),
-        route: Some(match &n.route {
-            Some(r) => format!("app:{id}#{r}"),
-            None => format!("app:{id}"),
-        }),
-    }
-}
-
-/// FS-API-1: every app's file watches; one poller thread looks at them every `fs.watchPollMs` while any exist.
-static FS_WATCHES: std::sync::Mutex<Option<battalion_host::fs::Watches>> = std::sync::Mutex::new(None);
-static FS_POLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn fs_poller(app: AppHandle) {
-    if FS_POLLER.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(move || loop {
-        // UR-FIX-2: the signed-in user's Files root, looked up each round (a switch moves the watches with the person).
-        let fs = battalion_host::fs::open_for(&app.state::<Host>().user_paths());
-        let wait = fs.as_ref().map(|f| f.settings.watch_poll_ms).unwrap_or(1000).max(50);
-        std::thread::sleep(std::time::Duration::from_millis(wait));
-        let Ok(fs) = fs else { continue };
-        let changes = FS_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).poll(&fs);
-        for (id, watch, c) in changes {
-            let _ = app.emit(crate::events::FRAME_FS_CHANGED, json!({"id": id, "watch": watch, "path": c["path"], "change": c["change"]}));
-        }
-    });
-}
-
-/// COLL-SYNC-6: what an app that declares no collection is told on a phone.
-const PHONE_FS_REFUSAL: &str = "files are not available on this device yet [permission]";
-
-/// COLL-SYNC-6: true on the phone (Android), where a page's file calls reach `Collections/<slug>/` of its declared slugs only.
-fn phone_scope_only() -> bool {
-    cfg!(target_os = "android")
-}
-
 /// FS-API-1: a file call of an app's page in a frame (`os_fs_list`, `os_fs_stat`, `os_fs_read`, `os_fs_watch`, `os_fs_unwatch`;
 /// FS-API-2 adds `os_fs_write`, `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete`, needing `files.write`),
 /// under the OS root only (`battalion-host::fs` resolves and checks every path). Needs `files.read` in the installed manifest. A
 /// watch's changes go to the shell as `os://frame-fs-changed` `{id, watch, path, change}`, for that app's frame only. Main, or a native window of app `id`.
 #[tauri::command]
-pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    crate::access::authorize_frame(window.label(), "os_frame_fs", &id).map_err(|e| e.to_string())?;
-    let cmd = battalion_host::fs::COMMANDS.iter().chain(battalion_host::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call [bad_args]"))?;
-    let args = args.unwrap_or(Value::Null);
-    // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
-    // COLL-SYNC-6: on a phone a page's file calls are only its declared collections (never the whole phone root, whatever
-    // `files.read` says); the permission and the open-with grant do not widen it. An app that declares none is "not available".
-    let denied = if phone_scope_only() { Some(PHONE_FS_REFUSAL.to_string()) } else { allowed(&host, &id, cmd).await.err() };
-    if let Some(e) = denied {
-        if phone_scope_only() || !OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
-            // COLL-SYNC-2: without the whole-root permission, an app still has its declared collections.
-            let (paths, id2, args2) = (host.user_paths(), id.clone(), args.clone());
-            blocking(move || -> R<()> {
-                let declared = crate::host::manifest_of(&paths, &id2)?.collections;
-                if declared.is_empty() {
-                    return Err(e);
-                }
-                let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
-                crate::frame_calls::collection_call(&id2, &declared, &fs, cmd, &args2)
-            })
-            .await??;
-        }
-    }
-    let paths = host.user_paths();
-    {
-        // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `battalion-host::roots`; the
-        // host holds the token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
-        let roots = battalion_host::roots::Roots::load(&paths);
-        if cmd == battalion_host::fs::ROOTS {
-            return Ok(roots.list());
-        }
-        let rerr = |e: battalion_host::roots::RootError| e.to_string();
-        // FS-REMOTE-3: os_fs_cancel stops this app's cross-root job; a copy or rename with a `toRoot` other than its root is
-        // done by the host between the two roots. The same root (or no `toRoot`) is the root's own call, unchanged.
-        if cmd == battalion_host::fs::CANCEL {
-            return cancel_job(&id, &args);
-        }
-        let mut args = args;
-        if battalion_host::xfer::is_move(cmd).is_some() {
-            if let Some(to_root) = args.get("toRoot").cloned() {
-                let root_id = |v: Option<&Value>| match v {
-                    None | Some(Value::Null) => Some(battalion_host::roots::LOCAL.to_string()),
-                    Some(Value::String(s)) => Some(s.clone()),
-                    Some(_) => None,
-                };
-                roots.target(&json!({"root": to_root})).map_err(rerr)?;
-                let (a, b) = (root_id(args.get("root")), root_id(Some(&to_root)));
-                if a != b {
-                    return cross_root(app, paths, roots, id, cmd, args).await;
-                }
-                if let Some(o) = args.as_object_mut() {
-                    o.remove("toRoot");
-                }
-            }
-        }
-        if let battalion_host::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
-            return remote_fs(app, paths, roots, id, cmd, args).await;
-        }
-        // A remote watch id passed to os_fs_unwatch without its root still ends that watch.
-        if cmd == battalion_host::fs::UNWATCH {
-            if let Some(w) = args.get("watch").and_then(Value::as_str) {
-                if remote_unwatch(&id, w) {
-                    return Ok(Value::Null);
-                }
-            }
-        }
-        // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
-        let touched = if phone_scope_only() { crate::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
-        let out = blocking(move || -> R<Value> {
-            use battalion_host::fs::{UNWATCH, WATCH};
-            let err = |e: battalion_host::fs::FsError| format!("{e} [{}]", e.code());
-            let fs = battalion_host::fs::open_for(&paths).map_err(err)?;
-            let mut ws = FS_WATCHES.lock().unwrap_or_else(|p| p.into_inner());
-            let ws = ws.get_or_insert_with(Default::default);
-            match cmd {
-                WATCH => {
-                    let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-                    let w = ws.add(&fs, &id, path).map_err(err)?;
-                    Ok(json!({"watch": w}))
-                }
-                UNWATCH => {
-                    let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch [bad_args]")?;
-                    ws.remove(&id, w).map_err(err)?;
-                    Ok(Value::Null)
-                }
-                _ => fs.call(cmd, &args).map_err(err),
-            }
-        })
-        .await??;
-        // MOD-SYNC-1: marked through the `sync.` module (`sync.local_change`), not the engine.
-        // Off the async thread: a call that arrives during a swap of the module waits (queued) for it.
-        if !touched.is_empty() {
-            let bus = host.sync_bus();
-            tauri::async_runtime::spawn_blocking(move || {
-                for slug in &touched {
-                    let _ = bus.call("sync.local_change", json!({"slug": slug}));
-                }
-            });
-        }
-        if cmd == battalion_host::fs::WATCH {
-            fs_poller(app);
-        }
-        Ok(out)
-    }
-}
-
-/// FS-REMOTE-2: every app's open remote watches: app id -> [(watch id, stream)]. Dropping one ends its stream.
-static REMOTE_WATCHES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<(String, battalion_host::roots::RemoteWatch)>>>> = std::sync::Mutex::new(None);
-static REMOTE_WATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// FS-REMOTE-2: end app `id`'s remote watch `w`; false when it has none of that id.
-fn remote_unwatch(id: &str, w: &str) -> bool {
-    let mut m = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(list) = m.get_or_insert_with(Default::default).get_mut(id) else { return false };
-    let before = list.len();
-    list.retain(|(wid, _)| wid != w);
-    before != list.len()
-}
-
-/// FS-REMOTE-2: a file call of app `id` on a remote root (`args.root` names one of `roots`). The call is made by the host,
-/// with the token it reads; the page gets the answer or the same `<text> [<code>]` refusal. A watch's changes come as the
-/// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app.
-async fn remote_fs(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
-    use battalion_host::fs::{UNWATCH, WATCH};
-    use battalion_host::roots::Target;
-    blocking(move || -> R<Value> {
-        let Ok(Target::Remote(r)) = roots.target(&args) else { return Err("no such root [no_root]".into()) };
-        match cmd {
-            WATCH => {
-                let max = battalion_host::fs::Settings::load(&paths).watch_max;
-                let held = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).get(&id).map_or(0, Vec::len);
-                if held >= max {
-                    let e = battalion_host::fs::FsError::TooManyWatches(max);
-                    return Err(format!("{e} [{}]", e.code()));
-                }
-                let wid = format!("r{}", REMOTE_WATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-                let path = args.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                let (a, app_id, w2, root) = (app.clone(), id.clone(), wid.clone(), r.id.clone());
-                let stream = r
-                    .watch(&path, move |c| {
-                        let _ = a.emit(crate::events::FRAME_FS_CHANGED, json!({"id": app_id, "watch": w2, "root": root, "path": c["path"], "change": c["change"]}));
-                    })
-                    .map_err(|e| e.to_string())?;
-                REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).entry(id).or_default().push((wid.clone(), stream));
-                Ok(json!({"watch": wid}))
-            }
-            UNWATCH => {
-                let w = args.get("watch").and_then(Value::as_str).ok_or("os_fs_unwatch needs a watch [bad_args]")?;
-                if remote_unwatch(&id, w) {
-                    Ok(Value::Null)
-                } else {
-                    let e = battalion_host::fs::FsError::NoSuchWatch;
-                    Err(format!("{e} [{}]", e.code()))
-                }
-            }
-            _ => r.call(cmd, &args).map_err(|e| e.to_string()),
-        }
-    })
-    .await?
-}
-
-/// FS-REMOTE-3: every app's running cross-root jobs that have a page-given `job` id: (app id, job) -> its cancel flag.
-static XFER_JOBS: std::sync::Mutex<Option<std::collections::HashMap<(String, String), std::sync::Arc<std::sync::atomic::AtomicBool>>>> = std::sync::Mutex::new(None);
-/// FS-REMOTE-3: the longest `job` id a page may give.
-const XFER_JOB_MAX_CHARS: usize = 64;
-/// FS-REMOTE-3: the least time between two progress events of one job (the last one is always sent).
-const XFER_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// FS-REMOTE-3: `os_fs_cancel {job}`: stop app `id`'s running job; its own call then fails with `cancelled`.
-fn cancel_job(id: &str, args: &Value) -> R<Value> {
-    let job = args.get("job").and_then(Value::as_str).ok_or("os_fs_cancel needs a job [bad_args]")?;
-    let m = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner());
-    match m.as_ref().and_then(|m| m.get(&(id.to_string(), job.to_string()))) {
-        Some(flag) => {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(Value::Null)
-        }
-        None => Err("no such job [bad_args]".into()),
-    }
-}
-
-/// FS-REMOTE-3: `os_fs_copy` / `os_fs_rename` from `root` to another `toRoot`, done by the host in chunks (battalion-host::xfer).
-/// With a `job` id the page gets `os_fs_progress` events (on the fs event channel) and may `os_fs_cancel` it.
-async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battalion_host::roots::Roots, id: String, cmd: &'static str, args: Value) -> R<Value> {
-    use battalion_host::roots::Target;
-    use battalion_host::xfer::{transfer, End, Limits, LocalEnd};
-    let mv = battalion_host::xfer::is_move(cmd).unwrap_or(false);
-    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("{k} must be a string [bad_args]"));
-    let (from, to) = (s("from")?, s("to")?);
-    let job = match args.get("job") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(j)) if !j.is_empty() && j.chars().count() <= XFER_JOB_MAX_CHARS => Some(j.clone()),
-        Some(_) => return Err(format!("job must be a string of 1 to {XFER_JOB_MAX_CHARS} characters [bad_args]")),
-    };
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if let Some(j) = &job {
-        let mut m = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner());
-        let m = m.get_or_insert_with(Default::default);
-        if m.contains_key(&(id.clone(), j.clone())) {
-            return Err(format!("job '{j}' is already running [bad_args]"));
-        }
-        m.insert((id.clone(), j.clone()), cancel.clone());
-    }
-    let key = job.clone().map(|j| (id.clone(), j));
-    let out = blocking(move || -> R<Value> {
-        let settings = battalion_host::fs::Settings::load(&paths);
-        let local = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
-        let le = LocalEnd(&local);
-        let end = |v: Value| -> R<&dyn End> {
-            Ok(match roots.target(&json!({"root": v})).map_err(|e| e.to_string())? {
-                Target::Local => &le as &dyn End,
-                Target::Remote(r) => r as &dyn End,
-            })
-        };
-        let src = end(args.get("root").cloned().unwrap_or(Value::Null))?;
-        let dst = end(args.get("toRoot").cloned().unwrap_or(Value::Null))?;
-        let mut last = std::time::Instant::now() - XFER_PROGRESS_EVERY;
-        let mut on_progress = |p: &battalion_host::xfer::Progress| {
-            let Some(j) = &job else { return };
-            let done = p.entries == p.total_entries && p.bytes == p.total_bytes;
-            if done || last.elapsed() >= XFER_PROGRESS_EVERY {
-                last = std::time::Instant::now();
-                let _ = app.emit(crate::events::FRAME_FS_CHANGED, json!({"id": id, "job": j, "progress": p.to_json()}));
-            }
-        };
-        transfer(src, &from, dst, &to, mv, Limits::from_settings(&settings), &cancel, &mut on_progress).map_err(|e| e.to_string())
-    })
-    .await;
-    if let Some(k) = key {
-        if let Some(m) = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-            m.remove(&k);
-        }
-    }
-    out?
-}
-
-/// FS-API-2: drop every file watch of app `id` (its frame closed or the app stopped). No-op without watches.
-fn drop_fs_watches(id: &str) {
-    if let Some(ws) = FS_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-        ws.clear_app(id);
-    }
-    // FS-REMOTE-2: its remote watch streams end too.
-    if let Some(m) = REMOTE_WATCHES.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-        m.remove(id);
-    }
-    // FS-REMOTE-3: its running cross-root jobs stop (each removes its own temp; no source is touched).
-    if let Some(m) = XFER_JOBS.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-        for ((app, _), flag) in m.iter() {
-            if app == id {
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-    }
+pub async fn os_frame_fs(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_fs", json!({"id": id, "cmd": cmd, "args": args})).await
 }
 
 /// FS-API-2: the shell closed app `id`'s frame: its file watches end (the poller stops telling a frame that is gone). Main only.
 #[tauri::command]
-pub async fn os_frame_fs_close(window: WebviewWindow, id: String) -> R<()> {
-    authorize_shell(window.label(), "os_frame_fs_close").map_err(|e| e.to_string())?;
-    drop_fs_watches(&id);
-    // OPEN-WITH-1: the one-file grants of "open with" end with the frame.
-    OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).close_app(&id);
-    Ok(())
-}
-
-/// OPEN-WITH-1: the files "open with" handed to apps in this OS session (pending paths, one-file grants).
-static OPENS: std::sync::Mutex<Option<battalion_host::openwith::Opens>> = std::sync::Mutex::new(None);
-
-/// OPEN-WITH-1: the installed manifest of every installed app, by name (an app whose manifest no longer loads is left out).
-fn installed_manifests(host: &Host) -> Vec<battalion_app_api::Manifest> {
-    let list = host.armory.installed().unwrap_or_default();
-    let mut out: Vec<_> = list.iter().filter_map(|a| crate::host::manifest_of(&host.paths, &a.id).ok()).collect();
-    out.sort_by_key(|m| m.name.to_lowercase());
-    out
-}
-
-/// MOD-OPENWITH-1: the apps the `openwith.decide` call weighs: id, name, whether it has a page, the file types it declares.
-fn open_apps(host: &Host) -> Value {
-    json!(installed_manifests(host)
-        .iter()
-        .map(|m| json!({"id": m.id, "name": m.name, "ui": m.ui.is_some(), "fileTypes": m.file_types.iter().map(|t| json!({"label": t.label, "extensions": t.extensions, "mime": t.mime})).collect::<Vec<_>>()}))
-        .collect::<Vec<_>>())
-}
-
-/// OPEN-WITH-1: hand file `rel` to app `target`: queue it, grant that one file when the app lacks files.read, open the app's
-/// view (`os://app-open`) and tell its frame (`os://open-file` `{id, path}`).
-fn deliver_open(app: &AppHandle, host: &Host, target: &str, rel: &str) -> R<Value> {
-    let perms = crate::host::permissions_of(&host.paths, target)?;
-    let has_read = perms.iter().any(|p| p == battalion_host::fs::PERMISSION);
-    OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).deliver(target, rel, has_read);
-    let _ = app.emit(crate::events::APP_OPEN, target);
-    let _ = app.emit(crate::events::OPEN_FILE, json!({"id": target, "path": rel}));
-    Ok(json!({"opened": target, "path": rel}))
+pub async fn os_frame_fs_close(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_frame_fs_close", json!({"id": id})).await
 }
 
 /// OPEN-WITH-1: app `id`'s page asks the OS to open a file under the OS root (`os_open_with {path, appId?}`). No permission
@@ -716,54 +296,15 @@ fn deliver_open(app: &AppHandle, host: &Host, target: &str, rel: &str) -> R<Valu
 /// the type) opens it; else the remembered default for the type; else `{choose: [{id, name, label}], path, ext}` and the shell
 /// asks the person, then calls `os_open_with_pick` (main; a native window has no chooser). Main, or a native window of app `id`.
 #[tauri::command]
-pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
-    crate::access::authorize_frame(window.label(), "os_frame_open_with", &id).map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let args = args.unwrap_or(Value::Null);
-    let app_id = match args.get("appId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err("appId must be an app id [bad_args]".into()),
-    };
-    {
-        use battalion_host::openwith::file_to_open;
-        let paths = host.user_paths();
-        let caller = id.clone();
-        let (rel, ext) = blocking(move || -> R<(String, String)> {
-            // The caller must be an installed app; it needs no permission beyond knowing the path.
-            crate::host::permissions_of(&paths, &caller)?;
-            let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
-            file_to_open(&fs, &args).map_err(|e| format!("{e} [{}]", e.code()))
-        })
-        .await??;
-        let apps = open_apps(&host);
-        let decision = host.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": apps}))?;
-        match decision.get("open").and_then(Value::as_str) {
-            Some(target) => deliver_open(&app, &host, target, &rel),
-            None => Ok(json!({"choose": decision["choose"], "path": rel, "ext": ext})),
-        }
-    }
+pub async fn os_frame_open_with(window: WebviewWindow, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_open_with", json!({"id": id, "args": args})).await
 }
 
 /// OPEN-WITH-1: the person chose app `appId` in the shell's chooser for file `path`; `always` remembers it for the type. The app
 /// must still open the type. Main only.
 #[tauri::command]
-pub async fn os_open_with_pick(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: String, app_id: String, always: Option<bool>) -> R<Value> {
-    authorize_shell(window.label(), "os_open_with_pick").map_err(|e| e.to_string())?;
-    {
-        use battalion_host::openwith::file_to_open;
-        let paths = host.user_paths();
-        let (rel, ext) = blocking(move || -> R<(String, String)> {
-            let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
-            file_to_open(&fs, &json!({ "path": path })).map_err(|e| format!("{e} [{}]", e.code()))
-        })
-        .await??;
-        host.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": open_apps(&host)}))?;
-        if always == Some(true) {
-            host.openwith("openwith.set", json!({"ext": ext, "app": app_id}))?;
-        }
-        deliver_open(&app, &host, &app_id, &rel)
-    }
+pub async fn os_open_with_pick(window: WebviewWindow, host: State<'_, Host>, path: String, app_id: String, always: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_open_with_pick", json!({"path": path, "appId": app_id, "always": always})).await
 }
 
 /// OPEN-WITH-1: the default app per file type, for the OS settings: `{ext: appId}`; `clear` forgets the one of that extension
@@ -776,10 +317,8 @@ pub async fn os_open_with_defaults(window: WebviewWindow, host: State<'_, Host>,
 /// OPEN-WITH-1: the files handed to app `id` by "open with" since it last asked (`os_open_file_take`): paths under the OS root,
 /// oldest first, each given once. Main, or a native window of app `id`.
 #[tauri::command]
-pub async fn os_frame_open_file_take(window: WebviewWindow, id: String) -> R<Value> {
-    crate::access::authorize_frame(window.label(), "os_frame_open_file_take", &id).map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    Ok(json!(OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).take(&id)))
+pub async fn os_frame_open_file_take(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_frame_open_file_take", json!({"id": id})).await
 }
 
 /// FS-API-1: the OS root folder for the OS settings (`{root}`: its real path, created when missing). Main only.
@@ -801,16 +340,7 @@ pub async fn os_frame_store(window: WebviewWindow, host: State<'_, Host>, id: St
 /// app's own slot, which runs it with Android (document picker, intent, notification channel, code scanner). Main only.
 #[tauri::command]
 pub async fn os_frame_phone_call(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    authorize_shell(window.label(), "os_frame_phone_call").map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let (paths, id2) = (host.paths.clone(), id.clone());
-    let perms = blocking(move || crate::host::permissions_of(&paths, &id2)).await??;
-    let out = crate::frame_calls::phone_call(&id, &perms, &cmd, &args.unwrap_or(Value::Null))?;
-    // REF-NOTE-2: a phone notice counts against the same per-app rate as a desktop one.
-    if cmd == crate::frame_calls::NOTIFY {
-        crate::frame_calls::take_notice(&id)?;
-    }
-    Ok(out)
+    shell_call(&window, &host, "os_frame_phone_call", json!({"id": id, "cmd": cmd, "args": args})).await
 }
 
 /// Open the sign-in window of the app of the frame (`os_login_window_open`): a window of the OS with no capability and its own
@@ -881,19 +411,6 @@ pub async fn os_frame_login_close(window: WebviewWindow, app: AppHandle, host: S
     Ok(())
 }
 
-/// Show app `id`'s badge on its window: the taskbar button (overlay dot on Windows, the badge label where the OS has one) and the
-/// title. `None` removes it. The desktop icon is the shell's: it reads the badge from `os_list_apps`.
-fn paint_badge(app: &AppHandle, id: &str, badge: Option<&str>) {
-    let _ = app.emit(crate::events::BADGE, json!({"id": id, "badge": badge}));
-    let Ok(label) = crate::access::app_label(id) else { return };
-    let Some(w) = app.get_webview_window(&label) else { return };
-    let _ = w.set_title(&match badge {
-        Some(b) => format!("({b}) {id}"),
-        None => id.to_string(),
-    });
-    paint_window_badge(&w, badge);
-}
-
 /// The badge on one window's own taskbar button (an app window, or a native window of WM-6). `None` removes it.
 pub(crate) fn paint_window_badge(w: &WebviewWindow, badge: Option<&str>) {
     #[cfg(windows)]
@@ -925,13 +442,8 @@ pub(crate) fn paint_window_badge(w: &WebviewWindow, badge: Option<&str>) {
 /// The app's own badge: a count, a short text, or null / 0 / "" to clear it. The app is the window making the call
 /// (its label), never an argument. The badge goes away when the app stops, is updated or is removed.
 #[tauri::command]
-pub async fn os_badge(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, count: Option<u64>, text: Option<String>) -> R<()> {
-    let id = authorize_self(window.label(), "os_badge").map_err(|e| e.to_string())?;
-    let badge = crate::badge::parse(count, text.as_deref())?;
-    if host.badges.set(&id, badge.clone()) {
-        paint_badge(&app, &id, badge.as_deref());
-    }
-    Ok(())
+pub async fn os_badge(window: WebviewWindow, host: State<'_, Host>, count: Option<u64>, text: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_badge", json!({"count": count, "text": text})).await
 }
 
 /// Bring the desktop (the `main` window) to the front and leave the calling app's window open, minimized.
@@ -976,32 +488,8 @@ pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 }
 
 #[tauri::command]
-pub async fn os_install_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, channel: Option<String>) -> R<Value> {
-    authorize_shell(window.label(), "os_install_app").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_install_app").map_err(|e| e.to_string())?;
-    install_app(&app, &host, id, channel).await
-}
-
-/// The body of `os_install_app` (and `os_armory_install`).
-pub(crate) async fn install_app(app: &AppHandle, host: &Host, id: String, channel: Option<String>) -> R<Value> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    // UR-5: system-wide for a user holding `os.apps.install`; private (trusted sources only) for `os.apps.install.self`.
-    let who = host.principal();
-    let r = blocking(move || {
-        // LOCAL-REPO-1: no channel given and the app has no stable one (a local prerelease-only app): its first channel.
-        let ch = match channel {
-            Some(c) => c,
-            None => a.find(&id).map(|e| default_channel(&e.app).to_string()).unwrap_or_else(|_| "stable".into()),
-        };
-        a.install_scoped(&id, &ch, &who)
-    })
-    .await?
-    .map_err(|e| e.to_string());
-    // REF-AFTER-3: announced on failure too, so a half state shows in the lists.
-    after_change(app, host, if r.is_ok() { Change::Installed { id: id2 } } else { Change::Failed { id: id2 } }).await;
-    r?;
-    Ok(json!({"ok": true}))
+pub async fn os_install_app(window: WebviewWindow, host: State<'_, Host>, id: String, channel: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_install_app", json!({"id": id, "channel": channel})).await
 }
 
 /// (BOS-19) The app a start from outside asked for (`--open <id>`), once: the shell calls this when it has loaded and when it
@@ -1027,49 +515,10 @@ pub async fn sync_shortcuts(host: &Host) {
     }
 }
 
-/// REF-AFTER-1: what an install, update or failed try changed, for [after_change].
-pub(crate) enum Change {
-    /// A new app, or its files changed with no version to reopen on.
-    Installed { id: String },
-    /// A different version (or a reinstall) is live: its open window reopens on it.
-    Updated(battalion_host::armory::Updated),
-    /// The try failed: the lists still hear it, so a half state shows.
-    Failed { id: String },
-}
-
-/// REF-AFTER-1: the one sequence after an app's files change, used by every install and update path: [announce] (every
-/// window, the Start menu, the badge), then for an update [updated] (the app's open window reopens on the new version).
-pub(crate) async fn after_change(app: &AppHandle, host: &Host, change: Change) {
-    match change {
-        Change::Installed { id } | Change::Failed { id } => announce(app, host, &id).await,
-        Change::Updated(u) => {
-            announce(app, host, &u.id).await;
-            updated(app, host, &u).await;
-        }
-    }
-}
-
-/// The [Change] an answer names: `from` and `version` set = an update (or a reinstall), else an install.
-fn change_of(id: &str, from: Option<&str>, version: Option<&str>) -> Change {
-    match (from, version) {
-        (Some(from), Some(to)) => Change::Updated(battalion_host::armory::Updated { id: id.into(), from: from.into(), to: to.into() }),
-        _ => Change::Installed { id: id.into() },
-    }
-}
-
-/// Tell every window that app `id` changed: the shell reloads its list.
-async fn announce(app: &AppHandle, host: &Host, id: &str) {
-    sync_shortcuts(host).await;
-    #[cfg(not(target_os = "android"))]
-    crate::front::refresh_tray_apps(app);
-    // The app was stopped or replaced by this action: its badge goes; a running app sets it again.
-    if host.badges.set(id, None) {
-        paint_badge(app, id, None);
-    }
-    let a = host.armory.clone();
-    let want = id.to_string();
-    let state = blocking(move || a.installed().ok().and_then(|l| l.into_iter().find(|x| x.id == want)).map(|x| x.state)).await.ok().flatten();
-    let _ = app.emit(crate::events::APP_STATE, json!({"id": id, "state": state}));
+/// REF-AFTER-1: the one sequence after an app's files change (WEB-1B: `ShellApi::after_change`), on the blocking pool.
+pub(crate) async fn after_change(host: &Host, change: battalion_host::shell::Change) {
+    let shell = host.shell.clone();
+    let _ = blocking(move || shell.after_change(change)).await;
 }
 
 /// Update app `id` on its channel. Only that app is stopped and started again; the OS and every other app keep running.
@@ -1077,64 +526,28 @@ async fn announce(app: &AppHandle, host: &Host, id: &str) {
 /// once it is. `now` = "Update now" (the app checkpoints at once). An app that does not get ready in time is not an error: the
 /// answer is `{notReady: true, version, reason, etaMs}` and the shell offers "Update now" and "Later".
 #[tauri::command]
-pub async fn os_update_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, now: Option<bool>) -> R<Value> {
-    authorize_shell(window.label(), "os_update_app").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_update_app").map_err(|e| e.to_string())?;
-    update_app(&app, &host, id, now).await
+pub async fn os_update_app(window: WebviewWindow, host: State<'_, Host>, id: String, now: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_update_app", json!({"id": id, "now": now})).await
 }
 
-/// The body of `os_update_app` (and `os_armory_update`).
-pub(crate) async fn update_app(app: &AppHandle, host: &Host, id: String, now: Option<bool>) -> R<Value> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let opts = UpdateOptions { now: now.unwrap_or(false), ..Default::default() };
-    let r = blocking(move || a.update(&id, &opts)).await?;
-    match r {
-        Ok(u) => {
-            let out = json!({"id": u.id, "from": u.from, "to": u.to});
-            after_change(app, host, Change::Updated(u)).await;
-            Ok(out)
-        }
-        Err(e) => {
-            after_change(app, host, Change::Failed { id: id2.clone() }).await;
-            update_err(id2, e)
-        }
-    }
+/// UPDATE-LIVE-1 "Later" (WEB-1B: `ShellApi::update_later`), for the desktop's own callers (AUTO-UPDATE-1).
+pub(crate) async fn update_later(host: &Host, id: String) -> R<Value> {
+    let shell = host.shell.clone();
+    blocking(move || shell.update_later(id)).await?
 }
 
-fn update_err(id2: String, e: ArmoryError) -> R<Value> {
-    match e {
-        ArmoryError::NotReady { version, reason, eta_ms } => Ok(json!({"id": id2, "notReady": true, "version": version, "reason": reason, "etaMs": eta_ms})),
-        e => Err(e.to_string()),
-    }
+/// The body of `os_update_app` (WEB-1B: `ShellApi::update_app`), for the desktop's own callers (AUTO-UPDATE-1).
+pub(crate) async fn update_app(host: &Host, id: String, now: Option<bool>) -> R<Value> {
+    let shell = host.shell.clone();
+    blocking(move || shell.update_app(id, now)).await?
 }
 
 /// KEY-MISMATCH-UPDATE-1: install the version `source` offers for app `id` in place of the installed one and pin that source's
 /// publisher key ("Test version X from <source>", and the way back to the release). `fingerprint` is the key fingerprint the
 /// person confirmed; another one is refused with the real one and changes nothing. The app's data is kept.
 #[tauri::command]
-pub async fn os_switch_app_source(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: String) -> R<Value> {
-    authorize_shell(window.label(), "os_switch_app_source").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_switch_app_source").map_err(|e| e.to_string())?;
-    switch_app_source(&app, &host, id, source, fingerprint).await
-}
-
-/// The body of `os_switch_app_source` (and `os_armory_switch_source`).
-pub(crate) async fn switch_app_source(app: &AppHandle, host: &Host, id: String, source: String, fingerprint: String) -> R<Value> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let r = blocking(move || a.switch_source(&id, &source, &fingerprint, &UpdateOptions::default())).await?;
-    match r {
-        Ok(u) => {
-            let out = json!({"id": u.id, "from": u.from, "to": u.to});
-            after_change(app, host, Change::Updated(u)).await;
-            Ok(out)
-        }
-        Err(e) => {
-            after_change(app, host, Change::Failed { id: id2.clone() }).await;
-            update_err(id2, e)
-        }
-    }
+pub async fn os_switch_app_source(window: WebviewWindow, host: State<'_, Host>, id: String, source: String, fingerprint: String) -> R<Value> {
+    shell_call(&window, &host, "os_switch_app_source", json!({"id": id, "source": source, "fingerprint": fingerprint})).await
 }
 
 /// APP-COMPAT-1: "Update x (local build: <repo>)": install the newer version local repo `source` offers for app `id`, in place,
@@ -1142,185 +555,53 @@ pub(crate) async fn switch_app_source(app: &AppHandle, host: &Host, id: String, 
 /// source, fingerprint, keeps, message}` and changes nothing; called again with that `fingerprint`, the repo is trusted from then
 /// on and later builds apply with no confirm. An incompatible build is refused before any download.
 #[tauri::command]
-pub async fn os_update_app_local(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
-    authorize_shell(window.label(), "os_update_app_local").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_update_app_local").map_err(|e| e.to_string())?;
-    update_app_local(&app, &host, id, source, fingerprint).await
-}
-
-/// The body of `os_update_app_local` (and `os_armory_update_local`).
-pub(crate) async fn update_app_local(app: &AppHandle, host: &Host, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
-    use battalion_host::armory::Confirm;
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let r = blocking(move || a.update_from(&id, &source, fingerprint.as_deref(), &UpdateOptions::default())).await?;
-    match r {
-        Ok(u) => {
-            let out = json!({"id": u.id, "from": u.from, "to": u.to});
-            after_change(app, host, Change::Updated(u)).await;
-            Ok(out)
-        }
-        Err(ArmoryError::NeedsConfirm(c @ Confirm::TrustsSource { .. })) => {
-            let Confirm::TrustsSource { source, fingerprint, keeps, .. } = &c else { unreachable!() };
-            Ok(json!({"id": id2, "confirm": "trustsSource", "source": source, "fingerprint": fingerprint, "keeps": keeps, "message": c.to_string()}))
-        }
-        Err(e) => {
-            after_change(app, host, Change::Failed { id: id2.clone() }).await;
-            update_err(id2, e)
-        }
-    }
+pub async fn os_update_app_local(window: WebviewWindow, host: State<'_, Host>, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_update_app_local", json!({"id": id, "source": source, "fingerprint": fingerprint})).await
 }
 
 /// APP-COMPAT-1: "Back to release": app `id` runs a local build; install the version its release source offers again (newer or
 /// older), under the release's key, data and permissions kept.
 #[tauri::command]
-pub async fn os_app_back_to_release(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_app_back_to_release").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_app_back_to_release").map_err(|e| e.to_string())?;
-    app_back_to_release(&app, &host, id).await
-}
-
-/// The body of `os_app_back_to_release` (and `os_armory_back_to_release`).
-pub(crate) async fn app_back_to_release(app: &AppHandle, host: &Host, id: String) -> R<Value> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let r = blocking(move || a.back_to_release(&id, &UpdateOptions::default())).await?;
-    match r {
-        Ok(u) => {
-            let out = json!({"id": u.id, "from": u.from, "to": u.to});
-            after_change(app, host, Change::Updated(u)).await;
-            Ok(out)
-        }
-        Err(e) => {
-            after_change(app, host, Change::Failed { id: id2.clone() }).await;
-            update_err(id2, e)
-        }
-    }
+pub async fn os_app_back_to_release(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_app_back_to_release", json!({"id": id})).await
 }
 
 /// ARMORY-CHANNEL-SWITCH: move app `id` to another channel its catalog entry lists. Nothing is installed: only the channel is
 /// saved, the channel's feed is read (so the list shows its version), and every window hears the change. An update from there
 /// still refuses a version that is not newer than the installed one (never a silent downgrade).
 #[tauri::command]
-pub async fn os_set_app_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, channel: String) -> R<()> {
-    authorize_shell(window.label(), "os_set_app_channel").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_set_app_channel").map_err(|e| e.to_string())?;
-    set_app_channel(&app, &host, id, channel).await
-}
-
-/// The body of `os_set_app_channel` (and `os_armory_set_channel`).
-pub(crate) async fn set_app_channel(app: &AppHandle, host: &Host, id: String, channel: String) -> R<()> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    blocking(move || -> battalion_host::armory::Result<()> {
-        a.set_channel(&id, &channel)?;
-        // A channel with no feed yet (404, offline, nothing cached) is no offer, not an error.
-        let entry = a.update_entry(&id)?;
-        let _ = a.feed(&entry.app, &channel);
-        Ok(())
-    })
-    .await?
-    .map_err(|e| e.to_string())?;
-    announce(app, host, &id2).await;
-    Ok(())
+pub async fn os_set_app_channel(window: WebviewWindow, host: State<'_, Host>, id: String, channel: String) -> R<Value> {
+    shell_call(&window, &host, "os_set_app_channel", json!({"id": id, "channel": channel})).await
 }
 
 /// UPDATE-LIVE-1 "Later": app `id` updates by itself at its next start or the next moment it is idle. Answers the version.
 #[tauri::command]
-pub async fn os_update_later(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_update_later").map_err(|e| e.to_string())?;
-    update_later(&app, &host, id).await
-}
-
-/// The body of `os_update_later` (and `os_armory_update_later`).
-pub(crate) async fn update_later(app: &AppHandle, host: &Host, id: String) -> R<Value> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let v = blocking(move || a.defer_update(&id)).await?.map_err(|e| e.to_string())?;
-    announce(app, host, &id2).await;
-    Ok(json!({"id": id2, "pending": v}))
-}
-
-/// After an update of app `id`: every window hears `os://app-updated` (the shell closes the app's view and opens it again on the
-/// new version), and a window of its own (`app-<id>`) is closed and opened again by the host.
-pub async fn updated(app: &AppHandle, host: &Host, u: &battalion_host::armory::Updated) {
-    let _ = app.emit(crate::events::APP_UPDATED, json!({"id": u.id, "from": u.from, "to": u.to}));
-    let Ok(label) = crate::access::app_label(&u.id) else { return };
-    let Some(w) = app.get_webview_window(&label) else { return };
-    let _ = w.close();
-    for _ in 0..50 {
-        if app.get_webview_window(&label).is_none() {
-            break;
-        }
-        let _ = blocking(|| std::thread::sleep(std::time::Duration::from_millis(100))).await;
-    }
-    if let Err(e) = crate::host::open_app_window(app, host, &u.id) {
-        eprintln!("reopen {} after its update: {e}", u.id);
-    }
+pub async fn os_update_later(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_update_later", json!({"id": id})).await
 }
 
 /// UPDATE-LIVE-1: every app with a pending update ("Later") that is idle now is updated (a busy one stays pending). Called on the
 /// desktop's timer.
-pub async fn apply_pending_updates(app: &AppHandle, host: &Host) {
-    let a = host.armory.clone();
-    let ids: Vec<String> = blocking(move || a.installed().map(|l| l.into_iter().map(|x| x.id).filter(|id| a.pending_update(id).is_some()).collect()).unwrap_or_default()).await.unwrap_or_default();
-    for id in ids {
-        let a = host.armory.clone();
-        let id2 = id.clone();
-        match blocking(move || a.apply_pending(&id2)).await {
-            Ok(Ok(Some(u))) => after_change(app, host, Change::Updated(u)).await,
-            Ok(Err(e)) => eprintln!("pending update of {id}: {e}"),
-            _ => {}
-        }
-    }
+pub async fn apply_pending_updates(_app: &AppHandle, host: &Host) {
+    let shell = host.shell.clone();
+    let _ = blocking(move || shell.apply_pending_updates()).await;
 }
 
 /// Go back to the previous version of app `id` (refused when the state schema changed).
 #[tauri::command]
-pub async fn os_rollback_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_rollback_app").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_rollback_app").map_err(|e| e.to_string())?;
-    rollback_app(&app, &host, id).await
-}
-
-/// The body of `os_rollback_app` (and `os_armory_rollback`).
-pub(crate) async fn rollback_app(app: &AppHandle, host: &Host, id: String) -> R<Value> {
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let r = blocking(move || a.rollback(&id)).await?.map_err(|e| e.to_string());
-    announce(app, host, &id2).await;
-    let u = r?;
-    Ok(json!({"id": u.id, "from": u.from, "to": u.to}))
+pub async fn os_rollback_app(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_rollback_app", json!({"id": id})).await
 }
 
 /// Remove app `id`: its window closes, its process stops, its versions go. Its state folder stays.
 #[tauri::command]
-pub async fn os_remove_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
-    authorize_shell(window.label(), "os_remove_app").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_remove_app").map_err(|e| e.to_string())?;
-    remove_app(&app, &host, id).await
+pub async fn os_remove_app(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_remove_app", json!({"id": id})).await
 }
 
-/// The body of `os_remove_app` (and `os_armory_remove`).
-pub(crate) async fn remove_app(app: &AppHandle, host: &Host, id: String) -> R<Value> {
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let (a0, who, vid) = (host.armory.clone(), host.principal(), id.clone());
-    blocking(move || a0.ensure_visible(&vid, &who)).await?.map_err(|e| e.to_string())?; // UR-5B
-    close_app_surfaces(app, host, &id)?;
-    let a = host.armory.clone();
-    let id2 = id.clone();
-    let r = blocking(move || a.remove(&id, &RemoveOptions::default())).await?.map_err(|e| e.to_string());
-    if r.is_ok() {
-        on_removed(app, host, &id2).await;
-    } else {
-        announce(app, host, &id2).await;
-    }
-    r?;
-    Ok(json!({"ok": true}))
-}
-
-/// REF-RM-2: the app's window closes and its server and pages entries go (before its files are removed).
-fn close_app_surfaces(app: &AppHandle, host: &Host, id: &str) -> Result<(), String> {
+/// REF-RM-2: the app's window closes and its server and pages entries go (before its files are removed). WEB-1B: the desktop's
+/// `ShellHooks::close_app_surfaces`.
+pub(crate) fn close_app_surfaces(app: &AppHandle, host: &Host, id: &str) -> Result<(), String> {
     let label = crate::access::app_label(id).map_err(|e| e.to_string())?;
     if let Some(w) = app.get_webview_window(&label) {
         w.close().map_err(|e| e.to_string())?;
@@ -1330,16 +611,10 @@ fn close_app_surfaces(app: &AppHandle, host: &Host, id: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// REF-RM-2: the one shell cleanup after app `id` was removed, for the Armory's Remove and a dev uninstall alike: its window,
-/// server and pages entries go, its window file is deleted (OS-WINDOW-1: an update keeps it), and every window hears it.
-pub(crate) async fn on_removed(app: &AppHandle, host: &Host, id: &str) {
-    if let Err(e) = close_app_surfaces(app, host, id) {
-        eprintln!("close {id} after its removal: {e}");
-    }
-    let _ = host.windows.app_removed(id).await;
-    #[cfg(not(target_os = "android"))]
-    crate::front::refresh_tray_apps(app);
-    announce(app, host, id).await;
+/// REF-RM-2: the one shell cleanup after app `id` was removed (WEB-1B: `ShellApi::on_removed`), on the blocking pool.
+pub(crate) async fn on_removed(host: &Host, id: &str) {
+    let (shell, id) = (host.shell.clone(), id.to_string());
+    let _ = blocking(move || shell.on_removed(&id)).await;
 }
 
 /// Exit: the exit handler in main.rs stops every running app cleanly, then the OS ends.
@@ -1597,12 +872,8 @@ pub async fn os_login_done(window: WebviewWindow, app: AppHandle) -> R<()> {
 /// Run the first-run install again (Retry after a failure or while offline). Returns the outcome as text; progress is
 /// the `os://first-run` event. A second call while one runs is refused by the Armory's own app lock, not queued.
 #[tauri::command]
-pub async fn os_first_run_retry(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_first_run_retry").map_err(|e| e.to_string())?;
-    let app2 = app.clone();
-    let out = blocking(move || crate::host::run_first_run(&app2, &app2.state::<Host>()))
-    .await?;
-    Ok(json!({"outcome": format!("{out:?}")}))
+pub async fn os_first_run_retry(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_first_run_retry", json!({})).await
 }
 
 /// BOS-DEFAULT-INF: the apps the first run installed, once (then empty), for the shell's one-line notice.
@@ -2125,7 +1396,7 @@ async fn open_native(engine: &crate::native_tauri::TauriNative, host: &Host, id:
 }
 
 /// WM-6: app `id` stopped: its native windows close (their geometry stays saved) and its frames hear `closed` for each.
-async fn close_native_of(app: &AppHandle, host: &Host, id: &str) {
+pub(crate) async fn close_native_of(app: &AppHandle, host: &Host, id: &str) {
     use crate::native::NativeWindows;
     let engine = crate::native_tauri::TauriNative(app.clone());
     for w in host.windows.app_stopped(id).await.unwrap_or_default() {
@@ -2140,7 +1411,7 @@ async fn close_native_of(app: &AppHandle, host: &Host, id: &str) {
 }
 
 /// WM-6 `bos.windows.restoreOnStart`: app `id` started; reopen the native windows it had (route and geometry are saved).
-async fn restore_native_of(app: &AppHandle, host: &Host, id: &str) {
+pub(crate) async fn restore_native_of(app: &AppHandle, host: &Host, id: &str) {
     if !OS_WINDOWS || !crate::windows::WindowSettings::load(&host.paths).restore_on_start {
         return;
     }
@@ -2360,11 +1631,6 @@ pub async fn os_shell_win(window: WebviewWindow, app: AppHandle, host: State<'_,
     win_run_as(&app, &host, &id, cmd, args, true).await
 }
 
-/// `stable` when the app has it, else its first channel.
-fn default_channel(app: &battalion_app_api::CatalogApp) -> &str {
-    battalion_host::armory::default_channel(app)
-}
-
 // ---- LOCAL-REPO-1: local repos -----------------------------------------------------------------
 
 #[tauri::command]
@@ -2474,12 +1740,6 @@ pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>,
 
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------
 
-/// `os_list_apps` `local`: where an app installed from a folder came from, and how it was signed.
-fn folder_of(app: &battalion_host::armory::InstalledApp) -> Value {
-    let battalion_host::armory::InstalledApp { local: from_folder, .. } = app;
-    from_folder.as_ref().map_or(Value::Null, |f| json!({"path": f.path, "signing": f.signing}))
-}
-
 /// The native folder (or file) picker of the shell window; `None` when cancelled.
 async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option<String>> {
     let w = window.clone();
@@ -2504,7 +1764,7 @@ async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option
 /// `{ok, id, version, from, signing}`, `{cancelled}`, or `{confirm: "unsigned"|"replacesCatalog", message, path}`:
 /// call again with that `path` and `allowUnsigned` / `replaceCatalog` once the person agreed.
 #[tauri::command]
-pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
+pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
     crate::access::authorize_os(window.label(), &host.principal(), "os_install_from_folder").map_err(|e| e.to_string())?;
     // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
@@ -2522,34 +1782,14 @@ pub async fn os_install_from_folder(window: WebviewWindow, app: AppHandle, host:
             None => return Ok(json!({"cancelled": true})),
         },
     };
-    install_from_folder(&app, &host, path, allow_unsigned, replace_catalog).await
+    install_from_folder(&host, path, allow_unsigned, replace_catalog).await
 }
 
-/// The body of `os_install_from_folder` once the path is known (and `os_armory_install_from_folder`, whose page picks the path
-/// itself with `os_pick_folder` / `os_pick_file`).
-pub(crate) async fn install_from_folder(app: &AppHandle, host: &Host, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
-    let a = host.armory.clone();
-    let opts = battalion_host::armory::FolderOptions { allow_unsigned: allow_unsigned.unwrap_or(false), replace_catalog: replace_catalog.unwrap_or(false) };
-    let p2 = path.clone();
-    let r = blocking(move || a.install_from_path(std::path::Path::new(&p2), &opts)).await?;
-    use battalion_host::armory::{ArmoryError, Confirm};
-    match r {
-        Ok(done) => {
-            // REF-AFTER-2: picked again over an installed app (`from` set), its open window reopens on the new files.
-            after_change(app, host, change_of(&done.id, done.from.as_deref(), Some(&done.version))).await;
-            Ok(json!({"ok": true, "id": done.id, "version": done.version, "from": done.from, "signing": done.signing}))
-        }
-        Err(ArmoryError::NeedsConfirm(c)) => {
-            let kind = match &c {
-                Confirm::Unsigned { .. } => "unsigned",
-                Confirm::ReplacesCatalog { .. } => "replacesCatalog",
-                Confirm::ReplacesPublisher { .. } => "replacesPublisher",
-                Confirm::TrustsSource { .. } => "trustsSource",
-            };
-            Ok(json!({"confirm": kind, "message": c.to_string(), "path": path}))
-        }
-        Err(e) => Err(e.to_string()),
-    }
+/// The body of `os_install_from_folder` once the path is known (WEB-1B: `ShellApi::install_from_folder`, which the Armory app's
+/// `os_armory_install_from_folder` runs too).
+pub(crate) async fn install_from_folder(host: &Host, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
+    let shell = host.shell.clone();
+    blocking(move || shell.install_from_folder(path, allow_unsigned, replace_catalog)).await?
 }
 
 /// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the folder picker.
@@ -2567,12 +1807,11 @@ pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, na
     local_repo_link(&host, name, path).await
 }
 
-/// The body of `os_local_repo_link` once the path is known (and `os_armory_local_repo_link`).
+/// The body of `os_local_repo_link` once the path is known (WEB-1B: `ShellApi::local_repo_link`, which the Armory app's
+/// `os_armory_local_repo_link` runs too).
 pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> R<Value> {
-    let a = host.armory.clone();
-    let r = blocking(move || a.link_local_repo(&name, std::path::Path::new(&path))).await?.map_err(|e| e.to_string())?;
-    crate::sources::nudge(crate::sources::Nudge::Local);
-    Ok(battalion_host::shell::repo_json(&r))
+    let shell = host.shell.clone();
+    blocking(move || shell.local_repo_link(name, path)).await?
 }
 
 // ---- PCREPO-4: "Your PC", the phone's paired PC as an Armory source ---------------------------------------------------------------
@@ -2613,22 +1852,8 @@ pub async fn os_pc_unpair(window: WebviewWindow, host: State<'_, Host>, id: Stri
 /// `pcRepo.autoUpdate` on: update each app from a paired PC that has a newer version there. Off (the default): nothing; the
 /// phone asks through the usual Update button.
 #[tauri::command]
-pub async fn os_pc_auto_update(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_pc_auto_update").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_auto_update").map_err(|e| e.to_string())?;
-    pc_auto_update(&app, &host).await
-}
-
-/// The body of `os_pc_auto_update` (and `os_armory_pc_auto_update`).
-pub(crate) async fn pc_auto_update(app: &AppHandle, host: &Host) -> R<Value> {
-    let a = host.armory.clone();
-    let ids = blocking(move || a.pc_auto_updates()).await?;
-    let mut out = Vec::new();
-    for id in ids {
-        let r = update_app(app, host, id.clone(), None).await;
-        out.push(json!({"id": id, "ok": r.is_ok(), "error": r.err()}));
-    }
-    Ok(json!({"updated": out}))
+pub async fn os_pc_auto_update(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_pc_auto_update", json!({})).await
 }
 
 // ---- BOS-ARMORY-APP-1: the Armory app's calls, and Repair ----------------------------------------------------------------
@@ -2638,60 +1863,23 @@ pub(crate) async fn pc_auto_update(app: &AppHandle, host: &Host) -> R<Value> {
 /// the shell command of the same job runs. The page picks folders and files itself (`os_pick_folder` / `os_pick_file`), so
 /// `os_armory_install_from_folder` and `os_armory_local_repo_link` take a `path`.
 #[tauri::command]
-pub async fn os_frame_armory(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
-    crate::access::authorize_frame(window.label(), "os_frame_armory", &id).map_err(|e| e.to_string())?;
-    let (a, who) = (host.armory.clone(), id.clone());
-    let holds = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_ARMORY_MANAGE)).await?;
-    crate::armory_calls::require(&id, holds, &cmd)?;
-    if crate::armory_calls::PC_COMMANDS.contains(&cmd.as_str()) {
-        let (a, who) = (host.armory.clone(), id.clone());
-        let holds_pc = blocking(move || a.holds_privileged(&who, battalion_app_api::manifest::PERM_ARMORY_PC)).await?;
-        crate::armory_calls::needs_pc(&id, holds_pc, &cmd)?;
-    }
-    armory_call(&app, &host, &cmd, &args.unwrap_or(Value::Null)).await
+pub async fn os_frame_armory(window: WebviewWindow, host: State<'_, Host>, id: String, cmd: String, args: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_armory", json!({"id": id, "cmd": cmd, "args": args})).await
 }
 
-/// The dispatch of one checked Armory call to the shell command bodies.
-async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R<Value> {
-    use crate::armory_calls::{self as c, flag, need, text};
-    let target = || need(args, "app", cmd);
+/// WEB-1B: an Armory page's OS-update call (`os_armory_os_*`, `ShellHooks::os_update_call`): the OS's own updater, the host's
+/// (AND-UPD-1: a host with its own, Android; else the desktop's MSI updater).
+pub(crate) async fn armory_os_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R<Value> {
+    use crate::armory_calls::{self as c, need};
+    if let Some(u) = crate::os_updater::get() {
+        return match cmd {
+            c::OS_STATE => u.state(app, host).await,
+            c::OS_CHECK => u.check(app, host).await,
+            c::OS_SET_CHANNEL => u.set_channel(app, host, need(args, "channel", cmd)?).await,
+            _ => u.install(app, host).await,
+        };
+    }
     match cmd {
-        c::LIST => list_apps(app, host).await,
-        c::CATALOG => shell_body(host, battalion_host::shell::catalog).await?,
-        c::INSTALL => install_app(app, host, target()?, text(args, "channel")).await,
-        c::UPDATE => update_app(app, host, target()?, flag(args, "now")).await,
-        c::UPDATE_LATER => update_later(app, host, target()?).await,
-        c::ROLLBACK => rollback_app(app, host, target()?).await,
-        c::REMOVE => remove_app(app, host, target()?).await,
-        c::SET_CHANNEL => set_app_channel(app, host, target()?, need(args, "channel", cmd)?).await.map(|()| Value::Null),
-        c::SWITCH_SOURCE => switch_app_source(app, host, target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?).await,
-        c::UPDATE_LOCAL => update_app_local(app, host, target()?, need(args, "source", cmd)?, text(args, "fingerprint")).await,
-        c::BACK_TO_RELEASE => app_back_to_release(app, host, target()?).await,
-        c::INSTALL_FROM_FOLDER => install_from_folder(app, host, need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")).await,
-        c::LOCAL_REPOS => shell_body(host, battalion_host::shell::local_repos).await,
-        c::LOCAL_REPO_ADD => {
-            let name = need(args, "name", cmd)?;
-            shell_body(host, move |s| battalion_host::shell::local_repo_add(s, name)).await?
-        }
-        c::LOCAL_REPO_RENAME => {
-            let (name, new_name) = (need(args, "name", cmd)?, need(args, "newName", cmd)?);
-            shell_body(host, move |s| battalion_host::shell::local_repo_rename(s, name, new_name)).await?
-        }
-        c::LOCAL_REPO_REMOVE => {
-            let name = need(args, "name", cmd)?;
-            shell_body(host, move |s| battalion_host::shell::local_repo_remove(s, name)).await?
-        }
-        c::LOCAL_REPO_LINK => local_repo_link(host, need(args, "name", cmd)?, need(args, "path", cmd)?).await,
-        // AND-UPD-1: a host with its own OS updater (Android) answers the OS calls; the desktop has none and runs its own.
-        c::OS_STATE | c::OS_CHECK | c::OS_SET_CHANNEL | c::OS_INSTALL if crate::os_updater::get().is_some() => {
-            let u = crate::os_updater::get().ok_or("no OS updater")?;
-            match cmd {
-                c::OS_STATE => u.state(app, host).await,
-                c::OS_CHECK => u.check(app, host).await,
-                c::OS_SET_CHANNEL => u.set_channel(app, host, need(args, "channel", cmd)?).await,
-                _ => u.install(app, host).await,
-            }
-        }
         c::OS_STATE => Ok(os_update_json(app, host).await),
         c::OS_CHECK => {
             check_os_update(app, host).await;
@@ -2699,31 +1887,7 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
         }
         c::OS_SET_CHANNEL => set_os_channel(app, host, need(args, "channel", cmd)?).await,
         c::OS_INSTALL => install_os_update(app, host).await,
-        // "Open" on an app's page: the shell opens it as from its icon (the `--open` hand-off, BOS-19).
-        c::OPEN => {
-            let id = target()?;
-            crate::access::app_label(&id).map_err(|e| e.to_string())?;
-            *host.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
-            let _ = app.emit(crate::events::OPEN_REQUEST, ());
-            Ok(Value::Null)
-        }
-        // ARMORY-PC-1: Your PC in the Armory app.
-        c::PC_SOURCES => shell_body(host, battalion_host::shell::pc_sources).await,
-        c::PC_PAIR_CHECK => battalion_host::shell::pc_pair_check(&need(args, "payload", cmd)?),
-        c::PC_PAIR => {
-            let (payload, device_name) = (need(args, "payload", cmd)?, text(args, "deviceName"));
-            shell_body(host, move |s| battalion_host::shell::pc_pair(s, payload, device_name)).await?
-        }
-        c::PC_UNPAIR => {
-            let id = need(args, "id", cmd)?;
-            shell_body(host, move |s| battalion_host::shell::pc_unpair(s, id)).await?
-        }
-        c::PC_AUTO_UPDATE => pc_auto_update(app, host).await,
-        c::DEVELOPER_INSTALLS => {
-            let on = flag(args, "on");
-            shell_body(host, move |s| battalion_host::shell::developer_installs(s, on)).await?
-        }
-        _ => Err(format!("'{cmd}' is not an Armory call")),
+        _ => Err(format!("'{cmd}' is not an OS update call")),
     }
 }
 
@@ -2731,43 +1895,15 @@ async fn armory_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R
 /// install folder (`bundled/`) is put back from that copy, whole or not; its data stays. The OS update and this repair never
 /// need the Armory app, so a broken Armory cannot block either.
 #[tauri::command]
-pub async fn os_armory_repair(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_armory_repair").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_armory_repair").map_err(|e| e.to_string())?;
-    let dir = crate::host::bundled_dir().ok_or("BattalionOS cannot find its install folder")?;
-    let a = host.armory.clone();
-    let d2 = dir.clone();
-    let ids: Vec<String> = blocking(move || a.bundled_in(&d2).into_iter().map(|b| b.id).collect()).await?;
-    if ids.is_empty() {
-        return Err(format!("BattalionOS carries no app to repair from ({} is empty or missing); install BattalionOS again", dir.display()));
-    }
-    let mut out = Vec::new();
-    for id in ids {
-        close_app_surfaces(&app, &host, &id)?;
-        let (a, d, i) = (host.armory.clone(), dir.clone(), id.clone());
-        let r = blocking(move || a.repair_bundled(&d, &i)).await?;
-        after_change(&app, &host, if r.is_ok() { Change::Installed { id: id.clone() } } else { Change::Failed { id: id.clone() } }).await;
-        out.push(r.map_err(|e| format!("{id}: {e}"))?);
-    }
-    Ok(json!(out))
+pub async fn os_armory_repair(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_armory_repair", json!({})).await
 }
 
 /// At start (first instance): each bundled app that is missing, broken or older than its bundled copy is installed from it, so
 /// the Armory is on the desktop from the first moment. A failure is logged and shown by the shell's "Repair Armory".
-pub async fn ensure_bundled(app: &AppHandle, host: &Host) {
-    let Some(dir) = crate::host::bundled_dir() else { return };
-    let a = host.armory.clone();
-    let Ok(results) = blocking(move || a.ensure_bundled(&dir)).await else { return };
-    for (id, r) in results {
-        match r {
-            Ok(o) if o.action == "kept" => {}
-            Ok(o) => {
-                eprintln!("bundled {id}: {} {}", o.action, o.version);
-                after_change(app, host, Change::Installed { id }).await;
-            }
-            Err(e) => eprintln!("bundled {id}: {e}"),
-        }
-    }
+pub async fn ensure_bundled(_app: &AppHandle, host: &Host) {
+    let shell = host.shell.clone();
+    let _ = blocking(move || shell.ensure_bundled()).await;
 }
 
 // ---- PERSONAL-APPS-1: an agent's app waits for the person's Install / Decline; dev builds also run headless dev ops ----------
@@ -2796,10 +1932,10 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
                         let gone = r.version.is_none() && blocking(move || a.installed().is_ok_and(|l| !l.iter().any(|x| x.id == want))).await.unwrap_or(false);
                         if gone {
                             // REF-RM-2: a dev uninstall cleans up as the Armory's Remove does.
-                            on_removed(app, host, id).await;
+                            on_removed(host, id).await;
                         } else {
                             // REF-AFTER-2: a dev-op update (or rollback) reopens the app's open window, as the Armory's does.
-                            after_change(app, host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
+                            after_change(host, battalion_host::shell::change_of(id, r.from.as_deref(), r.version.as_deref())).await;
                         }
                     }
                 }
@@ -2832,22 +1968,17 @@ fn now_ms() -> u64 {
 /// A prompt is shown on the PC: the same request goes to every paired phone whose switch for its kind is on (none when
 /// `pcRepo.remoteApprovals` is off or sharing is off). `None` = the event asks nothing.
 pub async fn approval_offered(host: &Host, req: Option<battalion_host::armory::pcrepo::approvals::ApprovalRequest>) {
-    let Some(req) = req else { return };
-    let pc = host.pc_repo.clone();
-    let _ = blocking(move || pc.offer_approval(req)).await;
+    let shell = host.shell.clone();
+    let _ = blocking(move || shell.approval_offered(req)).await;
 }
 
-/// The PC's own button answered request `rid`: audited (by the PC), and every phone's request closes live (first come).
-pub async fn approval_answered_here(host: &Host, rid: String, app_id: String, approve: bool, outcome: String) {
-    let pc = host.pc_repo.clone();
-    let _ = blocking(move || pc.answered_on_pc(&rid, &app_id, approve, &outcome)).await;
-}
+/// The PC's own button answered a request: `ShellApi::approval_answered_here` (WEB-1B: the answer commands are shell bodies).
 
 /// The phone answers the host has no prompt for: an `os.update` ("Update PC now") is accepted when it names the build the PC
 /// offers and the guards pass (`verdict`); a decline is just recorded. Any other kind is a grant prompt.
-fn answer_remote(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer, offered: &str, verdict: &Result<(), String>) -> Result<battalion_host::armory::InboxResult, String> {
+fn answer_remote(shell: &battalion_host::shell::ShellApi, a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer, offered: &str, verdict: &Result<(), String>) -> Result<battalion_host::armory::InboxResult, String> {
     if a.kind != battalion_host::armory::autoupdate::KIND_OS_UPDATE {
-        return answer_grant(a);
+        return answer_grant(shell, a);
     }
     let state = if !a.approve {
         "declined"
@@ -2862,10 +1993,8 @@ fn answer_remote(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer, of
 }
 
 /// The grant prompts (OS-GAP-NET-1 origin prompts) a phone answered: the waiting call gets the answer.
-fn answer_grant(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer) -> Result<battalion_host::armory::InboxResult, String> {
-    let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == a.rid).map(|(_, t)| t.clone());
-    let sent = tx.is_some_and(|t| t.send(a.approve).is_ok());
-    if !sent {
+fn answer_grant(shell: &battalion_host::shell::ShellApi, a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer) -> Result<battalion_host::armory::InboxResult, String> {
+    if !shell.net_prompt_answer(&a.rid, a.approve) {
         return Err("the prompt was already answered or timed out on the PC".into());
     }
     let state = if a.approve { "approved" } else { "declined" };
@@ -2877,11 +2006,11 @@ fn answer_grant(a: &battalion_host::armory::pcrepo::approvals::RemoteAnswer) -> 
 /// PC's prompt closes live with "Approved from <phone>" (`os://personal-answered`, then the kind's own list is read again).
 async fn remote_answers(app: &AppHandle, host: &Host) {
     use battalion_host::armory::pcrepo::approvals::{gate_of, Gate, KIND_ACTION, KIND_GRANT};
-    let (pc, a) = (host.pc_repo.clone(), host.armory.clone());
+    let (pc, a, shell) = (host.pc_repo.clone(), host.armory.clone(), host.shell.clone());
     // AUTO-UPDATE-1: what an `os.update` answer may do is decided here (it needs the host), before the answers are taken.
     let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.as_ref().map(|u| u.version.clone()).unwrap_or_default();
     let verdict = crate::auto_update::phone_request_ok(app, host, &offered);
-    let Ok(done) = blocking(move || pc.apply_remote_answers_with(&a, |ans| answer_remote(ans, &offered, &verdict))).await else { return };
+    let Ok(done) = blocking(move || pc.apply_remote_answers_with(&a, |ans| answer_remote(&shell, ans, &offered, &verdict))).await else { return };
     for x in done {
         let ans = &x.answer;
         let (mut state, message) = match &x.result {
@@ -2896,7 +2025,7 @@ async fn remote_answers(app: &AppHandle, host: &Host) {
             (Gate::Installs, _) => {
                 if let Ok(r) = &x.result {
                     if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
-                        after_change(app, host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
+                        after_change(host, battalion_host::shell::change_of(id, r.from.as_deref(), r.version.as_deref())).await;
                     }
                 }
             }
@@ -2926,18 +2055,9 @@ async fn remote_answers(app: &AppHandle, host: &Host) {
 
 /// COLL-SYNC-4: a paired phone asked to sync a collection (the window comes forward with the prompt), or a request was answered
 /// (on a phone with a signed decision, or here): the shell reads the list again.
-async fn collection_events(app: &AppHandle, host: &Host) {
-    let pc = host.pc_repo.clone();
-    let Ok(events) = blocking(move || pc.take_collection_events()).await else { return };
-    for e in events {
-        if e.kind == "requested" {
-            #[cfg(not(target_os = "android"))]
-            crate::front::bring_main_to_front(app);
-            let _ = app.emit(crate::events::COLLECTION_REQUEST, json!({"deviceId": e.device_id, "slug": e.slug}));
-        } else {
-            let _ = app.emit(crate::events::COLLECTION_ANSWERED, json!({"deviceId": e.device_id, "slug": e.slug, "state": e.state, "by": e.by}));
-        }
-    }
+async fn collection_events(_app: &AppHandle, host: &Host) {
+    let shell = host.shell.clone();
+    let _ = blocking(move || shell.collection_events()).await;
 }
 
 /// COLL-SYNC-4: the phones' requests to sync a collection, waiting for the person's Allow / Decline: `[{rid, deviceId, deviceName,
@@ -2950,20 +2070,8 @@ pub async fn os_pc_collection_requests(window: WebviewWindow, host: State<'_, Ho
 /// COLL-SYNC-4: the person's Allow / Decline on a phone's request to sync collection `slug`. Only the shell window may call this;
 /// no phone, app or agent can (a phone answers only with a decision signed by its own key, `POST /v1/approvals/answer`).
 #[tauri::command]
-pub async fn os_pc_collection_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, device_id: String, slug: String, allow: bool) -> R<Value> {
-    authorize_shell(window.label(), "os_pc_collection_answer").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_pc_collection_answer").map_err(|e| e.to_string())?;
-    let pc = host.pc_repo.clone();
-    let (d, sl) = (device_id.clone(), slug.clone());
-    let prompt = blocking(move || pc.collection_prompts().into_iter().find(|p| p.device_id == d && p.slug == sl)).await?;
-    let pc = host.pc_repo.clone();
-    let state = blocking(move || pc.answer_collection(&device_id, &slug, allow)).await?.map_err(|e| e.to_string())?;
-    // OS-APPROVE-REMOTE-1: the PC's own click goes through the one approval service (audited; every phone's request closes).
-    if let Some(p) = prompt {
-        approval_answered_here(&host, p.rid, p.app_id, allow, state.clone()).await;
-    }
-    collection_events(&app, &host).await;
-    Ok(json!({"state": state}))
+pub async fn os_pc_collection_answer(window: WebviewWindow, host: State<'_, Host>, device_id: String, slug: String, allow: bool) -> R<Value> {
+    shell_call(&window, &host, "os_pc_collection_answer", json!({"deviceId": device_id, "slug": slug, "allow": allow})).await
 }
 
 // ---- CAL-AGENT-1: app actions agents call. A write waits for the person's Allow / Decline; the app's own page runs it ---------
@@ -3002,8 +2110,7 @@ fn handle_action_event(app: &AppHandle, ev: battalion_host::armory::InboxEvent) 
 /// An action call waits for app `id`: open the app's view (it starts when stopped) and tell its frame. The call itself stays
 /// in the inbox record until the page answers it, so nothing is lost while the page loads.
 fn deliver_action(app: &AppHandle, id: &str) {
-    let _ = app.emit(crate::events::APP_OPEN, id);
-    let _ = app.emit(crate::events::APP_ACTION, json!({"id": id}));
+    app.state::<Host>().shell.deliver_action(id);
 }
 
 /// The write actions waiting for the person: the app, the agent, the action's title and the exact arguments. Main only.
@@ -3015,18 +2122,8 @@ pub async fn os_action_requests(window: WebviewWindow, host: State<'_, Host>) ->
 /// The person's click on an action prompt: `approve` hands the call to the app, else the app is never asked. Only the shell
 /// window may call this; no request, agent or app can.
 #[tauri::command]
-pub async fn os_action_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
-    authorize_shell(window.label(), "os_action_answer").map_err(|e| e.to_string())?;
-    let a = host.armory.clone();
-    let rid2 = rid.clone();
-    let (r, handed) = blocking(move || a.action_answer(&rid, approve)).await?.map_err(|e| e.to_string())?;
-    // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
-    let outcome = if handed.is_some() { "handed".to_string() } else { r.state.clone() };
-    approval_answered_here(&host, rid2, r.id.clone().unwrap_or_default(), approve, outcome).await;
-    if let Some(o) = handed {
-        deliver_action(&app, &o.id);
-    }
-    Ok(json!(r))
+pub async fn os_action_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
+    shell_call(&window, &host, "os_action_answer", json!({"rid": rid, "approve": approve})).await
 }
 
 /// The action calls handed to app `id` with no answer yet, oldest first (`os_app_action_take`): `[{rid, action, args}]`. A call
@@ -3040,24 +2137,8 @@ pub async fn os_frame_action_take(window: WebviewWindow, host: State<'_, Host>, 
 /// app the request named may answer, and only a call handed to it. Main, or a native window of app `id`. CM-UI2: the answer to a
 /// preview call is the plan; the request stays waiting and the shell's prompt reads it again (`os://action-request`).
 #[tauri::command]
-pub async fn os_frame_action_done(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
-    crate::access::authorize_frame(window.label(), "os_frame_action_done", &id).map_err(|e| e.to_string())?;
-    crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let args = args.unwrap_or(Value::Null);
-    let rid = args.get("rid").and_then(Value::as_str).ok_or("os_app_action_done needs rid [bad_args]")?.to_string();
-    let ok = args.get("ok").and_then(Value::as_bool).ok_or("os_app_action_done needs ok [bad_args]")?;
-    let outcome = if ok { Ok(args.get("result").cloned().unwrap_or(Value::Null)) } else { Err(args.get("error").and_then(Value::as_str).unwrap_or("the app reported a failure").to_string()) };
-    let a = host.armory.clone();
-    let (rid2, id2) = (rid.clone(), id.clone());
-    let r = blocking(move || a.action_done(&id, &rid, outcome)).await?.map_err(|e| format!("{e} [wrong_state]"))?;
-    if r.state == "waiting" {
-        // OS-APPROVE-REMOTE-1: the plan is in: the phones get the request again with it (a new hash; Allow now works there).
-        let (a, r2) = (host.armory.clone(), rid2.clone());
-        let req = blocking(move || a.action_approval_request(&r2, now_ms())).await.ok().flatten();
-        approval_offered(&host, req).await;
-        let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": rid2, "id": id2}));
-    }
-    Ok(json!({"state": r.state}))
+pub async fn os_frame_action_done(window: WebviewWindow, host: State<'_, Host>, id: String, args: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_action_done", json!({"id": id, "args": args})).await
 }
 
 /// The personal apps waiting for the person: what each prompt shows (name, version, the agent, the permissions, new or update).
@@ -3069,21 +2150,8 @@ pub async fn os_personal_requests(window: WebviewWindow, host: State<'_, Host>) 
 /// The person's click on a personal app prompt: `approve` installs (or updates) it, else nothing is installed. Only the shell window
 /// may call this; no request, agent or app can.
 #[tauri::command]
-pub async fn os_personal_answer(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
-    authorize_shell(window.label(), "os_personal_answer").map_err(|e| e.to_string())?;
-    let a = host.armory.clone();
-    let rid2 = rid.clone();
-    let r = blocking(move || a.personal_answer(&rid, approve)).await?;
-    // REMOTE-APPROVE-1: answered on the PC: audited, and the phones' requests closed (first come).
-    let outcome = match &r { Ok(x) if x.state == "approved" => "installed".to_string(), Ok(x) => x.state.clone(), Err(_) => "failed".to_string() };
-    let app_id = r.as_ref().ok().and_then(|x| x.id.clone()).unwrap_or_default();
-    approval_answered_here(&host, rid2, app_id, approve, outcome).await;
-    let r = r.map_err(|e| e.to_string())?;
-    if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
-        // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
-        after_change(&app, &host, change_of(id, r.from.as_deref(), r.version.as_deref())).await;
-    }
-    Ok(json!(r))
+pub async fn os_personal_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, approve: bool) -> R<Value> {
+    shell_call(&window, &host, "os_personal_answer", json!({"rid": rid, "approve": approve})).await
 }
 
 // ---------------------------------------------------------------------------------------------- SVC-APP-2: the OS keystore
@@ -3093,7 +2161,25 @@ static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
 /// Remember the app handle (setup, once).
 pub fn set_app_handle(app: AppHandle) {
+    // WEB-1B: the shell's events (`os://...`, `ShellApi::emit`) reach the webviews through this one listener, as the Tauri emits
+    // of the bodies did: same name, same payload, to every webview or to the one window named.
+    if let Some(host) = app.try_state::<Host>() {
+        let a = app.clone();
+        host.shell.events().listen(std::sync::Arc::new(move |e: &battalion_host::caps::Event| {
+            if let Some((window, name, payload)) = crate::shell_events::tauri_target(e) {
+                let _ = match window {
+                    Some(w) => a.emit_to(w, name, payload),
+                    None => a.emit(name, payload),
+                };
+            }
+        }));
+    }
     let _ = APP_HANDLE.set(app);
+}
+
+/// WEB-1B: the running app, for the desktop's `ShellHooks` (set once at setup).
+pub(crate) fn app_handle() -> Option<&'static AppHandle> {
+    APP_HANDLE.get()
 }
 
 /// PHONE-CLOSE-X-1: the shell itself was closed while the OS process lives on (on a phone: the BattalionOS task swiped away in
@@ -3137,23 +2223,13 @@ pub fn keystore_request(id: &str, reason: Option<String>) {
 
 /// Tell every window the vault's state changed (`os://keystore`, the status), and every app's process part (the `keystore`
 /// event). The shell's lock indicator and unlock sheet follow it; the idle lock is seen by [`watch_keystore`].
-pub fn keystore_changed(app: &AppHandle, host: &Host) {
-    // UR-FIX-2: the state of the signed-in user's vault (the owner's with login off, as before).
-    let s = host.my_vault().status();
-    if let Some(d) = host.cap_dispatch() {
-        d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
-    }
-    let _ = app.emit(crate::events::KEYSTORE, s);
-    // The tray's Lock item follows the state too.
-    #[cfg(not(target_os = "android"))]
-    crate::front::refresh_tray_apps(app);
+pub fn keystore_changed(_app: &AppHandle, host: &Host) {
+    host.shell.keystore_changed();
 }
 
 /// Lock the vault now (the tray's "Lock now", the OS session locking) and say so.
-pub fn lock_keystore(app: &AppHandle, host: &Host) {
-    host.vault.lock_all(); // UR-4: every user's vault opened in this run
-
-    keystore_changed(app, host);
+pub fn lock_keystore(_app: &AppHandle, host: &Host) {
+    host.shell.lock_keystore();
 }
 
 /// The OS session locked or unlocked (`session_lock::watch`): the keystore locks when `keystore.lockOnOsLock` is on, every app's
@@ -3209,45 +2285,27 @@ pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) ->
 /// First use: make the (empty) vault, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked. Refused when one exists
 /// (`already-exists`). Main only: the OS's own sheet.
 #[tauri::command]
-pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
-    authorize_shell(window.label(), "os_keystore_create").map_err(|e| e.to_string())?;
-    let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
-    // UR-FIX-2: the signed-in user's vault (`users/<uid>/vault/` for anyone but the owner), never the owner's.
-    let vault = host.my_vault();
-    let s = blocking(move || vault.create(&pass)).await?.map_err(|e| e.to_string())?;
-    keystore_changed(&app, &host);
-    Ok(s)
+pub async fn os_keystore_create(window: WebviewWindow, host: State<'_, Host>, passphrase: String) -> R<Value> {
+    shell_call(&window, &host, "os_keystore_create", json!({"passphrase": passphrase})).await
 }
 
 /// Unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`). Main only.
 #[tauri::command]
-pub async fn os_keystore_unlock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
-    authorize_shell(window.label(), "os_keystore_unlock").map_err(|e| e.to_string())?;
-    let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
-    let vault = host.my_vault();
-    let s = blocking(move || vault.unlock(&pass)).await?.map_err(|e| e.to_string())?;
-    keystore_changed(&app, &host);
-    Ok(s)
+pub async fn os_keystore_unlock(window: WebviewWindow, host: State<'_, Host>, passphrase: String) -> R<Value> {
+    shell_call(&window, &host, "os_keystore_unlock", json!({"passphrase": passphrase})).await
 }
 
 /// "Lock now": the keys are wiped from memory. Main only.
 #[tauri::command]
-pub async fn os_keystore_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<()> {
-    authorize_shell(window.label(), "os_keystore_lock").map_err(|e| e.to_string())?;
-    lock_keystore(&app, &host);
-    Ok(())
+pub async fn os_keystore_lock(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_keystore_lock", json!({})).await
 }
 
 /// The Settings control: `lockAfterMs` (the idle lock, 1 minute to 1 day) and `lockOnOsLock`, each optional. Written to os.json
 /// `keystore` and applied at once. Returns the status. Main only.
 #[tauri::command]
-pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> R<battalion_host::keyvault::VaultStatus> {
-    authorize_shell(window.label(), "os_keystore_settings").map_err(|e| e.to_string())?;
-    // The lock settings are the machine's (os.json): saved through the owner's vault, which applies them to every user's vault.
-    let (vault, mine, paths) = (host.vault.clone(), host.my_vault(), host.paths.clone());
-    let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock).map(|_| mine.status())).await?.map_err(|e| e.to_string())?;
-    keystore_changed(&app, &host);
-    Ok(s)
+pub async fn os_keystore_settings(window: WebviewWindow, host: State<'_, Host>, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_keystore_settings", json!({"lockAfterMs": lock_after_ms, "lockOnOsLock": lock_on_os_lock})).await
 }
 
 // ---------------------------------------------------------------------------------------------- OS-GAP-NET-1: page capabilities
@@ -3262,68 +2320,22 @@ pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: Stri
     shell_call(&window, &host, "os_frame_cap", json!({"id": id, "cmd": cmd, "args": args})).await
 }
 
-/// The origin prompts waiting for the person: request id -> where the answer goes.
-static NET_PROMPTS: std::sync::Mutex<Vec<(String, std::sync::mpsc::Sender<bool>)>> = std::sync::Mutex::new(Vec::new());
-static NET_PROMPT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// What the shell's origin sheet shows (`os://net-origin-request`); `localNet`: a local network address.
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetOriginRequest {
-    pub rid: String,
-    pub id: String,
-    pub name: String,
-    pub origin: String,
-    pub local_net: bool,
-    pub insecure: bool,
-    pub reason: Option<String>,
-}
+/// What the shell's origin sheet shows (`os://net-origin-request`; WEB-1B: in `battalion_host::shell`).
+pub use battalion_host::shell::NetOriginRequest;
 
 /// OS-GAP-NET-1 `net.request_origin`: the OS's own prompt ("<app> wants to connect to <origin>"). The main window comes to the
 /// front and shows the sheet; this waits (on the calling thread, never the UI's) for the person's answer, up to `wait`. No window,
 /// no answer, or a closed sheet is a refusal.
 pub fn net_origin_prompt(ask: &battalion_host::net::OriginAsk, wait: std::time::Duration) -> bool {
     let Some(app) = APP_HANDLE.get() else { return false };
-    let host = app.state::<Host>();
-    let name = crate::host::permissions_and_name(&host.paths, &ask.app).map(|(_, n)| n).unwrap_or_else(|_| ask.app.clone());
-    let rid = format!("net-{}", NET_PROMPT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
-    let (tx, rx) = std::sync::mpsc::channel();
-    NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).push((rid.clone(), tx));
-    #[cfg(not(target_os = "android"))]
-    crate::front::bring_main_to_front(app);
-    // OS-APPROVE-REMOTE-1: the same prompt goes to the paired phones as a grant. Offered to a phone, it waits at least the
-    // approval window (`pcRepo.approvalWindowMs`), so it does not time out before the phone can see it (PM decision 12-08); it
-    // expires when this prompt stops waiting.
-    let now = now_ms();
-    let window = std::time::Duration::from_millis(host.pc_repo.approval_window_ms());
-    let phone_wait = wait.max(window);
-    let args = json!({"origin": ask.origin, "localNet": ask.local_net, "insecure": ask.insecure, "reason": ask.reason});
-    let grant = battalion_host::armory::pcrepo::approvals::ApprovalRequest::request(battalion_host::armory::pcrepo::approvals::KIND_GRANT, &rid, &ask.app, &name, &name, "net.request_origin", "Connect to a server", Some(args), None, None, false, now, now + phone_wait.as_millis() as u64);
-    let wait = if host.pc_repo.offer_approval(grant).unwrap_or(0) > 0 { phone_wait } else { wait };
-    let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
-    let _ = app.emit(crate::events::NET_ORIGIN_REQUEST, req);
-    let answer = rx.recv_timeout(wait);
-    NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);
-    if answer.is_err() {
-        // A prompt that timed out is closed in the shell and on the phones too.
-        let _ = host.pc_repo.close_approval(&rid, "The request timed out on your PC");
-        let _ = app.emit(crate::events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
-    }
-    answer.unwrap_or(false)
+    app.state::<Host>().shell.net_origin_prompt(ask, wait)
 }
 
 /// The person answered the origin sheet `rid` (Allow / Don't allow). The sheet only lets Allow through for a local or plain-http
 /// origin once its warning is ticked. Main only.
 #[tauri::command]
-pub async fn os_net_origin_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, allow: bool) -> R<bool> {
-    authorize_shell(window.label(), "os_net_origin_answer").map_err(|e| e.to_string())?;
-    let tx = NET_PROMPTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| *r == rid).map(|(_, t)| t.clone());
-    let sent = tx.is_some_and(|t| t.send(allow).is_ok());
-    // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
-    if sent {
-        approval_answered_here(&host, rid, String::new(), allow, if allow { "allowed" } else { "declined" }.into()).await;
-    }
-    Ok(sent)
+pub async fn os_net_origin_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, allow: bool) -> R<Value> {
+    shell_call(&window, &host, "os_net_origin_answer", json!({"rid": rid, "allow": allow})).await
 }
 
 /// Settings: every app's allowed origins, `[{id, name, origins: [{origin, local, insecure, grantedAt}]}]`. Main only.

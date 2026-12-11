@@ -19,13 +19,8 @@ pub struct Host {
     pub servers: Mutex<HashMap<String, AppServer>>,
     /// The page server of each app shown inside the OS window: on the app's one kept port, replaced when the app is updated.
     pub pages: std::sync::Arc<Mutex<HashMap<String, Page>>>,
-    /// The badge each app has set on itself (`os_badge`).
-    pub badges: crate::badge::Badges,
     /// BOS-30: the newer BattalionOS the last check found, and whether an install runs.
     pub os_update: Mutex<crate::osupdate::OsUpdateState>,
-    /// The first-run plan carried in the build, for a host with no `first-run.json` beside its executable (Android).
-    /// `None` = read the file beside the executable (the Windows installer lays it down when its checkbox is checked).
-    pub first_run_plan: Option<&'static str>,
     /// OS-WINDOW-1 (WM-1): the window manager actor's handle (the window table and its persistence).
     pub windows: crate::windows::Windows,
     /// SVC-APP-2: the OS capabilities an app's process part calls (`osUrl`). `None` when it could not start (apps then run without
@@ -41,13 +36,110 @@ impl std::ops::Deref for Host {
 }
 
 /// WEB-1: what the shell table asks of the desktop around it: the sources watcher reads again after a local repo or switch change.
+/// WEB-1B: and the desktop's own surfaces (its native windows, tray, Start menu and MSI updater), at the point of each body's
+/// sequence where the Tauri command touched them. The bodies run on the blocking pool, so a hook may wait (`block_on`) on the
+/// desktop's async window parts. Before setup (no running app) there is nothing of the desktop's to act on.
 struct DesktopHooks;
+
+/// The running app and its host, once setup has run.
+fn running() -> Option<(&'static AppHandle, tauri::State<'static, Host>)> {
+    let app = crate::commands::app_handle()?;
+    Some((app, app.try_state::<Host>()?))
+}
+
 impl battalion_host::shell::ShellHooks for DesktopHooks {
     fn sources_changed(&self, why: battalion_host::shell::SourcesChanged) {
         crate::sources::nudge(match why {
             battalion_host::shell::SourcesChanged::Local => crate::sources::Nudge::Local,
             battalion_host::shell::SourcesChanged::Resume => crate::sources::Nudge::Resume,
         });
+    }
+
+    fn bring_to_front(&self) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(app) = crate::commands::app_handle() {
+            crate::front::bring_main_to_front(app);
+        }
+    }
+
+    /// The badge on app `id`'s own window: the taskbar button (overlay dot on Windows, the badge label where the OS has one) and
+    /// the title. The desktop icon is the shell's: it reads the badge from `os_list_apps`.
+    fn paint_badge(&self, id: &str, badge: Option<&str>) {
+        let Some(app) = crate::commands::app_handle() else { return };
+        let Ok(label) = app_label(id) else { return };
+        let Some(w) = app.get_webview_window(&label) else { return };
+        let _ = w.set_title(&match badge {
+            Some(b) => format!("({b}) {id}"),
+            None => id.to_string(),
+        });
+        crate::commands::paint_window_badge(&w, badge);
+    }
+
+    fn app_started(&self, id: &str) {
+        let Some((app, host)) = running() else { return };
+        tauri::async_runtime::block_on(crate::commands::restore_native_of(app, &host, id));
+    }
+
+    fn app_stopped(&self, id: &str) {
+        let Some((app, host)) = running() else { return };
+        tauri::async_runtime::block_on(crate::commands::close_native_of(app, &host, id));
+    }
+
+    fn close_app_surfaces(&self, id: &str) -> Result<(), String> {
+        let Some((app, host)) = running() else { return Ok(()) };
+        crate::commands::close_app_surfaces(app, &host, id)
+    }
+
+    fn app_removed(&self, id: &str) {
+        let Some((app, host)) = running() else { return };
+        let _ = tauri::async_runtime::block_on(host.windows.app_removed(id));
+        #[cfg(not(target_os = "android"))]
+        crate::front::refresh_tray_apps(app);
+        #[cfg(target_os = "android")]
+        let _ = app;
+    }
+
+    /// Keep the Start menu in step with the installed apps (one shortcut each; a failure is logged, never an install failure), and
+    /// the tray's list.
+    fn apps_changed(&self) {
+        let Some((app, host)) = running() else { return };
+        if let Err(e) = crate::shortcuts::sync(&host.paths, &host.armory) {
+            eprintln!("start menu shortcuts: {e}");
+        }
+        #[cfg(not(target_os = "android"))]
+        crate::front::refresh_tray_apps(app);
+        #[cfg(target_os = "android")]
+        let _ = app;
+    }
+
+    /// A window of its own (`app-<id>`) is closed and opened again on the new version.
+    fn app_updated(&self, u: &battalion_host::armory::Updated) {
+        let Some((app, host)) = running() else { return };
+        let Ok(label) = app_label(&u.id) else { return };
+        let Some(w) = app.get_webview_window(&label) else { return };
+        let _ = w.close();
+        for _ in 0..50 {
+            if app.get_webview_window(&label).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if let Err(e) = open_app_window(app, &host, &u.id) {
+            eprintln!("reopen {} after its update: {e}", u.id);
+        }
+    }
+
+    /// The tray's Lock item follows the keystore's state.
+    fn keystore_changed(&self) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(app) = crate::commands::app_handle() {
+            crate::front::refresh_tray_apps(app);
+        }
+    }
+
+    fn os_update_call(&self, cmd: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let Some((app, host)) = running() else { return Err("BattalionOS is still starting".into()) };
+        tauri::async_runtime::block_on(crate::commands::armory_os_call(app, &host, cmd, args))
     }
 }
 
@@ -238,13 +330,13 @@ impl Host {
         // WEB-1: the shell's events are the OS's one event log (the dispatch's); a host whose dispatch did not start keeps its own.
         let events = cap_dispatch.as_ref().map(|d| d.events()).unwrap_or_else(|| battalion_host::caps::Events::new(battalion_host::caps::CapsSettings::load(&paths).max_events));
         let core = battalion_host::shell::ShellCore::new(battalion_host::shell::CoreParts { paths, sup, sups, session, login, auth: battalion_host::auth::Providers::shipped(), armory, pc_repo, vault, cap_dispatch, net_grants, openwith, catalog });
-        let shell = std::sync::Arc::new(battalion_host::shell::ShellApi::new(core, events, Box::new(DesktopHooks)));
-        Host { shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), os_update: Default::default(), first_run_plan: None, caps }
+        let shell = battalion_host::shell::ShellApi::new(core, events, Box::new(DesktopHooks));
+        Host { shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), os_update: Default::default(), caps }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
-    pub fn with_first_run_plan(mut self, plan: &'static str) -> Host {
-        self.first_run_plan = Some(plan);
+    pub fn with_first_run_plan(self, plan: &'static str) -> Host {
+        let _ = self.shell.core.first_run_plan.set(plan);
         self
     }
 }
@@ -470,58 +562,17 @@ pub fn app_icon_path(paths: &Paths, id: &str) -> Option<std::path::PathBuf> {
     m.icon.map(|i| vdir.join(i))
 }
 
-/// BOS-ARMORY-APP-1: the folder beside the OS executable that holds the apps the OS carries (`bundled/`, laid down by the MSI).
-/// PHONE-ARMORY-1: a device with no install folder (Android) names its own with [`set_bundled_dir`] once, at start.
-pub fn bundled_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = BUNDLED_DIR_SET.get() {
-        return Some(d.clone());
-    }
-    Some(std::env::current_exe().ok()?.parent()?.join(battalion_host::armory::BUNDLED_DIR))
-}
-
-static BUNDLED_DIR_SET: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// PHONE-ARMORY-1: where this OS keeps the apps it carries, when that is not beside the executable (Android stages them from
-/// its build into its home, `battalion_host::armory::stage_carried`). The first call wins.
-pub fn set_bundled_dir(dir: std::path::PathBuf) {
-    let _ = BUNDLED_DIR_SET.set(dir);
-}
+/// BOS-ARMORY-APP-1 / PHONE-ARMORY-1: the folder of the apps the OS carries (WEB-1B: in `battalion_host::shell` with Repair).
+pub use battalion_host::shell::{bundled_dir, set_bundled_dir};
 
 pub fn app_id_of_label(label: &str) -> Option<&str> {
     label.strip_prefix(APP_PREFIX)
 }
 
-/// First run: install the apps the installer chose (`first-run.json` beside the executable), once.
-/// Blocking; call it from a thread. Emits `os://first-run` and, per app, `os://app-state`.
-pub fn run_first_run(app: &AppHandle, host: &Host) -> battalion_host::firstrun::Outcome {
-    use battalion_host::firstrun::{self as fr, Event, Outcome};
-    let emit = |p: serde_json::Value| {
-        let _ = app.emit(events::FIRST_RUN, p);
-    };
-    let mut on_event = |ev| match ev {
-        Event::Start(ids) => emit(serde_json::json!({"status": "start", "ids": ids})),
-        Event::AppInstalled(id) => {
-            emit(serde_json::json!({"status": "installed", "id": id}));
-            let _ = app.emit(events::APP_STATE, serde_json::json!({"id": id, "state": "stopped"}));
-        }
-        Event::Finished(o) => emit(match o {
-            Outcome::NothingToDo => serde_json::json!({"status": "nothing"}),
-            Outcome::AlreadyDone => serde_json::json!({"status": "already-done"}),
-            Outcome::Done(ids) => {
-                *host.first_run_notice.lock().unwrap_or_else(|p| p.into_inner()) = ids.clone();
-                serde_json::json!({"status": "done", "ids": ids})
-            }
-            Outcome::Offline { id, reason } => serde_json::json!({"status": "offline", "id": id, "error": reason}),
-            Outcome::Failed { id, reason } => serde_json::json!({"status": "failed", "id": id, "error": reason}),
-        }),
-    };
-    match host.first_run_plan {
-        Some(text) => fr::run_text(&host.armory, text, &mut on_event),
-        None => match fr::plan_path_beside_exe() {
-            Some(plan) => fr::run(&host.armory, &plan, &mut on_event),
-            None => Outcome::NothingToDo,
-        },
-    }
+/// First run: install the apps the installer chose (`first-run.json` beside the executable), once. Blocking; call it from a
+/// thread. Emits `os://first-run` and, per app, `os://app-state` (WEB-1B: `ShellApi::run_first_run`, shell events).
+pub fn run_first_run(_app: &AppHandle, host: &Host) -> battalion_host::firstrun::Outcome {
+    host.shell.run_first_run()
 }
 
 #[cfg(test)]

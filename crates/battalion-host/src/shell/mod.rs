@@ -9,15 +9,23 @@
 //! when a Tauri command is in neither place). Design: `docs/web-version.md` sections 1.2, 1.3 and 8 (WEB-1).
 
 pub mod access;
+mod apps;
+pub mod armory_calls;
+pub mod badge;
 mod cmds;
+pub mod events;
+pub mod frame_calls;
+mod frame_fs;
 pub mod manifest;
+
+pub use apps::{bundled_dir, change_of, os_notice, phone_notice, set_bundled_dir, Change, NetOriginRequest};
 
 pub use cmds::{catalog, catalog_json, developer_installs, local_repo_add, local_repo_remove, local_repo_rename, local_repos, pc_pair, pc_pair_check, pc_sources, pc_unpair, repo_json};
 
 use crate::caps::{Dispatch, Events};
 use crate::{Paths, Principal, Supervisor, Transport};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Who calls: the signed-in person, the window (or connection) label the access rules read, and the transport they came over.
 /// The desktop builds it from the calling webview's label (from the runtime, never from the arguments) and the session principal.
@@ -86,10 +94,40 @@ pub enum SourcesChanged {
     Resume,
 }
 
-/// What a body asks of the host around it that is not OS state: the desktop wires its sources watcher here. Every method has a
-/// default that does nothing, so a host that has no such part (a test, a server before it grows one) implements none.
+/// What a body asks of the host around it that is not OS state: the desktop wires its sources watcher, its native windows, its
+/// tray and Start menu, and its OS updater here. Every method has a default that does nothing (or refuses), so a host that has no
+/// such part (a test, a server before it grows one) implements none. WEB-1B: what a body tells the shell's CLIENTS is an event
+/// ([`ShellApi::emit`]), never a hook; a hook is only the host's own surfaces.
 pub trait ShellHooks: Send + Sync {
     fn sources_changed(&self, _why: SourcesChanged) {}
+    /// A prompt needs the person: the shell comes to the front (the desktop builds its main window again when it runs in the
+    /// background).
+    fn bring_to_front(&self) {}
+    /// App `id`'s badge changed (the event is already sent): the host's own surfaces of the app show it (a native window's title
+    /// and taskbar button). `None` removes it.
+    fn paint_badge(&self, _id: &str, _badge: Option<&str>) {}
+    /// App `id` started: the windows of its own it had open come back (`bos.windows.restoreOnStart`).
+    fn app_started(&self, _id: &str) {}
+    /// App `id` stopped: its windows close.
+    fn app_stopped(&self, _id: &str) {}
+    /// App `id`'s files are about to change under it (a remove, a repair): its own window and its page servers go first. An
+    /// error stops the change.
+    fn close_app_surfaces(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// App `id` was removed: its saved window state goes and the host's lists of apps follow.
+    fn app_removed(&self, _id: &str) {}
+    /// An app was installed, updated, rolled back or removed: the host's own lists of apps follow (Start menu, tray).
+    fn apps_changed(&self) {}
+    /// App `u.id` was updated (the event is already sent): a window of its own is closed and opened again on the new version.
+    fn app_updated(&self, _u: &crate::armory::Updated) {}
+    /// The keystore's state changed (the event is already sent): the host's own indicators follow (the tray's Lock item).
+    fn keystore_changed(&self) {}
+    /// An Armory page's OS-update call (`os_armory_os_state`, `_os_check`, `_os_set_channel`, `_os_install`): a host with its own
+    /// OS updater answers it; one without refuses.
+    fn os_update_call(&self, cmd: &str, _args: &Value) -> Result<Value, String> {
+        Err(format!("'{cmd}': this host has no OS updater of its own [not_available]"))
+    }
 }
 
 /// The hooks of a host with none of those parts.
@@ -135,6 +173,16 @@ pub struct ShellCore {
     /// BOS-DEFAULT-INF: the apps the first run just installed, until the shell takes them (`os_take_first_run_notice`) to
     /// name them once. Held here because the run may finish before the shell listens to `os://first-run`.
     pub first_run_notice: Mutex<Vec<String>>,
+    /// The badge each app has set on itself (`os_badge`, `os_frame_badge`).
+    pub badges: badge::Badges,
+    /// The first-run plan carried in the build, for a host with no `first-run.json` beside its executable (Android). Unset = read
+    /// the file beside the executable (the Windows installer lays it down when its checkbox is checked).
+    pub first_run_plan: OnceLock<&'static str>,
+    /// WEB-1B: the frames' file watches and jobs, and the files "open with" handed out (were desktop statics).
+    pub(crate) frame: frame_fs::FrameState,
+    /// OS-GAP-NET-1: the origin prompts waiting for the person: request id -> where the answer goes (was a desktop static).
+    pub(crate) net_prompts: Mutex<Vec<(String, std::sync::mpsc::Sender<bool>)>>,
+    pub(crate) net_prompt_seq: std::sync::atomic::AtomicU64,
 }
 
 /// The parts of a [`ShellCore`] its host starts (the order and the desktop-only parts around them stay the host's).
@@ -173,6 +221,11 @@ impl ShellCore {
             open_request: Mutex::new(None),
             own_notices: Mutex::new(Vec::new()),
             first_run_notice: Mutex::new(Vec::new()),
+            badges: Default::default(),
+            first_run_plan: OnceLock::new(),
+            frame: Default::default(),
+            net_prompts: Mutex::new(Vec::new()),
+            net_prompt_seq: Default::default(),
         }
     }
 
@@ -252,6 +305,8 @@ pub struct ShellApi {
     pub core: ShellCore,
     events: Arc<Events>,
     hooks: Box<dyn ShellHooks>,
+    /// Itself, for the work a body leaves running (the file-watch poller reads the signed-in user each round).
+    me: Weak<ShellApi>,
 }
 
 /// One command of the table: its name and its body. A body checks its caller first (the [`access`] rules), then acts.
@@ -260,13 +315,29 @@ pub(crate) type Body = fn(&ShellApi, &ShellCtx, &mut Value) -> Result<Value, She
 impl ShellApi {
     /// `events`: the OS's one event log (the capability dispatch's, so app process parts, pages and shell clients read one bus);
     /// a host with no dispatch passes a log of its own.
-    pub fn new(core: ShellCore, events: Arc<Events>, hooks: Box<dyn ShellHooks>) -> ShellApi {
-        ShellApi { core, events, hooks }
+    pub fn new(core: ShellCore, events: Arc<Events>, hooks: Box<dyn ShellHooks>) -> Arc<ShellApi> {
+        Arc::new_cyclic(|me| ShellApi { core, events, hooks, me: me.clone() })
     }
 
-    /// The events a shell client hears, by `seq` (`Events::since`).
+    /// The events a shell client hears, by `seq` (`Events::since`). WEB-1B: the shell's own events (`os://...`, [`ShellApi::emit`])
+    /// are on it for the shell's clients only; the desktop forwards them to its webviews with a listener (`Events::listen`).
     pub fn events(&self) -> &Arc<Events> {
         &self.events
+    }
+
+    /// WEB-1B: tell every shell window `kind` (`os://app-state`) with `data`: what a Tauri `emit` to every webview did.
+    pub fn emit(&self, kind: &str, data: impl serde::Serialize) {
+        self.events.publish_shell(None, kind, serde_json::to_value(data).unwrap_or(Value::Null));
+    }
+
+    /// WEB-1B: tell shell window `window` (`main`) only: what a Tauri `emit_to` did.
+    pub fn emit_to(&self, window: &str, kind: &str, data: impl serde::Serialize) {
+        self.events.publish_shell(Some(window), kind, serde_json::to_value(data).unwrap_or(Value::Null));
+    }
+
+    /// Itself, while it is alive (work a body leaves running holds it weakly).
+    pub(crate) fn arc(&self) -> Option<Arc<ShellApi>> {
+        self.me.upgrade()
     }
 
     pub(crate) fn hooks(&self) -> &dyn ShellHooks {

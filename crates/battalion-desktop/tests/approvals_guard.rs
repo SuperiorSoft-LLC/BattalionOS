@@ -9,14 +9,41 @@ fn read(p: &str) -> String {
     std::fs::read_to_string(format!("{}/{p}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// The body of `fn name` in `src` (from its signature to the next top-level item).
+/// WEB-1B: the event names live in battalion-host's shell (`src/events.rs` re-exports them).
+const EVENTS: &str = "../battalion-host/src/shell/events.rs";
+
+/// WEB-1B: every source that may show a prompt or answer one: the desktop's commands and battalion-host's shell (the moved
+/// command bodies and their helpers). Each is checked on its own (a helper and its callers are in the same file).
+fn sources() -> Vec<(String, String)> {
+    let mut out = vec![("src/commands.rs".to_string(), read("src/commands.rs"))];
+    let dir = format!("{}/../battalion-host/src/shell", env!("CARGO_MANIFEST_DIR"));
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
+    files.sort();
+    for f in files {
+        out.push((format!("battalion-host/src/shell/{}", f.file_name().unwrap().to_string_lossy()), std::fs::read_to_string(&f).unwrap()));
+    }
+    out
+}
+
+/// WEB-1B: the shell table's body of command `name` (`battalion-host/src/shell/cmds.rs`), for a Tauri command that is a
+/// one-line adapter over it (`shell_call(&window, &host, "<name>", ..)`).
+fn shell_body(name: &str) -> String {
+    let cmds = read("../battalion-host/src/shell/cmds.rs");
+    body_of(&cmds, name).to_string()
+}
+
+/// The body of `fn name` in `src` (from its signature to its closing brace). WEB-1B: a method of an `impl` (one level in, as
+/// battalion-host's `impl ShellApi`) ends at the brace of its own indentation.
 fn body_of<'a>(src: &'a str, name: &str) -> &'a str {
-    let start = [format!("pub async fn {name}("), format!("async fn {name}("), format!("pub fn {name}("), format!("fn {name}(")]
+    let start = [format!("pub async fn {name}("), format!("async fn {name}("), format!("pub(crate) fn {name}("), format!("pub fn {name}("), format!("fn {name}(")]
         .iter()
         .find_map(|sig| src.find(sig.as_str()))
-        .unwrap_or_else(|| panic!("commands.rs has no fn {name}"));
+        .unwrap_or_else(|| panic!("no fn {name}"));
+    let indent = &src[src[..start].rfind('\n').map_or(0, |i| i + 1)..start];
+    let indent = &indent[..indent.len() - indent.trim_start().len()];
     let rest = &src[start..];
-    let end = rest[1..].find("\n}\n").map(|i| i + 3).unwrap_or(rest.len());
+    let close = format!("\n{indent}}}\n");
+    let end = rest[1..].find(&close).map(|i| i + close.len()).unwrap_or(rest.len());
     &rest[..end]
 }
 
@@ -44,8 +71,10 @@ fn enclosing_fn(src: &str, at: usize) -> String {
     let head = &src[..at];
     let mut best: Option<(usize, String)> = None;
     for (i, line) in head.lines().scan(0usize, |pos, l| { let p = *pos; *pos += l.len() + 1; Some((p, l)) }) {
-        let t = line.trim_start_matches("pub ").trim_start_matches("async ");
-        if line.starts_with(|c: char| !c.is_whitespace()) {
+        // WEB-1B: a top-level fn, or a method one level into an `impl` (battalion-host's `impl ShellApi`).
+        let top = line.strip_prefix("    ").unwrap_or(line);
+        let t = top.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim_start_matches("async ");
+        if top.starts_with(|c: char| !c.is_whitespace()) {
             if let Some(rest) = t.strip_prefix("fn ") {
                 best = Some((i, rest.split(['(', '<']).next().unwrap().to_string()));
             }
@@ -87,8 +116,8 @@ fn shows_safely(src: &str, f: &str, depth: usize) -> Result<(), String> {
 
 #[test]
 fn every_prompt_event_is_offered_to_the_phones_or_says_why_not() {
-    let events = read("src/events.rs");
-    let commands = read("src/commands.rs");
+    let events = read(EVENTS);
+    let sources = sources();
     let mut checked = 0;
     for line in events.lines() {
         let Some(rest) = line.trim().strip_prefix("pub const ") else { continue };
@@ -107,15 +136,18 @@ fn every_prompt_event_is_offered_to_the_phones_or_says_why_not() {
         }
         assert!(ROUTED.contains(&name), "events.rs {name} looks like a prompt the person answers. Route it through approval_offered (commands.rs, OS-APPROVE-REMOTE-1) so paired phones get it, and add it to ROUTED here; or add it to NOT_APPROVALS with the reason it is not an approval.");
         let needle = format!("events::{name}");
-        let sites: Vec<usize> = commands.match_indices(&needle).map(|(i, _)| i).collect();
-        assert!(!sites.is_empty(), "commands.rs no longer shows {name}; update ROUTED");
-        for at in sites {
-            let f = enclosing_fn(&commands, at);
-            if let Err(e) = shows_safely(&commands, &f, 0) {
-                panic!("{name} is shown without being offered to the paired phones (approval_offered, OS-APPROVE-REMOTE-1): {e}");
+        let mut shown = 0;
+        for (file, src) in &sources {
+            for (at, _) in src.match_indices(&needle) {
+                let f = enclosing_fn(src, at);
+                if let Err(e) = shows_safely(src, &f, 0) {
+                    panic!("{name} is shown in {file} without being offered to the paired phones (approval_offered, OS-APPROVE-REMOTE-1): {e}");
+                }
+                shown += 1;
             }
-            checked += 1;
         }
+        assert!(shown > 0, "neither commands.rs nor battalion-host's shell shows {name} any more; update ROUTED");
+        checked += shown;
     }
     assert!(checked >= 4, "the guard checked {checked} emit sites; it reads commands.rs wrongly");
 }
@@ -161,7 +193,12 @@ fn every_answer_command_goes_through_the_service() {
             continue;
         }
         seen += 1;
-        assert!(body_of(&commands, name).contains("approval_answered_here("), "{name} answers a prompt but does not call approval_answered_here: the phones would keep showing it (OS-APPROVE-REMOTE-1)");
+        // WEB-1B: an answer command moved into the shell table is a one-line adapter here; its body there must tell the service.
+        let mut body = body_of(&commands, name).to_string();
+        if body.contains(&format!("shell_call(&window, &host, \"{name}\"")) {
+            body = shell_body(name);
+        }
+        assert!(body.contains("approval_answered_here("), "{name} answers a prompt but does not call approval_answered_here: the phones would keep showing it (OS-APPROVE-REMOTE-1)");
     }
     assert!(seen >= 3, "the guard found {seen} answer commands; it reads commands.rs wrongly");
 }

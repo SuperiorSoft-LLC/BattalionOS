@@ -6,7 +6,7 @@
 //!
 //! A body is named after its command, so the source guards that read a command's checks as text find them here.
 
-use super::access::{app_label, authorize_app_read, authorize_frame, authorize_os, authorize_shell};
+use super::access::{app_label, authorize_app_read, authorize_frame, authorize_os, authorize_self, authorize_shell};
 use super::{Body, ShellApi, ShellCtx, ShellError, SourcesChanged};
 use crate::armory::info::catalog_icon;
 use crate::collsync;
@@ -86,6 +86,42 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_sync_resolve", os_sync_resolve),
     ("os_sync_deleted", os_sync_deleted),
     ("os_sync_restore", os_sync_restore),
+    // WEB-1B: the commands that need no window but reached the desktop's AppHandle (their emits are shell events now, their
+    // window effects ShellHooks).
+    ("os_list_apps", os_list_apps),
+    ("os_start_app", os_start_app),
+    ("os_stop_app", os_stop_app),
+    ("os_install_app", os_install_app),
+    ("os_update_app", os_update_app),
+    ("os_update_app_local", os_update_app_local),
+    ("os_switch_app_source", os_switch_app_source),
+    ("os_app_back_to_release", os_app_back_to_release),
+    ("os_set_app_channel", os_set_app_channel),
+    ("os_update_later", os_update_later),
+    ("os_rollback_app", os_rollback_app),
+    ("os_remove_app", os_remove_app),
+    ("os_armory_repair", os_armory_repair),
+    ("os_pc_auto_update", os_pc_auto_update),
+    ("os_frame_armory", os_frame_armory),
+    ("os_first_run_retry", os_first_run_retry),
+    ("os_badge", os_badge),
+    ("os_frame_badge", os_frame_badge),
+    ("os_keystore_create", os_keystore_create),
+    ("os_keystore_unlock", os_keystore_unlock),
+    ("os_keystore_lock", os_keystore_lock),
+    ("os_keystore_settings", os_keystore_settings),
+    ("os_frame_fs", os_frame_fs),
+    ("os_frame_fs_close", os_frame_fs_close),
+    ("os_frame_open_with", os_frame_open_with),
+    ("os_open_with_pick", os_open_with_pick),
+    ("os_frame_open_file_take", os_frame_open_file_take),
+    ("os_frame_notify", os_frame_notify),
+    ("os_frame_phone_call", os_frame_phone_call),
+    ("os_net_origin_answer", os_net_origin_answer),
+    ("os_action_answer", os_action_answer),
+    ("os_frame_action_done", os_frame_action_done),
+    ("os_personal_answer", os_personal_answer),
+    ("os_pc_collection_answer", os_pc_collection_answer),
 ];
 
 // ---- arguments ---------------------------------------------------------------------------------------------------------
@@ -961,5 +997,529 @@ mod catalog_json_tests {
         assert_eq!(b["screenshots"], json!([]));
         assert!(b["homepage"].is_null(), "not https");
         assert!(b["channels"].is_null(), "a local repo has no channel to pick");
+    }
+}
+
+// ---- WEB-1B: the app commands (were on NOT_YET_MOVED: their window effects are hooks, their emits shell events) -------------
+
+fn os_list_apps(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_list_apps")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_list_apps")?;
+    Ok(api.list_apps(&ctx.principal)?)
+}
+
+fn os_start_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_start_app")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_start_app")?;
+    Ok(status_json(&api.start_app(&ctx.principal, &id)?))
+}
+
+fn os_stop_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_stop_app")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_stop_app")?;
+    Ok(status_json(&api.stop_app(&id)?))
+}
+
+fn os_install_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, channel): (String, Option<String>) = (arg(a, "id")?, arg(a, "channel")?);
+    authorize_shell(&ctx.label, "os_install_app")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_install_app")?;
+    Ok(api.install_app(&ctx.principal, id, channel)?)
+}
+
+fn os_update_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, now): (String, Option<bool>) = (arg(a, "id")?, arg(a, "now")?);
+    authorize_shell(&ctx.label, "os_update_app")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_app")?;
+    Ok(api.update_app(id, now)?)
+}
+
+fn os_switch_app_source(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, source, fingerprint): (String, String, String) = (arg(a, "id")?, arg(a, "source")?, arg(a, "fingerprint")?);
+    authorize_shell(&ctx.label, "os_switch_app_source")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_switch_app_source")?;
+    Ok(api.switch_app_source(id, source, fingerprint)?)
+}
+
+fn os_update_app_local(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, source, fingerprint): (String, String, Option<String>) = (arg(a, "id")?, arg(a, "source")?, arg(a, "fingerprint")?);
+    authorize_shell(&ctx.label, "os_update_app_local")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_app_local")?;
+    Ok(api.update_app_local(id, source, fingerprint)?)
+}
+
+fn os_app_back_to_release(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_app_back_to_release")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_app_back_to_release")?;
+    Ok(api.app_back_to_release(id)?)
+}
+
+fn os_set_app_channel(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, channel): (String, String) = (arg(a, "id")?, arg(a, "channel")?);
+    authorize_shell(&ctx.label, "os_set_app_channel")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_set_app_channel")?;
+    api.set_app_channel(id, channel)?;
+    Ok(Value::Null)
+}
+
+fn os_update_later(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_update_later")?;
+    Ok(api.update_later(id)?)
+}
+
+fn os_rollback_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_rollback_app")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_rollback_app")?;
+    Ok(api.rollback_app(id)?)
+}
+
+fn os_remove_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_remove_app")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_remove_app")?;
+    Ok(api.remove_app(&ctx.principal, id)?)
+}
+
+/// "Repair Armory" (Start menu, and the shell's notice when no Armory is installed): every app BattalionOS carries in its
+/// install folder (`bundled/`) is put back from that copy, whole or not; its data stays.
+fn os_armory_repair(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_armory_repair")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_armory_repair")?;
+    Ok(api.armory_repair()?)
+}
+
+/// `pcRepo.autoUpdate` on: update each app from a paired PC that has a newer version there. Off (the default): nothing.
+fn os_pc_auto_update(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_pc_auto_update")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_pc_auto_update")?;
+    Ok(api.pc_auto_update()?)
+}
+
+/// Run the first-run install again (Retry after a failure or while offline). Returns the outcome as text; progress is the
+/// `os://first-run` event. A second call while one runs is refused by the Armory's own app lock, not queued.
+fn os_first_run_retry(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_first_run_retry")?;
+    let out = api.run_first_run();
+    Ok(json!({"outcome": format!("{out:?}")}))
+}
+
+// ---- badges ---------------------------------------------------------------------------------------------------------------------
+
+/// The app's own badge: a count, a short text, or null / 0 / "" to clear it. The app is the window making the call (its label),
+/// never an argument. The badge goes away when the app stops, is updated or is removed.
+fn os_badge(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (count, text): (Option<u64>, Option<String>) = (arg(a, "count")?, arg(a, "text")?);
+    let id = authorize_self(&ctx.label, "os_badge")?;
+    let badge = super::badge::parse(count, text.as_deref())?;
+    api.set_badge(&id, badge);
+    Ok(Value::Null)
+}
+
+/// The badge of the app whose frame sent the message. The shell names the app from the frame (never from the message). Main only.
+fn os_frame_badge(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, count, text): (String, Option<u64>, Option<String>) = (arg(a, "id")?, arg(a, "count")?, arg(a, "text")?);
+    authorize_shell(&ctx.label, "os_frame_badge")?;
+    app_label(&id)?;
+    let badge = super::badge::parse(count, text.as_deref())?;
+    api.set_badge(&id, badge);
+    Ok(Value::Null)
+}
+
+// ---- SVC-APP-2: the keystore's own sheet ------------------------------------------------------------------------------------
+
+/// First use: make the (empty) vault, sealed by `passphrase` (Argon2id, ~0.5 s), and leave it unlocked. Refused when one exists
+/// (`already-exists`). UR-FIX-2: the signed-in user's vault (`users/<uid>/vault/` for anyone but the owner), never the owner's.
+fn os_keystore_create(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_keystore_create")?;
+    let pass = crate::keyvault::Zeroizing::new(take_string(a, "passphrase")?);
+    let s = api.core.vault.for_user(&ctx.principal.uid).create(&pass).map_err(|e| e.to_string())?;
+    api.keystore_changed();
+    Ok(json!(s))
+}
+
+/// Unlock with the passphrase. Errors start with their code (`wrong-passphrase`, `no-vault`).
+fn os_keystore_unlock(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_keystore_unlock")?;
+    let pass = crate::keyvault::Zeroizing::new(take_string(a, "passphrase")?);
+    let s = api.core.vault.for_user(&ctx.principal.uid).unlock(&pass).map_err(|e| e.to_string())?;
+    api.keystore_changed();
+    Ok(json!(s))
+}
+
+/// "Lock now": the keys are wiped from memory.
+fn os_keystore_lock(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_keystore_lock")?;
+    api.lock_keystore();
+    Ok(Value::Null)
+}
+
+/// The Settings control: `lockAfterMs` and `lockOnOsLock`, each optional. The lock settings are the machine's (os.json): saved
+/// through the owner's vault, which applies them to every user's vault. Returns the signed-in user's status.
+fn os_keystore_settings(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (lock_after_ms, lock_on_os_lock): (Option<u64>, Option<bool>) = (arg(a, "lockAfterMs")?, arg(a, "lockOnOsLock")?);
+    authorize_shell(&ctx.label, "os_keystore_settings")?;
+    let mine = api.core.vault.for_user(&ctx.principal.uid);
+    let s = api.core.vault.save_settings(&api.core.paths, lock_after_ms, lock_on_os_lock).map(|_| mine.status()).map_err(|e| e.to_string())?;
+    api.keystore_changed();
+    Ok(json!(s))
+}
+
+// ---- frame files, open with, notices, phone calls -------------------------------------------------------------------------
+
+/// COLL-SYNC-6: what an app that declares no collection is told on a phone.
+const PHONE_FS_REFUSAL: &str = "files are not available on this device yet [permission]";
+
+/// COLL-SYNC-6: true on the phone (Android), where a page's file calls reach `Collections/<slug>/` of its declared slugs only.
+fn phone_scope_only() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// May app `id`'s page make native call `cmd`: the one manifest permission of its kind in its installed manifest.
+fn frame_allowed(api: &ShellApi, id: &str, cmd: &str) -> Result<(), String> {
+    app_label(id).map_err(|e| e.to_string())?;
+    let perms = super::manifest::permissions_of(&api.core.paths, id)?;
+    super::frame_calls::require(id, &perms, cmd)
+}
+
+/// FS-API-1: a file call of an app's page in a frame (`os_fs_list`, `os_fs_stat`, `os_fs_read`, `os_fs_watch`, `os_fs_unwatch`;
+/// FS-API-2 the write side, needing `files.write`), under the OS root only (`crate::fs` resolves and checks every path). Needs
+/// `files.read` in the installed manifest. A watch's changes go to the shell as `os://frame-fs-changed` `{id, watch, path,
+/// change}`, for that app's frame only. Main, or a native window of app `id`.
+fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, cmd): (String, String) = (arg(a, "id")?, arg(a, "cmd")?);
+    authorize_frame(&ctx.label, "os_frame_fs", &id)?;
+    let cmd = crate::fs::COMMANDS.iter().chain(crate::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call [bad_args]"))?;
+    let args = a.get_mut("args").map(Value::take).unwrap_or(Value::Null);
+    // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
+    // COLL-SYNC-6: on a phone a page's file calls are only its declared collections (never the whole phone root, whatever
+    // `files.read` says); the permission and the open-with grant do not widen it. An app that declares none is "not available".
+    let denied = if phone_scope_only() { Some(PHONE_FS_REFUSAL.to_string()) } else { frame_allowed(api, &id, cmd).err() };
+    if let Some(e) = denied {
+        if phone_scope_only() || !api.opens().get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
+            // COLL-SYNC-2: without the whole-root permission, an app still has its declared collections.
+            let paths = user_paths(api, ctx);
+            let declared = super::manifest::manifest_of(&paths, &id)?.collections;
+            if declared.is_empty() {
+                return Err(e.into());
+            }
+            let fs = crate::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+            super::frame_calls::collection_call(&id, &declared, &fs, cmd, &args)?;
+        }
+    }
+    let paths = user_paths(api, ctx);
+    // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `crate::roots`; the host holds the
+    // token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
+    let roots = crate::roots::Roots::load(&paths);
+    if cmd == crate::fs::ROOTS {
+        return Ok(roots.list());
+    }
+    let rerr = |e: crate::roots::RootError| e.to_string();
+    // FS-REMOTE-3: os_fs_cancel stops this app's cross-root job; a copy or rename with a `toRoot` other than its root is done by
+    // the host between the two roots. The same root (or no `toRoot`) is the root's own call, unchanged.
+    if cmd == crate::fs::CANCEL {
+        return Ok(api.cancel_job(&id, &args)?);
+    }
+    let mut args = args;
+    if crate::xfer::is_move(cmd).is_some() {
+        if let Some(to_root) = args.get("toRoot").cloned() {
+            let root_id = |v: Option<&Value>| match v {
+                None | Some(Value::Null) => Some(crate::roots::LOCAL.to_string()),
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(_) => None,
+            };
+            roots.target(&json!({"root": to_root})).map_err(rerr)?;
+            let (x, y) = (root_id(args.get("root")), root_id(Some(&to_root)));
+            if x != y {
+                return Ok(api.cross_root(&paths, &roots, &id, cmd, &args)?);
+            }
+            if let Some(o) = args.as_object_mut() {
+                o.remove("toRoot");
+            }
+        }
+    }
+    if let crate::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
+        return Ok(api.remote_fs(&paths, &roots, &id, cmd, &args)?);
+    }
+    // A remote watch id passed to os_fs_unwatch without its root still ends that watch.
+    if cmd == crate::fs::UNWATCH {
+        if let Some(w) = args.get("watch").and_then(Value::as_str) {
+            if api.remote_unwatch(&id, w) {
+                return Ok(Value::Null);
+            }
+        }
+    }
+    // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
+    let touched = if phone_scope_only() { super::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
+    let fs = crate::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+    let out = api.local_fs_call(&fs, &id, cmd, &args)?;
+    // MOD-SYNC-1: marked through the `sync.` module (`sync.local_change`), not the engine. On its own thread: a call that arrives
+    // during a swap of the module waits (queued) for it, and the page's answer does not.
+    if !touched.is_empty() {
+        let bus = api.core.sync_bus();
+        std::thread::spawn(move || {
+            for slug in &touched {
+                let _ = bus.call("sync.local_change", json!({"slug": slug}));
+            }
+        });
+    }
+    if cmd == crate::fs::WATCH {
+        api.fs_poller();
+    }
+    Ok(out)
+}
+
+/// FS-API-2: the shell closed app `id`'s frame: its file watches end (the poller stops telling a frame that is gone). Main only.
+fn os_frame_fs_close(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_shell(&ctx.label, "os_frame_fs_close")?;
+    api.drop_fs_watches(&id);
+    // OPEN-WITH-1: the one-file grants of "open with" end with the frame.
+    api.opens().get_or_insert_with(Default::default).close_app(&id);
+    Ok(Value::Null)
+}
+
+/// OPEN-WITH-1: app `id`'s page asks the OS to open a file under the OS root (`os_open_with {path, appId?}`). No permission beyond
+/// the path, which must resolve to a file under the root. With `appId` that app (it must declare the type) opens it; else the
+/// remembered default for the type; else `{choose: [{id, name, label}], path, ext}` and the shell asks the person, then calls
+/// `os_open_with_pick`. Main, or a native window of app `id`.
+fn os_frame_open_with(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_frame(&ctx.label, "os_frame_open_with", &id)?;
+    app_label(&id)?;
+    let args = a.get_mut("args").map(Value::take).unwrap_or(Value::Null);
+    let app_id = match args.get("appId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("appId must be an app id [bad_args]".into()),
+    };
+    let paths = user_paths(api, ctx);
+    // The caller must be an installed app; it needs no permission beyond knowing the path.
+    super::manifest::permissions_of(&paths, &id)?;
+    let fs = crate::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+    let (rel, ext) = crate::openwith::file_to_open(&fs, &args).map_err(|e| format!("{e} [{}]", e.code()))?;
+    let apps = api.open_apps();
+    let decision = api.core.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": apps}))?;
+    match decision.get("open").and_then(Value::as_str) {
+        Some(target) => Ok(api.deliver_open(target, &rel)?),
+        None => Ok(json!({"choose": decision["choose"], "path": rel, "ext": ext})),
+    }
+}
+
+/// OPEN-WITH-1: the person chose app `appId` in the shell's chooser for file `path`; `always` remembers it for the type. The app
+/// must still open the type. Main only.
+fn os_open_with_pick(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (path, app_id, always): (String, String, Option<bool>) = (arg(a, "path")?, arg(a, "appId")?, arg(a, "always")?);
+    authorize_shell(&ctx.label, "os_open_with_pick")?;
+    let fs = crate::fs::open_for(&user_paths(api, ctx)).map_err(|e| format!("{e} [{}]", e.code()))?;
+    let (rel, ext) = crate::openwith::file_to_open(&fs, &json!({ "path": path })).map_err(|e| format!("{e} [{}]", e.code()))?;
+    api.core.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": api.open_apps()}))?;
+    if always == Some(true) {
+        api.core.openwith("openwith.set", json!({"ext": ext, "app": app_id}))?;
+    }
+    Ok(api.deliver_open(&app_id, &rel)?)
+}
+
+/// OPEN-WITH-1: the files handed to app `id` by "open with" since it last asked (`os_open_file_take`): paths under the OS root,
+/// oldest first, each given once. Main, or a native window of app `id`.
+fn os_frame_open_file_take(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_frame(&ctx.label, "os_frame_open_file_take", &id)?;
+    app_label(&id)?;
+    Ok(json!(api.opens().get_or_insert_with(Default::default).take(&id)))
+}
+
+/// Show a notice for the app of the frame (`os_notify` on the desktop). OS-NOTIFY-1: it shows inside BattalionOS, never as a host
+/// OS toast: the shell hears `os://os-notice` `{id, app, title, text, tag, route}` (the main window only) and draws a toast and a
+/// tray row. Needs `notifications`; at most `NOTIFY_PER_MINUTE` a minute per app. PUSH-1: also queued for the paired phones.
+fn os_frame_notify(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_frame(&ctx.label, "os_frame_notify", &id)?;
+    app_label(&id)?;
+    let (perms, name) = super::manifest::permissions_and_name(&api.core.paths, &id)?;
+    super::frame_calls::require(&id, &perms, super::frame_calls::NOTIFY)?;
+    let n = super::frame_calls::notice(&a.get("args").cloned().unwrap_or(Value::Null))?;
+    #[cfg(target_os = "android")]
+    {
+        let _ = (name, n);
+        Err("a phone notice is the app slot's own (os_frame_phone_call)".into())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        super::frame_calls::take_notice(&id)?;
+        let _ = api.core.pc_repo.notify(&super::phone_notice(&id, &name, &n));
+        // To the shell only: another app's window never hears this app's notice.
+        api.emit_to("main", super::events::OS_NOTICE, super::os_notice(&id, &name, &n));
+        Ok(Value::Null)
+    }
+}
+
+/// AND-4: a native call of an app's page on a phone (`os_pick_folder`, `os_pick_file`, `os_open_external`, `os_notify`,
+/// `os_phone_call`, `os_scan_code`). The host checks the app's installed manifest and the arguments; the shell then hands `{call,
+/// args}` to the app's own slot. Main only.
+fn os_frame_phone_call(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, cmd): (String, String) = (arg(a, "id")?, arg(a, "cmd")?);
+    authorize_shell(&ctx.label, "os_frame_phone_call")?;
+    app_label(&id)?;
+    let perms = super::manifest::permissions_of(&api.core.paths, &id)?;
+    let out = super::frame_calls::phone_call(&id, &perms, &cmd, &a.get("args").cloned().unwrap_or(Value::Null))?;
+    // REF-NOTE-2: a phone notice counts against the same per-app rate as a desktop one.
+    if cmd == super::frame_calls::NOTIFY {
+        super::frame_calls::take_notice(&id)?;
+    }
+    Ok(out)
+}
+
+// ---- the person's answers (OS-APPROVE-REMOTE-1: each goes through approval_answered_here) ------------------------------------
+
+/// The person answered the origin sheet `rid` (Allow / Don't allow). The sheet only lets Allow through for a local or plain-http
+/// origin once its warning is ticked. Main only.
+fn os_net_origin_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (rid, allow): (String, bool) = (arg(a, "rid")?, arg(a, "allow")?);
+    authorize_shell(&ctx.label, "os_net_origin_answer")?;
+    let sent = api.net_prompt_answer(&rid, allow);
+    // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
+    if sent {
+        api.approval_answered_here(rid, String::new(), allow, if allow { "allowed" } else { "declined" }.into());
+    }
+    Ok(json!(sent))
+}
+
+/// The person's click on an action prompt: `approve` hands the call to the app, else the app is never asked. Only the shell
+/// window may call this; no request, agent or app can.
+fn os_action_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (rid, approve): (String, bool) = (arg(a, "rid")?, arg(a, "approve")?);
+    authorize_shell(&ctx.label, "os_action_answer")?;
+    let (r, handed) = api.core.armory.action_answer(&rid, approve).map_err(|e| e.to_string())?;
+    // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
+    let outcome = if handed.is_some() { "handed".to_string() } else { r.state.clone() };
+    api.approval_answered_here(rid, r.id.clone().unwrap_or_default(), approve, outcome);
+    if let Some(o) = handed {
+        api.deliver_action(&o.id);
+    }
+    Ok(json!(r))
+}
+
+/// App `id`'s page answers action call `rid` (`os_app_action_done {rid, ok, result?, error?}`); the agent reads it. Only the app
+/// the request named may answer, and only a call handed to it. CM-UI2: the answer to a preview call is the plan; the request stays
+/// waiting and the shell's prompt reads it again (`os://action-request`). Main, or a native window of app `id`.
+fn os_frame_action_done(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_frame(&ctx.label, "os_frame_action_done", &id)?;
+    app_label(&id)?;
+    let args = a.get_mut("args").map(Value::take).unwrap_or(Value::Null);
+    let rid = args.get("rid").and_then(Value::as_str).ok_or("os_app_action_done needs rid [bad_args]")?.to_string();
+    let ok = args.get("ok").and_then(Value::as_bool).ok_or("os_app_action_done needs ok [bad_args]")?;
+    let outcome = if ok { Ok(args.get("result").cloned().unwrap_or(Value::Null)) } else { Err(args.get("error").and_then(Value::as_str).unwrap_or("the app reported a failure").to_string()) };
+    let r = api.core.armory.action_done(&id, &rid, outcome).map_err(|e| format!("{e} [wrong_state]"))?;
+    if r.state == "waiting" {
+        // OS-APPROVE-REMOTE-1: the plan is in: the phones get the request again with it (a new hash; Allow now works there).
+        api.approval_offered(api.core.armory.action_approval_request(&rid, now_ms()));
+        api.emit(super::events::ACTION_REQUEST, json!({"rid": rid, "id": id}));
+    }
+    Ok(json!({"state": r.state}))
+}
+
+/// The person's click on a personal app prompt: `approve` installs (or updates) it, else nothing is installed. Only the shell
+/// window may call this; no request, agent or app can.
+fn os_personal_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (rid, approve): (String, bool) = (arg(a, "rid")?, arg(a, "approve")?);
+    authorize_shell(&ctx.label, "os_personal_answer")?;
+    let r = api.core.armory.personal_answer(&rid, approve);
+    // REMOTE-APPROVE-1: answered on the PC: audited, and the phones' requests closed (first come).
+    let outcome = match &r {
+        Ok(x) if x.state == "approved" => "installed".to_string(),
+        Ok(x) => x.state.clone(),
+        Err(_) => "failed".to_string(),
+    };
+    let app_id = r.as_ref().ok().and_then(|x| x.id.clone()).unwrap_or_default();
+    api.approval_answered_here(rid, app_id, approve, outcome);
+    let r = r.map_err(|e| e.to_string())?;
+    if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
+        // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
+        api.after_change(super::change_of(id, r.from.as_deref(), r.version.as_deref()));
+    }
+    Ok(json!(r))
+}
+
+/// COLL-SYNC-4: the person's Allow / Decline on a phone's request to sync collection `slug`. Only the shell window may call this;
+/// no phone, app or agent can (a phone answers only with a decision signed by its own key, `POST /v1/approvals/answer`).
+fn os_pc_collection_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (device_id, slug, allow): (String, String, bool) = (arg(a, "deviceId")?, arg(a, "slug")?, arg(a, "allow")?);
+    authorize_shell(&ctx.label, "os_pc_collection_answer")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_pc_collection_answer")?;
+    let prompt = api.core.pc_repo.collection_prompts().into_iter().find(|p| p.device_id == device_id && p.slug == slug);
+    let state = api.core.pc_repo.answer_collection(&device_id, &slug, allow).map_err(|e| e.to_string())?;
+    // OS-APPROVE-REMOTE-1: the PC's own click goes through the one approval service (audited; every phone's request closes).
+    if let Some(p) = prompt {
+        api.approval_answered_here(p.rid, p.app_id, allow, state.clone());
+    }
+    api.collection_events();
+    Ok(json!({"state": state}))
+}
+
+// ---- BOS-ARMORY-APP-1: the Armory app's calls ------------------------------------------------------------------------------
+
+/// An Armory page call (`os_armory_*`, [`super::armory_calls`]) of app `id` (the app of the calling frame: the shell names it, a
+/// native window speaks for its own app only). The app must hold `armory.manage` and be installed signed by the OS key; then the
+/// body of the shell command of the same job runs. The page picks folders and files itself (`os_pick_folder` / `os_pick_file`),
+/// so `os_armory_install_from_folder` and `os_armory_local_repo_link` take a `path`.
+fn os_frame_armory(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, cmd): (String, String) = (arg(a, "id")?, arg(a, "cmd")?);
+    authorize_frame(&ctx.label, "os_frame_armory", &id)?;
+    let holds = api.core.armory.holds_privileged(&id, battalion_app_api::manifest::PERM_ARMORY_MANAGE);
+    super::armory_calls::require(&id, holds, &cmd)?;
+    if super::armory_calls::PC_COMMANDS.contains(&cmd.as_str()) {
+        let holds_pc = api.core.armory.holds_privileged(&id, battalion_app_api::manifest::PERM_ARMORY_PC);
+        super::armory_calls::needs_pc(&id, holds_pc, &cmd)?;
+    }
+    let args = a.get_mut("args").map(Value::take).unwrap_or(Value::Null);
+    Ok(armory_call(api, ctx, &cmd, &args)?)
+}
+
+/// The dispatch of one checked Armory call to the shell command bodies.
+fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Result<Value, String> {
+    use super::armory_calls::{self as c, flag, need, text};
+    let target = || need(args, "app", cmd);
+    match cmd {
+        c::LIST => api.list_apps(&ctx.principal),
+        c::CATALOG => catalog(api),
+        c::INSTALL => api.install_app(&ctx.principal, target()?, text(args, "channel")),
+        c::UPDATE => api.update_app(target()?, flag(args, "now")),
+        c::UPDATE_LATER => api.update_later(target()?),
+        c::ROLLBACK => api.rollback_app(target()?),
+        c::REMOVE => api.remove_app(&ctx.principal, target()?),
+        c::SET_CHANNEL => api.set_app_channel(target()?, need(args, "channel", cmd)?).map(|()| Value::Null),
+        c::SWITCH_SOURCE => api.switch_app_source(target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?),
+        c::UPDATE_LOCAL => api.update_app_local(target()?, need(args, "source", cmd)?, text(args, "fingerprint")),
+        c::BACK_TO_RELEASE => api.app_back_to_release(target()?),
+        c::INSTALL_FROM_FOLDER => api.install_from_folder(need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")),
+        c::LOCAL_REPOS => Ok(local_repos(api)),
+        c::LOCAL_REPO_ADD => local_repo_add(api, need(args, "name", cmd)?),
+        c::LOCAL_REPO_RENAME => local_repo_rename(api, need(args, "name", cmd)?, need(args, "newName", cmd)?),
+        c::LOCAL_REPO_REMOVE => local_repo_remove(api, need(args, "name", cmd)?),
+        c::LOCAL_REPO_LINK => api.local_repo_link(need(args, "name", cmd)?, need(args, "path", cmd)?),
+        // The OS's own update: the host's updater (the desktop's MSI updater, Android's); a host without one refuses.
+        c::OS_STATE | c::OS_CHECK | c::OS_SET_CHANNEL | c::OS_INSTALL => api.hooks().os_update_call(cmd, args),
+        // "Open" on an app's page: the shell opens it as from its icon (the `--open` hand-off, BOS-19).
+        c::OPEN => {
+            let id = target()?;
+            app_label(&id).map_err(|e| e.to_string())?;
+            *api.core.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
+            api.emit(super::events::OPEN_REQUEST, ());
+            Ok(Value::Null)
+        }
+        // ARMORY-PC-1: Your PC in the Armory app.
+        c::PC_SOURCES => Ok(pc_sources(api)),
+        c::PC_PAIR_CHECK => pc_pair_check(&need(args, "payload", cmd)?),
+        c::PC_PAIR => pc_pair(api, need(args, "payload", cmd)?, text(args, "deviceName")),
+        c::PC_UNPAIR => pc_unpair(api, need(args, "id", cmd)?),
+        c::PC_AUTO_UPDATE => api.pc_auto_update(),
+        c::DEVELOPER_INSTALLS => developer_installs(api, flag(args, "on")),
+        _ => Err(format!("'{cmd}' is not an Armory call")),
     }
 }

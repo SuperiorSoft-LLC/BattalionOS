@@ -12,17 +12,9 @@ use battalion_app_api::geometry::{snap_box, Rect, Snap, Surface};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub const OPEN: &str = "os_win_open";
-pub const CLOSE: &str = "os_win_close";
-pub const MINIMIZE: &str = "os_win_minimize";
-pub const RESTORE: &str = "os_win_restore";
-pub const MAXIMIZE: &str = "os_win_maximize";
-pub const FOCUS: &str = "os_win_focus";
-pub const SNAP: &str = "os_win_snap";
-pub const SET: &str = "os_win_set";
-pub const LIST: &str = "os_win_list";
-/// Every page-facing window call (frozen in docs/commands.md). The shell serves each as `os_frame_win_<x>`.
-pub const COMMANDS: &[&str] = &[OPEN, CLOSE, MINIMIZE, RESTORE, MAXIMIZE, FOCUS, SNAP, SET, LIST];
+/// The page-facing window call names and `COMMANDS` (frozen in docs/commands.md). WEB-1B: named in `battalion_host::shell::frame_calls`
+/// beside the permission rule that reads them.
+pub use battalion_host::shell::frame_calls::win_calls::{CLOSE, COMMANDS, FOCUS, LIST, MAXIMIZE, MINIMIZE, OPEN, RESTORE, SET, SNAP};
 
 /// BOS-WINCHROME-1: the calls the OS-drawn bar of a window makes on that window (Minimize, Maximize / Restore, Close, a press that
 /// focuses it). Every window has them by default; an app only turns a button off (`ui.window.chrome`), it never has to ask for them.

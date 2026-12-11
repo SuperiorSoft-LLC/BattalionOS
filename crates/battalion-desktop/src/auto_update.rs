@@ -250,7 +250,7 @@ pub fn phone_request_ok(app: &AppHandle, host: &Host, version: &str) -> Result<(
     decide(app, host, &auto, true).map_err(|h| format!("not now: {h:?}"))
 }
 
-async fn update_apps(app: &AppHandle, host: &Host, auto: &AutoUpdate, by: &str) {
+async fn update_apps(_app: &AppHandle, host: &Host, auto: &AutoUpdate, by: &str) {
     if let Err(h) = apps_decision(auto, local_hour(), idle_secs() >= IDLE_AFTER_SECS) {
         log(host, &format!("auto ({by}): app updates wait ({h:?})"));
         return;
@@ -261,10 +261,10 @@ async fn update_apps(app: &AppHandle, host: &Host, auto: &AutoUpdate, by: &str) 
         .unwrap_or_default();
     for id in ids {
         // Silent and in place, data kept: a busy app is put to "Later" and applies at its next idle moment.
-        match crate::commands::update_app(app, host, id.clone(), Some(false)).await {
+        match crate::commands::update_app(host, id.clone(), Some(false)).await {
             Ok(v) if v.get("notReady").and_then(|b| b.as_bool()) == Some(true) => {
                 log(host, &format!("auto ({by}): app {id} is busy, its update applies when it is idle"));
-                let _ = crate::commands::update_later(app, host, id.clone()).await;
+                let _ = crate::commands::update_later(host, id.clone()).await;
             }
             Ok(_) => log(host, &format!("auto ({by}): app {id} updated")),
             Err(e) => log(host, &format!("auto ({by}): app {id}: {e}")),

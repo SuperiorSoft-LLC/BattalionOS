@@ -132,6 +132,8 @@ fn a_frame_gets_no_command_rights_of_the_window_that_holds_it() {
     let src = read("src/commands.rs");
     for name in ["os_app_page", "os_frame_badge"] {
         let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        // WEB-1B: os_frame_badge is a shell table body now; its check is read there.
+        let body = with_shell_body(name, body);
         assert!(body.contains("authorize_shell("), "{name} is for the shell only");
     }
 }
@@ -216,7 +218,8 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
     let rules = read("src/win_calls.rs");
     assert!(rules.contains("frame_calls::require(app, permissions, cmd)"));
     // REF-PERM-2 (3540ca7) named each permission once in manifest.rs: the rule maps to PERM_WINDOW, which must be "window".
-    assert!(read("src/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
+    // WEB-1B: the frame rules moved to battalion-host's shell (src/frame_calls.rs re-exports them).
+    assert!(read("../battalion-host/src/shell/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
     assert_eq!(battalion_app_api::manifest::PERM_WINDOW, "window");
     let settings = read("src/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
     assert!(!settings.to_lowercase().contains("max"), "bos.windows.max stays unset: no cap");
@@ -381,11 +384,13 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
     // an app window, and only the native windows' host page (an app's pop-out) gets os_frame_armory beside main.
     let src = read("src/commands.rs");
     let body = src.split("pub async fn os_frame_armory(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    // WEB-1B: os_frame_armory and os_armory_repair are shell table bodies now; their checks are read there.
+    let body = &with_shell_body("os_frame_armory", body);
     let gate = body.find("authorize_frame(").expect("checks the calling window");
     let holds = body.find("holds_privileged(").expect("checks the permission and the key");
     let run = body.find("armory_call(").expect("then runs the call");
     assert!(gate < holds && holds < run && body.contains("armory_calls::require("), "window, then holder, then the call");
-    let repair = src.split("pub async fn os_armory_repair(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    let repair = &with_shell_body("os_armory_repair", src.split("pub async fn os_armory_repair(").nth(1).unwrap().split("#[tauri::command]").next().unwrap());
     assert!(repair.contains("authorize_shell("), "Repair is for the shell only");
     let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
     for c in ["os-frame-armory", "os-armory-repair"] {
@@ -477,8 +482,11 @@ fn an_app_notice_shows_inside_the_os_never_as_a_host_toast() {
     // the host never opens a Windows toast for an app. A click comes back as os_notice_click, the shell's only.
     let src = read("src/commands.rs");
     let notify = src.split("pub async fn os_frame_notify(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    // WEB-1B: os_frame_notify is a shell table body now: it tells the main window through the shell's event (forwarded as the
+    // same `emit_to("main", ..)` by the desktop's listener, shell_events.rs).
+    let notify = &with_shell_body("os_frame_notify", notify);
     assert!(!notify.contains("toast::"), "os_frame_notify must not open a host OS toast");
-    assert!(notify.contains("emit_to(\"main\", crate::events::OS_NOTICE"), "os_frame_notify must tell the shell only");
+    assert!(notify.contains("emit_to(\"main\", super::events::OS_NOTICE"), "os_frame_notify must tell the shell only");
     let click = src.split("pub async fn os_notice_click(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
     assert!(click.contains("authorize_shell("), "os_notice_click is the shell's only");
     assert!(click.contains("FRAME_NOTIFY_CLICK") && click.contains("APP_OPEN"), "a click opens the app and tells its frame");

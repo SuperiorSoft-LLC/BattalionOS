@@ -10,7 +10,7 @@ use battalion_host::{Paths, Principal, Transport, UserId};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn shell(paths: &Paths) -> ShellApi {
+fn shell(paths: &Paths) -> Arc<ShellApi> {
     let sup = battalion_host::Supervisor::new(paths.clone());
     let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
     let (who, login, _) = battalion_host::auth::start(paths);

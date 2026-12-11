@@ -5,9 +5,13 @@ Crate `battalion-desktop` (Tauri 2.12.6). Names below are frozen: later tickets 
 **Where the bodies live (WEB-1).** A command that needs no window has its body in the transport-neutral shell table,
 `battalion_host::shell` (`ShellApi::call(&ShellCtx { principal, label, transport }, cmd, args)`); its Tauri command is a one-line
 adapter (`shell_call`) and the access rules (`battalion_host::shell::access`, the `RIGHTS` table) run inside the body, so a
-server's gateway (WEB-2) gets the same checks. The rest are listed with their reason in `crates/battalion-desktop/src/shell_lists.rs`
-(`DESKTOP_ONLY`, `NOT_YET_MOVED`); `tests/shell_table_guard.rs` fails when a command is in none of the three places. Names,
-arguments and answers are unchanged.
+server's gateway (WEB-2) gets the same checks. The rest need a native window, dialog, tray, the MSI updater or the page server
+and are listed with their reason in `crates/battalion-desktop/src/shell_lists.rs` (`DESKTOP_ONLY`); `tests/shell_table_guard.rs`
+fails when a command is in neither place, or in both. Names, arguments and answers are unchanged. **WEB-1B:** a body tells the
+windows what happened with a shell event (`ShellApi::emit` / `emit_to`, on the OS's one event log `ShellApi::events()`, never heard
+by an app); the desktop forwards each to its webviews through one listener (`src/shell_events.rs`), with the same name and payload
+the Tauri `emit` had. What a body does to the desktop's own windows, tray, Start menu or updater is a `ShellHooks` call. The event
+names below live in `battalion_host::shell::events` (`src/events.rs` re-exports them).
 
 ## Windows
 

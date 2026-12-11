@@ -429,6 +429,12 @@
           "markdownDescription": "Enables the os_fs_info command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_guest_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-guest-set",
+          "markdownDescription": "Enables the os_guest_set command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_install_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-install-app",
@@ -507,10 +513,52 @@
           "markdownDescription": "Enables the os_local_repos command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-lock",
+          "markdownDescription": "Enables the os_lock command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_login_done command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-login-done",
           "markdownDescription": "Enables the os_login_done command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_guest command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-guest",
+          "markdownDescription": "Enables the os_login_guest command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-password-set",
+          "markdownDescription": "Enables the os_login_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-set",
+          "markdownDescription": "Enables the os_login_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-status",
+          "markdownDescription": "Enables the os_login_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_submit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-submit",
+          "markdownDescription": "Enables the os_login_submit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_users command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-users",
+          "markdownDescription": "Enables the os_login_users command without any pre-configured scope."
         },
         {
           "description": "Enables the os_main_inset command without any pre-configured scope.",
@@ -933,6 +981,48 @@
           "markdownDescription": "Enables the os_update_state command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_users_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-add",
+          "markdownDescription": "Enables the os_users_add command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_backup_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-backup-delete",
+          "markdownDescription": "Enables the os_users_backup_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_backups_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-backups-list",
+          "markdownDescription": "Enables the os_users_backups_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-list",
+          "markdownDescription": "Enables the os_users_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-password-set",
+          "markdownDescription": "Enables the os_users_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-remove",
+          "markdownDescription": "Enables the os_users_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_set_role command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-set-role",
+          "markdownDescription": "Enables the os_users_set_role command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_win_close command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-win-close",
@@ -1245,6 +1335,12 @@
           "markdownDescription": "Denies the os_fs_info command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_guest_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-guest-set",
+          "markdownDescription": "Denies the os_guest_set command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_install_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-install-app",
@@ -1323,10 +1419,52 @@
           "markdownDescription": "Denies the os_local_repos command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-lock",
+          "markdownDescription": "Denies the os_lock command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_login_done command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-login-done",
           "markdownDescription": "Denies the os_login_done command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_guest command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-guest",
+          "markdownDescription": "Denies the os_login_guest command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-password-set",
+          "markdownDescription": "Denies the os_login_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-set",
+          "markdownDescription": "Denies the os_login_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-status",
+          "markdownDescription": "Denies the os_login_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_submit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-submit",
+          "markdownDescription": "Denies the os_login_submit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_users command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-users",
+          "markdownDescription": "Denies the os_login_users command without any pre-configured scope."
         },
         {
           "description": "Denies the os_main_inset command without any pre-configured scope.",
@@ -1747,6 +1885,48 @@
           "type": "string",
           "const": "deny-os-update-state",
           "markdownDescription": "Denies the os_update_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-add",
+          "markdownDescription": "Denies the os_users_add command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_backup_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-backup-delete",
+          "markdownDescription": "Denies the os_users_backup_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_backups_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-backups-list",
+          "markdownDescription": "Denies the os_users_backups_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-list",
+          "markdownDescription": "Denies the os_users_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-password-set",
+          "markdownDescription": "Denies the os_users_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-remove",
+          "markdownDescription": "Denies the os_users_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_set_role command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-set-role",
+          "markdownDescription": "Denies the os_users_set_role command without any pre-configured scope."
         },
         {
           "description": "Denies the os_win_close command without any pre-configured scope.",

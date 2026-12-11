@@ -165,7 +165,11 @@ fn the_pcs_collection_routes_reach_the_engine_only_through_sync_serve() {
 }
 
 /// The call sites that must not reach the engine directly (MOD-SYNC-1). Each must call `sync.*` instead.
-const CALLERS: &[&str] = &["src/shell/cmds.rs", "../battalion-desktop/src/commands.rs", "../battalion-desktop/src/host.rs", "../battalion-android/src/collsync_jni.rs", "src/armory/pcrepo/collections.rs"];
+const CALLERS: &[&str] = &["src/shell/cmds.rs", "../battalion-desktop/src/host.rs", "../battalion-android/src/collsync_jni.rs", "src/armory/pcrepo/collections.rs"];
+
+/// Sources that make no `sync.*` call of their own any more but must still never reach the engine (WEB-1B: the desktop's
+/// commands; their one call, `os_frame_fs`'s `sync.local_change`, moved with that body into `src/shell/cmds.rs`).
+const NO_ENGINE: &[&str] = &["../battalion-desktop/src/commands.rs"];
 
 /// The engine's entry points (rounds, picks, restores, the migration, the PC's served copy, the replica itself).
 const ENGINE: &[&str] = &[
@@ -214,6 +218,11 @@ fn the_shell_the_phone_job_and_the_routes_call_sync_never_the_engine() {
         let v = direct_calls(&text);
         assert!(v.is_empty(), "{file} calls the sync engine directly (go through `sync.*`): {v:?}");
         assert!(text.contains("\"sync."), "{file} names no `sync.*` call");
+    }
+    for file in NO_ENGINE {
+        let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e} (a moved caller: update modules_sync.rs)"));
+        let v = direct_calls(&text);
+        assert!(v.is_empty(), "{file} calls the sync engine directly (go through `sync.*`): {v:?}");
     }
     // The guard sees a direct call, and ignores comments and tests.
     assert_eq!(direct_calls("let o = pcsync::round(&p, pc, s, true, 1);\n").len(), 1);

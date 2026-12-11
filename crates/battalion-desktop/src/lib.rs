@@ -4,6 +4,7 @@
 
 pub mod access;
 pub mod shell_lists;
+pub mod shell_events;
 pub mod armory_calls;
 pub mod badge;
 pub mod events;

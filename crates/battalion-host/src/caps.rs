@@ -136,25 +136,52 @@ pub struct Event {
     /// OS-GAP-NET-1: the one app this event is for (`None` = every app). Never sent: it decides who hears it.
     #[serde(skip)]
     pub app: Option<String>,
+    /// WEB-1B: set on a shell event (`os://...`, [`Events::publish_shell`]): it is for the shell's clients only (the desktop's
+    /// webviews, a gateway's shell connection), never for an app. Never sent: it decides who hears it.
+    #[serde(skip)]
+    pub shell: Option<ShellTo>,
+}
+
+/// WEB-1B: who of the shell's clients hears a shell event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellTo {
+    /// One window (or connection) label (`main`); `None` = every window, as a Tauri `emit` reached every webview.
+    pub window: Option<String>,
 }
 
 impl Event {
-    /// May app `id` hear it?
+    /// May app `id` hear it? Never a shell event.
     pub fn for_app(&self, id: &str) -> bool {
-        self.app.as_deref().is_none_or(|a| a == id)
+        self.shell.is_none() && self.app.as_deref().is_none_or(|a| a == id)
     }
 }
 
-/// The OS events every app may hear, kept in a short ring for late readers.
+/// WEB-1B: told every event as it is published (after it is in the log), on the publishing thread.
+pub type Listener = dyn Fn(&Event) + Send + Sync;
+
+/// The OS events every app may hear, kept in a short ring for late readers. WEB-1B: the shell's own events (`os://...`) are on the
+/// same log, by the same `seq`, but no app hears them ([`Event::for_app`]); the ring keeps `keep` of each, so shell events never
+/// push an app's events out.
 pub struct Events {
     ring: Mutex<(u64, VecDeque<Event>)>,
     cv: Condvar,
     keep: usize,
+    listeners: Mutex<Vec<Arc<Listener>>>,
 }
 
 impl Events {
     pub fn new(keep: usize) -> Arc<Events> {
-        Arc::new(Events { ring: Mutex::new((0, VecDeque::new())), cv: Condvar::new(), keep: keep.max(1) })
+        Arc::new(Events { ring: Mutex::new((0, VecDeque::new())), cv: Condvar::new(), keep: keep.max(1), listeners: Mutex::new(Vec::new()) })
+    }
+
+    /// WEB-1B: tell `f` every event published from now on (the desktop forwards the shell events to its webviews with one).
+    pub fn listen(&self, f: Arc<Listener>) {
+        self.listeners.lock().unwrap_or_else(|p| p.into_inner()).push(f);
+    }
+
+    /// WEB-1B: a shell event `kind` (`os://app-state`) with payload `data`, for every shell window (`window` `None`) or one.
+    pub fn publish_shell(&self, window: Option<&str>, kind: &str, data: Value) {
+        self.push_event(None, Some(ShellTo { window: window.map(str::to_string) }), kind, data)
     }
 
     /// Say `kind` happened (`session` `{locked}`, `keystore` `{exists, unlocked}`).
@@ -168,14 +195,30 @@ impl Events {
     }
 
     fn push(&self, app: Option<String>, kind: &str, data: Value) {
-        let mut g = self.ring.lock().unwrap_or_else(|p| p.into_inner());
-        g.0 += 1;
-        let seq = g.0;
-        g.1.push_back(Event { seq, kind: kind.into(), data, app });
-        while g.1.len() > self.keep {
-            g.1.pop_front();
+        self.push_event(app, None, kind, data)
+    }
+
+    fn push_event(&self, app: Option<String>, shell: Option<ShellTo>, kind: &str, data: Value) {
+        let is_shell = shell.is_some();
+        let ev = {
+            let mut g = self.ring.lock().unwrap_or_else(|p| p.into_inner());
+            g.0 += 1;
+            let seq = g.0;
+            let ev = Event { seq, kind: kind.into(), data, app, shell };
+            g.1.push_back(ev.clone());
+            // Each audience keeps its own `keep` newest: the shell's events never push an app's out (nor the reverse).
+            if g.1.iter().filter(|e| e.shell.is_some() == is_shell).count() > self.keep {
+                if let Some(i) = g.1.iter().position(|e| e.shell.is_some() == is_shell) {
+                    g.1.remove(i);
+                }
+            }
+            self.cv.notify_all();
+            ev
+        };
+        let listeners: Vec<Arc<Listener>> = self.listeners.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        for f in listeners {
+            f(&ev);
         }
-        self.cv.notify_all();
     }
 
     /// The newest sequence number (0 = nothing yet).
@@ -621,6 +664,28 @@ mod tests {
         assert_eq!(d.call(&c, "keystore.value_get", &json!({"name": "server/token"})).unwrap()["value"], b64(b"t"));
         let other = Caller { id: "example-b".into(), permissions: vec!["keystore".into()], user: crate::paths::UserId::owner() };
         assert_eq!(d.page_call(&other, "keystore.value_get", &json!({"name": "server/token"})).unwrap_err().code, "not-found");
+    }
+
+    /// WEB-1B: a shell event is on the one log (same `seq`), told to the listeners with its window, and heard by no app; shell
+    /// events never push an app's events out of the ring.
+    #[test]
+    fn web_1b_a_shell_event_reaches_the_listeners_and_no_app() {
+        let ev = Events::new(2);
+        let heard: Arc<Mutex<Vec<(String, Option<String>, Value)>>> = Arc::default();
+        let h = heard.clone();
+        ev.listen(Arc::new(move |e: &Event| h.lock().unwrap().push((e.kind.clone(), e.shell.as_ref().and_then(|s| s.window.clone()), e.data.clone()))));
+        ev.publish("sources", json!({}));
+        ev.publish_shell(None, "os://app-state", json!({"id": "a", "state": "running"}));
+        ev.publish_shell(Some("main"), "os://os-notice", json!({"id": "a"}));
+        ev.publish_shell(None, "os://badge", json!({"id": "a", "badge": null}));
+        assert_eq!(ev.seq(), 4);
+        let (_, all) = ev.since(0, Duration::ZERO);
+        assert_eq!(all.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["sources", "os://os-notice", "os://badge"], "two shell events kept, the app event kept too");
+        assert!(all.iter().filter(|e| e.for_app("example-a")).all(|e| e.kind == "sources"), "no app hears a shell event");
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.len(), 4, "every event is told");
+        assert_eq!(heard[1], ("os://app-state".to_string(), None, json!({"id": "a", "state": "running"})));
+        assert_eq!(heard[2].1.as_deref(), Some("main"));
     }
 
     #[test]
