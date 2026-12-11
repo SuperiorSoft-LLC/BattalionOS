@@ -37,7 +37,7 @@ impl Default for ScheduleSettings {
 
 impl ScheduleSettings {
     pub fn load(paths: &Paths) -> ScheduleSettings {
-        battalion_app_api::settings::section(&paths.os_json(), "schedule")
+        battalion_app_api::settings::section_for(&paths.os_json(), Some(&paths.user_json()), "schedule")
     }
 }
 

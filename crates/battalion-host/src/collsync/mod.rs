@@ -46,6 +46,6 @@ pub use types::*;
 /// `sync` in os.json (read by the host and passed to a module, so a swap never resets it).
 impl Settings {
     pub fn load(paths: &crate::paths::Paths) -> Settings {
-        battalion_app_api::settings::section(&paths.os_json(), "sync")
+        battalion_app_api::settings::section_for(&paths.os_json(), Some(&paths.user_json()), "sync")
     }
 }

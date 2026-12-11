@@ -79,7 +79,7 @@ impl Default for VaultSettings {
 
 impl VaultSettings {
     pub fn load(paths: &Paths) -> VaultSettings {
-        battalion_app_api::settings::section(&paths.os_json(), "keystore")
+        battalion_app_api::settings::section_for(&paths.os_json(), Some(&paths.user_json()), "keystore")
     }
 
     fn options(&self) -> Options {

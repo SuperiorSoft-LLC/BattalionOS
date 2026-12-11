@@ -240,7 +240,7 @@ impl Default for WindowSettings {
 
 impl WindowSettings {
     pub fn load(paths: &Paths) -> WindowSettings {
-        battalion_app_api::settings::section(&paths.os_json(), "windows")
+        battalion_app_api::settings::section_for(&paths.os_json(), Some(&paths.user_json()), "windows")
     }
 }
 

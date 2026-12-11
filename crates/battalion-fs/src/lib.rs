@@ -24,6 +24,10 @@ pub trait OsPaths {
     fn os_json(&self) -> PathBuf;
     /// The OS's own home folder, kept out of reach when it lies under the root.
     fn os_home(&self) -> &Path;
+    /// UR-4B: the signed-in person's `user.json` (their overlay of the user sections); none means system values only.
+    fn user_json(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The page-facing command names (docs/commands.md, "Added by FS-API-1").
@@ -111,7 +115,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load<P: OsPaths + ?Sized>(paths: &P) -> Settings {
-        battalion_app_api::settings::section(&paths.os_json(), "fs")
+        battalion_app_api::settings::section_for(&paths.os_json(), paths.user_json().as_deref(), "fs")
     }
 
     /// The root this setting names: `fs.root` when set, else the default ([`choose_default_root`]).

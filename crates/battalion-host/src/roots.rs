@@ -271,7 +271,7 @@ impl Roots {
             roots: Vec<Value>,
         }
         let file = paths.os_json();
-        let list = battalion_app_api::settings::section::<Fs>(&file, "fs").roots;
+        let list = battalion_app_api::settings::section_for::<Fs>(&file, paths.user_json().as_deref(), "fs").roots;
         Roots::from_config(&list, file.parent().unwrap_or(Path::new(".")))
     }
 

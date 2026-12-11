@@ -98,6 +98,11 @@ impl SystemPaths {
     pub fn os_json(&self) -> PathBuf {
         self.root.join("os.json")
     }
+    /// UR-4B: the `user.json` of the person this scope resolves for (the owner when unscoped): the file the user sections
+    /// ([`battalion_app_api::settings::USER_SECTIONS`]) are read from, over `os.json`, by `settings::section_for`.
+    pub fn user_json(&self) -> PathBuf {
+        UserPaths::new(self.system(), self.user()).user_json()
+    }
     pub fn installed_json(&self) -> PathBuf {
         self.root.join("installed.json")
     }
@@ -477,6 +482,41 @@ mod ur1_tests {
         assert_eq!(p.vault_dir(), r.join("vault"));
         assert_eq!(p.inbox_dir(), r.join("inbox"));
         assert_eq!(p.system_file("os-key.json"), r.join("os-key.json"));
+    }
+    /// UR-4B: the owner with login off reads every user section as `os.json` alone gives it; a second user's override is
+    /// applied, and an `os.json` lock wins over it.
+    #[test]
+    fn user_sections_read_through_the_principal_user_json() {
+        use battalion_app_api::settings::{section, section_for, USER_SECTIONS};
+        #[derive(serde::Deserialize, Default, Debug, PartialEq)]
+        #[serde(default)]
+        struct S {
+            a: u32,
+            b: u32,
+        }
+        let dir = tempfile::Builder::new().prefix("bos-ur4b-").tempdir().unwrap();
+        let s = Paths::new(dir.path());
+        let mut os = serde_json::Map::new();
+        for k in USER_SECTIONS {
+            os.insert(k.to_string(), serde_json::json!({"a": 1, "b": 2}));
+        }
+        os.insert("locks".into(), serde_json::json!(["fs.b"]));
+        std::fs::write(s.os_json(), serde_json::to_vec(&os).unwrap()).unwrap();
+        // owner, login off: a user.json with no overlay (as UR-2 writes it) changes nothing.
+        let owner = s.as_user(&UserId::owner());
+        std::fs::create_dir_all(owner.user_json().parent().unwrap()).unwrap();
+        std::fs::write(owner.user_json(), br#"{"sections":{}}"#).unwrap();
+        for k in USER_SECTIONS {
+            assert_eq!(section_for::<S>(&owner.os_json(), Some(&owner.user_json()), k), section::<S>(&s.os_json(), k), "{k}");
+        }
+        // a second user: override applied; the locked fs.b keeps the system value.
+        let bob = s.as_user(&UserId::new("bob").unwrap());
+        assert_ne!(bob.user_json(), owner.user_json());
+        std::fs::create_dir_all(bob.user_json().parent().unwrap()).unwrap();
+        std::fs::write(bob.user_json(), br#"{"sections":{"windows":{"a":9},"fs":{"a":9,"b":9}}}"#).unwrap();
+        assert_eq!(section_for::<S>(&bob.os_json(), Some(&bob.user_json()), "windows"), S { a: 9, b: 2 });
+        assert_eq!(section_for::<S>(&bob.os_json(), Some(&bob.user_json()), "fs"), S { a: 9, b: 2 });
+        assert_eq!(section_for::<S>(&bob.os_json(), Some(&bob.user_json()), "sync"), S { a: 1, b: 2 });
     }
     #[test]
     fn owner_user_paths_are_the_legacy_paths() {

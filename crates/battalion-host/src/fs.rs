@@ -26,4 +26,7 @@ impl OsPaths for Paths {
     fn os_home(&self) -> &Path {
         self.root()
     }
+    fn user_json(&self) -> Option<PathBuf> {
+        Some(Paths::user_json(self))
+    }
 }
