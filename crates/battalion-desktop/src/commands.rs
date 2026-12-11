@@ -1533,6 +1533,64 @@ pub async fn os_login_password_set(window: WebviewWindow, host: State<'_, Host>,
     .await?
 }
 
+/// UR-8A: everyone in the registry, `[{id, name, role, hasPassword}]`, owner first. Never a secret. Main, `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_list(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_users_list").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_list").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let rows = blocking(move || battalion_host::usermgmt::list(&paths, &battalion_host::auth::Providers::shipped())).await??;
+    Ok(Value::Array(rows.into_iter().map(|r| json!({ "id": r.id, "name": r.name, "role": r.role, "hasPassword": r.has_password })).collect()))
+}
+
+/// UR-8A: add a person (`id` slug, display `name`, `role` other than `owner`). Main, `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_add(window: WebviewWindow, host: State<'_, Host>, id: String, name: String, role: String) -> R<Value> {
+    authorize_shell(window.label(), "os_users_add").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_add").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let r = blocking(move || battalion_host::usermgmt::add(&paths, &id, &name, &role, now)).await??;
+    battalion_host::oslog::line(format!("users: added '{}' as {}", r.id, r.role));
+    Ok(json!({ "id": r.id, "name": r.name, "role": r.role, "hasPassword": r.has_password }))
+}
+
+/// UR-8A: remove a person. Their data is kept unless `wipe`. Never the owner, never the last person who can manage users.
+/// Main, `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_remove(window: WebviewWindow, host: State<'_, Host>, id: String, wipe: Option<bool>) -> R<()> {
+    authorize_shell(window.label(), "os_users_remove").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_remove").map_err(|e| e.to_string())?;
+    let (paths, me) = (host.paths.clone(), host.principal().uid.to_string());
+    let line = format!("users: removed '{id}'");
+    blocking(move || battalion_host::usermgmt::remove(&paths, &battalion_host::auth::Providers::shipped(), &id, wipe.unwrap_or(false), &me)).await??;
+    battalion_host::oslog::line(line);
+    Ok(())
+}
+
+/// UR-8A: give a person another role (never `owner`, never the owner's). Main, `os.users.manage`.
+#[tauri::command]
+pub async fn os_users_set_role(window: WebviewWindow, host: State<'_, Host>, id: String, role: String) -> R<()> {
+    authorize_shell(window.label(), "os_users_set_role").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_users_set_role").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let line = format!("users: '{id}' is now {role}");
+    blocking(move || battalion_host::usermgmt::set_role(&paths, &id, &role)).await??;
+    battalion_host::oslog::line(line);
+    Ok(())
+}
+
+/// UR-8A: let the `guest` role sign in (`login.guestEnabled`) or not. A guest's data is wiped when they sign out. Main,
+/// `os.users.manage`. Returns `{guestEnabled}`.
+#[tauri::command]
+pub async fn os_guest_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_guest_set").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_guest_set").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let on = blocking(move || battalion_host::usermgmt::set_guest(&paths, enabled)).await??;
+    Ok(json!({ "guestEnabled": on }))
+}
+
 /// UR-7: the people the login window offers: `{enabled, locked, current, users: [{id, name, methods}]}`. Guests only when guest
 /// sign-in is on. Never a secret. Login window only.
 #[tauri::command]
@@ -1575,6 +1633,19 @@ pub async fn os_login_submit(window: WebviewWindow, app: AppHandle, host: State<
     })?;
     let stop_apps = battalion_host::userreg::load_users(&host.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
     let on_switch = host.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
+    // UR-8A: a guest signing out loses their data: their apps stop, then `users/<guest>/` is wiped (their rows only).
+    if let battalion_host::principal::OnSwitch::Stop(prev) | battalion_host::principal::OnSwitch::KeepRunning(prev) = &on_switch {
+        let (paths, prev) = (host.paths.clone(), prev.clone());
+        if battalion_host::usermgmt::is_guest(&paths, prev.as_str()) {
+            let sup = host.sups.for_user(&prev);
+            let _ = blocking(move || {
+                sup.stop_all();
+                battalion_host::usermgmt::wipe_if_guest(&paths, prev.as_str())
+            })
+            .await;
+            battalion_host::oslog::line("login: guest signed out, their data wiped");
+        }
+    }
     if let battalion_host::principal::OnSwitch::Stop(prev) = &on_switch {
         let sup = host.sups.for_user(prev);
         let _ = blocking(move || sup.stop_all()).await;

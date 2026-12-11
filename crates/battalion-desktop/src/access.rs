@@ -140,6 +140,7 @@ const UPDATE: &str = "os.update";
 const TRUST: &str = "os.trust";
 const SETTINGS: &str = "os.settings";
 const LOGIN_RIGHT: &str = "os.login";
+const USERS: &str = "os.users.manage";
 
 /// Every shell command (`authorize_shell` in this crate) and the rights it takes: the caller must hold ANY of the listed rights.
 /// An empty list = a signed-in user is enough. A guard test lists the source and fails when a command is missing here.
@@ -245,6 +246,8 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_take_open_request", &[]),
     ("os_take_os_notices", &[]),
     ("os_terminal_open", &[]),
+    // UR-8A: managing people is `os.users.manage`.
+    ("os_guest_set", &[USERS]),
     ("os_update_app", &[INSTALL]),
     ("os_update_app_local", &[INSTALL]),
     ("os_update_check", &[UPDATE]),
@@ -252,6 +255,10 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_update_later", &[]),
     ("os_update_set_channel", &[UPDATE]),
     ("os_update_state", &[]),
+    ("os_users_add", &[USERS]),
+    ("os_users_list", &[USERS]),
+    ("os_users_remove", &[USERS]),
+    ("os_users_set_role", &[USERS]),
 ];
 
 
@@ -471,6 +478,14 @@ mod tests {
         assert!(authorize_os("main", &p("admin"), "os_pc_pair").is_err(), "os.trust is the owner's");
         assert!(authorize_os("main", &p("guest"), "os_start_app").is_ok());
         assert!(authorize_os("main", &p("guest"), "os_install_app").is_err());
+        // UR-8A: every users command needs os.users.manage: the admin and the owner pass, a user and a guest do not.
+        for c in ["os_users_list", "os_users_add", "os_users_remove", "os_users_set_role", "os_guest_set"] {
+            assert!(authorize_os("main", &p("admin"), c).is_ok(), "{c}: admin");
+            assert!(authorize_os("main", &p("owner"), c).is_ok(), "{c}: owner");
+            assert!(authorize_os("main", &p("user"), c).is_err(), "{c}: user refused");
+            assert!(authorize_os("main", &p("guest"), c).is_err(), "{c}: guest refused");
+            assert!(authorize_os("app-aa", &p("owner"), c).is_err(), "{c}: an app window is refused");
+        }
         assert!(authorize_os("main", &p("nobody-role"), "os_start_app").is_err(), "an unknown role holds nothing");
     }
 

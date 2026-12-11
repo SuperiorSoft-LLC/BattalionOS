@@ -42,6 +42,7 @@ pub mod tools;
 pub mod userpath;
 pub mod userreg;
 pub mod usermigrate;
+pub mod usermgmt;
 pub mod supervisor;
 pub mod uiport;
 pub mod win32;

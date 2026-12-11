@@ -24,6 +24,12 @@ const COMMANDS: &[&str] = &[
     "os_login_password_set",
     "os_login_users",
     "os_login_submit",
+    // UR-8A: managing people (main, `os.users.manage`).
+    "os_users_list",
+    "os_users_add",
+    "os_users_remove",
+    "os_users_set_role",
+    "os_guest_set",
     "os_update_app",
     "os_update_later",
     "os_set_app_channel",

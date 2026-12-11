@@ -237,7 +237,9 @@ another one switching in). Desktop: the shell's commands are refused (`[locked]`
 desktop and cannot be closed until a sign-in; `os_lock`, `os_login_status`, `os_login_set` (`os.login`), `os_login_password_set`
 (main), `os_login_users`, `os_login_submit` (login window). The OS lock locks the session with login on and `login.lockOnOsLock`;
 the OS unlocking does not unlock it. `bos-app users reset-login <uid>`: login off, `defaultUser` = `<uid>`, no secret read or
-changed. Not built: the idle lock (`login.lockAfterMs`), the Settings card (UR-8).
+changed. UR-8A (`usermgmt.rs`): `os_users_list`, `os_users_add`, `os_users_remove` (`wipe?`), `os_users_set_role`, `os_guest_set`, all main and
+`os.users.manage`; the owner is never removed or re-roled, the last holder of `os.users.manage` stays, and a guest's `users/<id>/` is wiped when
+another person signs in over them. Not built: the idle lock (`login.lockAfterMs`), the Settings card (UR-8).
 
 ## 5. Browser-ready (not built; nothing here may block it)
 
