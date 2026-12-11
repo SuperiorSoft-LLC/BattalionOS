@@ -107,7 +107,7 @@ impl std::fmt::Display for SupError {
             SupError::WrongState(s) => write!(f, "{s}"),
             SupError::Busy => write!(f, "the app is busy with another action"),
             SupError::Foreign { pid } => write!(f, "process {pid} is using this app's run files and was not started by the OS; not touched"),
-            SupError::NoProcessPart => write!(f, "the app has no process part for this platform"),
+            SupError::NoProcessPart => write!(f, "{}", not_available(&platform_key())),
             SupError::NotReady(m) => write!(f, "the app did not become ready: {m}"),
             SupError::Io(m) => write!(f, "{m}"),
         }
@@ -222,6 +222,12 @@ struct Inner {
 #[derive(Clone)]
 pub struct Supervisor {
     inner: Arc<Inner>,
+}
+
+/// WEB-9: what an app with no process part for this host says. On a server (Linux) it is "not available on this server".
+pub fn not_available(platform: &str) -> String {
+    let place = if platform.starts_with("linux-") { "this server" } else { "this platform" };
+    format!("not available on {place}: the app has no process part for {platform}")
 }
 
 pub fn platform_key() -> String {
@@ -928,5 +934,24 @@ fn probe(rec: &Record, st: &Settings) -> Result<Health, String> {
         Ok(h)
     } else {
         Err(h.detail.unwrap_or_else(|| "app says it is not ok".into()))
+    }
+}
+
+#[cfg(test)]
+mod web9_tests {
+    use super::*;
+
+    #[test]
+    fn a_server_refusal_says_not_available_on_this_server() {
+        assert!(not_available("linux-x86_64").starts_with("not available on this server"));
+        assert!(not_available("windows-x86_64").contains("this platform"));
+    }
+
+    #[test]
+    fn the_demo_app_picks_its_linux_part_and_a_windows_only_app_has_none() {
+        let text = include_str!("../../../fixtures/demo-app/app.json");
+        let m = Manifest::parse(text, "linux-x86_64", CONTRACT).unwrap();
+        assert!(format!("{:?}", m.process_for("linux-x86_64").unwrap().library).contains("libdemo_app.so"));
+        assert!(m.process_for("linux-aarch64").is_none());
     }
 }
