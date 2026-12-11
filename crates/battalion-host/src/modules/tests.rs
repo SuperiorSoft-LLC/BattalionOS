@@ -197,3 +197,68 @@ fn modules_import_no_other_module_of_the_host() {
         }
     }
 }
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("bos-modstate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+fn persisted(path: &std::path::Path) -> Arc<Slot> {
+    let s = slot(Arc::new(Notices::new("1.0.0")), ModuleSettings { state_write_ms: 0, ..quick() });
+    s.persist(path.to_path_buf());
+    s
+}
+
+/// OS-MODULES-3: a restart (the slot is dropped, a fresh one made on the same file) finds the notices again.
+#[test]
+fn state_is_reloaded_after_a_restart() {
+    let f = tmp("restart").join("notices").join("state.bin");
+    let s = persisted(&f);
+    s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
+    s.call(&caller(), "notices.post", &json!({"title": "b"})).unwrap();
+    drop(s);
+    let s2 = persisted(&f);
+    let l = s2.call(&caller(), "notices.list", &json!({})).unwrap();
+    assert_eq!(l["notices"].as_array().unwrap().len(), 2);
+    assert_eq!(s2.call(&caller(), "notices.post", &json!({"title": "c"})).unwrap()["id"], 3);
+}
+
+/// A swap, then a restart: the state written at the swap (a different version) is what the restart finds.
+#[test]
+fn state_survives_a_swap_then_a_restart() {
+    let f = tmp("swap").join("notices").join("state.bin");
+    let s = persisted(&f);
+    s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
+    s.swap(Arc::new(Notices::new("1.1.0"))).unwrap();
+    s.call(&caller(), "notices.ack", &json!({"id": 1})).unwrap();
+    s.call(&caller(), "notices.post", &json!({"title": "b"})).unwrap();
+    drop(s);
+    let s2 = persisted(&f);
+    let l = s2.call(&caller(), "notices.list", &json!({})).unwrap();
+    assert_eq!(l["notices"].as_array().unwrap().len(), 1);
+    assert_eq!(l["notices"][0]["title"], "b");
+}
+
+/// With a write window, a change inside it is still saved by the slot's shutdown (drop).
+#[test]
+fn a_change_inside_the_write_window_is_flushed_at_shutdown() {
+    let f = tmp("debounce").join("notices").join("state.bin");
+    let s = slot(Arc::new(Notices::new("1.0.0")), ModuleSettings { state_write_ms: 600_000, ..quick() });
+    s.persist(f.clone());
+    s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
+    s.call(&caller(), "notices.post", &json!({"title": "b"})).unwrap();
+    drop(s);
+    let l = persisted(&f).call(&caller(), "notices.list", &json!({})).unwrap();
+    assert_eq!(l["notices"].as_array().unwrap().len(), 2);
+}
+
+/// The size cap is a setting: a state over it is not written.
+#[test]
+fn a_state_over_the_cap_is_not_written() {
+    let f = tmp("cap").join("notices").join("state.bin");
+    let s = slot(Arc::new(Notices::new("1.0.0")), ModuleSettings { state_write_ms: 0, state_max_bytes: 10, ..quick() });
+    s.persist(f.clone());
+    s.call(&caller(), "notices.post", &json!({"title": "far too long for ten bytes"})).unwrap();
+    drop(s);
+    assert!(!f.exists());
+}

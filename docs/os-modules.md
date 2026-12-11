@@ -194,3 +194,16 @@ build, or one built with `BOS_DEBUGGABLE=true`, which the android-release `debug
 Sources, first hit wins: env `BATTALION_MODULE_TEST_KEY`; os.json `{"modules": {"testKey": "<public line>"}}`; the text of the
 `test-home` marker file (a phone app cannot get an env var). A release build ignores all three, and a normal home ignores them in
 every build. A wrong-key and a tampered module stay separate refusals.
+
+## 11. Persisted module state (OS-MODULES-3)
+
+A module's state survives an OS restart, not only a live swap. Generic: the host does it for any `Slot`, it knows no module.
+- **Where:** `<home>/module-state/<module id>/state.bin` (`Paths::module_state`), per module id and never per version, so a swap
+  and a restart find the same file. The bytes are exactly what `export_state` returns (opaque, self-versioned by the module).
+- **Read:** `Slot::persist(path)` hands an existing file to the serving module's `import_state` at start (before `boot` looks
+  for a newer signed version, which then takes the state over by the normal swap). A file the module refuses is logged and left alone.
+- **Written:** after a successful call whose state changed (skipped if the bytes are equal), at most every `modules.stateWriteMs`
+  (default 500; 0 = every change); at every swap (the state handed over); at `Slot::flush` and when the slot is dropped (shutdown).
+  A crash loses at most the changes of one window. Writes are atomic (temp file, rename).
+- **Limit:** `modules.stateMaxBytes` (default 1 MiB). A bigger state is not written and a log line says so; the live module keeps working.
+- **First user:** `notices_slot` calls `persist`; the notices module is unchanged.

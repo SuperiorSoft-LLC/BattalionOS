@@ -87,6 +87,10 @@ impl Paths {
     pub fn bin(&self) -> PathBuf {
         self.root.join("bin")
     }
+    /// OS-MODULES-3: where a module keeps its state across a restart, per module id and never per version.
+    pub fn module_state(&self, id: &str) -> PathBuf {
+        self.root.join("module-state").join(id).join("state.bin")
+    }
     pub fn apps(&self) -> PathBuf {
         self.root.join("apps")
     }

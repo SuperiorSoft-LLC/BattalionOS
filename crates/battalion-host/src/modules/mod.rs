@@ -18,6 +18,7 @@ use crate::Paths;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -46,11 +47,16 @@ pub struct ModuleSettings {
     /// TEST HOMES ONLY (never the default home): how often the OS answers a request file in `<home>/test-probe/` (0 = off, the
     /// default). It lets a headless test call `modules.*` / `notices.*` and read the answer without the GUI (see `modhost::probe`).
     pub probe_ms: u64,
+    /// OS-MODULES-3: the fewest ms between two writes of a module's state to disk (0 = after every change). A change inside
+    /// the window is written by the next change, a swap, or the slot's shutdown (`Slot::flush`, also on drop).
+    pub state_write_ms: u64,
+    /// OS-MODULES-3: the largest state file a module may persist (bytes). A bigger state is not written and is logged.
+    pub state_max_bytes: usize,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0, state_write_ms: 500, state_max_bytes: 1_048_576 }
     }
 }
 
@@ -124,6 +130,15 @@ struct State {
     bad: BTreeSet<String>,
 }
 
+/// OS-MODULES-3: a slot's state file. Keyed by the slot, so a swap and a restart both find it.
+struct Store {
+    path: PathBuf,
+    last: Option<Instant>,
+    /// The bytes on disk now (compared to skip a write that changes nothing).
+    written: Vec<u8>,
+    dirty: bool,
+}
+
 /// One prefix and the module serving it.
 pub struct Slot {
     prefix: &'static str,
@@ -131,6 +146,7 @@ pub struct Slot {
     settings: ModuleSettings,
     st: Mutex<State>,
     cv: Condvar,
+    store: Mutex<Option<Store>>,
 }
 
 fn active(module: Arc<dyn Module>) -> Arc<Active> {
@@ -142,7 +158,56 @@ impl Slot {
     pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
-        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new() }))
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None) }))
+    }
+
+    /// OS-MODULES-3: keep this slot's module state in `path`. A state file already there is handed to the serving module now
+    /// (a restart); later changes, swaps and `flush` write it back. A file the module does not understand is logged and left alone.
+    pub fn persist(&self, path: PathBuf) {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        if !bytes.is_empty() {
+            let cur = self.lock().cur.clone();
+            if let Err(e) = cur.module.import_state(&bytes) {
+                crate::oslog::line(format!("modules: {}: saved state not loaded: {e}", self.prefix));
+            }
+        }
+        *self.store.lock().unwrap_or_else(|p| p.into_inner()) = Some(Store { path, last: None, written: bytes, dirty: false });
+    }
+
+    fn save(&self, state: &[u8], force: bool) {
+        let mut g = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(s) = g.as_mut() else { return };
+        if state == s.written.as_slice() {
+            s.dirty = false;
+            return;
+        }
+        if !force && s.last.is_some_and(|t| t.elapsed() < Duration::from_millis(self.settings.state_write_ms)) {
+            s.dirty = true;
+            return;
+        }
+        if state.len() > self.settings.state_max_bytes {
+            crate::oslog::line(format!("modules: {}: state is {} bytes, over modules.stateMaxBytes; not saved", self.prefix, state.len()));
+            return;
+        }
+        if let Some(dir) = s.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match crate::store::write_atomic(&s.path, state) {
+            Ok(()) => {
+                s.written = state.to_vec();
+                s.last = Some(Instant::now());
+                s.dirty = false;
+            }
+            Err(e) => crate::oslog::line(format!("modules: {}: state not saved: {e}", self.prefix)),
+        }
+    }
+
+    /// Write the serving module's state now (shutdown). Also runs when the slot is dropped.
+    pub fn flush(&self) {
+        let cur = self.lock().cur.clone();
+        if let Ok(state) = cur.module.export_state() {
+            self.save(&state, true);
+        }
     }
 
     pub fn prefix(&self) -> &'static str {
@@ -199,6 +264,11 @@ impl Slot {
                 Err(e) => format!("err {}", e.code),
             };
             crate::oslog::line(format!("modules: {cmd} by {}: {what}", act.module.version()));
+        }
+        if out.is_ok() && self.store.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            if let Ok(state) = act.module.export_state() {
+                self.save(&state, false);
+            }
         }
         let mut g = self.lock();
         g.inflight -= 1;
@@ -261,11 +331,13 @@ impl Slot {
         }
         // The gate is closed and nothing is in flight: nobody changes the state under us. The module calls run unlocked.
         drop(g);
+        let mut handed = Vec::new();
         let moved = (|| {
             let state = old.module.export_state().map_err(SwapError::State)?;
             if !state.is_empty() || !back {
                 next.module.import_state(&state).map_err(SwapError::State)?;
             }
+            handed = state;
             next.module.health().map_err(SwapError::Health)
         })();
         let mut g = self.lock();
@@ -282,7 +354,19 @@ impl Slot {
             g.cur = next;
         }
         open(g, self);
+        if !handed.is_empty() {
+            self.save(&handed, true);
+        }
         Ok(())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let dirty = self.store.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|s| s.dirty);
+        if dirty {
+            self.flush();
+        }
     }
 }
 
@@ -306,5 +390,7 @@ mod tests;
 
 /// The OS notification store's slot (`notices.`): the compiled-in version until a signed module file replaces it.
 pub fn notices_slot(paths: &Paths) -> Arc<Slot> {
-    Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts")
+    let slot = Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts");
+    slot.persist(paths.module_state(notices::PREFIX.trim_end_matches('.')));
+    slot
 }
