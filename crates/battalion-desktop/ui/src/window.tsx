@@ -10,12 +10,6 @@ import { answer, themeEvents, winEventFor, type FrameEntry } from "./frames";
 import { chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
 import { hostOs } from "./os";
 
-interface Tauri {
-  core: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
-  event: { listen(name: string, cb: (e: { payload: unknown }) => void): Promise<() => void> };
-  window: { getCurrentWindow(): { startDragging(): Promise<void>; startResizeDragging(edge: WindowEdge): Promise<void> } };
-}
-const tauri = () => (window as unknown as { __TAURI__: Tauri }).__TAURI__;
 const me = identity((window as unknown as { __BOS_WIN?: unknown }).__BOS_WIN);
 const post = (m: { to: unknown; origin: string; message: unknown }) => (m.to as Window).postMessage(m.message, m.origin);
 
@@ -28,29 +22,29 @@ function NativeWindow() {
     if (!me) return;
     document.title = me.title || me.app;
     // WINDOW-MODEL-2: the frame's app calls are the shell's own (hostOs, the os_frame_* commands); the host checks the label.
-    const be = nativeBackend(me, (cmd, args) => tauri().core.invoke(cmd, args), hostOs);
+    const be = nativeBackend(me, (cmd, args) => hostOs.invoke(cmd, args), hostOs);
     const onMessage = async (ev: MessageEvent) => {
       const r = await answer(entries(), { source: ev.source, origin: ev.origin, data: ev.data }, be);
       if (r) post(r);
     };
     window.addEventListener("message", onMessage);
-    const sub = tauri().event.listen("os://win", (e) => {
-      const p = e.payload as { wid?: string; change?: string; state?: unknown };
+    const off = hostOs.listen("os://win", (payload) => {
+      const p = payload as { wid?: string; change?: string; state?: unknown };
       if (p.wid === me.wid && p.change === "state") setMaximized(p.state === "maximized");
-      const out = winEventFor(entries(), e.payload);
+      const out = winEventFor(entries(), payload);
       if (out) post(out);
     });
     const offEvents = forwardNativeEvents(hostOs, entries, post);
     return () => {
       window.removeEventListener("message", onMessage);
-      void sub.then((un) => un());
+      void off.then((un) => un());
       offEvents();
     };
   }, []);
 
   if (!me) return null;
   // BOS-WINCHROME-1: the bar's buttons are the OS's (no `window` permission of the app), as on a float or a fill window.
-  const call = (cmd: Parameters<typeof chromeCall>[2]) => void chromeCall(me, (c, a) => tauri().core.invoke(c, a), cmd).catch(() => {});
+  const call = (cmd: Parameters<typeof chromeCall>[2]) => void chromeCall(me, (c, a) => hostOs.invoke(c, a), cmd).catch(() => {});
   const onLoad = () => {
     const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
     for (const t of themeEvents(entries(), winTokens(dark))) post(t);
@@ -62,8 +56,8 @@ function NativeWindow() {
       onMinimize={() => call("os_win_minimize")}
       onMaximize={() => call(maximized ? "os_win_restore" : "os_win_maximize")}
       onClose={() => call("os_win_close")}
-      onDragStart={() => void tauri().window.getCurrentWindow().startDragging()}
-      onResizeStart={(edge) => void tauri().window.getCurrentWindow().startResizeDragging(edge)}
+      onDragStart={() => void hostOs.currentWindow().startDragging()}
+      onResizeStart={(edge) => void hostOs.currentWindow().startResizeDragging(edge)}
     >
       <iframe ref={frame} title={me.title || me.app} src={me.src} onLoad={onLoad} style={NATIVE_FRAME_STYLE} />
     </WindowFrame>

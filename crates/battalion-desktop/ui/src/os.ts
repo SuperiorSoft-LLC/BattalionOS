@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-// The one place the shell talks to the Rust host: the frozen os_* commands (docs/commands.md) and events. Nothing else invokes.
+// The one place the shell talks to the host: the frozen os_* commands (docs/commands.md) and events. Nothing else invokes.
+// WEB-4: the host is Tauri (`hostOs`) or a browser's WebSocket to bos-server (`createWebOs`); this file is the only one that knows
+// which, and the only one that reads `__TAURI__`. Every screen sees the same `Os`.
+import { createWebAuth, createWebTransport } from "./webTransport";
 export type AppStateName = "absent" | "downloading" | "verifying" | "installed" | "initialising" | "stopped" | "starting" | "running" | "stopping" | "updating" | "failed" | "removing";
 /** AUTO-UPDATE-1: this device's "Install updates automatically" choice. Quiet hours are local hours 0..23 (`null` = none). */
 export interface AutoUpdateInfo {
@@ -120,6 +123,14 @@ export interface Inset { top: number; right: number; bottom: number; left: numbe
 
 export interface Os {
   window: OsWindow;
+  /** WEB-4: the raw command call, for the windows that are not the main shell (native window, terminal, login). */
+  invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
+  /** WEB-4: the raw event listener; resolves, once it is registered, to the stop function. */
+  listen(name: string, cb: (payload: unknown) => void): Promise<() => void>;
+  /** WEB-4: this page's window (chrome buttons, drag). */
+  currentWindow(): HostWindow;
+  /** WEB-4: the platform and the features it refuses; a screen hides a refused feature. */
+  platform(): Promise<PlatformInfo>;
   listApps(): Promise<InstalledApp[]>;
   catalog(): Promise<Catalog>;
   /** LOCAL-REPO-1: the local repos and their add / rename / remove. Optional: a host without them shows no Local repos tab. */
@@ -317,19 +328,32 @@ export interface NetApi {
   revoke(id: string, origin: string): Promise<boolean>;
 }
 
+/** The host's three seams (the shape `__TAURI__` has): a command call, an event listener, and this window. */
 interface Tauri {
   core: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
   event: { listen(name: string, cb: (e: { payload: unknown }) => void): Promise<() => void> };
+  window?: { getCurrentWindow(): TauriWindow };
 }
+/** The web host once `webOs` is installed (see `createWebOs`); `__TAURI__` wins whenever it exists. */
+let webHost: Tauri | null = null;
 const tauri = (): Tauri => {
-  const t = (globalThis as { __TAURI__?: Tauri }).__TAURI__;
+  const t = (globalThis as { __TAURI__?: Tauri }).__TAURI__ ?? webHost;
   if (!t) throw new Error("BattalionOS host not available");
   return t;
 };
 const call = <T,>(cmd: string, args?: Record<string, unknown>) => tauri().core.invoke(cmd, args) as Promise<T>;
 
 type TauriWindow = { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; startDragging(): Promise<void>; startResizeDragging(d: string): Promise<void>; isMaximized(): Promise<boolean>; onResized(cb: () => void): Promise<() => void> };
-const win = () => (tauri() as unknown as { window: { getCurrentWindow(): TauriWindow } }).window.getCurrentWindow();
+const win = (): TauriWindow => {
+  const w = tauri().window;
+  if (!w) throw new Error("This host has no window");
+  return w.getCurrentWindow();
+};
+
+/** WEB-4: what the host says it can do; a screen hides what is not in `features` (no device if-statements in screens). */
+export interface PlatformInfo { platform: string; features: string[] }
+/** WEB-4: the window of this page as the chrome sees it. A browser tab has no native window: the calls do nothing. */
+export type HostWindow = TauriWindow;
 
 /** BOS-31: a developer build says so (the window mark), and reports its dev apps' reloads and load failures. Absent in a release build. */
 export interface DevAppEvent { id: string; status: "started" | "restarted" | "failed"; ms?: number; error?: string }
@@ -355,7 +379,14 @@ export const onDevApp = (cb: (e: DevAppEvent) => void): (() => void) => {
 /** OS-NOTIFY-1: an app's notice as the host tells the shell (`os://os-notice`); `app` is the app's name. */
 export type OsNoticeIn = { id: string; app: string; title: string; text: string; tag: string | null; route: string | null };
 
+/** Every feature the desktop host has; the server host answers a shorter list (docs/web-version.md 1.2). */
+export const DESKTOP_FEATURES = ["osUpdate", "tray", "openWith", "localRepos", "pcLink", "nativeDialogs", "nativeWindows", "terminal"];
+
 export const hostOs: Os = {
+  invoke: (cmd, args) => call(cmd, args),
+  listen: (name, cb) => tauri().event.listen(name, (e) => cb(e.payload)),
+  currentWindow: () => win(),
+  platform: async () => ({ platform: (await windowInfo()).platform ?? "desktop", features: DESKTOP_FEATURES }),
   window: {
     minimize: () => win().minimize(),
     toggleMaximize: () => win().toggleMaximize(),
@@ -638,3 +669,98 @@ export const syncApi: import("./sync").SyncApi = {
   deleted: (slug) => call("os_sync_deleted", { slug }),
   restore: (slug, id) => call("os_sync_restore", { slug, id }),
 };
+
+// ---- WEB-4: the browser host ----------------------------------------------------------------------------------------------
+
+/** True inside the desktop shell (Tauri); false in a browser tab. */
+export const isDesktopHost = (): boolean => !!(globalThis as { __TAURI__?: unknown }).__TAURI__;
+
+export interface WebEnv {
+  location?: Pick<Location, "protocol" | "host" | "assign">;
+  auth?: import("./webTransport").WebAuth;
+  socket?: (url: string) => import("./webTransport").SocketLike;
+  retryMs?: (attempt: number) => number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+}
+
+/** The page of sign-in, next to the shell. */
+export const LOGIN_PAGE = "login.html";
+
+/** A browser tab has no native window: the chrome's buttons do nothing and the shell is always "restored". */
+const tabWindow: HostWindow = {
+  minimize: async () => {},
+  toggleMaximize: async () => {},
+  close: async () => {},
+  startDragging: async () => {},
+  startResizeDragging: async () => {},
+  isMaximized: async () => false,
+  onResized: async () => () => {},
+};
+
+/** What a server host refuses is absent from its feature list (docs/web-version.md 1.2); screens hide it. */
+export const SERVER_FEATURES: string[] = [];
+
+/**
+ * The `Os` over the WebSocket: the same commands and events as `hostOs`, sent as frames to `/v1/ws`. A lost socket reconnects
+ * and resumes from the last event seq heard.
+ */
+export function createWebOs(env: WebEnv = {}): Os {
+  const loc = env.location ?? globalThis.location;
+  const auth = env.auth ?? createWebAuth();
+  const t = createWebTransport({
+    url: (since) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/v1/ws${since === null ? "" : `?since=${since}`}`,
+    socket: env.socket,
+    retryMs: env.retryMs,
+    setTimer: env.setTimer,
+    beforeReconnect: async () => {
+      try {
+        const s = await auth.session();
+        return !s.login || s.signedIn;
+      } catch {
+        return true; // the server is not answering yet: keep trying
+      }
+    },
+    onStopped: () => loc.assign(LOGIN_PAGE),
+  });
+  webHost = {
+    core: { invoke: (cmd, args) => t.invoke(cmd, args) },
+    event: { listen: (name, cb) => Promise.resolve(t.listen(name, (payload) => cb({ payload }))) },
+    window: { getCurrentWindow: () => tabWindow },
+  };
+  const zero: Inset = { top: 0, right: 0, bottom: 0, left: 0 };
+  return {
+    ...hostOs,
+    window: {
+      minimize: tabWindow.minimize,
+      toggleMaximize: tabWindow.toggleMaximize,
+      close: tabWindow.close,
+      startDrag: tabWindow.startDragging,
+      startResize: tabWindow.startResizeDragging,
+      onMaximized: (cb) => (cb(false), () => {}),
+      workAreaInset: async () => zero,
+    },
+    currentWindow: () => tabWindow,
+    platform: async () => ({ platform: "server", features: SERVER_FEATURES }),
+    openLogin: async () => loc.assign(LOGIN_PAGE),
+    exit: async () => {
+      await auth.logout().catch(() => {});
+      t.close();
+      loc.assign(LOGIN_PAGE);
+    },
+  };
+}
+
+/**
+ * The `Os` of this page: Tauri's when `__TAURI__` exists, else the WebSocket one. In a browser it first asks who is signed in:
+ * a server that wants a sign-in and has none sends the page to `login.html` and answers `null` (nothing to draw).
+ */
+export async function pickOs(env: WebEnv = {}): Promise<Os | null> {
+  if (isDesktopHost()) return hostOs;
+  const loc = env.location ?? globalThis.location;
+  const s = await (env.auth ?? createWebAuth()).session();
+  if ((s.login || s.setup) && !s.signedIn) {
+    loc.assign(LOGIN_PAGE);
+    return null;
+  }
+  return createWebOs(env);
+}

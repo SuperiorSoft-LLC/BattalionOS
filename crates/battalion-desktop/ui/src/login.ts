@@ -3,6 +3,9 @@
 // (`os_login_submit`); the host verifies it, unlocks and switches the session, and closes this window. The password is never
 // kept here after the call, never logged and never shown.
 
+import { hostOs, isDesktopHost, errText } from "./os";
+import { createWebAuth } from "./webTransport";
+
 export interface LoginUser {
   id: string;
   name: string;
@@ -15,12 +18,20 @@ export interface LoginState {
   users: LoginUser[];
   /** Guest sign-in is on and a guest may be offered (the host answers `os_login_users`). */
   guestEnabled?: boolean;
+  /** WEB-4: over HTTP the server lists no one (no enumeration): the person types who they are. */
+  typedUser?: boolean;
+  /** WEB-4: a first-run setup is waiting for its token (`/v1/setup`). */
+  setup?: boolean;
 }
 export interface LoginApi {
   users(): Promise<LoginState>;
   submit(user: string, password: string): Promise<unknown>;
   /** `os_login_guest`: a guest signs in with no password (UR-FIX-1). */
   guest?(): Promise<unknown>;
+  /** WEB-4: the first-run setup: the token the server printed and the owner's new password. */
+  setup?(token: string, password: string): Promise<unknown>;
+  /** Called once a sign-in or setup worked (the browser goes on to the shell; the desktop window closes itself). */
+  done?(): void;
 }
 
 /** The people who can sign in with a password, the session's person first (the one a lock screen expects). */
@@ -48,6 +59,10 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
     card.append(el(doc, "p", { className: "err", textContent: String(e) }));
     return;
   }
+  if (state.setup && api.setup) {
+    mountSetup(doc, card, api);
+    return;
+  }
   const choices = signInChoices(state);
   card.append(el(doc, "h1", { textContent: state.locked ? "Locked" : "Sign in" }));
   card.append(el(doc, "p", { className: "sub", textContent: state.locked ? "Sign in to unlock BattalionOS. Apps keep running." : "Choose who is signing in." }));
@@ -61,6 +76,7 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
       e.textContent = "";
       try {
         await api.guest!();
+        api.done?.();
       } catch (x) {
         e.textContent = String(x);
       } finally {
@@ -69,18 +85,20 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
     });
     card.append(b, e);
   };
-  if (choices.length === 0 && guestOk) {
+  if (choices.length === 0 && !state.typedUser && guestOk) {
     card.append(el(doc, "p", { className: "sub", textContent: "No one has a password yet." }));
     guestButton();
     return;
   }
-  if (choices.length === 0) {
+  if (choices.length === 0 && !state.typedUser) {
     card.append(el(doc, "p", { className: "err", textContent: "No one has a password yet. Recovery: run `bos-app users reset-login owner` as this computer's account." }));
     return;
   }
   const form = el(doc, "form");
-  const who = el(doc, "select", { id: "login-user" });
-  for (const u of choices) who.append(el(doc, "option", { value: u.id, textContent: u.name || u.id }));
+  const who: HTMLSelectElement | HTMLInputElement = state.typedUser
+    ? el(doc, "input", { id: "login-user", type: "text", autocomplete: "username" })
+    : el(doc, "select", { id: "login-user" });
+  if (who instanceof HTMLSelectElement) for (const u of choices) who.append(el(doc, "option", { value: u.id, textContent: u.name || u.id }));
   const pw = el(doc, "input", { id: "login-password", type: "password", autocomplete: "current-password" });
   const go = el(doc, "button", { type: "submit", textContent: state.locked ? "Unlock" : "Sign in" });
   const err = el(doc, "p", { className: "err" });
@@ -91,13 +109,14 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
   pw.focus();
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (!pw.value) return;
+    if (!pw.value || !who.value) return;
     go.disabled = true;
     err.textContent = "";
     const password = pw.value;
     pw.value = "";
     try {
       await api.submit(who.value, password);
+      api.done?.();
     } catch (e) {
       err.textContent = String(e);
       pw.focus();
@@ -107,15 +126,58 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
   });
 }
 
-interface Tauri {
-  core: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
-}
-const tauri = (globalThis as { __TAURI__?: Tauri }).__TAURI__;
-const root = typeof document !== "undefined" ? document.getElementById("root") : null;
-if (tauri && root) {
-  void mountLogin(root, {
-    users: () => tauri.core.invoke("os_login_users") as Promise<LoginState>,
-    submit: (user, password) => tauri.core.invoke("os_login_submit", { user, password }),
-    guest: () => tauri.core.invoke("os_login_guest"),
+/** WEB-4: the first-run setup form: the token from the server's log and the owner's new password. */
+function mountSetup(doc: Document, card: HTMLElement, api: LoginApi): void {
+  card.append(el(doc, "h1", { textContent: "Set up BattalionOS" }), el(doc, "p", { className: "sub", textContent: "Enter the setup token the server printed, and choose the owner's password." }));
+  const form = el(doc, "form");
+  const token = el(doc, "input", { id: "setup-token", type: "text", autocomplete: "off" });
+  const pw = el(doc, "input", { id: "setup-password", type: "password", autocomplete: "new-password" });
+  const go = el(doc, "button", { type: "submit", textContent: "Finish setup" });
+  const err = el(doc, "p", { className: "err" });
+  err.setAttribute("role", "alert");
+  form.append(el(doc, "label", { htmlFor: "setup-token", textContent: "Setup token" }), token, el(doc, "label", { htmlFor: "setup-password", textContent: "Password" }), pw, go, err);
+  card.append(form);
+  token.focus();
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!token.value || !pw.value) return;
+    go.disabled = true;
+    err.textContent = "";
+    const password = pw.value;
+    pw.value = "";
+    try {
+      await api.setup!(token.value.trim(), password);
+      api.done?.();
+    } catch (e) {
+      err.textContent = errText(e);
+    } finally {
+      go.disabled = false;
+    }
   });
 }
+
+/** The login page's api: Tauri's `os_login_*` commands in the desktop window, `/v1/*` over HTTP in a browser. */
+export function loginApiFor(): LoginApi {
+  if (isDesktopHost()) {
+    return {
+      users: () => hostOs.invoke("os_login_users") as Promise<LoginState>,
+      submit: (user, password) => hostOs.invoke("os_login_submit", { user, password }),
+      guest: () => hostOs.invoke("os_login_guest"),
+    };
+  }
+  const auth = createWebAuth();
+  const go = () => globalThis.location.assign("./");
+  return {
+    users: async () => {
+      const s = await auth.session();
+      if (s.signedIn && !s.locked) go();
+      return { enabled: s.login !== false, locked: !!s.locked, current: s.user ?? "", users: [], typedUser: true, setup: !!s.setup };
+    },
+    submit: (user, password) => auth.login(user, password),
+    setup: (token, password) => auth.setup(token, password).then(() => globalThis.location.reload()),
+    done: go,
+  };
+}
+
+const root = typeof document !== "undefined" ? document.getElementById("root") : null;
+if (root) void mountLogin(root, loginApiFor());

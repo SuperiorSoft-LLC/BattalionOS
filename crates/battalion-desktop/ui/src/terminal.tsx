@@ -9,24 +9,8 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../kit/styles.css";
 import { WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
+import { hostOs } from "./os";
 import { exitLine, fromBase64 } from "./terminalText";
-
-interface Tauri {
-  core: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
-  event: { listen(name: string, cb: (e: { payload: unknown }) => void): Promise<() => void> };
-  window: {
-    getCurrentWindow(): {
-      startDragging(): Promise<void>;
-      startResizeDragging(edge: WindowEdge): Promise<void>;
-      minimize(): Promise<void>;
-      toggleMaximize(): Promise<void>;
-      isMaximized(): Promise<boolean>;
-      close(): Promise<void>;
-      onResized(cb: () => void): Promise<() => void>;
-    };
-  };
-}
-const tauri = () => (window as unknown as { __TAURI__: Tauri }).__TAURI__;
 
 interface Attached { title: string; backlog: string; exited: boolean; exitCode: number | null }
 
@@ -39,7 +23,8 @@ function TerminalWindow() {
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const t = tauri();
+    const t = hostOs;
+    const win = t.currentWindow();
     const term = new Terminal({ cursorBlink: true, fontFamily: "Cascadia Mono, Consolas, 'DejaVu Sans Mono', monospace", fontSize: 13, scrollback: 5000, theme: { background: "#0e0f12" }, allowProposedApi: false });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -55,7 +40,7 @@ function TerminalWindow() {
       const size = `${term.cols}x${term.rows}`;
       if (size === lastSize || ended) return;
       lastSize = size;
-      void t.core.invoke("os_term_resize", { cols: term.cols, rows: term.rows }).catch(() => {});
+      void t.invoke("os_term_resize", { cols: term.cols, rows: term.rows }).catch(() => {});
     };
     const ended_ = (code: number | null) => {
       if (ended) return;
@@ -63,16 +48,16 @@ function TerminalWindow() {
       term.write(exitLine(code));
     };
     const offData = term.onData((data) => {
-      if (!ended) void t.core.invoke("os_term_write", { data }).catch(() => {});
+      if (!ended) void t.invoke("os_term_write", { data }).catch(() => {});
     });
-    const sub = t.event.listen("os://term", (e) => {
-      const p = e.payload as { data?: string; exit?: number | null };
+    const sub = t.listen("os://term", (payload) => {
+      const p = payload as { data?: string; exit?: number | null };
       if (typeof p.data === "string") term.write(fromBase64(p.data));
       if ("exit" in p) ended_(p.exit ?? null);
     });
     // Listen first, then attach: the host hands the backlog and sends every later chunk to this window.
     void sub.then(() =>
-      t.core.invoke("os_term_attach").then(
+      t.invoke("os_term_attach").then(
         (v) => {
           const a = v as Attached;
           setTitle(a.title);
@@ -87,7 +72,7 @@ function TerminalWindow() {
     );
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => resize());
     ro?.observe(el);
-    const offResized = t.window.getCurrentWindow().onResized(() => void t.window.getCurrentWindow().isMaximized().then(setMaximized, () => {}));
+    const offResized = win.onResized(() => void win.isMaximized().then(setMaximized, () => {}));
     return () => {
       offData.dispose();
       ro?.disconnect();
@@ -97,7 +82,7 @@ function TerminalWindow() {
     };
   }, []);
 
-  const w = () => tauri().window.getCurrentWindow();
+  const w = () => hostOs.currentWindow();
   return (
     <WindowFrame
       title={title}

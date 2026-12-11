@@ -145,7 +145,7 @@ describe("native window host page", () => {
   });
 
   it("WINDOW-MODEL-2: the host page wires the shell's own host calls and events into the frame", () => {
-    expect(page).toContain("nativeBackend(me, (cmd, args) => tauri().core.invoke(cmd, args), hostOs)");
+    expect(page).toContain("nativeBackend(me, (cmd, args) => hostOs.invoke(cmd, args), hostOs)");
     expect(page).toContain("forwardNativeEvents(hostOs, entries, post)");
     // BOS-WINCHROME-1: the bar's buttons go through chromeCall (the OS's call), never the app's own os_win_* call.
     expect(page).toContain("chromeCall(me,");
@@ -158,6 +158,6 @@ describe("native window host page", () => {
     expect(NATIVE_FRAME_STYLE).not.toHaveProperty("flex");
     expect(page).toContain("style={NATIVE_FRAME_STYLE}");
     // Decorations are off: the page starts the native resize from the frame's edge strips.
-    expect(page).toMatch(/onResizeStart=\{\(edge\) => void tauri\(\)\.window\.getCurrentWindow\(\)\.startResizeDragging\(edge\)\}/);
+    expect(page).toMatch(/onResizeStart=\{\(edge\) => void hostOs\.currentWindow\(\)\.startResizeDragging\(edge\)\}/);
   });
 });
