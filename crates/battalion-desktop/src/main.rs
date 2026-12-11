@@ -141,8 +141,8 @@ fn main() {
         }
     });
     let from_tauri = second_start.clone();
-    // UNIFY-4: the plugins this platform's native steps need (none on the desktop; the call keeps one setup for both programs).
-    let app = battalion_desktop::boot::native_plugins(tauri::Builder::default())
+    // UNIFY-4: the add-ons this platform's native steps need (none on the desktop; the call keeps one setup for both programs).
+    let app = battalion_desktop::boot::native_steps(tauri::Builder::default())
         // Single instance: a second launch focuses the first one's main window.
         // `--open <app-id>` of that second start is handed to this run (BOS-19); the rest of its line is ignored.
         // BOS-P0-1: a start that waits (`--bos-handoff <nonce>`) is told "ack" once the window is shown and its page answered.

@@ -141,10 +141,10 @@ pub fn setup(app: &mut App, platform: impl Platform) -> SetupResult {
     Ok(())
 }
 
-/// UNIFY-4: the Tauri plugins the native steps of the shell need on this platform, added to the app's builder. A phone: the system
+/// UNIFY-4: the Tauri add-ons the native steps of the shell need on this platform, added to the app's builder. A phone: the system
 /// picker (tauri-plugin-dialog) and opener (tauri-plugin-opener) behind `ShellHooks::pick` and `open_external`; the desktop needs
-/// none (rfd and the OS's default handler). Both programs call it, so neither names a platform's plugin itself.
-pub fn native_plugins<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
+/// none (rfd and the OS's default handler). Both programs call it, so neither names a platform's add-on itself.
+pub fn native_steps<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(bos_mobile)]
     let b = b.plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
     b

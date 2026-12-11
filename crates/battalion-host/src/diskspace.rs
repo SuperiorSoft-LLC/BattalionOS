@@ -47,7 +47,8 @@ mod tests {
 
     #[test]
     fn the_temp_folder_has_a_volume_with_free_bytes() {
-        let d = disk_space(&std::env::temp_dir()).expect("the temp dir has a volume");
+        let dir = crate::test_dir::TestDir::new("bos-diskspace");
+        let d = disk_space(&dir).expect("the temp dir has a volume");
         assert!(d.total > 0 && d.free <= d.total);
     }
 

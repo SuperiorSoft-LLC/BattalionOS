@@ -52,6 +52,10 @@ fn os_app_page_runs_the_migration_before_the_frame_gets_its_url() {
 
 #[test]
 fn the_phone_host_serves_the_same_os_app_page() {
+    // UNIFY-2: the phone builds its handler from the desktop's one list (`bos_handlers!(mobile, ..)`), so it serves os_app_page
+    // exactly when the list has it and `NOT_ON_MOBILE` does not.
     let android = read("../battalion-android/src/lib.rs");
-    assert!(android.contains("os_app_page,"), "the phone registers the desktop's os_app_page");
+    assert!(android.contains("bos_handlers!(") && android.contains("mobile,"), "the phone registers the desktop's one command list");
+    assert!(read("src/handlers.rs").contains("$crate::commands::os_app_page,"), "the list holds os_app_page");
+    assert!(!battalion_desktop::shell_lists::NOT_ON_MOBILE.iter().any(|(n, _)| *n == "os_app_page"), "os_app_page is served on the phone");
 }

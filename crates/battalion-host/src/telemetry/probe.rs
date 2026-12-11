@@ -26,7 +26,7 @@ impl Probe for NullProbe {
 
 /// The probe of this system.
 pub fn system_probe(clock_ticks: u64) -> Box<dyn Probe> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", bos_mobile))]
     {
         Box::new(linux::LinuxProbe::new(clock_ticks))
     }
@@ -35,7 +35,7 @@ pub fn system_probe(clock_ticks: u64) -> Box<dyn Probe> {
         let _ = clock_ticks;
         Box::new(windows::WindowsProbe::new())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    #[cfg(not(any(target_os = "linux", bos_mobile, windows)))]
     {
         let _ = clock_ticks;
         Box::new(NullProbe)
@@ -125,7 +125,7 @@ pub fn parse_vmrss(text: &str) -> Option<u64> {
     Some(kb.saturating_mul(super::BYTES_PER_KB))
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", bos_mobile))]
 mod linux {
     use super::*;
     use std::collections::HashMap;
@@ -320,7 +320,8 @@ mod windows {
         #[test]
         fn the_windows_probe_reads_this_machine_and_this_process() {
             let mut p = WindowsProbe::new();
-            let dir = std::env::temp_dir();
+            let td = crate::test_dir::TestDir::new("bos-probe");
+            let dir = td.to_path_buf();
             let first = p.host(&dir);
             assert!(first.mem_used.unwrap_or(0) > 0 && first.mem_avail.unwrap_or(0) > 0);
             assert!(first.disk_free.unwrap_or(0) > 0);
