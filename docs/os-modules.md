@@ -404,6 +404,16 @@ unverified, Q1). Desktop/PC: serves (journal on) and also runs rounds if it link
 independently, so the HTTP wire (`/v1/collections/...`) is the compatibility contract, not the module version: a module may add
 fields, never change their meaning, and `/v1/hello` advertises the collections capability as today.
 
+**As built (MOD-SYNC-1).** The compiled-in 1.0.0 is `collsync::module::Sync` (beside the engine it wraps, like `pcqueue.`'s
+`QueueModule`; a file under `modules/` may use only the bus). `modules::sync_slot(paths)` is ONE slot per home per process, so the
+shell (`Host::sync_bus`, over the dispatch, permission `os.sync`), the phone's JNI (`collsync_jni`), the PC's routes
+(`pcrepo/collections.rs`, now forwards to `sync.serve.{info,changes,heads,push,keep,resolve}`), the fs hook (`sync.local_change`) and
+the migration (`sync.migrate`) all reach the same version. Extra verbs beyond the list above: `sync.conflicts`,
+`sync.conflict_count`, `sync.deleted`, `sync.serve.info`. Swap at a round boundary: the slot's drain and queue wait are at least the
+new setting `sync.swapWaitMs` (default 120000), so a swap asked mid-round waits for it and new calls queue; a round longer than that
+fails the swap (`Drain`) and the old version finishes it. A PC route answers 503 while a call is refused `busy`. The module has no
+state (`export_state` empty, no state file): the journal and every bookkeeping file stay on disk. Tests: `tests/modules_sync.rs`.
+
 ### 14.6 Ticket breakdown (one implementation ticket per module or small group)
 
 Every ticket: local branch from the previous one in the series (starting at `os-modules-3`), SCOPED tests only (its new tests, the

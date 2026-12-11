@@ -464,7 +464,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
                 }
             }
         }
-        // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (pcsync::run_due).
+        // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
         let touched = if phone_scope_only() { crate::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
         let out = blocking(move || -> R<Value> {
             use battalion_host::fs::{Fs, UNWATCH, WATCH};
@@ -487,8 +487,15 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
             }
         })
         .await??;
-        for slug in &touched {
-            battalion_host::armory::pcsync::local_change(&host.paths, slug, battalion_host::collsync::now_ms());
+        // MOD-SYNC-1: marked through the `sync.` module (`sync.local_change`), not the engine.
+        // Off the async thread: a call that arrives during a swap of the module waits (queued) for it.
+        if !touched.is_empty() {
+            let bus = host.sync_bus();
+            tauri::async_runtime::spawn_blocking(move || {
+                for slug in &touched {
+                    let _ = bus.call("sync.local_change", json!({"slug": slug}));
+                }
+            });
         }
         if cmd == battalion_host::fs::WATCH {
             fs_poller(app, host.paths.clone());

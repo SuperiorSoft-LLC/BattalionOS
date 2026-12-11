@@ -21,6 +21,7 @@ mod keep;
 mod memory;
 mod migrate;
 mod rev;
+pub mod module;
 pub mod serve;
 pub mod synclog;
 #[cfg(test)]
@@ -63,6 +64,10 @@ pub struct Settings {
     pub retry_max_ms: u64,
     /// SYNC-LIVE-1: the lines kept in `logs/sync.log` (the activity list of Settings > Sync).
     pub log_lines: usize,
+    /// MOD-SYNC-1: a swap of the `sync.` module happens only at a round boundary. This is the longest the swap waits for a round
+    /// in flight to finish, and the longest a new round waits (queued) for that swap; past it the swap fails and the old version
+    /// keeps serving, or the queued call answers `busy`. The larger of this and `modules.drainMs` / `modules.swapWaitMs` applies.
+    pub swap_wait_ms: u64,
 }
 
 impl Default for Settings {
@@ -78,6 +83,7 @@ impl Default for Settings {
             retry_base_ms: 30_000,
             retry_max_ms: 15 * 60_000,
             log_lines: 200,
+            swap_wait_ms: 120_000,
         }
     }
 }

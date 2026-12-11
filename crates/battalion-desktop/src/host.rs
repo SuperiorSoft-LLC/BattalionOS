@@ -204,7 +204,9 @@ impl Host {
         let openwith = battalion_host::modules::openwith_slot(&paths);
         // MOD-SCHEDULE-1: `schedule.*` (a swappable module); the OS's one timer stays in `page_caps` and calls `schedule.due`.
         let schedule = battalion_host::modules::schedule_slot(&paths);
-        let slots = vec![notices, openwith.clone(), schedule];
+        // MOD-SYNC-1: collection sync (`sync.*`, a swappable module, the one slot of this home); every sync caller goes through it.
+        let sync = battalion_host::modules::sync_slot(&paths);
+        let slots = vec![notices, openwith.clone(), schedule, sync];
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &slots, &sup, &vault, &net_grants);
@@ -229,10 +231,33 @@ impl Host {
         out.map_err(|e| format!("{} [{}]", e.message, e.code))
     }
 
+    /// MOD-SYNC-1: the shell's way to the `sync.` module: over the OS bus as the OS (permission `os.sync`), or the slot itself when
+    /// the bus did not start. Cheap to clone into a blocking task.
+    pub fn sync_bus(&self) -> SyncBus {
+        SyncBus { dispatch: self.cap_dispatch(), paths: self.paths.clone() }
+    }
+
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
     pub fn with_first_run_plan(mut self, plan: &'static str) -> Host {
         self.first_run_plan = Some(plan);
         self
+    }
+}
+
+/// MOD-SYNC-1: see [`Host::sync_bus`].
+#[derive(Clone)]
+pub struct SyncBus {
+    dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
+    paths: Paths,
+}
+
+impl SyncBus {
+    pub fn call(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, battalion_host::caps::CapError> {
+        let me = battalion_host::collsync::module::os_caller();
+        match &self.dispatch {
+            Some(d) => d.call(&me, cmd, &args),
+            None => battalion_host::modules::sync_slot(&self.paths).call(&me, cmd, &args),
+        }
     }
 }
 
@@ -292,22 +317,22 @@ pub fn migrate_collections(paths: &Paths, id: &str, m: &Manifest) -> Vec<(String
     if declared.is_empty() {
         return Vec::new();
     }
-    let fs = match battalion_host::fs::Fs::open(paths) {
-        Ok(fs) => fs,
+    // MOD-SYNC-1: through the `sync.` module (`sync.migrate`), like every other sync step.
+    let run = match battalion_host::collsync::module::call(paths, "sync.migrate", serde_json::json!({"app": id, "declared": declared})) {
+        Ok(v) => v,
         Err(e) => {
-            battalion_host::oslog::line(format!("collections: migration skipped: {e}"));
+            battalion_host::oslog::line(format!("collections: migration skipped: {}", e.message));
             return Vec::new();
         }
     };
-    let run = battalion_host::collsync::migrate_app(paths, fs.root(), id, &declared);
-    for e in &run.errors {
+    for e in run["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
         battalion_host::oslog::line(format!("collections: migration {e}"));
     }
     let mut notices = Vec::new();
-    for o in &run.outcomes {
-        if let Some(text) = battalion_host::collsync::migration_notice(o) {
-            battalion_host::oslog::line(&text);
-            notices.push((format!("{} moved", o.title), text));
+    for o in run["outcomes"].as_array().into_iter().flatten() {
+        if let Some(text) = o["notice"].as_str() {
+            battalion_host::oslog::line(text);
+            notices.push((format!("{} moved", o["title"].as_str().unwrap_or("")), text.to_string()));
         }
     }
     notices

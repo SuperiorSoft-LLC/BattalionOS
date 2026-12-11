@@ -453,3 +453,10 @@ pub fn schedule_slot(paths: &Paths) -> Arc<Slot> {
     slot.persist(paths.module_state(schedule::PREFIX.trim_end_matches('.')));
     slot
 }
+
+/// MOD-SYNC-1: the `sync.` slot of this home (permission `os.sync`, held by the OS only): the compiled-in 1.0.0 over today's
+/// engine (`collsync::module`, beside the engine it wraps), one per home per process, so every caller reaches the same version. No state file: the bookkeeping
+/// stays on disk in the host's format and is never handed to a module.
+pub fn sync_slot(paths: &Paths) -> Arc<Slot> {
+    crate::collsync::module::slot(paths)
+}

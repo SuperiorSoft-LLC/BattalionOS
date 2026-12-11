@@ -35,8 +35,8 @@
 use super::server::{error, json, Body, Request, Response};
 use super::{approvals, notices, now_ms, PcRepo, Shared};
 use crate::collections::Collection;
-use crate::collsync::serve::{self, Served};
-use crate::collsync::{safe_slug, Doc, Push, SyncError};
+use crate::caps::CapError;
+use crate::collsync::{safe_slug, Doc, Push};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -292,9 +292,12 @@ fn not_found() -> Response {
     error(404, "not found")
 }
 
-fn sync_error(e: SyncError) -> Response {
-    match e {
-        SyncError::Bad(m) => error(400, &m),
+/// A `sync.serve.*` refusal as the route's answer: a broken rule is 400, a swap of the sync module in progress 503 (try
+/// again), anything else 500 (no detail leaves the PC).
+fn sync_error(e: CapError) -> Response {
+    match e.code.as_str() {
+        "bad" => error(400, &e.message),
+        "busy" => error(503, "the PC is updating its sync; try again"),
         _ => error(500, "the PC could not read or write the collection"),
     }
 }
@@ -320,9 +323,16 @@ impl Shared {
         self.registry().remove(slug).filter(|c| c.sync_wanted)
     }
 
-    fn with_collection<T>(&self, slug: &str, f: impl FnOnce(&mut Served) -> crate::collsync::Result<T>) -> crate::collsync::Result<T> {
-        let root = self.files_root().ok_or_else(|| SyncError::Bad("the Files root cannot be opened".into()))?;
-        serve::with(&self.paths, &root, slug, &crate::collsync::Settings::load(&self.paths), f)
+    /// MOD-SYNC-1: one `sync.serve.*` call on collection `slug`, through the `sync.` slot (the routes never call the engine).
+    fn serve(&self, verb: &str, slug: &str, mut args: serde_json::Value) -> Result<serde_json::Value, CapError> {
+        args["slug"] = slug.into();
+        crate::collsync::module::call(&self.paths, &format!("sync.serve.{verb}"), args)
+    }
+
+    /// The live record count and the journal's last sequence number of `slug`.
+    fn info(&self, slug: &str) -> Result<(u64, u64), CapError> {
+        let v = self.serve("info", slug, serde_json::json!({}))?;
+        Ok((v["count"].as_u64().unwrap_or(0), v["seq"].as_u64().unwrap_or(0)))
     }
 
     fn mark(&self, device: &str, slug: &str, seq: u64) {
@@ -354,7 +364,7 @@ impl Shared {
                 return Ok(cur.state.clone());
             }
         }
-        let records = self.with_collection(slug, |s| Ok(s.count() as u64)).unwrap_or(0);
+        let records = self.info(slug).map(|(n, _)| n).unwrap_or(0);
         let rid = new_rid();
         let now = now_ms();
         let consent = Consent { state: PENDING.into(), by: "phone".into(), at: now, app_id: app_id.clone(), rid: Some(rid.clone()), records };
@@ -448,7 +458,7 @@ impl Shared {
         }
         let mut sent = 0;
         for (slug, devices) in by_slug {
-            let Ok(seq) = self.with_collection(&slug, |s| Ok(s.seq())) else { continue };
+            let Ok((_, seq)) = self.info(&slug) else { continue };
             let title = registry.get(&slug).map(|c| c.title.clone()).unwrap_or_else(|| slug.clone());
             for d in devices {
                 let before = self.coll_seen.lock().unwrap().insert(&d, &slug, seq);
@@ -488,10 +498,10 @@ impl Shared {
                 match (m, *op) {
                     ("GET", "changes") => self.changes_route(device, slug, &req.query),
                     ("GET", "heads") => {
-                        let limit = param(&req.query, "limit").and_then(|l| l.parse().ok()).unwrap_or(u32::MAX);
+                        let limit = param(&req.query, "limit").and_then(|l| l.parse::<u32>().ok()).unwrap_or(u32::MAX);
                         let after = param(&req.query, "after").filter(|a| !a.is_empty());
-                        match self.with_collection(slug, |s| Ok(s.heads(after.as_deref(), limit))) {
-                            Ok(p) => json(200, serde_json::json!({"heads": p.heads, "after": p.after})),
+                        match self.serve("heads", slug, serde_json::json!({"after": after, "limit": limit})) {
+                            Ok(p) => json(200, serde_json::json!({"heads": p["heads"], "after": p["after"]})),
                             Err(e) => sync_error(e),
                         }
                     }
@@ -501,8 +511,8 @@ impl Shared {
                         let Some(docs) = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|v| v.get("docs").cloned()).and_then(|d| serde_json::from_value::<Vec<Doc>>(d).ok()) else {
                             return error(400, "send {\"docs\": [..]}");
                         };
-                        match self.with_collection(slug, |s| s.keep(device, &docs)) {
-                            Ok(n) => json(200, serde_json::json!({"kept": n})),
+                        match self.serve("keep", slug, serde_json::json!({"device": device, "docs": docs})) {
+                            Ok(v) => json(200, serde_json::json!({"kept": v["kept"]})),
                             Err(e) => sync_error(e),
                         }
                     }
@@ -511,8 +521,8 @@ impl Shared {
                         let (Some(id), Some(rev)) = (v.get("id").and_then(|x| x.as_str()), v.get("rev").and_then(|x| x.as_str())) else {
                             return error(400, "send {\"id\": \"...\", \"rev\": \"...\"}");
                         };
-                        match self.with_collection(slug, |s| s.resolve(device, id, rev)) {
-                            Ok(r) => json(200, serde_json::json!({"state": r.word()})),
+                        match self.serve("resolve", slug, serde_json::json!({"device": device, "id": id, "rev": rev})) {
+                            Ok(r) => json(200, serde_json::json!({"state": r["state"]})),
                             Err(e) => sync_error(e),
                         }
                     }
@@ -530,7 +540,7 @@ impl Shared {
         let mut out = Vec::new();
         for slug in slugs {
             let Some(c) = self.served(device, &slug) else { continue };
-            let Ok((count, seq)) = self.with_collection(&slug, |s| Ok((s.count(), s.seq()))) else { continue };
+            let Ok((count, seq)) = self.info(&slug) else { continue };
             let def = self.definition(&slug).map(|b| hash16(&b));
             out.push(serde_json::json!({"slug": slug, "title": c.title, "count": count, "journalSeq": seq, "definitionHash": def}));
         }
@@ -538,15 +548,16 @@ impl Shared {
     }
 
     fn changes_route(&self, device: &str, slug: &str, query: &str) -> Response {
-        let limit = param(query, "limit").and_then(|l| l.parse().ok()).unwrap_or(u32::MAX);
+        let limit = param(query, "limit").and_then(|l| l.parse::<u32>().ok()).unwrap_or(u32::MAX);
         let cursor = param(query, "cursor").filter(|c| !c.is_empty());
-        match self.with_collection(slug, |s| Ok((s.changes(cursor.as_deref(), limit)?, s.seq()))) {
-            Ok((page, seq)) => {
-                if !page.more && !page.reset {
+        match self.serve("changes", slug, serde_json::json!({"cursor": cursor, "limit": limit})) {
+            Ok(v) => {
+                let page = &v["page"];
+                if page["more"] != true && page["reset"] != true {
                     // This device has read through the journal: the watcher notices only what comes after.
-                    self.mark(device, slug, seq);
+                    self.mark(device, slug, v["seq"].as_u64().unwrap_or(0));
                 }
-                json(200, serde_json::to_value(&page).unwrap_or_default())
+                json(200, page.clone())
             }
             Err(e) => sync_error(e),
         }
@@ -561,17 +572,14 @@ impl Shared {
             return error(413, "too many items in one push; send at most sync.pageSize");
         }
         let seen = self.coll_seen.lock().unwrap().get(device, slug);
-        match self.with_collection(slug, |s| {
-            let before = s.seq();
-            let r = s.push(&items)?;
-            Ok((r, before, s.seq()))
-        }) {
-            Ok((results, before, after)) => {
+        match self.serve("push", slug, serde_json::json!({"items": items})) {
+            Ok(v) => {
+                let (before, after) = (v["before"].as_u64().unwrap_or(0), v["after"].as_u64().unwrap_or(0));
                 // The journal moved by this device's own push: no notice back to it for that (only when it was up to date).
                 if seen.is_some_and(|m| m >= before) {
                     self.mark(device, slug, after);
                 }
-                json(200, serde_json::json!({"results": results}))
+                json(200, serde_json::json!({"results": v["results"]}))
             }
             Err(e) => sync_error(e),
         }
