@@ -12,6 +12,7 @@ pub mod access;
 mod apps;
 pub mod armory_calls;
 pub mod badge;
+pub mod boot;
 mod cmds;
 pub mod events;
 pub mod frame_calls;

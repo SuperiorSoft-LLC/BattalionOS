@@ -1,0 +1,24 @@
+[package]
+name = "battalion-server"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "bos-server: the OS core with no window, served over HTTP and one WebSocket (/v1)"
+
+[[bin]]
+name = "bos-server"
+path = "src/main.rs"
+
+[dependencies]
+battalion-host = { path = "../battalion-host" }
+battalion-app-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# WEB-2: the request head of the gateway's own small HTTP/1.1 server (already in the tree through hyper).
+httparse = "1"
+# WEB-2: the /v1/ws frames on a std TcpStream (sync, one thread per connection, the gateway does the HTTP upgrade itself).
+tungstenite = "0.29"
+
+[dev-dependencies]
+tempfile = "3"
+regex = "1"

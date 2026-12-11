@@ -4,7 +4,7 @@ resolver = "2"
 # (SuperiorSoft-LLC/battalionos-services) and ship as an app's process part. SVC-APP-2: the generic tools an app builds on stay
 # here: the keystore (battalion-keystore) and the SSH transport (battalion-ssh), also served to apps as the OS's keystore.* and
 # ssh.* capabilities.
-members = ["crates/battalion-app-api", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-keystore", "crates/battalion-ssh", "crates/battalion-desktop", "crates/battalion-android", "fixtures/demo-app", "tools/fs-service"]
+members = ["crates/battalion-app-api", "crates/battalion-fs", "crates/battalion-host", "crates/battalion-keystore", "crates/battalion-ssh", "crates/battalion-desktop", "crates/battalion-android", "crates/battalion-server", "fixtures/demo-app", "tools/fs-service"]
 
 [workspace.package]
 version = "0.1.0"

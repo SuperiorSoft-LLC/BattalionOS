@@ -154,6 +154,12 @@ impl Event {
     pub fn for_app(&self, id: &str) -> bool {
         self.shell.is_none() && self.app.as_deref().is_none_or(|a| a == id)
     }
+
+    /// WEB-2: may the shell client on window (or connection) `label` hear it? A shell event for every window, or for this one;
+    /// never an app's event. The desktop's listener routes the same events to its webviews (`emit` / `emit_to`).
+    pub fn for_shell(&self, label: &str) -> bool {
+        self.shell.as_ref().is_some_and(|to| to.window.as_deref().is_none_or(|w| w == label))
+    }
 }
 
 /// WEB-1B: told every event as it is published (after it is in the log), on the publishing thread.

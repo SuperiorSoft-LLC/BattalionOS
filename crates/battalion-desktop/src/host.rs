@@ -4,7 +4,6 @@
 use crate::access::{app_label, APP_PREFIX};
 use crate::{events, serve::AppServer};
 use battalion_app_api::{Manifest, CONTRACT};
-use battalion_host::armory::Armory;
 use battalion_host::supervisor::platform_key;
 use battalion_host::{Paths, Supervisor};
 use std::collections::HashMap;
@@ -143,195 +142,59 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
     }
 }
 
-/// OS-GAP-NET-1: the capabilities an app's page reaches (`keystore.*`, `net.*`, `schedule.*`), the same on every device: the keystore
-/// unlocks only on the OS's own sheet, an origin is allowed only on the OS's own sheet, and the OS's one timer wakes the app.
-fn page_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
-    use battalion_host::caps::{KeystoreCap, UnlockPrompter};
-    use battalion_host::net::{NetCap, NetSettings, OriginPrompter};
-    use battalion_host::schedule::{ScheduleCap, ScheduleSettings, Schedules, Waker};
-    use std::sync::Arc;
-    let prompter: Arc<UnlockPrompter> = Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason));
-    let origin_prompter: Arc<OriginPrompter> = Arc::new(crate::commands::net_origin_prompt);
-    let schedules = Schedules::new(slots.iter().find(|s| s.prefix() == battalion_host::modules::schedule::PREFIX).cloned().expect("the schedule slot is registered"), ScheduleSettings::load(paths));
-    let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
-    schedules.start(waker);
-    let base: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
-        Arc::new(KeystoreCap::new(vault.clone(), Some(prompter)).with_signed_in(Arc::new(crate::commands::signed_in_uid))),
-        // OS-CAPS-2: `bodyFile` / `saveTo` stream from and to the app's own folder.
-        Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter)).with_files(paths.clone())),
-        Arc::new(ScheduleCap::new(schedules)),
-        Arc::new(battalion_host::tools::ToolsCap::new(paths.clone())),
-    ];
-    base.into_iter().chain(module_caps(paths, slots)).collect()
-}
-
 /// The key a module must verify under: the OS update key (a test build's replacement included). Empty when this build has none.
 fn os_module_key(paths: &Paths) -> String {
     crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default()
 }
 
-/// OS-MODULES-1: the OS notification store (`notices.*`, a swappable module) and the OS's own control of the module host
-/// (`modules.*`). The modules installed under `<home>/modules` are loaded here, off the UI thread's critical path, and a
-/// signature that does not verify under the OS key never loads.
-fn module_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>]) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
-    use battalion_host::modhost as boot;
-    use battalion_host::modules::SwapCap;
-    use std::sync::Arc;
-    let slots = slots.to_vec();
-    // MOD-HOSTCALL-1: one bus for every slot, set before any module file loads, bound to the dispatch once it exists (start_caps).
-    let bus = battalion_host::hostcall::HostBus::new(paths);
-    for s in &slots {
-        s.set_host(bus.clone());
-    }
-    let key = os_module_key(paths);
-    if !key.is_empty() {
-        // OS-MODULES-1 step 5: the signed modules this build carries (`bundled/modules/<id>/<version>`, packaging/build-modules.ps1) are
-        // laid down under <home>/modules first, each only if it verifies under the OS key; an installed version is left as it is.
-        if let Some(b) = bundled_dir().map(|d| d.join("modules")).filter(|d| d.is_dir()) {
-            for (label, r) in boot::lay_down_bundled_with(paths, &key, &b, &bus) {
-                battalion_host::oslog::line(format!("modules: bundled {label}: {}", r.map(|(i, v)| format!("installed {i} {v}")).unwrap_or_else(|e| format!("not installed ({e})"))));
-            }
-        }
-        for (id, v, r) in boot::boot(paths, &slots, &key) {
-            battalion_host::oslog::line(format!("modules: {id} {v}: {}", r.map(|s| format!("serving {s}")).unwrap_or_else(|e| format!("not loaded ({e})"))));
-        }
-    }
-    boot::watch(paths.clone(), slots.clone(), key.clone(), battalion_host::modules::ModuleSettings::load(paths).watch_ms);
-    // MOD-HOSTCALL-1: the module-only host caps (an app's manifest cannot name `pclink` or `syncfs`, so no app reaches them).
-    let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
-        Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key).with_bus(bus)),
-        Arc::new(battalion_host::hostcall::PclinkCap::new(paths.clone())),
-        Arc::new(battalion_host::hostcall::SyncfsCap::new(paths.clone())),
-    ];
-    caps.extend(slots.into_iter().map(|s| Arc::new(SwapCap(s)) as Arc<dyn battalion_host::caps::Capability>));
-    // test homes only (never the default home): modules.* / notices.* callable from a file, no GUI (modules.probeMs, default off)
-    boot::probe(paths.clone(), caps.clone(), battalion_host::modules::ModuleSettings::load(paths).probe_ms);
-    caps
-}
-
-/// SVC-APP-2: start the OS capabilities (`keystore.*`, `ssh.*`, the session events) and hand their url to every app started
-/// from now on. OS-GAP-NET-1: also `net.*` (origins the person allows, asked on the OS's own sheet) and `schedule.*` (the OS's one
-/// timer wakes the app); an app's page reaches `keystore.*`, `net.*` and `schedule.*` through the same dispatch (`os_frame_cap`).
+/// SVC-APP-2: the desktop's own capabilities, beside the shared ones `battalion_host::shell::boot` starts: `ssh.*` (OS-CAPS-2:
+/// transfers tell their app their progress, `ssh.progress`, on the same events) and BOS-TERM-1 `terminal.*` (an app's CLI or TUI in
+/// a BattalionOS terminal window, never an outside console). A phone has no process parts, so none.
 #[cfg(not(target_os = "android"))]
-fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
-    use battalion_host::caps::{CapsServer, CapsSettings, Dispatch, Events};
-    use std::sync::Arc;
-    let settings = CapsSettings::load(paths);
-    let mut caps = page_caps(paths, slots, vault, grants);
-    let events = Events::new(settings.max_events);
-    // OS-CAPS-2: transfers tell their app their progress (`ssh.progress`) on the same events.
-    caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths)).with_events(events.clone())));
-    // BOS-TERM-1: `terminal.*` (permission `terminal`): an app's CLI or TUI in a BattalionOS terminal window, never an outside console.
-    caps.push(Arc::new(crate::terminal_win::capability(paths)));
-    match CapsServer::start(paths.clone(), Dispatch::new(caps, events), settings) {
-        Ok(s) => {
-            sup.set_os_url(Some(s.url().to_string()));
-            let d = s.dispatch();
-            bind_module_bus(slots, &d);
-            (Some(s), Some(d))
-        }
-        Err(e) => {
-            eprintln!("capabilities: the OS capability server did not start ({e}); apps run without keystore.* and ssh.*");
-            (None, None)
-        }
-    }
+fn desktop_caps() -> Option<battalion_host::shell::boot::ExtraCaps> {
+    Some(Box::new(|paths: &Paths, vault: &battalion_host::keyvault::KeyVault, events: &std::sync::Arc<battalion_host::caps::Events>| {
+        vec![
+            std::sync::Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths)).with_events(events.clone())) as std::sync::Arc<dyn battalion_host::caps::Capability>,
+            std::sync::Arc::new(crate::terminal_win::capability(paths)),
+        ]
+    }))
 }
 
-/// PHONE-PICKER-BUG-1 add-on: a phone's apps are pages only (no process parts), so no capability server: the pages' capabilities
-/// (`page_caps`) behind a dispatch of their own, reached through `os_frame_cap` like on the desktop.
 #[cfg(target_os = "android")]
-fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
-    use battalion_host::caps::{CapsSettings, Dispatch, Events};
-    let settings = CapsSettings::load(paths);
-    let d = std::sync::Arc::new(Dispatch::new(page_caps(paths, slots, vault, grants), Events::new(settings.max_events)));
-    bind_module_bus(slots, &d);
-    (None, Some(d))
-}
-
-/// MOD-HOSTCALL-1: the modules' host calls go to this dispatch from now on (before it, they answer `unavailable`).
-fn bind_module_bus(slots: &[std::sync::Arc<battalion_host::modules::Slot>], d: &std::sync::Arc<battalion_host::caps::Dispatch>) {
-    if let Some(bus) = slots.first().and_then(|s| s.host()) {
-        bus.bind(d);
-    }
-}
-
-/// OS-BIN-1: at start, off the UI thread: the OS tools folder follows every app's current version (`tools::sync_all`), and the
-/// user PATH agrees with `path.outsideTerminals` (`userpath::reconcile`). A failure is logged; the OS starts either way.
-fn start_tools(paths: &Paths) {
-    let paths = paths.clone();
-    let _ = std::thread::Builder::new().name("bos-tools".into()).spawn(move || {
-        let _ = std::fs::create_dir_all(paths.bin());
-        for (id, e) in battalion_host::tools::sync_all(&paths, &battalion_host::supervisor::platform_key()) {
-            battalion_host::oslog::line(format!("tools: {id}: {e}"));
-        }
-        if let Some(store) = battalion_host::userpath::system() {
-            if let Err(e) = battalion_host::userpath::reconcile(&paths, store.as_ref()) {
-                battalion_host::oslog::line(format!("tools: the user PATH could not be checked: {e}"));
-            }
-        }
-    });
-}
-
-/// UR-4/UR-7: the principal and lock of a start. Login off: `login.defaultUser` by `auto` (the desktop is a local transport),
-/// unlocked, exactly as before. Login on: the session starts locked and the login window signs the person in (main.rs opens it).
-/// A damaged `etc/users.json` signs the owner in, says so in the OS log, and is never replaced.
-fn sign_in_at_start(paths: &Paths) -> (battalion_host::Principal, battalion_host::auth::SessionLock) {
-    let (who, lock, note) = battalion_host::auth::start(paths);
-    if let Some(n) = note {
-        battalion_host::oslog::line(format!("sign-in at start: {n}"));
-    }
-    crate::access::set_shell_locked(lock.locked());
-    (who, lock)
+fn desktop_caps() -> Option<battalion_host::shell::boot::ExtraCaps> {
+    None
 }
 
 impl Host {
     /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
     /// Armory judges each app's `minOs` and APP-COMPAT-1 `engines.battalionos` against it.
+    ///
+    /// WEB-2: the core starts through `battalion_host::shell::boot`, the one start sequence the server (`bos-server`) shares; the
+    /// desktop adds its windows, its own capabilities (`desktop_caps`), its prompters (the sheets of its main window) and its hooks.
     pub fn new(paths: Paths, os_version: &str) -> Host {
-        // PHONE-SYNC-LIVE-1: every call to a paired PC names this build (X-Battalion-Client), so the PC can tell which phone calls.
-        battalion_host::armory::pcsource::set_client_version(os_version);
-        let sup = Supervisor::new(paths.clone());
-        let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
-        let (who, login) = sign_in_at_start(&paths);
-        let session = battalion_host::Session::new(who);
-        let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), os_version));
-        // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
-        // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
-        if let Some(f) = crate::osupdate::feed() {
-            armory.trust_os_key(&f.pubkey);
-        }
+        use battalion_host::shell::boot::{boot, Boot, Prompts};
+        use std::sync::Arc;
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
-        let pc_repo = std::sync::Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone()));
-        // COLL-SYNC-4: the collections the installed apps declare, read fresh whenever the share server needs them.
-        let reg = armory.clone();
-        pc_repo.set_collections_source(std::sync::Arc::new(move || reg.collections().unwrap_or_default()));
-        // OS-MODULES-1: the OS notification store; every notice the PC queue takes is mirrored into it.
-        let notices = battalion_host::modules::notices_slot(&paths);
-        pc_repo.mirror_notices_to(notices.clone());
-        // MOD-OPENWITH-1: "open with" (`openwith.*`, a swappable module); the shell reaches it through `Host::openwith`.
-        let openwith = battalion_host::modules::openwith_slot(&paths);
-        // MOD-SCHEDULE-1: `schedule.*` (a swappable module); the OS's one timer stays in `page_caps` and calls `schedule.due`.
-        let schedule = battalion_host::modules::schedule_slot(&paths);
-        // MOD-SYNC-1: collection sync (`sync.*`, a swappable module, the one slot of this home); every sync caller goes through it.
-        let sync = battalion_host::modules::sync_slot(&paths);
-        // MOD-PCNOTICES-2: the phone's fetch/ack of PC notices (`pcnotices.*`, a swappable module, the one slot of this home).
-        let pcnotices = battalion_host::armory::pcnotices::slot(&paths);
-        let slots = vec![notices, openwith.clone(), schedule, sync, pcnotices];
-        // MOD-CATALOG-2: the `catalog.` slot with the means to fetch and swap modules from the feeds (`armory.moduleFeeds`, data).
-        let (catalog, slots) = battalion_host::armory::catalogmod::wire(&paths, &slots, &os_module_key(&paths));
-        let vault = battalion_host::keyvault::KeyVault::open(&paths);
-        let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
-        let (caps, cap_dispatch) = start_caps(&paths, &slots, &sup, &vault, &net_grants);
-        // MOD-CATALOG-2: the bundled modules are laid down by now (`start_caps`); the feeds are synced in the background, once at
-        // start and then on the auto-update timer (`Host::sync_modules`); start-up does not wait for it.
-        battalion_host::armory::catalogmod::sync_in_background(catalog.clone(), "start");
-        start_tools(&paths);
-        // WEB-1: the shell's events are the OS's one event log (the dispatch's); a host whose dispatch did not start keeps its own.
-        let events = cap_dispatch.as_ref().map(|d| d.events()).unwrap_or_else(|| battalion_host::caps::Events::new(battalion_host::caps::CapsSettings::load(&paths).max_events));
-        let core = battalion_host::shell::ShellCore::new(battalion_host::shell::CoreParts { paths, sup, sups, session, login, auth: battalion_host::auth::Providers::shipped(), armory, pc_repo, vault, cap_dispatch, net_grants, openwith, catalog });
-        let shell = battalion_host::shell::ShellApi::new(core, events, Box::new(DesktopHooks));
-        Host { shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), os_update: Default::default(), caps }
+        let prompts = Prompts {
+            keystore: Some(Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason))),
+            origin: Some(Arc::new(crate::commands::net_origin_prompt)),
+            waker: Some(Arc::new(crate::commands::app_wake)),
+            signed_in: Some(Arc::new(crate::commands::signed_in_uid)),
+        };
+        let booted = boot(
+            paths.clone(),
+            Boot {
+                os_version: os_version.to_string(),
+                module_key: os_module_key(&paths),
+                trust_os_key: crate::osupdate::feed().map(|f| f.pubkey.clone()),
+                serve_caps: !cfg!(target_os = "android"),
+                extra_caps: desktop_caps(),
+                prompts,
+                hooks: Box::new(DesktopHooks),
+            },
+        );
+        Host { shell: booted.shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), os_update: Default::default(), caps: booted.caps }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
