@@ -26,6 +26,7 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_fs_info", os_fs_info),
     ("os_frame_store", os_frame_store),
     ("os_catalog", os_catalog),
+    ("os_platform", os_platform),
     ("os_take_open_request", os_take_open_request),
     ("os_take_os_notices", os_take_os_notices),
     ("os_login_status", os_login_status),
@@ -229,6 +230,13 @@ fn os_frame_cap(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     // UR-FIX-2: a page calls as the signed-in user (their vault, Files, ssh keys), as their process part does.
     let caller = crate::caps::Caller { id, permissions, user };
     Ok(dispatch.page_call(&caller, &cmd, &args).map_err(|e| format!("{} [{}]", e.message, e.code))?)
+}
+
+/// UNIFY-2: the host's kind for every client (split from the desktop's `os_window_info`, which keeps the calling window's label):
+/// `{platform, features, dev, groupWindows}`. Any known window may ask (the login window too, while the session is locked).
+fn os_platform(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    super::access::caller_of(&ctx.label)?;
+    Ok(super::platform::platform_json(api.hooks().host_kind(), &api.core.paths))
 }
 
 fn os_take_open_request(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {

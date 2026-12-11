@@ -19,11 +19,13 @@ pub mod events;
 pub mod frame_calls;
 mod frame_fs;
 pub mod manifest;
+pub mod platform;
 pub mod win_calls;
 mod win_cmds;
 pub mod windows;
 
 pub use win_cmds::DEFAULT_SURFACE;
+pub use platform::HostKind;
 
 pub use apps::{bundled_dir, change_of, os_notice, phone_notice, set_bundled_dir, Change, NetOriginRequest};
 
@@ -107,6 +109,11 @@ pub enum SourcesChanged {
 /// ([`ShellApi::emit`]), never a hook; a hook is only the host's own surfaces.
 pub trait ShellHooks: Send + Sync {
     fn sources_changed(&self, _why: SourcesChanged) {}
+    /// UNIFY-2: what kind of host this is; `os_platform` answers its platform and features from it. Default: a server (a host with
+    /// none of the native parts serves browsers).
+    fn host_kind(&self) -> platform::HostKind {
+        platform::HostKind::Server
+    }
     /// A prompt needs the person: the shell comes to the front (the desktop builds its main window again when it runs in the
     /// background).
     fn bring_to_front(&self) {}

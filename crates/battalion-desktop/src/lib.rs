@@ -9,6 +9,7 @@ pub mod armory_calls;
 pub mod badge;
 pub mod events;
 pub mod frame_calls;
+pub mod handlers;
 pub mod home_guard;
 pub mod instance;
 pub mod launch;
@@ -31,6 +32,8 @@ pub mod windows;
 
 #[cfg(feature = "gui")]
 pub mod auto_update;
+#[cfg(feature = "gui")]
+pub mod boot;
 #[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]

@@ -191,14 +191,15 @@ path leaves the folder (symlink, junction), checks the `Host` header (rebinding)
 
 `capabilities/main.json` (label `main`): every command. `capabilities/app.json` (label `app-*`, remote
 URL `http://127.0.0.1:*/*`): `os_window_info`, `os_app_status`, `os_app_health`, `os_close_app_window`, `os_badge`, `os_show_desktop`.
-`capabilities/login.json` (label `login`): `os_window_info`, `os_login_done`, `os_login_users`, `os_login_submit`, `os_login_guest`.
+`capabilities/login.json` (label `login`): `os_window_info`, `os_platform`, `os_login_done`, `os_login_users`, `os_login_submit`, `os_login_guest`.
 Every command checks the label again in Rust: an `app-a` window cannot act on app `b`.
 
 ## Commands (all `async`; blocking work runs on a blocking thread; errors are strings)
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_window_info` | | any | `{label, app, dev, platform, groupWindows}` (`app` is the id or null; `platform` is the host OS, e.g. `windows`, `android`: the shell's layout; `groupWindows` is `bos.taskbar.groupWindows`, os.json `{"taskbar": {"groupWindows": false}}`, default true: the taskbar groups an app's windows under its button) |
+| `os_window_info` | | any | `{label, app}` (`app` is the id or null). UNIFY-2: the platform fields moved to `os_platform` |
+| `os_platform` | | main, login | `{platform, features, dev, groupWindows}`, answered by the host for every client (a shell table command, so a server answers it over `/v1/ws` too; UNIFY-2). `platform` is the host OS (`windows`, `linux`, `macos`, `android`, `ios`) or `server`: the shell's layout (a server's browsers pick theirs from the user agent); `features` is the host kind's list (`battalion_host::shell::platform`: desktop `osUpdate tray openWith localRepos pcLink nativeDialogs nativeWindows terminal`, phone `osUpdate openWith pcLink`, server none), a screen hides what is absent; `dev` is true in a developer build; `groupWindows` is `bos.taskbar.groupWindows`, os.json `{"taskbar": {"groupWindows": false}}`, default true: the taskbar groups an app's windows under its button |
 | `os_main_inset` | | main | `{top, right, bottom, left}` (BOS-LAYOUT-1: logical px the maximized OS window's client area reaches past its monitor's work area; the shell pads itself by this so its taskbar stays on screen above the Windows taskbar; all 0 when not maximized. BOS-TASKBAR-GAP-1: measured on the client area, which tao already fits to the work area, so normally all 0; the outer rect's resize frame is not counted, it left a strip under the taskbar) |
 | `os_list_apps` | | main | `[{id, version, state, channel, name, icon, available, previous, manager}]` (`manager`, BOS-ARMORY-APP-1: the app holds `armory.manage`): `name` from the installed manifest; `icon` its icon file as a `data:` URL (null when there is none, it is over 256 KiB or it is not a png, svg, jpg, webp, gif or ico); `available` the newer version the last feed read offered, or null (no network at this call); `previous` the version a rollback goes back to, or null. APP-COMPAT-1: `compat` of the installed version (`legacy` = it declares no `requires`/`engines`: show a muted "no compatibility info"), `needs` ("Needs bos.net 2.0.0": a newer version is offered that this OS cannot run; `available` is then null), `origin` (where the installed version came from). OS-CLI-ONLY-1: `toolOnly` = tools only, no window or process (no desktop icon, nothing to open) |
 | `os_app_status` | `id` | main, `app-<id>` | `{id, state, pid, url, paused, restarts, lastError}` |
@@ -891,6 +892,6 @@ No commands; what a start, an update and a crash do, so nobody ever needs a rein
 
 ## Developer builds (BOS-31)
 
-A build with the cargo feature `dev` (never a release build) adds: `os_window_info` answers `dev: true`; the event `os://dev-app` (`{id, status: started|restarted|failed, ms?, error?}`); and
+A build with the cargo feature `dev` (never a release build) adds: `os_platform` answers `dev: true`; the event `os://dev-app` (`{id, status: started|restarted|failed, ms?, error?}`); and
 the command line `--dev-app <folder> [--dev-url <loopback url>]`. No command is added. See [apps/create.md](apps/create.md#develop-with-live-reload).
 PERSONAL-APPS-1: a developer build also runs the inbox's dev ops (`install`, `update`, `rollback`, `uninstall`, `open`; `bos-app`, `scripts/bos-dev.ps1 -Install`) with no prompt; a release build refuses them. See [apps/personal-apps.md](apps/personal-apps.md).

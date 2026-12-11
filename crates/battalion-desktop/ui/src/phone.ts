@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-// AND-UI-1: the same shell on a phone. The host says which platform it runs on (os_window_info `platform`, Rust's
-// std::env::consts::OS); the user agent is only a fallback when the host is too old to say. A phone layout has no window buttons,
+// AND-UI-1: the same shell on a phone. The host says which platform it runs on (UNIFY-2: os_platform `platform`, Rust's
+// std::env::consts::OS); the user agent decides only when the host says nothing, or is a server (whose browsers are on any device). A phone layout has no window buttons,
 // opens with one tap, shows apps full screen with the taskbar as the switcher, and the back gesture goes back to the desktop.
 import { useEffect, useRef } from "react";
 
 export type Layout = "desktop" | "phone";
 
 const PHONE_PLATFORMS = ["android", "ios"];
+/** UNIFY-2: a server's `platform`; it says nothing of the browser's own device. */
+const SERVER_PLATFORM = "server";
 
-/** The layout for a host platform; with no platform from the host, the user agent decides (Android or iPhone is a phone). */
+/** The layout for a host platform; with no platform from the host (or a server's), the user agent decides (Android or iPhone is a phone). */
 export function layoutFor(platform: string | null | undefined, userAgent = ""): Layout {
-  if (platform) return PHONE_PLATFORMS.includes(platform.toLowerCase()) ? "phone" : "desktop";
+  if (platform && platform !== SERVER_PLATFORM) return PHONE_PLATFORMS.includes(platform.toLowerCase()) ? "phone" : "desktop";
   return /Android|iPhone/i.test(userAgent) ? "phone" : "desktop";
 }
 

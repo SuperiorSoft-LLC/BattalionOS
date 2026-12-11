@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // WEB-4: webOs over a mocked socket (call, error code, event, reconnect with resume), and the one-file rule for `__TAURI__`.
 import { describe, expect, it } from "vitest";
-import { createWebOs, pickOs, SERVER_FEATURES } from "../src/os";
+import { createWebOs, pickOs } from "../src/os";
 import { CallError, createWebTransport, type SocketLike, type WebAuth } from "../src/webTransport";
 
 class FakeSocket implements SocketLike {
@@ -107,9 +107,16 @@ describe("webOs over a socket", () => {
     expect(FakeSocket.all).toHaveLength(1);
   });
 
-  it("answers the server platform with no refused feature, and has no native window", async () => {
+  it("asks the server for its platform (UNIFY-2: os_platform, no list in the client), and has no native window", async () => {
+    fresh();
     const os = createWebOs({ location: loc(), auth: auth(), socket: (u) => new FakeSocket(u) });
-    expect(await os.platform()).toEqual({ platform: "server", features: SERVER_FEATURES });
+    const p = os.platform();
+    const s = FakeSocket.all[0]!;
+    s.open();
+    await tick();
+    expect(s.sent[0]).toMatchObject({ cmd: "os_platform" });
+    s.push({ id: s.sent[0]!.id, ok: true, value: { platform: "server", features: [], dev: false, groupWindows: true } });
+    expect(await p).toEqual({ platform: "server", features: [] });
     expect(await os.currentWindow().isMaximized()).toBe(false);
   });
 

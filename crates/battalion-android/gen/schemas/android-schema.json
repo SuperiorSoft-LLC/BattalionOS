@@ -219,6 +219,18 @@
           "markdownDescription": "Enables the os_armory_repair command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_auto_update_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-auto-update-get",
+          "markdownDescription": "Enables the os_auto_update_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_auto_update_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-auto-update-set",
+          "markdownDescription": "Enables the os_auto_update_set command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_badge command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-badge",
@@ -417,6 +429,12 @@
           "markdownDescription": "Enables the os_fs_info command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_guest_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-guest-set",
+          "markdownDescription": "Enables the os_guest_set command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_install_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-install-app",
@@ -495,10 +513,52 @@
           "markdownDescription": "Enables the os_local_repos command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-lock",
+          "markdownDescription": "Enables the os_lock command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_login_done command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-login-done",
           "markdownDescription": "Enables the os_login_done command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_guest command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-guest",
+          "markdownDescription": "Enables the os_login_guest command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-password-set",
+          "markdownDescription": "Enables the os_login_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-set",
+          "markdownDescription": "Enables the os_login_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-status",
+          "markdownDescription": "Enables the os_login_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_submit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-submit",
+          "markdownDescription": "Enables the os_login_submit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_login_users command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-login-users",
+          "markdownDescription": "Enables the os_login_users command without any pre-configured scope."
         },
         {
           "description": "Enables the os_main_inset command without any pre-configured scope.",
@@ -589,6 +649,18 @@
           "type": "string",
           "const": "allow-os-pc-auto-update",
           "markdownDescription": "Enables the os_pc_auto_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_collection_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-collection-answer",
+          "markdownDescription": "Enables the os_pc_collection_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_pc_collection_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-pc-collection-requests",
+          "markdownDescription": "Enables the os_pc_collection_requests command without any pre-configured scope."
         },
         {
           "description": "Enables the os_pc_pair command without any pre-configured scope.",
@@ -693,6 +765,12 @@
           "markdownDescription": "Enables the os_personal_requests command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_platform command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-platform",
+          "markdownDescription": "Enables the os_platform command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_remove_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-remove-app",
@@ -759,6 +837,66 @@
           "markdownDescription": "Enables the os_switch_app_source command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_sync_conflicts command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-conflicts",
+          "markdownDescription": "Enables the os_sync_conflicts command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_consent command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-consent",
+          "markdownDescription": "Enables the os_sync_consent command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_deleted command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-deleted",
+          "markdownDescription": "Enables the os_sync_deleted command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_now command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-now",
+          "markdownDescription": "Enables the os_sync_now command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_resolve command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-resolve",
+          "markdownDescription": "Enables the os_sync_resolve command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-restore",
+          "markdownDescription": "Enables the os_sync_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-set",
+          "markdownDescription": "Enables the os_sync_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_set_share command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-set-share",
+          "markdownDescription": "Enables the os_sync_set_share command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_sheet command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-sheet",
+          "markdownDescription": "Enables the os_sync_sheet command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_sync_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-sync-status",
+          "markdownDescription": "Enables the os_sync_status command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_take_first_run_notice command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-take-first-run-notice",
@@ -775,6 +913,30 @@
           "type": "string",
           "const": "allow-os-take-os-notices",
           "markdownDescription": "Enables the os_take_os_notices command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_clear command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-clear",
+          "markdownDescription": "Enables the os_telemetry_clear command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-get",
+          "markdownDescription": "Enables the os_telemetry_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_range command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-range",
+          "markdownDescription": "Enables the os_telemetry_range command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-set",
+          "markdownDescription": "Enables the os_telemetry_set command without any pre-configured scope."
         },
         {
           "description": "Enables the os_term_attach command without any pre-configured scope.",
@@ -847,6 +1009,48 @@
           "type": "string",
           "const": "allow-os-update-state",
           "markdownDescription": "Enables the os_update_state command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-add",
+          "markdownDescription": "Enables the os_users_add command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_backup_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-backup-delete",
+          "markdownDescription": "Enables the os_users_backup_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_backups_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-backups-list",
+          "markdownDescription": "Enables the os_users_backups_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-list",
+          "markdownDescription": "Enables the os_users_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-password-set",
+          "markdownDescription": "Enables the os_users_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-remove",
+          "markdownDescription": "Enables the os_users_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_users_set_role command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-users-set-role",
+          "markdownDescription": "Enables the os_users_set_role command without any pre-configured scope."
         },
         {
           "description": "Enables the os_win_close command without any pre-configured scope.",
@@ -949,6 +1153,18 @@
           "type": "string",
           "const": "deny-os-armory-repair",
           "markdownDescription": "Denies the os_armory_repair command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_auto_update_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-auto-update-get",
+          "markdownDescription": "Denies the os_auto_update_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_auto_update_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-auto-update-set",
+          "markdownDescription": "Denies the os_auto_update_set command without any pre-configured scope."
         },
         {
           "description": "Denies the os_badge command without any pre-configured scope.",
@@ -1149,6 +1365,12 @@
           "markdownDescription": "Denies the os_fs_info command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_guest_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-guest-set",
+          "markdownDescription": "Denies the os_guest_set command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_install_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-install-app",
@@ -1227,10 +1449,52 @@
           "markdownDescription": "Denies the os_local_repos command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-lock",
+          "markdownDescription": "Denies the os_lock command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_login_done command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-login-done",
           "markdownDescription": "Denies the os_login_done command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_guest command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-guest",
+          "markdownDescription": "Denies the os_login_guest command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-password-set",
+          "markdownDescription": "Denies the os_login_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-set",
+          "markdownDescription": "Denies the os_login_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-status",
+          "markdownDescription": "Denies the os_login_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_submit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-submit",
+          "markdownDescription": "Denies the os_login_submit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_login_users command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-login-users",
+          "markdownDescription": "Denies the os_login_users command without any pre-configured scope."
         },
         {
           "description": "Denies the os_main_inset command without any pre-configured scope.",
@@ -1321,6 +1585,18 @@
           "type": "string",
           "const": "deny-os-pc-auto-update",
           "markdownDescription": "Denies the os_pc_auto_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_collection_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-collection-answer",
+          "markdownDescription": "Denies the os_pc_collection_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_pc_collection_requests command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-pc-collection-requests",
+          "markdownDescription": "Denies the os_pc_collection_requests command without any pre-configured scope."
         },
         {
           "description": "Denies the os_pc_pair command without any pre-configured scope.",
@@ -1425,6 +1701,12 @@
           "markdownDescription": "Denies the os_personal_requests command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_platform command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-platform",
+          "markdownDescription": "Denies the os_platform command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_remove_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-remove-app",
@@ -1491,6 +1773,66 @@
           "markdownDescription": "Denies the os_switch_app_source command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_sync_conflicts command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-conflicts",
+          "markdownDescription": "Denies the os_sync_conflicts command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_consent command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-consent",
+          "markdownDescription": "Denies the os_sync_consent command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_deleted command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-deleted",
+          "markdownDescription": "Denies the os_sync_deleted command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_now command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-now",
+          "markdownDescription": "Denies the os_sync_now command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_resolve command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-resolve",
+          "markdownDescription": "Denies the os_sync_resolve command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-restore",
+          "markdownDescription": "Denies the os_sync_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-set",
+          "markdownDescription": "Denies the os_sync_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_set_share command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-set-share",
+          "markdownDescription": "Denies the os_sync_set_share command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_sheet command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-sheet",
+          "markdownDescription": "Denies the os_sync_sheet command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_sync_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-sync-status",
+          "markdownDescription": "Denies the os_sync_status command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_take_first_run_notice command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-take-first-run-notice",
@@ -1507,6 +1849,30 @@
           "type": "string",
           "const": "deny-os-take-os-notices",
           "markdownDescription": "Denies the os_take_os_notices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_clear command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-clear",
+          "markdownDescription": "Denies the os_telemetry_clear command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-get",
+          "markdownDescription": "Denies the os_telemetry_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_range command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-range",
+          "markdownDescription": "Denies the os_telemetry_range command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-set",
+          "markdownDescription": "Denies the os_telemetry_set command without any pre-configured scope."
         },
         {
           "description": "Denies the os_term_attach command without any pre-configured scope.",
@@ -1579,6 +1945,48 @@
           "type": "string",
           "const": "deny-os-update-state",
           "markdownDescription": "Denies the os_update_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-add",
+          "markdownDescription": "Denies the os_users_add command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_backup_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-backup-delete",
+          "markdownDescription": "Denies the os_users_backup_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_backups_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-backups-list",
+          "markdownDescription": "Denies the os_users_backups_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-list",
+          "markdownDescription": "Denies the os_users_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_password_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-password-set",
+          "markdownDescription": "Denies the os_users_password_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-remove",
+          "markdownDescription": "Denies the os_users_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_users_set_role command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-users-set-role",
+          "markdownDescription": "Denies the os_users_set_role command without any pre-configured scope."
         },
         {
           "description": "Denies the os_win_close command without any pre-configured scope.",

@@ -3,7 +3,7 @@
   "description": "The OS shell: every os_* command.",
   "windows": ["main"],
   "permissions": [
-    "allow-os-window-info", "allow-os-main-inset", "allow-os-list-apps", "allow-os-app-status", "allow-os-app-health",
+    "allow-os-window-info", "allow-os-platform", "allow-os-main-inset", "allow-os-list-apps", "allow-os-app-status", "allow-os-app-health",
     "allow-os-start-app", "allow-os-stop-app", "allow-os-open-app-window", "allow-os-close-app-window",
     "allow-os-catalog", "allow-os-install-app", "allow-os-open-login", "allow-os-lock", "allow-os-login-status", "allow-os-login-set", "allow-os-login-password-set",
     "allow-os-users-list", "allow-os-users-add", "allow-os-users-remove", "allow-os-users-set-role", "allow-os-users-password-set", "allow-os-guest-set", "allow-os-users-backups-list", "allow-os-users-backup-delete",

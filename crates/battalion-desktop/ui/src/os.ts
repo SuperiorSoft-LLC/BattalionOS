@@ -387,20 +387,26 @@ export type HostWindow = TauriWindow;
 
 /** BOS-31: a developer build says so (the window mark), and reports its dev apps' reloads and load failures. Absent in a release build. */
 export interface DevAppEvent { id: string; status: "started" | "restarted" | "failed"; ms?: number; error?: string }
-/** REF-UI-6: the one reader of `os_window_info`. Never throws: no host (a browser, a test) or a refused call reads as `{}`. */
-export interface WindowInfo { dev?: boolean; groupWindows?: boolean; platform?: string }
-export const windowInfo = (): Promise<WindowInfo> => {
+/** UNIFY-2: the host's answer for every client (`os_platform`, the shell table): the platform it runs on (`windows`, `android`,
+ * ..., or `server`), the features it has, the dev mark (BOS-31) and the taskbar setting `groupWindows` (WM-3). The same call on
+ * the desktop, the phone and a server: no client keeps a feature list of its own. */
+export interface HostPlatform { platform?: string; features?: string[]; dev?: boolean; groupWindows?: boolean }
+const readPlatform = (invoke: (cmd: string) => Promise<unknown>): Promise<HostPlatform> => {
   try {
-    return call<WindowInfo | null>("os_window_info").then((r) => r ?? {}, () => ({}));
+    return invoke("os_platform").then((r) => (r ?? {}) as HostPlatform, () => ({}));
   } catch {
     return Promise.resolve({});
   }
 };
-export const devMark = (): Promise<boolean> => windowInfo().then((r) => r.dev === true);
+/** The one reader of `os_platform`. Never throws: no host (a test) or a refused call reads as `{}`. */
+export const platformInfo = (): Promise<HostPlatform> => readPlatform((cmd) => call(cmd));
+/** WEB-4: the `Os.platform()` answer from the host's; a host that does not answer has no feature. */
+const toPlatformInfo = (p: HostPlatform): PlatformInfo => ({ platform: p.platform ?? "unknown", features: p.features ?? [] });
+export const devMark = (): Promise<boolean> => platformInfo().then((r) => r.dev === true);
 /** WM-3: the setting `bos.taskbar.groupWindows` (os.json `{"taskbar": {"groupWindows": false}}`); true unless the host says false. */
-export const taskbarGroupWindows = (): Promise<boolean> => windowInfo().then((r) => r.groupWindows !== false);
-/** AND-UI-1: the platform the host runs on (`android`, `windows`, ...), or null when the host does not say (or is absent). */
-export const hostPlatform = (): Promise<string | null> => windowInfo().then((r) => r.platform ?? null);
+export const taskbarGroupWindows = (): Promise<boolean> => platformInfo().then((r) => r.groupWindows !== false);
+/** AND-UI-1: the platform the host runs on (`android`, `windows`, ..., `server`), or null when the host does not say (or is absent). */
+export const hostPlatform = (): Promise<string | null> => platformInfo().then((r) => r.platform ?? null);
 export const onDevApp = (cb: (e: DevAppEvent) => void): (() => void) => {
   const sub = tauri().event.listen("os://dev-app", (e) => cb(e.payload as DevAppEvent));
   return () => void sub.then((off) => off());
@@ -409,14 +415,11 @@ export const onDevApp = (cb: (e: DevAppEvent) => void): (() => void) => {
 /** OS-NOTIFY-1: an app's notice as the host tells the shell (`os://os-notice`); `app` is the app's name. */
 export type OsNoticeIn = { id: string; app: string; title: string; text: string; tag: string | null; route: string | null };
 
-/** Every feature the desktop host has; the server host answers a shorter list (docs/web-version.md 1.2). */
-export const DESKTOP_FEATURES = ["osUpdate", "tray", "openWith", "localRepos", "pcLink", "nativeDialogs", "nativeWindows", "terminal"];
-
 export const hostOs: Os = {
   invoke: (cmd, args) => call(cmd, args),
   listen: (name, cb) => tauri().event.listen(name, (e) => cb(e.payload)),
   currentWindow: () => win(),
-  platform: async () => ({ platform: (await windowInfo()).platform ?? "desktop", features: DESKTOP_FEATURES }),
+  platform: () => platformInfo().then(toPlatformInfo),
   window: {
     minimize: () => win().minimize(),
     toggleMaximize: () => win().toggleMaximize(),
@@ -738,9 +741,6 @@ const tabWindow: HostWindow = {
   onResized: async () => () => {},
 };
 
-/** What a server host refuses is absent from its feature list (docs/web-version.md 1.2); screens hide it. */
-export const SERVER_FEATURES: string[] = [];
-
 /**
  * The `Os` over the WebSocket: the same commands and events as `hostOs`, sent as frames to `/v1/ws`. A lost socket reconnects
  * and resumes from the last event seq heard.
@@ -788,7 +788,8 @@ export function createWebOs(env: WebEnv = {}): Os {
       workAreaInset: async () => zero,
     },
     currentWindow: () => tabWindow,
-    platform: async () => ({ platform: "server", features: SERVER_FEATURES }),
+    // UNIFY-2: the server answers its own platform and features (os_platform), as every host does.
+    platform: () => readPlatform((cmd) => t.invoke(cmd)).then(toPlatformInfo),
     // UNIFY-1: the window manager is the server's too (the same state and rules, battalion_host::shell): a `windowed` app's
     // window is a draggable float in the page (FloatWindows), moved and resized through the same calls as on the desktop. Each
     // call carries the page's view, so a snap's halves and a restore's clamp are this browser's. A browser has no OS windows of

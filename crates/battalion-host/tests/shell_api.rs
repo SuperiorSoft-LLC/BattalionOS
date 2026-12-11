@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn shell(paths: &Paths) -> Arc<ShellApi> {
+    shell_with(paths, Box::new(NoHooks))
+}
+
+fn shell_with(paths: &Paths, hooks: Box<dyn battalion_host::shell::ShellHooks>) -> Arc<ShellApi> {
     let sup = battalion_host::Supervisor::new(paths.clone());
     let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
     let (who, login, _) = battalion_host::auth::start(paths);
@@ -30,7 +34,7 @@ fn shell(paths: &Paths) -> Arc<ShellApi> {
         openwith: battalion_host::modules::openwith_slot(paths),
         catalog: battalion_host::modules::openwith_slot(paths),
     });
-    ShellApi::new(core, battalion_host::caps::Events::new(16), Box::new(NoHooks))
+    ShellApi::new(core, battalion_host::caps::Events::new(16), hooks)
 }
 
 fn ctx(label: &str, principal: Principal) -> ShellCtx {
@@ -94,4 +98,48 @@ fn the_shell_table_runs_with_no_window_and_keeps_every_check() {
     // The events a shell client hears are the log the host handed in.
     api.events().publish("network", json!({"changed": true}));
     assert_eq!(api.events().seq(), 1);
+}
+
+/// UNIFY-2: a host of the given kind (the desktop's hooks answer Desktop or, built for a phone, Mobile; a server keeps the default).
+struct Kind(battalion_host::shell::HostKind);
+impl battalion_host::shell::ShellHooks for Kind {
+    fn host_kind(&self) -> battalion_host::shell::HostKind {
+        self.0
+    }
+}
+
+#[test]
+fn os_platform_is_the_hosts_answer_for_every_client() {
+    use battalion_host::shell::platform::{DESKTOP_FEATURES, MOBILE_FEATURES};
+    use battalion_host::shell::HostKind;
+    let t = common::TestDir::new("bos-shell-platform");
+    let paths = Paths::new(t.path().join("home"));
+    paths.ensure().unwrap();
+    let main = ctx(access::MAIN, Principal::owner());
+    let features = |v: &Value| v["features"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+    // A server (the default hooks): platform "server", no feature; the same table call a browser makes over /v1/ws.
+    let server = shell(&paths).call(&main, "os_platform", Value::Null).unwrap();
+    assert_eq!(server["platform"], "server");
+    assert!(features(&server).is_empty(), "{server}");
+    assert_eq!(server["dev"], battalion_host::dev::ENABLED);
+    assert_eq!(server["groupWindows"], true);
+
+    // The desktop: its OS name and every desktop feature.
+    let desktop = shell_with(&paths, Box::new(Kind(HostKind::Desktop))).call(&main, "os_platform", Value::Null).unwrap();
+    assert_eq!(desktop["platform"], std::env::consts::OS);
+    assert_eq!(features(&desktop), DESKTOP_FEATURES);
+
+    // A phone: no terminal, tray or local repos (before UNIFY-2 the client advertised the desktop's list on Android).
+    let phone = shell_with(&paths, Box::new(Kind(HostKind::Mobile))).call(&main, "os_platform", Value::Null).unwrap();
+    assert_eq!(features(&phone), MOBILE_FEATURES);
+    for absent in ["terminal", "localRepos", "tray"] {
+        assert!(!features(&phone).iter().any(|f| f == absent), "a phone answers {absent}: {phone}");
+    }
+
+    // groupWindows follows os.json; the login window may ask (the session may be locked then); an unknown label may not.
+    std::fs::write(paths.os_json(), r#"{"taskbar":{"groupWindows":false}}"#).unwrap();
+    assert_eq!(shell(&paths).call(&main, "os_platform", Value::Null).unwrap()["groupWindows"], false);
+    assert!(shell(&paths).call(&ctx(access::LOGIN, Principal::owner()), "os_platform", Value::Null).is_ok());
+    assert_eq!(shell(&paths).call(&ctx("nobody", Principal::owner()), "os_platform", Value::Null).unwrap_err().code, "denied");
 }

@@ -51,7 +51,8 @@ fn no_synchronous_command() {
 fn every_command_is_named_in_the_build_the_handler_and_the_docs() {
     let names: BTreeSet<String> = commands().into_iter().map(|c| c.1).collect();
     let build = read("build.rs");
-    let main = read("src/main.rs");
+    // UNIFY-2: the invoke handler is the one list both programs register (src/handlers.rs, bos_handlers!).
+    let main = read("src/handlers.rs");
     let docs = std::fs::read_to_string(format!("{}/../../docs/commands.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
     for n in &names {
         assert!(n.starts_with("os_"), "{n} must start with os_");

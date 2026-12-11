@@ -765,6 +765,12 @@
           "markdownDescription": "Enables the os_personal_requests command without any pre-configured scope."
         },
         {
+          "description": "Enables the os_platform command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-platform",
+          "markdownDescription": "Enables the os_platform command without any pre-configured scope."
+        },
+        {
           "description": "Enables the os_remove_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-os-remove-app",
@@ -907,6 +913,30 @@
           "type": "string",
           "const": "allow-os-take-os-notices",
           "markdownDescription": "Enables the os_take_os_notices command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_clear command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-clear",
+          "markdownDescription": "Enables the os_telemetry_clear command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-get",
+          "markdownDescription": "Enables the os_telemetry_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_range command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-range",
+          "markdownDescription": "Enables the os_telemetry_range command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_telemetry_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-telemetry-set",
+          "markdownDescription": "Enables the os_telemetry_set command without any pre-configured scope."
         },
         {
           "description": "Enables the os_term_attach command without any pre-configured scope.",
@@ -1671,6 +1701,12 @@
           "markdownDescription": "Denies the os_personal_requests command without any pre-configured scope."
         },
         {
+          "description": "Denies the os_platform command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-platform",
+          "markdownDescription": "Denies the os_platform command without any pre-configured scope."
+        },
+        {
           "description": "Denies the os_remove_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-os-remove-app",
@@ -1813,6 +1849,30 @@
           "type": "string",
           "const": "deny-os-take-os-notices",
           "markdownDescription": "Denies the os_take_os_notices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_clear command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-clear",
+          "markdownDescription": "Denies the os_telemetry_clear command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-get",
+          "markdownDescription": "Denies the os_telemetry_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_range command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-range",
+          "markdownDescription": "Denies the os_telemetry_range command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_telemetry_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-telemetry-set",
+          "markdownDescription": "Denies the os_telemetry_set command without any pre-configured scope."
         },
         {
           "description": "Denies the os_term_attach command without any pre-configured scope.",

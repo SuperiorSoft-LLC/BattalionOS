@@ -81,17 +81,20 @@ mod work_area_tests {
 }
 
 #[tauri::command]
-pub async fn os_window_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+pub async fn os_window_info(window: WebviewWindow) -> R<Value> {
     let label = window.label().to_string();
     let app = match caller_of(&label).map_err(|e| e.to_string())? {
         Caller::App(id) => Value::String(id),
         _ => Value::Null,
     };
-    // `dev` is true only in a developer build (BOS-31): the shell shows a "dev" mark. `platform` (AND-UI-1) picks the shell's layout:
-    // a phone (android, ios) has no window buttons and opens with one tap.
-    // `groupWindows` (WM-3): the setting `bos.taskbar.groupWindows` the shell's taskbar follows.
-    let group_windows = crate::windows::taskbar_group_windows(&host.paths);
-    Ok(json!({"label": label, "app": app, "dev": battalion_host::dev::ENABLED, "platform": std::env::consts::OS, "groupWindows": group_windows}))
+    // UNIFY-2: only the calling native webview (its label and app). The platform, features, dev mark and `groupWindows` are the
+    // host's answer to `os_platform`, which every client asks the same way.
+    Ok(json!({"label": label, "app": app}))
+}
+
+#[tauri::command]
+pub async fn os_platform(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_platform", json!({})).await
 }
 
 #[tauri::command]
@@ -640,7 +643,11 @@ pub async fn os_open_login(window: WebviewWindow, app: AppHandle) -> R<()> {
 /// UR-7: open (or focus) the login window. `cover`: the session is locked, so the window covers the desktop (full screen, on top)
 /// and cannot be closed until a sign-in unlocks it; apps keep running underneath.
 pub fn open_login_window(app: &AppHandle, cover: bool) -> R<()> {
+    #[cfg(mobile)]
+    let _ = cover;
     if let Some(w) = app.get_webview_window(crate::access::LOGIN) {
+        // UNIFY-2: covering is the desktop's window step (on top, full screen); a phone's one window is full screen already.
+        #[cfg(desktop)]
         if cover {
             let _ = w.set_always_on_top(true);
             let _ = w.set_fullscreen(true);
@@ -649,6 +656,7 @@ pub fn open_login_window(app: &AppHandle, cover: bool) -> R<()> {
         return w.set_focus().map_err(|e| e.to_string());
     }
     let b = crate::os_window::builder(app, crate::access::LOGIN, WebviewUrl::App("login.html".into()), None)?.title("Sign in");
+    #[cfg(desktop)]
     let b = if cover { b.always_on_top(true).fullscreen(true) } else { b.inner_size(420.0, 560.0) };
     let w = b.build().map_err(|e| e.to_string())?;
     let h = app.clone();

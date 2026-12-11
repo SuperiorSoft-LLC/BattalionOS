@@ -16,7 +16,7 @@ fn main() {
     if let Some(code) = battalion_host::userpath::run_if_remove_arg() {
         std::process::exit(code);
     }
-    use battalion_desktop::{commands::*, host::Host, instance};
+    use battalion_desktop::{host::Host, instance};
     use battalion_host::{boot, oslog, Paths};
     use tauri::Manager;
 
@@ -170,295 +170,17 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            os_window_info,
-            os_main_inset,
-            os_list_apps,
-            os_app_status,
-            os_app_health,
-            os_start_app,
-            os_stop_app,
-            os_open_app_window,
-            os_close_app_window,
-            os_badge,
-            os_show_desktop,
-            os_catalog,
-            os_local_repos,
-            os_local_repo_add,
-            os_local_repo_rename,
-            os_local_repo_remove,
-            os_install_from_folder,
-            os_local_repo_link,
-            os_pc_repo_status,
-            os_pc_repo_set,
-            os_pc_repo_pair,
-            os_pc_repo_pair_cancel,
-            os_pc_repo_devices,
-            os_pc_repo_revoke,
-            os_pc_repo_reset,
-            os_pc_repo_notices,
-            os_pc_repo_test_notice,
-            os_pc_repo_device_approve,
-            os_pc_repo_approvals,
-            os_pc_collection_requests,
-            os_pc_collection_answer,
-            battalion_desktop::sync_cmds::os_sync_status,
-            battalion_desktop::sync_cmds::os_sync_set_share,
-            battalion_desktop::sync_cmds::os_sync_set,
-            battalion_desktop::sync_cmds::os_sync_consent,
-            battalion_desktop::sync_cmds::os_sync_sheet,
-            battalion_desktop::sync_cmds::os_sync_now,
-            battalion_desktop::sync_cmds::os_sync_conflicts,
-            battalion_desktop::sync_cmds::os_sync_resolve,
-            battalion_desktop::sync_cmds::os_sync_deleted,
-            battalion_desktop::sync_cmds::os_sync_restore,
-            os_pc_approvals,
-            os_pc_approval_answer,
-            os_pc_sources,
-            os_pc_pair_check,
-            os_pc_pair,
-            os_pc_unpair,
-            os_pc_auto_update,
-            os_developer_installs,
-            os_personal_requests,
-            os_personal_answer,
-            os_action_requests,
-            os_action_answer,
-            os_install_app,
-            os_open_login,
-            os_login_done,
-            os_lock,
-            os_login_status,
-            os_login_set,
-            os_login_password_set,
-            os_login_users,
-            os_login_submit,
-            os_users_list,
-            os_users_add,
-            os_users_remove,
-            os_users_set_role,
-            os_users_password_set,
-            os_login_guest,
-            os_guest_set,
-            os_users_backups_list,
-            os_users_backup_delete,
-            os_update_app,
-            os_update_later,
-            os_set_app_channel,
-            os_switch_app_source,
-            os_update_app_local,
-            os_app_back_to_release,
-            os_rollback_app,
-            os_remove_app,
-            os_exit,
-            os_first_run_retry,
-            os_take_first_run_notice,
-            os_app_page,
-            os_frame_badge,
-            os_keystore_status,
-            os_keystore_create,
-            os_keystore_unlock,
-            os_keystore_lock,
-            os_keystore_settings,
-            os_frame_pick_folder,
-            os_frame_pick_file,
-            os_frame_phone_call,
-            os_frame_open_external,
-            os_frame_login_open,
-            os_frame_login_close,
-            os_frame_notify,
-            os_notice_click,
-            os_frame_fs,
-            os_frame_store,
-            os_frame_cap,
-            os_net_origin_answer,
-            os_net_grants,
-            os_net_grant_revoke,
-            os_path_get,
-            os_path_set_folders,
-            os_path_outside_terminals,
-            os_terminal_open,
-            os_term_attach,
-            os_term_write,
-            os_term_resize,
-            os_frame_open_with,
-            os_open_with_pick,
-            os_open_with_defaults,
-            os_frame_open_file_take,
-            os_frame_action_take,
-            os_frame_action_done,
-            os_fs_info,
-            os_frame_fs_close,
-            os_take_open_request,
-            os_take_os_notices,
-            os_update_state,
-            os_update_check,
-            os_update_set_channel,
-            os_update_install,
-            os_auto_update_get,
-            os_auto_update_set,
-            os_telemetry_get,
-            os_telemetry_range,
-            os_telemetry_set,
-            os_telemetry_clear,
-            os_win_open,
-            os_win_close,
-            os_win_minimize,
-            os_win_restore,
-            os_win_maximize,
-            os_win_focus,
-            os_win_snap,
-            os_win_set,
-            os_win_list,
-            os_frame_win_open,
-            os_frame_win_close,
-            os_frame_win_minimize,
-            os_frame_win_restore,
-            os_frame_win_maximize,
-            os_frame_win_focus,
-            os_frame_win_snap,
-            os_frame_win_set,
-            os_frame_win_list,
-            os_shell_win_bounds,
-            os_shell_win_pop_out,
-            os_shell_win_main,
-            os_shell_win,
-            os_frame_armory,
-            os_armory_repair
-        ])
+        // UNIFY-2: the one command list (handlers.rs) and the one setup (boot.rs) the phone app uses too.
+        .invoke_handler(battalion_desktop::bos_handlers!(desktop))
         .setup(move |app| {
-            // SVC-APP-2: the OS keystore: its lock state goes to the shell (the idle lock too) and to every app; the OS session
-            // locking and unlocking is told to every app, and locks the keystore when `keystore.lockOnOsLock` is on.
-            battalion_desktop::commands::set_app_handle(app.handle().clone());
-            battalion_desktop::terminal_win::set_app(app.handle().clone());
-            battalion_desktop::commands::watch_keystore(app.handle().clone());
-            // SOURCES-LIVE-1: the OS notices by itself when where apps come from changes (file watch, timers, resume, network).
-            battalion_desktop::sources::start(app.handle().clone());
-            let h_session = app.handle().clone();
-            if !battalion_desktop::session_lock::watch(move |locked| battalion_desktop::commands::session_changed(&h_session, locked)) {
-                oslog::line("keystore: the OS session lock is not watched on this system");
-            }
-            // UR-7: login on: the start is locked until the login window signs a person in (it covers the desktop).
-            if battalion_desktop::access::shell_locked() {
-                if let Err(e) = battalion_desktop::commands::open_login_window(app.handle(), true) {
-                    oslog::line(format!("login: the login window could not open: {e}"));
-                }
-            }
-            #[cfg(feature = "dev")]
-            battalion_desktop::devmode::start(app.handle(), &dev_ids);
-            // Apps belong to the run that started them; a leftover of an older run is stopped by its recorded pid. This runs only
-            // here, in the first instance: a second start is handed to the running one by the single-instance plugin before setup and
-            // must never stop that one's apps (BOS-19).
-            for (id, r) in app.state::<Host>().sup.recover_all() {
-                if let Err(e) = r {
-                    eprintln!("recover {id}: {e:?}");
-                }
-            }
-            // Armory progress goes to every window as an event; the shell shows it.
-            let handle = app.handle().clone();
-            let sink: battalion_host::armory::ProgressSink = std::sync::Arc::new(move |p| {
-                let _ = tauri::Emitter::emit(&handle, battalion_desktop::events::ARMORY_PROGRESS, p);
-            });
-            app.state::<Host>().armory.set_progress_sink(Some(sink));
-            // BOS-30: an OS update stopped the apps and wrote the list of what ran; this start (the new version, or the old one
-            // after an installer that was cancelled) starts them again. Then the OS checks its own feed, and once a day after that.
-            // BOS-P0-1: safe mode starts no app on its own: the resume list is dropped (one of its apps may be what failed).
-            let h3 = app.handle().clone();
-            std::thread::spawn(move || {
-                let host = h3.state::<Host>();
-                if safe_mode {
-                    let dropped = host.armory.os_drop_resume();
-                    if !dropped.is_empty() {
-                        oslog::line(format!("safe mode: not starting {dropped:?} (they ran before the update)"));
-                    }
-                } else {
-                    for (id, e) in host.armory.os_resume_apps() {
-                        eprintln!("start {id} after the update: {e}");
-                    }
-                }
-                // AUTO-UPDATE-1: tell the phones how the update that restarted this OS ended.
-                battalion_desktop::auto_update::report_on_start(&h3, &host);
-                loop {
-                    tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(&h3, &host));
-                    // AUTO-UPDATE-1: install what the person's "Install updates automatically" setting allows, offer the rest to the phones.
-                    tauri::async_runtime::block_on(battalion_desktop::auto_update::tick(&h3, &host, "timer"));
-                    // MOD-CATALOG-2: the module feeds on the same cadence, under the same "install automatically" setting.
-                    if host.armory.auto_update().os {
-                        host.sync_modules("timer");
-                    }
-                    // BOS-LOCALREPO-1: a test build may poll and install at once (always None in a release build).
-                    if let Some(every) = battalion_desktop::osupdate::test_poll_secs() {
-                        let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();
-                        if offered {
-                            if let Err(e) = tauri::async_runtime::block_on(battalion_desktop::commands::install_os_update(&h3, &host)) {
-                                eprintln!("test update poll: {e}");
-                            }
-                        }
-                        std::thread::sleep(std::time::Duration::from_secs(every));
-                        continue;
-                    }
-                    // AUTO-UPDATE-LIVE-1: the local channel checks every `osLocalCheckMs` (15 min), the others once a day.
-                    let every = battalion_host::armory::autoupdate::check_every_secs(
-                        &host.armory.os_channel(),
-                        host.armory.settings().os_local_check_ms,
-                        battalion_desktop::osupdate::CHECK_EVERY_SECS,
-                    );
-                    std::thread::sleep(std::time::Duration::from_secs(every));
-                }
-            });
-            // UPDATE-LIVE-1: an update "Later" was chosen for applies by itself the next moment its app is idle (not in safe mode).
-            let h4 = app.handle().clone();
-            std::thread::spawn(move || {
-                if safe_mode {
-                    return;
-                }
-                let host = h4.state::<Host>();
-                let every = std::time::Duration::from_millis(host.armory.settings().pending_check_ms.max(1000));
-                loop {
-                    std::thread::sleep(every);
-                    tauri::async_runtime::block_on(battalion_desktop::commands::apply_pending_updates(&h4, &host));
-                }
-            });
-            // PERSONAL-APPS-1: the inbox an agent writes requests into (a personal app waits for the person's click). Not in safe mode:
-            // a request may install, update or start an app.
-            let h5 = app.handle().clone();
-            std::thread::spawn(move || {
-                if safe_mode {
-                    return;
-                }
-                let host = h5.state::<Host>();
-                let every = std::time::Duration::from_millis(host.armory.settings().inbox_poll_ms.max(200));
-                loop {
-                    tauri::async_runtime::block_on(battalion_desktop::commands::process_inbox(&h5, &host));
-                    std::thread::sleep(every);
-                }
-            });
-            // PCREPO-1: share "My apps" with paired phones when the person turned it on (off by default: nothing listens).
-            let pc = app.state::<Host>().pc_repo.clone();
-            std::thread::spawn(move || {
-                if let Some(e) = pc.start_if_enabled().error {
-                    eprintln!("pc repo: {e}");
-                }
-            });
-            // First open: install what the installer asked for (its checkbox), in the background, with progress events.
-            let h2 = app.handle().clone();
-            std::thread::spawn(move || {
-                let host = h2.state::<Host>();
-                // BOS-ARMORY-APP-1: the apps the OS carries (the Armory) first, so they are there before anything else runs.
-                // BOS-P0-1: safe mode installs nothing on its own.
-                if !safe_mode {
-                    tauri::async_runtime::block_on(battalion_desktop::commands::ensure_bundled(&h2, &host));
-                    battalion_desktop::host::run_first_run(&h2, &host);
-                }
-                // Start menu: one shortcut per installed app (after first run, which may have installed some).
-                tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(&host));
-            });
-            // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon); BOS-BG-1 builds it again from the tray.
-            battalion_desktop::front::build_main(app.handle())?;
-            // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
-            battalion_desktop::front::tray(app.handle())?;
-            oslog::line("start: setup done, the desktop window is built");
-            Ok(())
+            battalion_desktop::boot::setup(
+                app,
+                DesktopPlatform {
+                    safe_mode,
+                    #[cfg(feature = "dev")]
+                    dev_ids,
+                },
+            )
         })
         .build(context)
         .unwrap_or_else(|e| {
@@ -487,6 +209,81 @@ fn main() {
         }
         _ => {}
     });
+}
+
+/// UNIFY-2: what only the desktop program does in the shared setup (`battalion_desktop::boot`): its terminal windows and dev apps,
+/// its MSI updater, its Start menu, "My apps" for paired phones, its main window and its tray.
+#[cfg(feature = "gui")]
+struct DesktopPlatform {
+    safe_mode: bool,
+    #[cfg(feature = "dev")]
+    dev_ids: Vec<String>,
+}
+
+#[cfg(feature = "gui")]
+impl battalion_desktop::boot::Platform for DesktopPlatform {
+    fn safe_mode(&self) -> bool {
+        self.safe_mode
+    }
+
+    fn wire(&self, app: &mut tauri::App) {
+        battalion_desktop::terminal_win::set_app(app.handle().clone());
+        #[cfg(feature = "dev")]
+        battalion_desktop::devmode::start(app.handle(), &self.dev_ids);
+        #[cfg(not(feature = "dev"))]
+        let _ = app;
+    }
+
+    fn after_first_run(&self, _app: &tauri::AppHandle, host: &battalion_desktop::host::Host) {
+        // Start menu: one shortcut per installed app (after first run, which may have installed some).
+        tauri::async_runtime::block_on(battalion_desktop::commands::sync_shortcuts(host));
+    }
+
+    fn before_os_update_loop(&self, app: &tauri::AppHandle, host: &battalion_desktop::host::Host) {
+        // AUTO-UPDATE-1: tell the phones how the update that restarted this OS ended.
+        battalion_desktop::auto_update::report_on_start(app, host);
+    }
+
+    fn os_update_check(&self, app: &tauri::AppHandle, host: &battalion_desktop::host::Host) {
+        tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(app, host));
+        // AUTO-UPDATE-1: install what the person's "Install updates automatically" setting allows, offer the rest to the phones.
+        tauri::async_runtime::block_on(battalion_desktop::auto_update::tick(app, host, "timer"));
+    }
+
+    fn os_update_wait(&self, app: &tauri::AppHandle, host: &battalion_desktop::host::Host) -> std::time::Duration {
+        // BOS-LOCALREPO-1: a test build may poll and install at once (always None in a release build).
+        if let Some(every) = battalion_desktop::osupdate::test_poll_secs() {
+            let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();
+            if offered {
+                if let Err(e) = tauri::async_runtime::block_on(battalion_desktop::commands::install_os_update(app, host)) {
+                    eprintln!("test update poll: {e}");
+                }
+            }
+            return std::time::Duration::from_secs(every);
+        }
+        // AUTO-UPDATE-LIVE-1: the local channel checks every `osLocalCheckMs` (15 min), the others once a day.
+        std::time::Duration::from_secs(battalion_host::armory::autoupdate::check_every_secs(
+            &host.armory.os_channel(),
+            host.armory.settings().os_local_check_ms,
+            battalion_desktop::osupdate::CHECK_EVERY_SECS,
+        ))
+    }
+
+    fn finish(&self, app: &mut tauri::App) -> battalion_desktop::boot::SetupResult {
+        use tauri::Manager;
+        // PCREPO-1: share "My apps" with paired phones when the person turned it on (off by default: nothing listens).
+        let pc = app.state::<battalion_desktop::host::Host>().pc_repo.clone();
+        std::thread::spawn(move || {
+            if let Some(e) = pc.start_if_enabled().error {
+                eprintln!("pc repo: {e}");
+            }
+        });
+        // WINDOW-MODEL-1: the OS window is built by the one builder too (the OS icon); BOS-BG-1 builds it again from the tray.
+        battalion_desktop::front::build_main(app.handle())?;
+        // BOS-34: the notification area icon while the OS runs: Open (the window, in front) and Exit (as Start > Exit).
+        battalion_desktop::front::tray(app.handle())?;
+        Ok(())
+    }
 }
 
 #[cfg(not(feature = "gui"))]

@@ -48,6 +48,15 @@ fn running() -> Option<(&'static AppHandle, tauri::State<'static, Host>)> {
 }
 
 impl battalion_host::shell::ShellHooks for DesktopHooks {
+    /// UNIFY-2: this crate is the desktop program and, linked as a library, the phone app (`cfg(mobile)`, set by tauri-build).
+    fn host_kind(&self) -> battalion_host::shell::HostKind {
+        if cfg!(mobile) {
+            battalion_host::shell::HostKind::Mobile
+        } else {
+            battalion_host::shell::HostKind::Desktop
+        }
+    }
+
     fn sources_changed(&self, why: battalion_host::shell::SourcesChanged) {
         crate::sources::nudge(match why {
             battalion_host::shell::SourcesChanged::Local => crate::sources::Nudge::Local,

@@ -2,5 +2,5 @@
   "identifier": "login-window",
   "description": "The sign-in window.",
   "windows": ["login"],
-  "permissions": ["allow-os-window-info", "allow-os-login-done", "allow-os-login-users", "allow-os-login-submit", "allow-os-login-guest"]
+  "permissions": ["allow-os-window-info", "allow-os-platform", "allow-os-login-done", "allow-os-login-users", "allow-os-login-submit", "allow-os-login-guest"]
 }
