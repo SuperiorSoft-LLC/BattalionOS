@@ -191,7 +191,7 @@ impl ShellApi {
                 let done = p.entries == p.total_entries && p.bytes == p.total_bytes;
                 if done || last.elapsed() >= XFER_PROGRESS_EVERY {
                     last = std::time::Instant::now();
-                    self.emit(events::FRAME_FS_CHANGED, json!({"id": id, "job": j, "progress": p.to_json()}));
+                    self.emit_signed_in(events::FRAME_FS_CHANGED, json!({"id": id, "job": j, "progress": p.to_json()}));
                 }
             };
             transfer(src, &from, dst, &to, mv, Limits::from_settings(&settings), &cancel, &mut on_progress).map_err(|e| e.to_string())
@@ -247,12 +247,12 @@ impl ShellApi {
 
     /// OPEN-WITH-1: hand file `rel` to app `target`: queue it, grant that one file when the app lacks files.read, open the app's
     /// view (`os://app-open`) and tell its frame (`os://open-file` `{id, path}`).
-    pub(crate) fn deliver_open(&self, target: &str, rel: &str) -> R<Value> {
+    pub(crate) fn deliver_open(&self, uid: &str, target: &str, rel: &str) -> R<Value> {
         let perms = super::manifest::permissions_of(&self.core.paths, target)?;
         let has_read = perms.iter().any(|p| p == crate::fs::PERMISSION);
         self.opens().get_or_insert_with(Default::default).deliver(target, rel, has_read);
-        self.emit(events::APP_OPEN, target);
-        self.emit(events::OPEN_FILE, json!({"id": target, "path": rel}));
+        self.emit_user(uid, events::APP_OPEN, target);
+        self.emit_user(uid, events::OPEN_FILE, json!({"id": target, "path": rel}));
         Ok(json!({"opened": target, "path": rel}))
     }
 }

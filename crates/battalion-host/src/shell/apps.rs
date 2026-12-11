@@ -104,15 +104,15 @@ impl ShellApi {
 
     /// Show app `id`'s badge: every shell window hears `os://badge` `{id, badge}`, then the host's own surfaces of the app
     /// (its native window's title and taskbar button). `None` removes it.
-    pub(crate) fn paint_badge(&self, id: &str, badge: Option<&str>) {
-        self.emit(events::BADGE, json!({"id": id, "badge": badge}));
+    pub(crate) fn paint_badge(&self, uid: &str, id: &str, badge: Option<&str>) {
+        self.emit_user(uid, events::BADGE, json!({"id": id, "badge": badge}));
         self.hooks().paint_badge(id, badge);
     }
 
     /// Set (or clear) app `id`'s badge; painted when it changed.
-    pub(crate) fn set_badge(&self, id: &str, badge: Option<String>) {
+    pub(crate) fn set_badge(&self, uid: &str, id: &str, badge: Option<String>) {
         if self.core.badges.set(id, badge.clone()) {
-            self.paint_badge(id, badge.as_deref());
+            self.paint_badge(uid, id, badge.as_deref());
         }
     }
 
@@ -141,7 +141,7 @@ impl ShellApi {
                 self.core.badges.get(&a.id)
             } else {
                 if self.core.badges.set(&a.id, None) {
-                    self.paint_badge(&a.id, None);
+                    self.paint_badge(&self.signed_in_uid(), &a.id, None);
                 }
                 None
             }
@@ -171,7 +171,7 @@ impl ShellApi {
     pub fn stop_app(&self, id: &str) -> R<AppStatus> {
         let s = self.core.sup.stop(id).map_err(|e| e.to_string())?;
         if self.core.badges.set(id, None) {
-            self.paint_badge(id, None);
+            self.paint_badge(&self.signed_in_uid(), id, None);
         }
         self.hooks().app_stopped(id);
         // FS-API-2: a stopped app keeps no file watches.
@@ -213,16 +213,16 @@ impl ShellApi {
         self.hooks().apps_changed();
         // The app was stopped or replaced by this action: its badge goes; a running app sets it again.
         if self.core.badges.set(id, None) {
-            self.paint_badge(id, None);
+            self.paint_badge(&self.signed_in_uid(), id, None);
         }
         let state = self.core.armory.installed().ok().and_then(|l| l.into_iter().find(|x| x.id == id)).map(|x| x.state);
-        self.emit(events::APP_STATE, json!({"id": id, "state": state}));
+        self.emit_signed_in(events::APP_STATE, json!({"id": id, "state": state}));
     }
 
     /// After an update of app `u.id`: every window hears `os://app-updated` (the shell closes the app's view and opens it again on
     /// the new version), and a window of its own is closed and opened again by the host.
     pub fn updated(&self, u: &crate::armory::Updated) {
-        self.emit(events::APP_UPDATED, json!({"id": u.id, "from": u.from, "to": u.to}));
+        self.emit_signed_in(events::APP_UPDATED, json!({"id": u.id, "from": u.from, "to": u.to}));
         self.hooks().app_updated(u);
     }
 
@@ -426,12 +426,12 @@ impl ShellApi {
     /// once. Blocking. Emits `os://first-run` and, per app, `os://app-state`.
     pub fn run_first_run(&self) -> crate::firstrun::Outcome {
         use crate::firstrun::{self as fr, Event, Outcome};
-        let emit = |p: Value| self.emit(events::FIRST_RUN, p);
+        let emit = |p: Value| self.emit_signed_in(events::FIRST_RUN, p);
         let mut on_event = |ev| match ev {
             Event::Start(ids) => emit(json!({"status": "start", "ids": ids})),
             Event::AppInstalled(id) => {
                 emit(json!({"status": "installed", "id": id}));
-                self.emit(events::APP_STATE, json!({"id": id, "state": "stopped"}));
+                self.emit_signed_in(events::APP_STATE, json!({"id": id, "state": "stopped"}));
             }
             Event::Finished(o) => emit(match o {
                 Outcome::NothingToDo => json!({"status": "nothing"}),
@@ -489,9 +489,9 @@ impl ShellApi {
 
     /// An action call waits for app `id`: open the app's view (it starts when stopped) and tell its frame. The call itself stays
     /// in the inbox record until the page answers it, so nothing is lost while the page loads.
-    pub fn deliver_action(&self, id: &str) {
-        self.emit(events::APP_OPEN, id);
-        self.emit(events::APP_ACTION, json!({"id": id}));
+    pub fn deliver_action(&self, uid: &str, id: &str) {
+        self.emit_user(uid, events::APP_OPEN, id);
+        self.emit_user(uid, events::APP_ACTION, json!({"id": id}));
     }
 
     /// COLL-SYNC-4: a paired phone asked to sync a collection (the window comes forward with the prompt), or a request was
@@ -500,9 +500,9 @@ impl ShellApi {
         for e in self.core.pc_repo.take_collection_events() {
             if e.kind == "requested" {
                 self.hooks().bring_to_front();
-                self.emit(events::COLLECTION_REQUEST, json!({"deviceId": e.device_id, "slug": e.slug}));
+                self.emit_signed_in(events::COLLECTION_REQUEST, json!({"deviceId": e.device_id, "slug": e.slug}));
             } else {
-                self.emit(events::COLLECTION_ANSWERED, json!({"deviceId": e.device_id, "slug": e.slug, "state": e.state, "by": e.by}));
+                self.emit_signed_in(events::COLLECTION_ANSWERED, json!({"deviceId": e.device_id, "slug": e.slug, "state": e.state, "by": e.by}));
             }
         }
     }
@@ -528,13 +528,13 @@ impl ShellApi {
         let grant = crate::armory::pcrepo::approvals::ApprovalRequest::request(crate::armory::pcrepo::approvals::KIND_GRANT, &rid, &ask.app, &name, &name, "net.request_origin", "Connect to a server", Some(args), None, None, false, now, now + phone_wait.as_millis() as u64);
         let wait = if self.core.pc_repo.offer_approval(grant).unwrap_or(0) > 0 { phone_wait } else { wait };
         let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
-        self.emit(events::NET_ORIGIN_REQUEST, req);
+        self.emit_signed_in(events::NET_ORIGIN_REQUEST, req);
         let answer = rx.recv_timeout(wait);
         self.core.net_prompts.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);
         if answer.is_err() {
             // A prompt that timed out is closed in the shell and on the phones too.
             let _ = self.core.pc_repo.close_approval(&rid, "The request timed out on your PC");
-            self.emit(events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
+            self.emit_signed_in(events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
         }
         answer.unwrap_or(false)
     }

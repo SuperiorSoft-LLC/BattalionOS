@@ -521,3 +521,40 @@ fn web_fix_3_a_persons_shell_events_reach_only_their_sockets() {
     assert_eq!(heard(&mut wa, Duration::from_millis(700)), vec!["os://frame-fs-changed", "os://keystore", "os://network"]);
     assert_eq!(heard(&mut wb, Duration::from_millis(700)), vec!["os://os-notice", "os://network"]);
 }
+
+/// WEB-FIX-4: the per-person families (app-state, badge, open-file, action-request, collection-*) reach their person only.
+#[test]
+fn web_fix_4_app_badge_open_action_collection_events_reach_only_their_person() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let api = shell_on(&paths);
+    let gw = Gateway::start(api.clone(), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let (alice, bob) = (sign_in(addr, "owner", OWNER_PW), sign_in(addr, "sam", SAM_PW));
+    let conn = |b: &Browser, q: &str| {
+        let mut r = format!("ws://{addr}/v1/ws{q}").into_client_request().unwrap();
+        for (n, v) in [("Cookie", format!("bos_sid={}", b.sid)), origin(addr)] {
+            r.headers_mut().insert(n, v.parse().unwrap());
+        }
+        tungstenite::connect(r).unwrap().0
+    };
+    let (mut wa, mut wb) = (conn(&alice, ""), conn(&bob, ""));
+    let since = api.events().seq();
+
+    api.emit_user("owner", "os://app-state", json!({"id": "a"}));
+    api.emit_user("sam", "os://badge", json!({"id": "a", "badge": "1"}));
+    api.deliver_action("sam", "a"); // app-open + app-action for sam
+    api.emit_user("owner", "os://open-file", json!({"id": "a", "path": "x"}));
+    api.emit_user("sam", "os://action-request", json!({"rid": "r"}));
+    api.emit_user("owner", "os://collection-request", json!({"deviceId": "d"}));
+    api.emit("os://network", json!({"changed": true}));
+    let want_a = vec!["os://app-state", "os://open-file", "os://collection-request", "os://network"];
+    let want_b = vec!["os://badge", "os://app-open", "os://app-action", "os://action-request", "os://network"];
+    assert_eq!(heard(&mut wa, Duration::from_millis(700)), want_a, "alice: hers and the machine's");
+    assert_eq!(heard(&mut wb, Duration::from_millis(700)), want_b, "bob: his and the machine's");
+
+    drop((wa, wb));
+    let (mut wa, mut wb) = (conn(&alice, &format!("?since={since}")), conn(&bob, &format!("?since={since}")));
+    assert_eq!(heard(&mut wa, Duration::from_millis(700)), want_a);
+    assert_eq!(heard(&mut wb, Duration::from_millis(700)), want_b);
+}

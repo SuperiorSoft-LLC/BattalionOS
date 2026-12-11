@@ -2110,7 +2110,8 @@ fn handle_action_event(app: &AppHandle, ev: battalion_host::armory::InboxEvent) 
 /// An action call waits for app `id`: open the app's view (it starts when stopped) and tell its frame. The call itself stays
 /// in the inbox record until the page answers it, so nothing is lost while the page loads.
 fn deliver_action(app: &AppHandle, id: &str) {
-    app.state::<Host>().shell.deliver_action(id);
+    let shell = &app.state::<Host>().shell;
+    shell.deliver_action(shell.core.principal().uid.as_str(), id);
 }
 
 /// The write actions waiting for the person: the app, the agent, the action's title and the exact arguments. Main only.

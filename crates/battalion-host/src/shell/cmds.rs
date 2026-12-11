@@ -1116,7 +1116,7 @@ fn os_badge(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (count, text): (Option<u64>, Option<String>) = (arg(a, "count")?, arg(a, "text")?);
     let id = authorize_self(&ctx.label, "os_badge")?;
     let badge = super::badge::parse(count, text.as_deref())?;
-    api.set_badge(&id, badge);
+    api.set_badge(ctx.principal.uid.as_str(), &id, badge);
     Ok(Value::Null)
 }
 
@@ -1126,7 +1126,7 @@ fn os_frame_badge(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_frame_badge")?;
     app_label(&id)?;
     let badge = super::badge::parse(count, text.as_deref())?;
-    api.set_badge(&id, badge);
+    api.set_badge(ctx.principal.uid.as_str(), &id, badge);
     Ok(Value::Null)
 }
 
@@ -1305,7 +1305,7 @@ fn os_frame_open_with(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let apps = api.open_apps();
     let decision = api.core.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": apps}))?;
     match decision.get("open").and_then(Value::as_str) {
-        Some(target) => Ok(api.deliver_open(target, &rel)?),
+        Some(target) => Ok(api.deliver_open(ctx.principal.uid.as_str(), target, &rel)?),
         None => Ok(json!({"choose": decision["choose"], "path": rel, "ext": ext})),
     }
 }
@@ -1321,7 +1321,7 @@ fn os_open_with_pick(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     if always == Some(true) {
         api.core.openwith("openwith.set", json!({"ext": ext, "app": app_id}))?;
     }
-    Ok(api.deliver_open(&app_id, &rel)?)
+    Ok(api.deliver_open(ctx.principal.uid.as_str(), &app_id, &rel)?)
 }
 
 /// OPEN-WITH-1: the files handed to app `id` by "open with" since it last asked (`os_open_file_take`): paths under the OS root,
@@ -1399,7 +1399,7 @@ fn os_action_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let outcome = if handed.is_some() { "handed".to_string() } else { r.state.clone() };
     api.approval_answered_here(rid, r.id.clone().unwrap_or_default(), approve, outcome);
     if let Some(o) = handed {
-        api.deliver_action(&o.id);
+        api.deliver_action(ctx.principal.uid.as_str(), &o.id);
     }
     Ok(json!(r))
 }
@@ -1419,7 +1419,7 @@ fn os_frame_action_done(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     if r.state == "waiting" {
         // OS-APPROVE-REMOTE-1: the plan is in: the phones get the request again with it (a new hash; Allow now works there).
         api.approval_offered(api.core.armory.action_approval_request(&rid, now_ms()));
-        api.emit(super::events::ACTION_REQUEST, json!({"rid": rid, "id": id}));
+        api.emit_user(ctx.principal.uid.as_str(), super::events::ACTION_REQUEST, json!({"rid": rid, "id": id}));
     }
     Ok(json!({"state": r.state}))
 }
@@ -1510,7 +1510,7 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
             let id = target()?;
             app_label(&id).map_err(|e| e.to_string())?;
             *api.core.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
-            api.emit(super::events::OPEN_REQUEST, ());
+            api.emit_user(ctx.principal.uid.as_str(), super::events::OPEN_REQUEST, ());
             Ok(Value::Null)
         }
         // ARMORY-PC-1: Your PC in the Armory app.
