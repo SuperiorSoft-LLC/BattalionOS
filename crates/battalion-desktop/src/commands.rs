@@ -129,7 +129,8 @@ pub(crate) fn exit_app(app: &AppHandle, id: &str) {
     tauri::async_runtime::spawn(async move {
         let shell = app.state::<Host>().shell.clone();
         let id2 = id.clone();
-        match blocking(move || shell.stop_app(&id2)).await.and_then(|r| r) {
+        let uid = shell.signed_in_uid();
+        match blocking(move || shell.stop_app(&uid, &id2)).await.and_then(|r| r) {
             Ok(s) => {
                 let _ = app.emit(crate::events::APP_STATE, json!({"id": id, "state": s.state}));
             }
@@ -518,7 +519,8 @@ pub async fn sync_shortcuts(host: &Host) {
 /// REF-AFTER-1: the one sequence after an app's files change (WEB-1B: `ShellApi::after_change`), on the blocking pool.
 pub(crate) async fn after_change(host: &Host, change: battalion_host::shell::Change) {
     let shell = host.shell.clone();
-    let _ = blocking(move || shell.after_change(change)).await;
+    let uid = shell.signed_in_uid();
+    let _ = blocking(move || shell.after_change(&uid, change)).await;
 }
 
 /// Update app `id` on its channel. Only that app is stopped and started again; the OS and every other app keep running.
@@ -533,13 +535,15 @@ pub async fn os_update_app(window: WebviewWindow, host: State<'_, Host>, id: Str
 /// UPDATE-LIVE-1 "Later" (WEB-1B: `ShellApi::update_later`), for the desktop's own callers (AUTO-UPDATE-1).
 pub(crate) async fn update_later(host: &Host, id: String) -> R<Value> {
     let shell = host.shell.clone();
-    blocking(move || shell.update_later(id)).await?
+    let uid = shell.signed_in_uid();
+    blocking(move || shell.update_later(&uid, id)).await?
 }
 
 /// The body of `os_update_app` (WEB-1B: `ShellApi::update_app`), for the desktop's own callers (AUTO-UPDATE-1).
 pub(crate) async fn update_app(host: &Host, id: String, now: Option<bool>) -> R<Value> {
     let shell = host.shell.clone();
-    blocking(move || shell.update_app(id, now)).await?
+    let uid = shell.signed_in_uid();
+    blocking(move || shell.update_app(&uid, id, now)).await?
 }
 
 /// KEY-MISMATCH-UPDATE-1: install the version `source` offers for app `id` in place of the installed one and pin that source's
@@ -584,7 +588,8 @@ pub async fn os_update_later(window: WebviewWindow, host: State<'_, Host>, id: S
 /// desktop's timer.
 pub async fn apply_pending_updates(_app: &AppHandle, host: &Host) {
     let shell = host.shell.clone();
-    let _ = blocking(move || shell.apply_pending_updates()).await;
+    let uid = shell.signed_in_uid();
+    let _ = blocking(move || shell.apply_pending_updates(&uid)).await;
 }
 
 /// Go back to the previous version of app `id` (refused when the state schema changed).
@@ -614,7 +619,8 @@ pub(crate) fn close_app_surfaces(app: &AppHandle, host: &Host, id: &str) -> Resu
 /// REF-RM-2: the one shell cleanup after app `id` was removed (WEB-1B: `ShellApi::on_removed`), on the blocking pool.
 pub(crate) async fn on_removed(host: &Host, id: &str) {
     let (shell, id) = (host.shell.clone(), id.to_string());
-    let _ = blocking(move || shell.on_removed(&id)).await;
+    let uid = shell.signed_in_uid();
+    let _ = blocking(move || shell.on_removed(&uid, &id)).await;
 }
 
 /// Exit: the exit handler in main.rs stops every running app cleanly, then the OS ends.
@@ -1789,7 +1795,8 @@ pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>
 /// `os_armory_install_from_folder` runs too).
 pub(crate) async fn install_from_folder(host: &Host, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
     let shell = host.shell.clone();
-    blocking(move || shell.install_from_folder(path, allow_unsigned, replace_catalog)).await?
+    let uid = shell.signed_in_uid();
+    blocking(move || shell.install_from_folder(&uid, path, allow_unsigned, replace_catalog)).await?
 }
 
 /// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the folder picker.
@@ -1903,7 +1910,8 @@ pub async fn os_armory_repair(window: WebviewWindow, host: State<'_, Host>) -> R
 /// the Armory is on the desktop from the first moment. A failure is logged and shown by the shell's "Repair Armory".
 pub async fn ensure_bundled(_app: &AppHandle, host: &Host) {
     let shell = host.shell.clone();
-    let _ = blocking(move || shell.ensure_bundled()).await;
+    let uid = shell.signed_in_uid();
+    let _ = blocking(move || shell.ensure_bundled(&uid)).await;
 }
 
 // ---- PERSONAL-APPS-1: an agent's app waits for the person's Install / Decline; dev builds also run headless dev ops ----------
@@ -2057,7 +2065,8 @@ async fn remote_answers(app: &AppHandle, host: &Host) {
 /// (on a phone with a signed decision, or here): the shell reads the list again.
 async fn collection_events(_app: &AppHandle, host: &Host) {
     let shell = host.shell.clone();
-    let _ = blocking(move || shell.collection_events()).await;
+    let uid = shell.signed_in_uid();
+    let _ = blocking(move || shell.collection_events(&uid)).await;
 }
 
 /// COLL-SYNC-4: the phones' requests to sync a collection, waiting for the person's Allow / Decline: `[{rid, deviceId, deviceName,
@@ -2218,7 +2227,7 @@ pub struct KeystoreRequest {
 
 /// SVC-APP-2 `keystore.unlock_prompt`: app `id` needs the keystore open. The main window comes to the front and shows the OS's
 /// own sheet (create or unlock), naming the app; the app never sees the passphrase and hears the `keystore` event after.
-pub fn keystore_request(id: &str, reason: Option<String>) {
+pub fn keystore_request(_uid: &str, id: &str, reason: Option<String>) {
     let Some(app) = APP_HANDLE.get() else { return };
     let host = app.state::<Host>();
     let name = crate::host::permissions_and_name(&host.paths, id).map(|(_, n)| n).unwrap_or_else(|_| id.to_string());

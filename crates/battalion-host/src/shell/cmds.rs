@@ -1019,7 +1019,7 @@ fn os_stop_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     authorize_shell(&ctx.label, "os_stop_app")?;
     authorize_os(&ctx.label, &ctx.principal, "os_stop_app")?;
-    Ok(status_json(&api.stop_app(&id)?))
+    Ok(status_json(&api.stop_app(ctx.principal.uid.as_str(), &id)?))
 }
 
 fn os_install_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
@@ -1033,49 +1033,49 @@ fn os_update_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (id, now): (String, Option<bool>) = (arg(a, "id")?, arg(a, "now")?);
     authorize_shell(&ctx.label, "os_update_app")?;
     authorize_os(&ctx.label, &ctx.principal, "os_update_app")?;
-    Ok(api.update_app(id, now)?)
+    Ok(api.update_app(ctx.principal.uid.as_str(), id, now)?)
 }
 
 fn os_switch_app_source(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (id, source, fingerprint): (String, String, String) = (arg(a, "id")?, arg(a, "source")?, arg(a, "fingerprint")?);
     authorize_shell(&ctx.label, "os_switch_app_source")?;
     authorize_os(&ctx.label, &ctx.principal, "os_switch_app_source")?;
-    Ok(api.switch_app_source(id, source, fingerprint)?)
+    Ok(api.switch_app_source(ctx.principal.uid.as_str(), id, source, fingerprint)?)
 }
 
 fn os_update_app_local(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (id, source, fingerprint): (String, String, Option<String>) = (arg(a, "id")?, arg(a, "source")?, arg(a, "fingerprint")?);
     authorize_shell(&ctx.label, "os_update_app_local")?;
     authorize_os(&ctx.label, &ctx.principal, "os_update_app_local")?;
-    Ok(api.update_app_local(id, source, fingerprint)?)
+    Ok(api.update_app_local(ctx.principal.uid.as_str(), id, source, fingerprint)?)
 }
 
 fn os_app_back_to_release(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     authorize_shell(&ctx.label, "os_app_back_to_release")?;
     authorize_os(&ctx.label, &ctx.principal, "os_app_back_to_release")?;
-    Ok(api.app_back_to_release(id)?)
+    Ok(api.app_back_to_release(ctx.principal.uid.as_str(), id)?)
 }
 
 fn os_set_app_channel(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (id, channel): (String, String) = (arg(a, "id")?, arg(a, "channel")?);
     authorize_shell(&ctx.label, "os_set_app_channel")?;
     authorize_os(&ctx.label, &ctx.principal, "os_set_app_channel")?;
-    api.set_app_channel(id, channel)?;
+    api.set_app_channel(ctx.principal.uid.as_str(), id, channel)?;
     Ok(Value::Null)
 }
 
 fn os_update_later(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     authorize_shell(&ctx.label, "os_update_later")?;
-    Ok(api.update_later(id)?)
+    Ok(api.update_later(ctx.principal.uid.as_str(), id)?)
 }
 
 fn os_rollback_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     authorize_shell(&ctx.label, "os_rollback_app")?;
     authorize_os(&ctx.label, &ctx.principal, "os_rollback_app")?;
-    Ok(api.rollback_app(id)?)
+    Ok(api.rollback_app(ctx.principal.uid.as_str(), id)?)
 }
 
 fn os_remove_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
@@ -1090,21 +1090,21 @@ fn os_remove_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
 fn os_armory_repair(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_armory_repair")?;
     authorize_os(&ctx.label, &ctx.principal, "os_armory_repair")?;
-    Ok(api.armory_repair()?)
+    Ok(api.armory_repair(ctx.principal.uid.as_str())?)
 }
 
 /// `pcRepo.autoUpdate` on: update each app from a paired PC that has a newer version there. Off (the default): nothing.
 fn os_pc_auto_update(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_pc_auto_update")?;
     authorize_os(&ctx.label, &ctx.principal, "os_pc_auto_update")?;
-    Ok(api.pc_auto_update()?)
+    Ok(api.pc_auto_update(ctx.principal.uid.as_str())?)
 }
 
 /// Run the first-run install again (Retry after a failure or while offline). Returns the outcome as text; progress is the
 /// `os://first-run` event. A second call while one runs is refused by the Armory's own app lock, not queued.
 fn os_first_run_retry(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_first_run_retry")?;
-    let out = api.run_first_run();
+    let out = api.run_first_run(ctx.principal.uid.as_str());
     Ok(json!({"outcome": format!("{out:?}")}))
 }
 
@@ -1235,7 +1235,7 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
             roots.target(&json!({"root": to_root})).map_err(rerr)?;
             let (x, y) = (root_id(args.get("root")), root_id(Some(&to_root)));
             if x != y {
-                return Ok(api.cross_root(&paths, &roots, &id, cmd, &args)?);
+                return Ok(api.cross_root(ctx.principal.uid.as_str(), &paths, &roots, &id, cmd, &args)?);
             }
             if let Some(o) = args.as_object_mut() {
                 o.remove("toRoot");
@@ -1441,7 +1441,7 @@ fn os_personal_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let r = r.map_err(|e| e.to_string())?;
     if let (Some(id), "approved") = (&r.id, r.state.as_str()) {
         // PERSONAL-UPDATE-HANG-1: an update reopens the app's open window on the new version, as the Armory's update does.
-        api.after_change(super::change_of(id, r.from.as_deref(), r.version.as_deref()));
+        api.after_change(ctx.principal.uid.as_str(), super::change_of(id, r.from.as_deref(), r.version.as_deref()));
     }
     Ok(json!(r))
 }
@@ -1458,7 +1458,7 @@ fn os_pc_collection_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     if let Some(p) = prompt {
         api.approval_answered_here(p.rid, p.app_id, allow, state.clone());
     }
-    api.collection_events();
+    api.collection_events(ctx.principal.uid.as_str());
     Ok(json!({"state": state}))
 }
 
@@ -1489,15 +1489,15 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
         c::LIST => api.list_apps(&ctx.principal),
         c::CATALOG => catalog(api),
         c::INSTALL => api.install_app(&ctx.principal, target()?, text(args, "channel")),
-        c::UPDATE => api.update_app(target()?, flag(args, "now")),
-        c::UPDATE_LATER => api.update_later(target()?),
-        c::ROLLBACK => api.rollback_app(target()?),
+        c::UPDATE => api.update_app(ctx.principal.uid.as_str(), target()?, flag(args, "now")),
+        c::UPDATE_LATER => api.update_later(ctx.principal.uid.as_str(), target()?),
+        c::ROLLBACK => api.rollback_app(ctx.principal.uid.as_str(), target()?),
         c::REMOVE => api.remove_app(&ctx.principal, target()?),
-        c::SET_CHANNEL => api.set_app_channel(target()?, need(args, "channel", cmd)?).map(|()| Value::Null),
-        c::SWITCH_SOURCE => api.switch_app_source(target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?),
-        c::UPDATE_LOCAL => api.update_app_local(target()?, need(args, "source", cmd)?, text(args, "fingerprint")),
-        c::BACK_TO_RELEASE => api.app_back_to_release(target()?),
-        c::INSTALL_FROM_FOLDER => api.install_from_folder(need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")),
+        c::SET_CHANNEL => api.set_app_channel(ctx.principal.uid.as_str(), target()?, need(args, "channel", cmd)?).map(|()| Value::Null),
+        c::SWITCH_SOURCE => api.switch_app_source(ctx.principal.uid.as_str(), target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?),
+        c::UPDATE_LOCAL => api.update_app_local(ctx.principal.uid.as_str(), target()?, need(args, "source", cmd)?, text(args, "fingerprint")),
+        c::BACK_TO_RELEASE => api.app_back_to_release(ctx.principal.uid.as_str(), target()?),
+        c::INSTALL_FROM_FOLDER => api.install_from_folder(ctx.principal.uid.as_str(), need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")),
         c::LOCAL_REPOS => Ok(local_repos(api)),
         c::LOCAL_REPO_ADD => local_repo_add(api, need(args, "name", cmd)?),
         c::LOCAL_REPO_RENAME => local_repo_rename(api, need(args, "name", cmd)?, need(args, "newName", cmd)?),
@@ -1518,7 +1518,7 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
         c::PC_PAIR_CHECK => pc_pair_check(&need(args, "payload", cmd)?),
         c::PC_PAIR => pc_pair(api, need(args, "payload", cmd)?, text(args, "deviceName")),
         c::PC_UNPAIR => pc_unpair(api, need(args, "id", cmd)?),
-        c::PC_AUTO_UPDATE => api.pc_auto_update(),
+        c::PC_AUTO_UPDATE => api.pc_auto_update(ctx.principal.uid.as_str()),
         c::DEVELOPER_INSTALLS => developer_installs(api, flag(args, "on")),
         _ => Err(format!("'{cmd}' is not an Armory call")),
     }

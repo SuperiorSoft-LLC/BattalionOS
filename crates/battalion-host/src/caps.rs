@@ -497,7 +497,7 @@ fn serve(mut req: tiny_http::Request, paths: &Paths, d: &Dispatch, host: &str, s
 // ---------------------------------------------------------------------------------------------- keystore.*
 
 /// Asks the person to unlock (or first create) the OS keystore for app `id`, showing `reason` (the OS's own sheet).
-pub type UnlockPrompter = dyn Fn(&str, Option<String>) + Send + Sync;
+pub type UnlockPrompter = dyn Fn(&str, &str, Option<String>) + Send + Sync;
 
 /// `keystore.*` (permission `keystore`): the app's own records in the OS keystore ([`crate::keyvault`]).
 ///
@@ -596,7 +596,7 @@ impl Capability for KeystoreCap {
                 let asked = !s.unlocked && self.prompter.is_some() && caller.user == self.signed_in();
                 if asked {
                     let reason = args.get("reason").and_then(Value::as_str).map(|r| r.chars().filter(|c| !c.is_control()).take(200).collect());
-                    (self.prompter.as_ref().unwrap())(&caller.id, reason);
+                    (self.prompter.as_ref().unwrap())(caller.user.as_str(), &caller.id, reason);
                 }
                 json!({"asked": asked, "exists": s.exists, "unlocked": s.unlocked})
             }
@@ -635,7 +635,10 @@ mod tests {
         let v = vault(dir.path());
         let asked: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
         let a2 = asked.clone();
-        let prompter: Arc<UnlockPrompter> = Arc::new(move |id: &str, why: Option<String>| a2.lock().unwrap().push((id.to_string(), why)));
+        let prompter: Arc<UnlockPrompter> = Arc::new(move |uid: &str, id: &str, why: Option<String>| {
+            assert_eq!(uid, "owner", "WEB-FIX-5: the unlock prompt names the caller's person");
+            a2.lock().unwrap().push((id.to_string(), why))
+        });
         let d = Dispatch::new(vec![Arc::new(KeystoreCap::new(v.clone(), Some(prompter)))], Events::new(8));
         let c = caller(&["keystore"]);
         let r = d.call(&c, "keystore.unlock_prompt", &json!({"reason": "sign in\nto your server"})).unwrap();

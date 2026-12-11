@@ -152,7 +152,7 @@ impl ShellApi {
 
     /// FS-REMOTE-3: `os_fs_copy` / `os_fs_rename` from `root` to another `toRoot`, done by the host in chunks (`xfer`). With a
     /// `job` id the page gets `os_fs_progress` events (on the fs event channel) and may `os_fs_cancel` it.
-    pub(crate) fn cross_root(&self, paths: &Paths, roots: &crate::roots::Roots, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
+    pub(crate) fn cross_root(&self, uid: &str, paths: &Paths, roots: &crate::roots::Roots, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
         use crate::roots::Target;
         use crate::xfer::{transfer, End, Limits, LocalEnd};
         let mv = crate::xfer::is_move(cmd).unwrap_or(false);
@@ -191,7 +191,7 @@ impl ShellApi {
                 let done = p.entries == p.total_entries && p.bytes == p.total_bytes;
                 if done || last.elapsed() >= XFER_PROGRESS_EVERY {
                     last = std::time::Instant::now();
-                    self.emit_signed_in(events::FRAME_FS_CHANGED, json!({"id": id, "job": j, "progress": p.to_json()}));
+                    self.emit_user(uid, events::FRAME_FS_CHANGED, json!({"id": id, "job": j, "progress": p.to_json()}));
                 }
             };
             transfer(src, &from, dst, &to, mv, Limits::from_settings(&settings), &cancel, &mut on_progress).map_err(|e| e.to_string())

@@ -177,7 +177,7 @@ impl Host {
         let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
         tauri::async_runtime::spawn(wm);
         let prompts = Prompts {
-            keystore: Some(Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason))),
+            keystore: Some(Arc::new(|uid: &str, id: &str, reason: Option<String>| crate::commands::keystore_request(uid, id, reason))),
             origin: Some(Arc::new(crate::commands::net_origin_prompt)),
             waker: Some(Arc::new(crate::commands::app_wake)),
             signed_in: Some(Arc::new(crate::commands::signed_in_uid)),
@@ -407,7 +407,7 @@ pub fn app_id_of_label(label: &str) -> Option<&str> {
 /// First run: install the apps the installer chose (`first-run.json` beside the executable), once. Blocking; call it from a
 /// thread. Emits `os://first-run` and, per app, `os://app-state` (WEB-1B: `ShellApi::run_first_run`, shell events).
 pub fn run_first_run(_app: &AppHandle, host: &Host) -> battalion_host::firstrun::Outcome {
-    host.shell.run_first_run()
+    host.shell.run_first_run(&host.shell.signed_in_uid())
 }
 
 #[cfg(test)]

@@ -310,7 +310,7 @@ fn the_unlock_sheet_follows_the_signed_in_user() {
     let a2 = asked.clone();
     let now: Arc<Mutex<UserId>> = Arc::new(Mutex::new(sam()));
     let n2 = now.clone();
-    let cap = battalion_host::caps::KeystoreCap::new(host_vault.clone(), Some(Arc::new(move |id: &str, _r: Option<String>| a2.lock().unwrap().push(id.to_string()))))
+    let cap = battalion_host::caps::KeystoreCap::new(host_vault.clone(), Some(Arc::new(move |_uid: &str, id: &str, _r: Option<String>| a2.lock().unwrap().push(id.to_string()))))
         .with_signed_in(Arc::new(move || n2.lock().unwrap().clone()));
     let caller = |user: UserId| Caller { id: APP.into(), permissions: vec!["keystore".into()], user };
     let r = cap.call(&caller(sam()), "keystore.unlock_prompt", &json!({})).unwrap();

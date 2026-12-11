@@ -558,3 +558,35 @@ fn web_fix_4_app_badge_open_action_collection_events_reach_only_their_person() {
     assert_eq!(heard(&mut wa, Duration::from_millis(700)), want_a);
     assert_eq!(heard(&mut wb, Duration::from_millis(700)), want_b);
 }
+
+/// WEB-FIX-5: the events the host raises with no caller reach the person who owns them: an app's state by the person who acted,
+/// an origin prompt and its answer by the person whose app asked. alice starts nothing and bob hears nothing of hers.
+#[test]
+fn web_fix_5_app_state_and_origin_prompt_reach_only_their_person() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let api = shell_on(&paths);
+    let gw = Gateway::start(api.clone(), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let (alice, bob) = (sign_in(addr, "owner", OWNER_PW), sign_in(addr, "sam", SAM_PW));
+    let conn = |b: &Browser| {
+        let mut r = format!("ws://{addr}/v1/ws").into_client_request().unwrap();
+        for (n, v) in [("Cookie", format!("bos_sid={}", b.sid)), origin(addr)] {
+            r.headers_mut().insert(n, v.parse().unwrap());
+        }
+        tungstenite::connect(r).unwrap().0
+    };
+    let (mut wa, mut wb) = (conn(&alice), conn(&bob));
+
+    // app-state / app-updated: announced to the person who acted (alice), never bob.
+    api.announce("owner", "some-app");
+    api.updated("owner", &battalion_host::armory::Updated { id: "some-app".into(), from: "1".into(), to: "2".into() });
+    assert_eq!(heard(&mut wa, Duration::from_millis(700)), vec!["os://app-state", "os://app-updated"]);
+    assert!(heard(&mut wb, Duration::from_millis(700)).is_empty(), "bob hears nothing of alice's app");
+
+    // net-origin-request / -answered (a timed-out prompt closes): bob's app asked, so only bob is shown it.
+    let ask = battalion_host::net::OriginAsk { app: "some-app".into(), origin: "https://example.test".into(), local_net: false, insecure: false, reason: None, user: "sam".into() };
+    assert!(!api.net_origin_prompt(&ask, Duration::from_millis(50)));
+    assert_eq!(heard(&mut wb, Duration::from_millis(700)), vec!["os://net-origin-request", "os://net-origin-answered"]);
+    assert!(heard(&mut wa, Duration::from_millis(700)).is_empty(), "alice is never shown bob's app prompt");
+}

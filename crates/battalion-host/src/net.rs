@@ -292,6 +292,8 @@ pub struct OriginAsk {
     pub local_net: bool,
     pub insecure: bool,
     pub reason: Option<String>,
+    /// WEB-FIX-5: the person whose app asks (the caller's user); the prompt and its answer go to them only.
+    pub user: String,
 }
 
 /// Shows the OS's own prompt for `ask` and waits up to the duration for the person's answer (true = Allow). No answer in time is
@@ -386,7 +388,7 @@ impl NetCap {
         }
         let local = o.local_name || resolves_local(&u);
         let reason = args.get("reason").and_then(Value::as_str).map(|r| r.chars().filter(|c| !c.is_control()).take(200).collect::<String>()).filter(|r| !r.trim().is_empty());
-        let ask = OriginAsk { app: caller.id.clone(), origin: o.text.clone(), local_net: local, insecure: !o.https, reason };
+        let ask = OriginAsk { app: caller.id.clone(), origin: o.text.clone(), local_net: local, insecure: !o.https, reason, user: caller.user.as_str().to_string() };
         let allowed = prompter(&ask, Duration::from_millis(self.settings.prompt_timeout_ms));
         self.asking.lock().unwrap_or_else(|p| p.into_inner()).remove(&caller.id);
         if !allowed {

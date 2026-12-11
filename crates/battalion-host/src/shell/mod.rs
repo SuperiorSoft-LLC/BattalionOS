@@ -341,15 +341,11 @@ impl ShellApi {
         self.events.publish_shell_user(uid, None, kind, serde_json::to_value(data).unwrap_or(Value::Null));
     }
 
-    /// WEB-FIX-4: for an event the host raises with no caller (an app's state, a prompt, the first run): the person signed in on
-    /// this host now, who owns the apps it runs. A body that has a caller uses [`ShellApi::emit_user`] with the caller's uid.
+    /// WEB-FIX-5: the person signed in on THIS host. Only a desktop host, where the host session is the person at the screen,
+    /// passes it on; a body with a caller uses the caller's uid, and a server host names the owner of what it raises. There is no
+    /// caller-less emit (`emit_signed_in` is gone): every event names its person.
     pub fn signed_in_uid(&self) -> String {
         self.core.principal().uid.as_str().to_string()
-    }
-
-    /// WEB-FIX-4: see [`ShellApi::signed_in_uid`].
-    pub fn emit_signed_in(&self, kind: &str, data: impl serde::Serialize) {
-        self.emit_user(&self.signed_in_uid(), kind, data);
     }
 
     /// WEB-FIX-3: [`ShellApi::emit_to`] for person `uid`'s window `window` only.

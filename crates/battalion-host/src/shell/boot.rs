@@ -142,11 +142,11 @@ fn shared_prompts(p: Prompts, cell: &Arc<OnceLock<Weak<ShellApi>>>) -> Prompts {
     };
     let s = shell.clone();
     let keystore: Arc<UnlockPrompter> = p.keystore.unwrap_or_else(|| {
-        Arc::new(move |id: &str, reason: Option<String>| {
+        Arc::new(move |uid: &str, id: &str, reason: Option<String>| {
             let Some(api) = s() else { return };
             let name = super::manifest::permissions_and_name(&api.core.paths, id).map(|(_, n)| n).unwrap_or_else(|_| id.to_string());
             api.hooks().bring_to_front();
-            api.emit_signed_in(super::events::KEYSTORE_REQUEST, json!({ "id": id, "name": name, "reason": reason }));
+            api.emit_user(uid, super::events::KEYSTORE_REQUEST, json!({ "id": id, "name": name, "reason": reason }));
         })
     });
     let s = shell.clone();
@@ -156,7 +156,7 @@ fn shared_prompts(p: Prompts, cell: &Arc<OnceLock<Weak<ShellApi>>>) -> Prompts {
         Arc::new(move |id: &str, name: &str| {
             let Some(api) = s() else { return };
             api.events().publish_to(id, "schedule", json!({ "name": name }));
-            api.emit_signed_in(super::events::APP_WAKE, json!({ "id": id, "name": name }));
+            api.emit_user(crate::UserId::owner().as_str(), super::events::APP_WAKE, json!({ "id": id, "name": name }));
         })
     });
     let s = shell;

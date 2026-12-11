@@ -141,7 +141,7 @@ impl ShellApi {
                 self.core.badges.get(&a.id)
             } else {
                 if self.core.badges.set(&a.id, None) {
-                    self.paint_badge(&self.signed_in_uid(), &a.id, None);
+                    self.paint_badge(who.uid.as_str(), &a.id, None);
                 }
                 None
             }
@@ -159,7 +159,7 @@ impl ShellApi {
     pub(crate) fn start_app(&self, who: &Principal, id: &str) -> R<AppStatus> {
         self.core.armory.ensure_visible(id, who).map_err(|e| e.to_string())?;
         if let Ok(Some(u)) = self.core.armory.apply_pending(id) {
-            self.updated(&u);
+            self.updated(who.uid.as_str(), &u);
         }
         let s = self.core.sup.start(id).map_err(|e| e.to_string())?;
         self.hooks().app_started(id);
@@ -168,10 +168,10 @@ impl ShellApi {
 
     /// Stop app `id` the normal way (its `stop`, the timeout, then its job), clear its badge, close its windows and drop its file
     /// watches. BOS-EXIT-TASKBAR-2: also the desktop's exit of an app whose main window was closed.
-    pub fn stop_app(&self, id: &str) -> R<AppStatus> {
+    pub fn stop_app(&self, uid: &str, id: &str) -> R<AppStatus> {
         let s = self.core.sup.stop(id).map_err(|e| e.to_string())?;
         if self.core.badges.set(id, None) {
-            self.paint_badge(&self.signed_in_uid(), id, None);
+            self.paint_badge(uid, id, None);
         }
         self.hooks().app_stopped(id);
         // FS-API-2: a stopped app keeps no file watches.
@@ -190,7 +190,7 @@ impl ShellApi {
         };
         let r = a.install_scoped(&id, &ch, who).map_err(|e| e.to_string());
         // REF-AFTER-3: announced on failure too, so a half state shows in the lists.
-        self.after_change(if r.is_ok() { Change::Installed { id } } else { Change::Failed { id } });
+        self.after_change(who.uid.as_str(), if r.is_ok() { Change::Installed { id } } else { Change::Failed { id } });
         r?;
         Ok(json!({"ok": true}))
     }
@@ -198,44 +198,44 @@ impl ShellApi {
     /// REF-AFTER-1: the one sequence after an app's files change, used by every install and update path: [`ShellApi::announce`]
     /// (every window, the Start menu, the badge), then for an update [`ShellApi::updated`] (the app's open window reopens on the
     /// new version).
-    pub fn after_change(&self, change: Change) {
+    pub fn after_change(&self, uid: &str, change: Change) {
         match change {
-            Change::Installed { id } | Change::Failed { id } => self.announce(&id),
+            Change::Installed { id } | Change::Failed { id } => self.announce(uid, &id),
             Change::Updated(u) => {
-                self.announce(&u.id);
-                self.updated(&u);
+                self.announce(uid, &u.id);
+                self.updated(uid, &u);
             }
         }
     }
 
     /// Tell every window that app `id` changed: the host's lists follow, the shell reloads its list (`os://app-state`).
-    pub fn announce(&self, id: &str) {
+    pub fn announce(&self, uid: &str, id: &str) {
         self.hooks().apps_changed();
         // The app was stopped or replaced by this action: its badge goes; a running app sets it again.
         if self.core.badges.set(id, None) {
-            self.paint_badge(&self.signed_in_uid(), id, None);
+            self.paint_badge(uid, id, None);
         }
         let state = self.core.armory.installed().ok().and_then(|l| l.into_iter().find(|x| x.id == id)).map(|x| x.state);
-        self.emit_signed_in(events::APP_STATE, json!({"id": id, "state": state}));
+        self.emit_user(uid, events::APP_STATE, json!({"id": id, "state": state}));
     }
 
     /// After an update of app `u.id`: every window hears `os://app-updated` (the shell closes the app's view and opens it again on
     /// the new version), and a window of its own is closed and opened again by the host.
-    pub fn updated(&self, u: &crate::armory::Updated) {
-        self.emit_signed_in(events::APP_UPDATED, json!({"id": u.id, "from": u.from, "to": u.to}));
+    pub fn updated(&self, uid: &str, u: &crate::armory::Updated) {
+        self.emit_user(uid, events::APP_UPDATED, json!({"id": u.id, "from": u.from, "to": u.to}));
         self.hooks().app_updated(u);
     }
 
     /// The end of an update-like call: the answer, every window hears it (a failure too).
-    fn updated_or_failed(&self, id2: String, r: crate::armory::Result<crate::armory::Updated>) -> R<Value> {
+    fn updated_or_failed(&self, uid: &str, id2: String, r: crate::armory::Result<crate::armory::Updated>) -> R<Value> {
         match r {
             Ok(u) => {
                 let out = json!({"id": u.id, "from": u.from, "to": u.to});
-                self.after_change(Change::Updated(u));
+                self.after_change(uid, Change::Updated(u));
                 Ok(out)
             }
             Err(e) => {
-                self.after_change(Change::Failed { id: id2.clone() });
+                self.after_change(uid, Change::Failed { id: id2.clone() });
                 update_err(id2, e)
             }
         }
@@ -243,20 +243,20 @@ impl ShellApi {
 
     /// The body of `os_update_app` (and `os_armory_update`). UPDATE-LIVE-1: an app that does not get ready in time answers
     /// `{notReady: true, version, reason, etaMs}`.
-    pub fn update_app(&self, id: String, now: Option<bool>) -> R<Value> {
+    pub fn update_app(&self, uid: &str, id: String, now: Option<bool>) -> R<Value> {
         let opts = UpdateOptions { now: now.unwrap_or(false), ..Default::default() };
         let r = self.core.armory.update(&id, &opts);
-        self.updated_or_failed(id, r)
+        self.updated_or_failed(uid, id, r)
     }
 
     /// The body of `os_switch_app_source` (and `os_armory_switch_source`).
-    pub(crate) fn switch_app_source(&self, id: String, source: String, fingerprint: String) -> R<Value> {
+    pub(crate) fn switch_app_source(&self, uid: &str, id: String, source: String, fingerprint: String) -> R<Value> {
         let r = self.core.armory.switch_source(&id, &source, &fingerprint, &UpdateOptions::default());
-        self.updated_or_failed(id, r)
+        self.updated_or_failed(uid, id, r)
     }
 
     /// The body of `os_update_app_local` (and `os_armory_update_local`).
-    pub(crate) fn update_app_local(&self, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
+    pub(crate) fn update_app_local(&self, uid: &str, id: String, source: String, fingerprint: Option<String>) -> R<Value> {
         use crate::armory::Confirm;
         let r = self.core.armory.update_from(&id, &source, fingerprint.as_deref(), &UpdateOptions::default());
         match r {
@@ -264,19 +264,19 @@ impl ShellApi {
                 let Confirm::TrustsSource { source, fingerprint, keeps, .. } = &c else { unreachable!() };
                 Ok(json!({"id": id, "confirm": "trustsSource", "source": source, "fingerprint": fingerprint, "keeps": keeps, "message": c.to_string()}))
             }
-            r => self.updated_or_failed(id, r),
+            r => self.updated_or_failed(uid, id, r),
         }
     }
 
     /// The body of `os_app_back_to_release` (and `os_armory_back_to_release`).
-    pub(crate) fn app_back_to_release(&self, id: String) -> R<Value> {
+    pub(crate) fn app_back_to_release(&self, uid: &str, id: String) -> R<Value> {
         let r = self.core.armory.back_to_release(&id, &UpdateOptions::default());
-        self.updated_or_failed(id, r)
+        self.updated_or_failed(uid, id, r)
     }
 
     /// The body of `os_set_app_channel` (and `os_armory_set_channel`). A channel with no feed yet (404, offline, nothing cached)
     /// is no offer, not an error.
-    pub(crate) fn set_app_channel(&self, id: String, channel: String) -> R<()> {
+    pub(crate) fn set_app_channel(&self, uid: &str, id: String, channel: String) -> R<()> {
         let a = &self.core.armory;
         (|| -> crate::armory::Result<()> {
             a.set_channel(&id, &channel)?;
@@ -285,25 +285,25 @@ impl ShellApi {
             Ok(())
         })()
         .map_err(|e| e.to_string())?;
-        self.announce(&id);
+        self.announce(uid, &id);
         Ok(())
     }
 
     /// The body of `os_update_later` (and `os_armory_update_later`).
-    pub fn update_later(&self, id: String) -> R<Value> {
+    pub fn update_later(&self, uid: &str, id: String) -> R<Value> {
         let v = self.core.armory.defer_update(&id).map_err(|e| e.to_string())?;
-        self.announce(&id);
+        self.announce(uid, &id);
         Ok(json!({"id": id, "pending": v}))
     }
 
     /// UPDATE-LIVE-1: every app with a pending update ("Later") that is idle now is updated (a busy one stays pending). Called on
     /// the desktop's timer.
-    pub fn apply_pending_updates(&self) {
+    pub fn apply_pending_updates(&self, uid: &str) {
         let a = &self.core.armory;
         let ids: Vec<String> = a.installed().map(|l| l.into_iter().map(|x| x.id).filter(|id| a.pending_update(id).is_some()).collect()).unwrap_or_default();
         for id in ids {
             match a.apply_pending(&id) {
-                Ok(Some(u)) => self.after_change(Change::Updated(u)),
+                Ok(Some(u)) => self.after_change(uid, Change::Updated(u)),
                 Err(e) => eprintln!("pending update of {id}: {e}"),
                 _ => {}
             }
@@ -311,9 +311,9 @@ impl ShellApi {
     }
 
     /// The body of `os_rollback_app` (and `os_armory_rollback`).
-    pub(crate) fn rollback_app(&self, id: String) -> R<Value> {
+    pub(crate) fn rollback_app(&self, uid: &str, id: String) -> R<Value> {
         let r = self.core.armory.rollback(&id).map_err(|e| e.to_string());
-        self.announce(&id);
+        self.announce(uid, &id);
         let u = r?;
         Ok(json!({"id": u.id, "from": u.from, "to": u.to}))
     }
@@ -325,9 +325,9 @@ impl ShellApi {
         self.hooks().close_app_surfaces(&id)?;
         let r = self.core.armory.remove(&id, &RemoveOptions::default()).map_err(|e| e.to_string());
         if r.is_ok() {
-            self.on_removed(&id);
+            self.on_removed(who.uid.as_str(), &id);
         } else {
-            self.announce(&id);
+            self.announce(who.uid.as_str(), &id);
         }
         r?;
         Ok(json!({"ok": true}))
@@ -335,21 +335,21 @@ impl ShellApi {
 
     /// REF-RM-2: the one shell cleanup after app `id` was removed, for the Armory's Remove and a dev uninstall alike: its window,
     /// server and pages entries go, its window file is deleted (OS-WINDOW-1: an update keeps it), and every window hears it.
-    pub fn on_removed(&self, id: &str) {
+    pub fn on_removed(&self, uid: &str, id: &str) {
         if let Err(e) = self.hooks().close_app_surfaces(id) {
             eprintln!("close {id} after its removal: {e}");
         }
         self.hooks().app_removed(id);
-        self.announce(id);
+        self.announce(uid, id);
     }
 
     /// The body of `os_pc_auto_update` (and `os_armory_pc_auto_update`): `pcRepo.autoUpdate` on: update each app from a paired PC
     /// that has a newer version there. Off (the default): nothing.
-    pub(crate) fn pc_auto_update(&self) -> R<Value> {
+    pub(crate) fn pc_auto_update(&self, uid: &str) -> R<Value> {
         let ids = self.core.armory.pc_auto_updates();
         let mut out = Vec::new();
         for id in ids {
-            let r = self.update_app(id.clone(), None);
+            let r = self.update_app(uid, id.clone(), None);
             out.push(json!({"id": id, "ok": r.is_ok(), "error": r.err()}));
         }
         Ok(json!({"updated": out}))
@@ -357,7 +357,7 @@ impl ShellApi {
 
     /// The body of `os_armory_repair`: every app BattalionOS carries in its install folder (`bundled/`) is put back from that copy,
     /// whole or not; its data stays.
-    pub(crate) fn armory_repair(&self) -> R<Value> {
+    pub(crate) fn armory_repair(&self, uid: &str) -> R<Value> {
         let dir = bundled_dir().ok_or("BattalionOS cannot find its install folder")?;
         let ids: Vec<String> = self.core.armory.bundled_in(&dir).into_iter().map(|b| b.id).collect();
         if ids.is_empty() {
@@ -367,7 +367,7 @@ impl ShellApi {
         for id in ids {
             self.hooks().close_app_surfaces(&id)?;
             let r = self.core.armory.repair_bundled(&dir, &id);
-            self.after_change(if r.is_ok() { Change::Installed { id: id.clone() } } else { Change::Failed { id: id.clone() } });
+            self.after_change(uid, if r.is_ok() { Change::Installed { id: id.clone() } } else { Change::Failed { id: id.clone() } });
             out.push(r.map_err(|e| format!("{id}: {e}"))?);
         }
         Ok(json!(out))
@@ -375,14 +375,14 @@ impl ShellApi {
 
     /// At start (first instance): each bundled app that is missing, broken or older than its bundled copy is installed from it, so
     /// the Armory is on the desktop from the first moment. A failure is logged and shown by the shell's "Repair Armory".
-    pub fn ensure_bundled(&self) {
+    pub fn ensure_bundled(&self, uid: &str) {
         let Some(dir) = bundled_dir() else { return };
         for (id, r) in self.core.armory.ensure_bundled(&dir) {
             match r {
                 Ok(o) if o.action == "kept" => {}
                 Ok(o) => {
                     eprintln!("bundled {id}: {} {}", o.action, o.version);
-                    self.after_change(Change::Installed { id });
+                    self.after_change(uid, Change::Installed { id });
                 }
                 Err(e) => eprintln!("bundled {id}: {e}"),
             }
@@ -391,13 +391,13 @@ impl ShellApi {
 
     /// The body of `os_install_from_folder` once the path is known (and `os_armory_install_from_folder`): `{ok, id, version, from,
     /// signing}` or `{confirm: "unsigned"|"replacesCatalog"|.., message, path}`.
-    pub fn install_from_folder(&self, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
+    pub fn install_from_folder(&self, uid: &str, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
         use crate::armory::Confirm;
         let opts = crate::armory::FolderOptions { allow_unsigned: allow_unsigned.unwrap_or(false), replace_catalog: replace_catalog.unwrap_or(false) };
         match self.core.armory.install_from_path(std::path::Path::new(&path), &opts) {
             Ok(done) => {
                 // REF-AFTER-2: picked again over an installed app (`from` set), its open window reopens on the new files.
-                self.after_change(change_of(&done.id, done.from.as_deref(), Some(&done.version)));
+                self.after_change(uid, change_of(&done.id, done.from.as_deref(), Some(&done.version)));
                 Ok(json!({"ok": true, "id": done.id, "version": done.version, "from": done.from, "signing": done.signing}))
             }
             Err(ArmoryError::NeedsConfirm(c)) => {
@@ -424,14 +424,14 @@ impl ShellApi {
 
     /// First run: install the apps the installer chose (`first-run.json` beside the executable, or the plan carried in the build),
     /// once. Blocking. Emits `os://first-run` and, per app, `os://app-state`.
-    pub fn run_first_run(&self) -> crate::firstrun::Outcome {
+    pub fn run_first_run(&self, uid: &str) -> crate::firstrun::Outcome {
         use crate::firstrun::{self as fr, Event, Outcome};
-        let emit = |p: Value| self.emit_signed_in(events::FIRST_RUN, p);
+        let emit = |p: Value| self.emit_user(uid, events::FIRST_RUN, p);
         let mut on_event = |ev| match ev {
             Event::Start(ids) => emit(json!({"status": "start", "ids": ids})),
             Event::AppInstalled(id) => {
                 emit(json!({"status": "installed", "id": id}));
-                self.emit_signed_in(events::APP_STATE, json!({"id": id, "state": "stopped"}));
+                self.emit_user(uid, events::APP_STATE, json!({"id": id, "state": "stopped"}));
             }
             Event::Finished(o) => emit(match o {
                 Outcome::NothingToDo => json!({"status": "nothing"}),
@@ -496,13 +496,13 @@ impl ShellApi {
 
     /// COLL-SYNC-4: a paired phone asked to sync a collection (the window comes forward with the prompt), or a request was
     /// answered (on a phone with a signed decision, or here): the shell reads the list again.
-    pub fn collection_events(&self) {
+    pub fn collection_events(&self, uid: &str) {
         for e in self.core.pc_repo.take_collection_events() {
             if e.kind == "requested" {
                 self.hooks().bring_to_front();
-                self.emit_signed_in(events::COLLECTION_REQUEST, json!({"deviceId": e.device_id, "slug": e.slug}));
+                self.emit_user(uid, events::COLLECTION_REQUEST, json!({"deviceId": e.device_id, "slug": e.slug}));
             } else {
-                self.emit_signed_in(events::COLLECTION_ANSWERED, json!({"deviceId": e.device_id, "slug": e.slug, "state": e.state, "by": e.by}));
+                self.emit_user(uid, events::COLLECTION_ANSWERED, json!({"deviceId": e.device_id, "slug": e.slug, "state": e.state, "by": e.by}));
             }
         }
     }
@@ -528,13 +528,13 @@ impl ShellApi {
         let grant = crate::armory::pcrepo::approvals::ApprovalRequest::request(crate::armory::pcrepo::approvals::KIND_GRANT, &rid, &ask.app, &name, &name, "net.request_origin", "Connect to a server", Some(args), None, None, false, now, now + phone_wait.as_millis() as u64);
         let wait = if self.core.pc_repo.offer_approval(grant).unwrap_or(0) > 0 { phone_wait } else { wait };
         let req = NetOriginRequest { rid: rid.clone(), id: ask.app.clone(), name, origin: ask.origin.clone(), local_net: ask.local_net, insecure: ask.insecure, reason: ask.reason.clone() };
-        self.emit_signed_in(events::NET_ORIGIN_REQUEST, req);
+        self.emit_user(&ask.user, events::NET_ORIGIN_REQUEST, req);
         let answer = rx.recv_timeout(wait);
         self.core.net_prompts.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| r != &rid);
         if answer.is_err() {
             // A prompt that timed out is closed in the shell and on the phones too.
             let _ = self.core.pc_repo.close_approval(&rid, "The request timed out on your PC");
-            self.emit_signed_in(events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
+            self.emit_user(&ask.user, events::NET_ORIGIN_ANSWERED, json!({ "rid": rid }));
         }
         answer.unwrap_or(false)
     }
