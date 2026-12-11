@@ -289,6 +289,15 @@ another person's instance has state at `users/<uid>/module-state/<id>/state.bin`
 `syncfs` resolves that person's folders. Per person today: notices, openwith, sync. `schedule` stays system until its timer
 walks the users (it fires as the owner only), `pcqueue`, `pcnotices`, `catalog` are system as the table says.
 
+**Sync for the signed-in user (UR-FIX-3).** The desktop shell's Settings > Sync calls (`os_sync_*`) and the Files bus's
+`sync.local_change` go through `Host::sync_bus`, which calls as `os_caller_for(<signed-in uid>)` (read at each call, so a
+sign-in switch switches the instance); what the shell reads beside the bus (sync settings, `sync.log`, migrations, field labels)
+comes from `Host::user_paths`. Login off it is the owner's slot and `<home>/sync`, unchanged. The pairings stay machine-wide
+(decision 4): a non-owner's rounds reach the PCs the owner paired (`armory.pcSources` in the system `os.json`, the pinned TLS and
+secret), with that person's own links, consent, heads and conflicts under `users/<uid>/sync` and their own Files
+`Collections`. The PC side (`/v1/collections`, `sync.serve.*`) and the PC's share switch and per-device consents stay the
+owner's: a paired phone syncs with the owner's collections on this PC.
+
 ## 7. Ticket breakdown
 
 Tests in every ticket: only the new tests and the existing tests of the touched area, plus `cargo test -p <crate> --lib` of the

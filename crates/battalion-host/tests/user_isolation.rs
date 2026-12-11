@@ -322,3 +322,70 @@ fn the_unlock_sheet_follows_the_signed_in_user() {
     assert_eq!(r["asked"], false, "after the switch, sam's app is the background one");
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
+
+/// UR-FIX-3: the shell's sync bus calls as the signed-in user (`Host::sync_bus` = `os_caller_for(principal.uid)` on the home's
+/// `sync.` slot). As alice, a sync command writes alice's sync state and reads alice's roots; the owner's are never touched.
+#[test]
+fn a_signed_in_users_sync_commands_are_theirs_alone() {
+    let d = common::TestDir::new("bos-urfix3-sync");
+    let p = two_user_home(&d);
+    let alice = Principal { uid: UserId::new("alice").unwrap(), ..Principal::owner() };
+    let me = battalion_host::collsync::module::os_caller_for(&alice.uid);
+    let slot = battalion_host::modules::sync_slot(&p);
+    slot.call(&me, "sync.not_now", &json!({"pc": "pc-1", "slug": "notes"})).unwrap();
+    slot.call(&me, "sync.local_change", &json!({"slug": "notes"})).unwrap();
+    let alice_sync = alice.scoped(&p).sync_dir();
+    assert_eq!(alice_sync, p.root().join("users").join("alice").join("sync"));
+    let client: serde_json::Value = serde_json::from_slice(&std::fs::read(alice_sync.join("client.json")).unwrap()).unwrap();
+    assert!(client["dirty"]["notes"].is_u64(), "{client}");
+    assert!(client.to_string().contains("pc-1"), "{client}");
+    // Her roots: the collection's replica is opened on alice's Files and alice's sync folder.
+    slot.call(&me, "sync.deleted", &json!({"slug": "notes"})).unwrap();
+    assert!(!p.sync_dir().exists(), "the owner's sync folder is not made by alice's calls");
+    assert!(!d.join("owner-files").join("Collections").exists(), "the owner's collections are not read or made");
+    assert_eq!(slot.instance_users(), vec!["alice".to_string()]);
+}
+
+/// UR-FIX-3: login off (the owner signed in), the sync bus is the owner's exactly as before: the slot itself serves, the state
+/// file is `<home>/sync/client.json`, no per-user instance starts and nothing is made under `users/`.
+#[test]
+fn the_sync_bus_with_login_off_is_the_owners_as_before() {
+    let d = common::TestDir::new("bos-urfix3-owner");
+    let p = Paths::new(d.join("home"));
+    p.ensure().unwrap();
+    let who = sign_in_auto(&p, Transport::Local).unwrap();
+    let me = battalion_host::collsync::module::os_caller_for(&who.uid);
+    assert_eq!(me.user, battalion_host::collsync::module::os_caller().user);
+    let slot = battalion_host::modules::sync_slot(&p);
+    slot.call(&me, "sync.local_change", &json!({"slug": "notes"})).unwrap();
+    assert!(p.root().join("sync").join("client.json").is_file(), "the legacy owner state file");
+    assert!(slot.instance_users().is_empty());
+    assert!(!p.root().join("users").exists());
+    // The engine's own entry (`collsync::module::call` on the owner's paths) reaches the same state.
+    battalion_host::collsync::module::call(&p, "sync.not_now", json!({"pc": "pc-1", "slug": "notes"})).unwrap();
+    let client = std::fs::read_to_string(p.root().join("sync").join("client.json")).unwrap();
+    assert!(client.contains("pc-1") && client.contains("notes"), "{client}");
+}
+
+/// UR-FIX-3: a sign-in switch switches the instance: the bus is built per call from the principal, so alice's calls and then
+/// sam's land in each one's own sync state, and the owner's is still untouched.
+#[test]
+fn switching_the_signed_in_user_switches_the_sync_instance() {
+    let d = common::TestDir::new("bos-urfix3-switch");
+    let p = two_user_home(&d);
+    let slot = battalion_host::modules::sync_slot(&p);
+    for who in ["alice", "sam"] {
+        let principal = Principal { uid: UserId::new(who).unwrap(), ..Principal::owner() };
+        let me = battalion_host::collsync::module::os_caller_for(&principal.uid);
+        slot.call(&me, "sync.not_now", &json!({"pc": format!("pc-of-{who}"), "slug": "notes"})).unwrap();
+    }
+    let read = |who: &str| std::fs::read_to_string(p.as_user(&UserId::new(who).unwrap()).sync_dir().join("client.json")).unwrap();
+    assert!(read("alice").contains("pc-of-alice") && !read("alice").contains("pc-of-sam"));
+    assert!(read("sam").contains("pc-of-sam") && !read("sam").contains("pc-of-alice"));
+    assert_eq!(slot.instance_users(), vec!["alice".to_string(), "sam".to_string()]);
+    assert!(!p.sync_dir().join("client.json").exists(), "the owner's sync state is untouched");
+    // A non-owner's scoped engine entry (the app-open migration path) is the same instance as the bus.
+    battalion_host::collsync::module::call(&p.as_user(&sam()), "sync.local_change", json!({"slug": "notes"})).unwrap();
+    assert!(read("sam").contains("dirty"));
+    assert!(!p.sync_dir().join("client.json").exists());
+}

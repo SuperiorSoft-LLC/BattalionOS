@@ -82,7 +82,14 @@ impl Module for Sync {
 
 /// The OS itself, the one caller that holds [`PERMISSION`].
 pub fn os_caller() -> Caller {
-    Caller { id: "os".into(), permissions: vec![PERMISSION.into()], user: crate::paths::UserId::owner() }
+    os_caller_for(&crate::paths::UserId::owner())
+}
+
+/// UR-FIX-3: the OS acting for `user` (the signed-in person). The `sync.` slot is per person (UR-6), so a call with this caller
+/// is answered by `user`'s own instance: their sync state and roots (`users/<uid>/sync`, their Files `Collections`). The owner's
+/// is [`os_caller`], served by the slot itself, exactly as before.
+pub fn os_caller_for(user: &crate::paths::UserId) -> Caller {
+    Caller { id: "os".into(), permissions: vec![PERMISSION.into()], user: user.clone() }
 }
 
 fn slots() -> &'static Mutex<HashMap<PathBuf, Arc<Slot>>> {
@@ -121,9 +128,9 @@ pub fn slot(paths: &Paths) -> Arc<Slot> {
 /// One `sync.*` call as the OS, through this home's slot (the callers that hold no dispatch: the phone's JNI entry points, the
 /// PC's routes, the migration on app open).
 pub fn call(paths: &Paths, cmd: &str, args: Value) -> Result<Value, CapError> {
-    // UR-6: as the person `paths` is scoped to (the owner when unscoped).
-    let me = Caller { user: paths.user(), ..os_caller() };
-    slot(paths).call(&me, cmd, &args)
+    // UR-6: as the person `paths` is scoped to (the owner when unscoped). UR-FIX-3: the slot is the home's (system paths), so the
+    // owner's instance is never built on another person's paths when they happen to be the first caller.
+    slot(&paths.system()).call(&os_caller_for(&paths.user()), cmd, &args)
 }
 
 // ---- the registry on the wire ----------------------------------------------------------------------------------------------

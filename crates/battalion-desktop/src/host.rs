@@ -295,9 +295,10 @@ impl Host {
     }
 
     /// MOD-SYNC-1: the shell's way to the `sync.` module: over the OS bus as the OS (permission `os.sync`), or the slot itself when
-    /// the bus did not start. Cheap to clone into a blocking task.
+    /// the bus did not start. Cheap to clone into a blocking task. UR-FIX-3: for the SIGNED-IN user, read at each call, so a
+    /// sign-in switch switches the instance; login off it is the owner's, as before.
     pub fn sync_bus(&self) -> SyncBus {
-        SyncBus { dispatch: self.cap_dispatch(), paths: self.paths.clone() }
+        SyncBus { dispatch: self.cap_dispatch(), paths: self.paths.clone(), user: self.principal().uid }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
@@ -311,12 +312,15 @@ impl Host {
 #[derive(Clone)]
 pub struct SyncBus {
     dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
+    /// The home (system paths): the slot is the home's; the user picks the instance.
     paths: Paths,
+    /// UR-FIX-3: the person the calls are for (the per-user `sync.` slot answers from their instance).
+    user: battalion_host::UserId,
 }
 
 impl SyncBus {
     pub fn call(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, battalion_host::caps::CapError> {
-        let me = battalion_host::collsync::module::os_caller();
+        let me = battalion_host::collsync::module::os_caller_for(&self.user);
         match &self.dispatch {
             Some(d) => d.call(&me, cmd, &args),
             None => battalion_host::modules::sync_slot(&self.paths).call(&me, cmd, &args),
@@ -733,5 +737,22 @@ mod tests {
         assert!(p.origin.starts_with("http://127.0.0.1:"));
         assert!(p.files.is_none());
         assert!(!PAGES_BY_INTERCEPTION, "this test runs on a desktop");
+    }
+
+    /// UR-FIX-3: the shell's sync bus calls for the user it was made for (the signed-in principal): alice's call writes
+    /// `users/alice/sync`, the owner's bus writes `<home>/sync` as before, and neither touches the other's.
+    #[test]
+    fn the_sync_bus_is_the_signed_in_users() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::new(d.path().join("os"));
+        paths.ensure().unwrap();
+        let alice = battalion_host::UserId::new("alice").unwrap();
+        let bus = |user: &battalion_host::UserId| SyncBus { dispatch: None, paths: paths.clone(), user: user.clone() };
+        bus(&alice).call("sync.local_change", serde_json::json!({"slug": "notes"})).unwrap();
+        assert!(paths.as_user(&alice).sync_dir().join("client.json").is_file());
+        assert!(!paths.sync_dir().join("client.json").exists(), "alice's call leaves the owner's sync state alone");
+        bus(&battalion_host::UserId::owner()).call("sync.local_change", serde_json::json!({"slug": "notes"})).unwrap();
+        assert_eq!(paths.sync_dir(), paths.root().join("sync"));
+        assert!(paths.sync_dir().join("client.json").is_file());
     }
 }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! COLL-SYNC-7: the shell's Settings > Sync calls (`os_sync_*`), generic over every collection. Thin. MOD-SYNC-1: every sync
 //! step goes over the OS bus to the `sync.` module (`Host::sync`), never to the engine's functions; the PC's consent switches
-//! stay `PcRepo`'s. Answers plain JSON. Shell window only.
+//! stay `PcRepo`'s. Answers plain JSON. Shell window only. UR-FIX-3: every call is for the signed-in user (`Host::sync_bus`), and
+//! what is read here beside the bus (sync settings, the activity log, migrations, field labels) is read from their home
+//! (`Host::user_paths`); the pairings and the PC's share switch and consents are the machine's (`pc_repo`, owner-managed).
 
 use crate::access::authorize_shell;
 use crate::host::Host;
@@ -55,7 +57,7 @@ fn labels(paths: &Paths, slug: &str) -> BTreeMap<String, String> {
 #[tauri::command]
 pub async fn os_sync_status(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_sync_status").map_err(|e| e.to_string())?;
-    let (paths, armory, pc, bus) = (host.paths.clone(), host.armory.clone(), host.pc_repo.clone(), host.sync_bus());
+    let (paths, armory, pc, bus) = (host.user_paths(), host.armory.clone(), host.pc_repo.clone(), host.sync_bus());
     blocking(move || {
         let registry = armory.collections().unwrap_or_default();
         let phone = bus.call("sync.status", json!({"registry": registry_arg(&registry)})).unwrap_or_else(|_| json!([]));
@@ -163,7 +165,7 @@ pub async fn os_sync_now(window: WebviewWindow, host: State<'_, Host>, slug: Opt
 #[tauri::command]
 pub async fn os_sync_conflicts(window: WebviewWindow, host: State<'_, Host>, peer: String, slug: String) -> R<Value> {
     authorize_shell(window.label(), "os_sync_conflicts").map_err(|e| e.to_string())?;
-    let (h, bus) = (host.paths.clone(), host.sync_bus());
+    let (h, bus) = (host.user_paths(), host.sync_bus());
     blocking(move || {
         let open = bus.call("sync.conflicts", json!({"peer": peer, "slug": slug})).map_err(text)?;
         let names = labels(&h, &slug);
