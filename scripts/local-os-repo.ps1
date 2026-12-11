@@ -197,7 +197,7 @@ function Do-PublishRelease {
 }
 
 function Do-Build([string]$v) {
-    if ($v -notmatch '^\d+\.\d+\.\d+$') { Fail '-Version must be major.minor.patch' }
+    if ($v -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$') { Fail '-Version must be major.minor.patch[-dev.N]' }
     if (-not (Test-Path $key)) { Do-Keys }
     Check-Disk
     $sha = (& git -C $repo rev-parse --verify "$Ref^{commit}").Trim()
@@ -216,7 +216,7 @@ function Do-Build([string]$v) {
     $env:CARGO_TARGET_DIR = $target
     try {
         Invoke-Native pwsh -NoProfile -File (Join-Path $src 'packaging\release-os.ps1') -Version $v -OutDir $out -Notes $Notes `
-            -BaseUrl "$base/os/$v/" -TestBuild -NoSign -FirstRun $plan -Overlay (Join-Path $here 'identity.json')
+            -BaseUrl "$base/os/$v/" -TestBuild -NoSign -FirstRun $plan -Overlay (Join-Path $here 'identity.json') -Wasm
     } finally { Remove-Item Env:CARGO_TARGET_DIR; Invoke-Native git -C $src reset -q --hard }
     # Sign with the local test key and write latest.json in the feed's format (what release-os.ps1 writes for a release):
     # the signature is the base64 of the .minisig text, as the Tauri signer's .sig is.

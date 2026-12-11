@@ -17,12 +17,13 @@
 #        ($ANDROID_HOME / $NDK_HOME, default %LOCALAPPDATA%/Android/Sdk and its newest ndk/).
 set -euo pipefail
 
-keep=0; install=1; build_dir="${BOS_DEV_BUILD_DIR:-}"
+keep=0; install=1; feat=(); build_dir="${BOS_DEV_BUILD_DIR:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-dir) [ $# -ge 2 ] || { echo "android-dev-build: --build-dir needs a folder" >&2; exit 2; }; build_dir="$2"; shift ;;
     --keep-build) keep=1 ;;
     --no-install) install=0 ;;
+    --wasm) feat=(--features wasm) ;;  # OS-MODULES-1: build the wasm module runtime in
     *) echo "android-dev-build: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -83,7 +84,7 @@ export ORG_GRADLE_PROJECT_bosDev=true
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 win() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
 log="$(mktemp)"
-if ! (cd "$crate" && cargo tauri android build --apk --target aarch64) 2>&1 | tee "$log"; then
+if ! (cd "$crate" && cargo tauri android build --apk --target aarch64 ${feat[@]+"${feat[@]}"}) 2>&1 | tee "$log"; then
   # PHONE-DEV-2: without Windows Developer Mode, Tauri cannot symlink the .so into jniLibs. The Rust library is already
   # built by then, so copy it there and run Gradle ourselves (what Tauri does next), skipping its Rust build step.
   if grep -qi "symbolic link" "$log"; then

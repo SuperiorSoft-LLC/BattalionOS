@@ -25,6 +25,8 @@ jni = "0.21"
 default = ["pq-tls"]
 # PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
 pq-tls = ["battalion-host/pq-tls", "battalion-desktop/pq-tls"]
+# OS-MODULES-1: load signed .wasm OS modules from <phone home>/modules (same module.wasm bytes as the desktop). Off = compiled-in only.
+wasm = ["battalion-host/wasm", "battalion-desktop/wasm"]
 # BOS-AND-SELFUPDATE-1 proof builds only: read the OS feed named at build time by BOS_ANDROID_TEST_FEED (loopback http).
 test-update = []
 # BOS-AND-SAFE-1 proof builds only: BOS_CRASH_TEST=rust at build time panics in the setup on every start (the crash guard's test).

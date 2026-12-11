@@ -10,6 +10,8 @@ build = "build.rs"
 default = ["gui", "pq-tls"]
 # PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
 pq-tls = ["battalion-host/pq-tls"]
+# OS-MODULES-1: load an OS module from a signed .wasm file (wasmtime). Off = the compiled-in modules only.
+wasm = ["battalion-host/wasm"]
 # The Tauri part. Without it the crate is the pure logic (labels, access, scheme server), fast to test.
 # BOS-30 test build (never a release): reads BATTALION_OS_UPDATE_* (another feed and key; BOS-LOCALREPO-1: a poll that installs).
 test-update = []

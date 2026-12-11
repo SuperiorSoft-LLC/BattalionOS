@@ -34,6 +34,8 @@ pub mod origin;
 pub(crate) mod net;
 pub mod osupdate;
 pub mod pack;
+pub mod modloader;
+pub mod pcnotices;
 pub mod pcrepo;
 pub mod pcsource;
 pub mod pcsync;

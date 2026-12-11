@@ -141,6 +141,19 @@ impl Queue {
         Ok(n)
     }
 
+    /// The whole queue as JSON bytes (the state a new version of the queue module takes over).
+    pub fn export(&self) -> Vec<u8> {
+        serde_json::to_vec(&File { schema: 1, next: self.next, devices: self.devices.clone() }).unwrap_or_default()
+    }
+
+    /// Replaces the queue with exported bytes (and saves).
+    pub fn import(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let f: File = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        self.next = f.next;
+        self.devices = f.devices;
+        self.save().map_err(|e| e.to_string())
+    }
+
     /// Notices waiting for any device.
     pub fn queued(&self) -> usize {
         self.devices.values().map(Vec::len).sum()
