@@ -169,16 +169,16 @@ pub const FOUND: u16 = 302;
 pub fn status_of(code: &str) -> u16 {
     // status:begin
     match code {
-        "bad_args" | "bad_request" | "bad_frame" => 400,
+        "bad_args" | "bad_request" | "bad_frame" | "bad_path" => 400,
         "sign_in" | "sign_in_failed" => 401,
-        "denied" | "origin" | "host" | "csrf" => 403,
+        "denied" | "origin" | "host" | "csrf" | "leaves_root" => 403,
         "unknown_command" | "not_found" => 404,
         "method_not_allowed" => 405,
         "length_required" => 411,
         "too_large" => 413,
         "unsupported_media_type" => 415,
         "rate_limited" => 429,
-        "failed" => 500,
+        "failed" | "io" => 500,
         "busy" => 503,
         _ => 409, // locked, not_available, ...: the state of things, not the request
     }

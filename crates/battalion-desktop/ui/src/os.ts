@@ -3,6 +3,7 @@
 // WEB-4: the host is Tauri (`hostOs`) or a browser's WebSocket to bos-server (`createWebOs`); this file is the only one that knows
 // which, and the only one that reads `__TAURI__`. Every screen sees the same `Os`.
 import { createWebAuth, createWebTransport } from "./webTransport";
+import { createFilesApi, pickerHost } from "./webFiles";
 export type AppStateName = "absent" | "downloading" | "verifying" | "installed" | "initialising" | "stopped" | "starting" | "running" | "stopping" | "updating" | "failed" | "removing";
 /** AUTO-UPDATE-1: this device's "Install updates automatically" choice. Quiet hours are local hours 0..23 (`null` = none). */
 export interface AutoUpdateInfo {
@@ -204,6 +205,8 @@ export interface Os {
   /** BOS-25: the native calls for the app of a frame (`os_frame_*`); the host checks the manifest permission. */
   framePickFolder(id: string, title?: string): Promise<string | null>;
   framePickFile(id: string, title?: string): Promise<string | null>;
+  /** WEB-6: a browser host's files (list, upload, download URL); present only there. The in-app picker is drawn over it. */
+  webFiles?: import("./webFiles").FilesApi;
   frameOpenExternal(id: string, url: string): Promise<void>;
   frameLoginOpen(id: string, url: string): Promise<void>;
   frameLoginClose(id: string): Promise<void>;
@@ -683,6 +686,9 @@ export interface WebEnv {
   socket?: (url: string) => import("./webTransport").SocketLike;
   retryMs?: (attempt: number) => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
+  /** WEB-6: the page's picker host (default: the page's own); the in-app sheet answers the pickers of an app's page. */
+  picker?: import("./webFiles").PickerHost;
+  fetch?: typeof fetch;
 }
 
 /** The page of sign-in, next to the shell. */
@@ -730,8 +736,14 @@ export function createWebOs(env: WebEnv = {}): Os {
     window: { getCurrentWindow: () => tabWindow },
   };
   const zero: Inset = { top: 0, right: 0, bottom: 0, left: 0 };
+  // WEB-6: no native file dialog in a browser: the pickers open the in-app sheet over the person's Files.
+  const picker = env.picker ?? pickerHost;
+  const webFiles = createFilesApi({ fetch: env.fetch, csrf: async () => auth.csrf() ?? (await auth.session().catch(() => null))?.csrf ?? auth.csrf() });
   return {
     ...hostOs,
+    webFiles,
+    framePickFile: (_id, title) => picker.request("file", title),
+    framePickFolder: (_id, title) => picker.request("folder", title),
     window: {
       minimize: tabWindow.minimize,
       toggleMaximize: tabWindow.toggleMaximize,

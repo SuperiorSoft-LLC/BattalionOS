@@ -6,6 +6,7 @@
 //! - `POST /v1/call` `{cmd, args}` -> `{ok: true, value}` or `{ok: false, code, error}` (the status from [`crate::http::status_of`]).
 //! - `GET /v1/ws[?since=<seq>]` -> a WebSocket ([`crate::ws`]): calls `{id, cmd, args}` -> `{id, ok, value}` / `{id, ok: false, code,
 //!   error}`, events `{event, seq, payload}`.
+//! - WEB-6: `POST /v1/upload` and `GET /v1/files/<path>` ([`crate::files`]).
 //! - `GET` / `HEAD` anything else -> a static file under `web.root` (the shell bundle, WEB-4).
 //! - WEB-5: app pages, on an app host `<app>--<uid>.<host>` or under `/apps/<uid>/<app>/` ([`crate::apps`]).
 //!
@@ -294,6 +295,14 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, false)
         }
         ("GET", "/v1/ws") => ws_route(stream, req, &shared),
+        ("POST", "/v1/upload") => {
+            let r = crate::files::upload(&mut stream, &req, &shared);
+            finish(&mut stream, r, false)
+        }
+        ("GET" | "HEAD", p) if p == "/v1/files" || p.starts_with("/v1/files/") => {
+            let r = crate::files::download(&req, &shared);
+            finish(&mut stream, r, head_only)
+        }
         ("GET", "/v1/session") => finish(&mut stream, signin::session(&req, &shared), false),
         ("POST", "/v1/logout") => finish(&mut stream, signin::logout(&req, &shared), false),
         ("POST", "/v1/lock") => finish(&mut stream, signin::lock(&req, &shared), false),
@@ -317,7 +326,7 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, false)
         }
         (_, p) if p == "/v1" || p.starts_with("/v1/") => {
-            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
+            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/upload" | "/v1/files" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
             let r = if known { Reply::error("method_not_allowed", format!("{} is not served on {p}", req.method)) } else { Reply::error("not_found", format!("{p} is not a route")) };
             finish(&mut stream, r, head_only)
         }
@@ -492,7 +501,7 @@ fn static_file(shared: &Shared, path: &str) -> Reply {
 }
 
 /// `%XX` decoding of a path; `None` when a sequence is broken or the bytes are not UTF-8.
-fn percent_decode(s: &str) -> Option<String> {
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

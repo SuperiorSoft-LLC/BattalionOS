@@ -417,7 +417,7 @@ An error is a string ending in its code in brackets, e.g. `path leaves the OS ro
 `not_found`, `not_a_folder`, `not_a_file`, `not_text`, `too_many_watches`, `no_such_watch`, `bad_args`, `no_root`, `io`. No error
 names an OS path.
 
-Settings (os.json `fs`, each with a default): `root` (the default root above), `defaultRootTries` (9), `readMaxBytes` (4194304), `listMax` (1000),
+Settings (os.json `fs`, each with a default): `root` (the default root above), `defaultRootTries` (9), `readMaxBytes` (4194304), `maxUploadMb` (512; WEB-6, the most one `POST /v1/upload` takes), `listMax` (1000),
 `watchMax` (32), `watchPollMs` (1000), `maxPathChars` (1024).
 
 The shell serves them with these main-only commands:

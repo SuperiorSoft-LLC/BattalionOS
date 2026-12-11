@@ -16,6 +16,8 @@ import { AppFrames } from "./AppFrames";
 import { Desktop } from "./Desktop";
 import { PhoneSettings } from "./PhoneSettings";
 import { OpenWithChooser } from "./OpenWithChooser";
+import { FilePickerHost } from "./FilePicker";
+import { pickerHost } from "./webFiles";
 import type { ChooseOpenWith } from "./AppFrames";
 import { send, slotChannel } from "./slots";
 import { FirstRun } from "./FirstRun";
@@ -806,6 +808,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
       {ks.sheet && <KeystoreView key={ks.sheet.kind} ks={ks} />}
       {!ks.sheet && netAsk.current && <NetOriginSheet key={netAsk.current.rid} req={netAsk.current} answer={netAsk.answer} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
+      {os.webFiles && <FilePickerHost host={pickerHost} api={os.webFiles} />}
       {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionView key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve) => answerAction(actionsShown[0]!.rid, approve)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
       {approval && os.pcApprovals && os.pcApprovalAnswer && (
         <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />

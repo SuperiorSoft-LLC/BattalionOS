@@ -105,11 +105,13 @@ pub struct Settings {
     /// BOS-FSROOT-1: how many default folders (`BattalionOS Files`, `BattalionOS Files 2`, ...) are tried when the first ones
     /// are someone else's (a repo, or no OS marker and not empty).
     pub default_root_tries: usize,
+    /// WEB-6: the most megabytes one upload through the web gateway (`POST /v1/upload`) takes.
+    pub max_upload_mb: u64,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024, default_root_tries: 9 }
+        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024, default_root_tries: 9, max_upload_mb: 512 }
     }
 }
 
@@ -786,6 +788,46 @@ impl Fs {
         }
         Fs::publish(&tmp, &target, overwrite, false)?;
         Ok(json!({"size": data.len()}))
+    }
+
+    /// WEB-6: a file opened for download: the open handle, its size and its name. Opened THEN checked, like a read.
+    pub fn open_file(&self, rel: &str) -> Result<(File, u64, String), FsError> {
+        let o = self.open_checked(rel)?;
+        if o.meta.is_dir() {
+            return Err(FsError::NotAFile);
+        }
+        let name = o.real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok((o.file, o.meta.len(), name))
+    }
+
+    /// WEB-6: `os_fs_write` for a stream: exactly `len` bytes of `data` go to a temp file beside the target, flushed, then renamed
+    /// into place (atomic like `write`; a short or failed stream leaves nothing). At most `fs.maxUploadMb`.
+    pub fn write_stream(&self, rel: &str, data: &mut dyn Read, len: u64, overwrite: bool) -> Result<Value, FsError> {
+        let max = self.settings.max_upload_mb.saturating_mul(1024 * 1024);
+        if len > max {
+            return Err(FsError::TooLarge(format!("more than {} MB (fs.maxUploadMb)", self.settings.max_upload_mb)));
+        }
+        let target = self.target_checked(rel)?;
+        match std::fs::symlink_metadata(&target) {
+            Ok(m) if m.is_dir() || is_link(&m) && link_is_dir(&m) => return Err(FsError::NotAFile),
+            Ok(_) if !overwrite => return Err(FsError::Exists),
+            _ => {}
+        }
+        let tmp = Fs::temp_beside(&target);
+        let wrote = (|| -> io::Result<()> {
+let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            let n = io::copy(&mut data.take(len), &mut f)?;
+            if n != len {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the upload ended early"));
+            }
+            f.sync_all()
+        })();
+        if let Err(e) = wrote {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io_err(e));
+        }
+        Fs::publish(&tmp, &target, overwrite, false)?;
+        Ok(json!({"size": len}))
     }
 
     /// `os_fs_mkdir`: one new folder (its parent must exist).

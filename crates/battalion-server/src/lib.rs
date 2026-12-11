@@ -4,6 +4,7 @@
 //! Design: `docs/web-version.md` sections 2 and 8 (WEB-2), the `/v1` wire contract in 9.1, web sign-in in 3 (WEB-3).
 
 pub mod apps;
+mod files;
 pub mod firstrun;
 pub mod gateway;
 pub mod http;
