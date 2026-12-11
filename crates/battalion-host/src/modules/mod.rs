@@ -163,7 +163,14 @@ pub struct Slot {
     store: Mutex<Option<Store>>,
     /// MOD-HOSTCALL-1: the bus a wasm module loaded into this slot calls the host through (`None` = it gets `unavailable`).
     host: Mutex<Option<Arc<crate::hostcall::HostBus>>>,
+    /// MOD-SYNC-2: what the owner of this slot wraps around every module version loaded from a file (`None` = served as is).
+    adapter: Mutex<Option<Adapter>>,
 }
+
+/// MOD-SYNC-2: wraps a module version loaded from a file before it is swapped in (with the access its host calls run as), so the
+/// owner of a slot can add what every version of its feature needs: the settings passed in, a fallback for calls a version does
+/// not serve, a stricter canary in `health`. A generic seam: the core names no feature.
+pub type Adapter = Arc<dyn Fn(Arc<dyn Module>, Option<&crate::hostcall::HostAccess>) -> Arc<dyn Module> + Send + Sync>;
 
 fn active(module: Arc<dyn Module>) -> Arc<Active> {
     Arc::new(Active { version: module.version(), module, errors: AtomicUsize::new(0), since: Instant::now() })
@@ -174,7 +181,7 @@ impl Slot {
     pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
-        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), host: Mutex::new(None) }))
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), host: Mutex::new(None), adapter: Mutex::new(None) }))
     }
 
     /// OS-MODULES-3: keep this slot's module state in `path`. A state file already there is handed to the serving module now
@@ -237,6 +244,20 @@ impl Slot {
 
     pub fn host(&self) -> Option<Arc<crate::hostcall::HostBus>> {
         self.host.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// MOD-SYNC-2: wrap every module version loaded from a file into this slot from now on (see [`Adapter`]).
+    pub fn set_adapter(&self, adapter: Adapter) {
+        *self.adapter.lock().unwrap_or_else(|p| p.into_inner()) = Some(adapter);
+    }
+
+    /// A module version loaded from a file, as this slot serves it (wrapped by the slot's adapter, when it has one).
+    pub fn adapt(&self, module: Arc<dyn Module>, who: Option<&crate::hostcall::HostAccess>) -> Arc<dyn Module> {
+        let adapter = self.adapter.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        match adapter {
+            Some(a) => a(module, who),
+            None => module,
+        }
     }
 
     pub fn settings(&self) -> &ModuleSettings {

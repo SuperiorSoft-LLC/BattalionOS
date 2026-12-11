@@ -450,3 +450,86 @@ fn pc_calls_name_the_build() {
     assert!(pcsource::client().starts_with("BattalionOS-"), "{}", pcsource::client());
     assert_eq!(pcsource::client_string(" 0.1.27-dev.1 ").rsplit('/').next(), Some("0.1.27-dev.1"));
 }
+
+/// MOD-SYNC-2: the same rounds with the engine as the signed wasm module in the `sync.` slot: the policy (PC check, consent,
+/// back-off, the pick) is the compiled-in code, the data part is the module's steps over the REAL `pclink.call` (pinned TLS to
+/// the share server) and `syncfs.*` (the phone's two roots).
+#[cfg(feature = "wasm")]
+mod wasm_engine {
+    use super::*;
+    use battalion_host::armory::devicekey::DeviceKey;
+    use battalion_host::caps::{Dispatch, Events};
+    use battalion_host::collsync::module::{self as sync, os_caller, Sync};
+    use battalion_host::hostcall::{HostBus, PclinkCap, SyncfsCap};
+    use battalion_host::modhost::{install_module, swap_installed, ModuleFiles};
+    use battalion_host::modules::{ModuleSettings, Slot};
+
+    fn sync_wasm() -> Vec<u8> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/sync");
+        let dir = std::env::temp_dir().join("bos-sync-wasm-build").join("v1");
+        let ok = std::process::Command::new("cargo").current_dir(&src).env("CARGO_TARGET_DIR", &dir).args(["build", "--release", "--target", "wasm32-unknown-unknown", "--quiet"]).status().unwrap().success();
+        assert!(ok, "the sync module builds");
+        std::fs::read(dir.join("wasm32-unknown-unknown/release/bos_module_sync.wasm")).unwrap()
+    }
+
+    fn wasm_slot(w: &World) -> (Arc<Slot>, Arc<Dispatch>) {
+        let settings = ModuleSettings { state_write_ms: 0, ..ModuleSettings::default() };
+        let bus = HostBus::with_settings(&w.phone, settings.clone());
+        let dispatch = Arc::new(Dispatch::new(vec![Arc::new(PclinkCap::new(w.phone.clone())), Arc::new(SyncfsCap::new(w.phone.clone()))], Events::new(4)));
+        bus.bind(&dispatch);
+        let slot = Slot::new(sync::PREFIX, Some(sync::PERMISSION), Arc::new(Sync::new("1.0.0", &w.phone)), settings).unwrap();
+        slot.set_adapter(sync::adapter(&w.phone));
+        slot.set_host(bus.clone());
+        bus.grant("sync", &["syncfs".into(), "pclink".into()]).unwrap();
+        let key = DeviceKey::generate().unwrap();
+        let bytes = sync_wasm();
+        let manifest = r#"{"id":"sync","version":"1.1.0","category":"sync","prefix":"sync.","provides":[{"api":"bos.sync","version":"1.0.0"}],"permissions":["syncfs","pclink"],"runtime":"wasm","entry":"module.wasm"}"#;
+        let files = ModuleFiles { manifest_json: manifest.into(), minisig: key.sign(&bytes, "t"), wasm: bytes, pq: None };
+        install_module(&w.phone, &key.public_line(), &files).unwrap();
+        assert_eq!(swap_installed(&w.phone, &[slot.clone()], &key.public_line(), "sync", "1.1.0").unwrap(), "1.1.0");
+        (slot, dispatch)
+    }
+
+    fn now_round(slot: &Slot) -> Value {
+        slot.call(&os_caller(), "sync.now", &json!({ "slug": "events" })).unwrap()[0].clone()
+    }
+
+    #[test]
+    fn rounds_conflicts_and_a_pick_through_the_wasm_engine() {
+        let w = world();
+        w.grant();
+        let (slot, _dispatch) = wasm_slot(&w);
+        let r = now_round(&slot);
+        assert_eq!((r["state"].as_str(), r["pulled"].as_u64()), (Some(state::SYNCED), Some(2)), "{r}");
+        assert_eq!(title(&w.phone_records, "e1").as_deref(), Some("dentist"));
+
+        // a conflict: both sides kept, nothing overwritten
+        write(&w.phone_records, "e1", "phone side");
+        write(&w.pc_records, "e1", "pc side");
+        write(&w.phone_records, "p1", "from phone");
+        let r = now_round(&slot);
+        assert_eq!((r["conflicts"].clone(), r["pushed"].as_u64()), (json!(["e1"]), Some(1)), "{r}");
+        assert_eq!(title(&w.pc_records, "p1").as_deref(), Some("from phone"));
+        assert_eq!(title(&w.pc_records, "e1").as_deref(), Some("pc side"));
+        let (_, waiting) = w.pc("POST", "/v1/collections/events/resolve", &json!({"id": "e1", "rev": "9-0000000000000000"}));
+        assert_eq!(waiting["state"], "waiting", "the module handed the phone's side to the PC");
+
+        // the pick (a call the module does not serve: the compiled-in code), then the module's round pushes it and closes the PC's
+        assert_eq!(slot.call(&os_caller(), "sync.resolve", &json!({"peer": w.dev, "slug": "events", "id": "e1", "pick": "other"})).unwrap(), json!({"copy": null}));
+        let r = now_round(&slot);
+        assert_eq!((r["conflicts"].clone(), r["pushed"].as_u64()), (json!([]), Some(1)), "{r}");
+        assert_eq!(title(&w.phone_records, "e1").as_deref(), Some("pc side"));
+        let (_, closed) = w.pc("POST", "/v1/collections/events/resolve", &json!({"id": "e1", "rev": "9-0000000000000000"}));
+        assert_eq!(closed["state"], "not-in-conflict", "the module's finish resolved the pick on the PC");
+
+        // a delete on the phone reaches the PC (a tombstone: the module removes through syncfs.remove on the next pull too)
+        std::fs::remove_file(w.phone_records.join("e2.json")).unwrap();
+        now_round(&slot);
+        assert!(!w.pc_records.join("e2.json").exists());
+        std::fs::remove_file(w.pc_records.join("p1.json")).unwrap();
+        let r = now_round(&slot);
+        assert_eq!(r["state"], state::SYNCED, "{r}");
+        assert!(!w.phone_records.join("p1.json").exists(), "the PC's delete removed the phone's file through syncfs.remove");
+        assert_eq!(slot.version(), "1.1.0", "no rollback: the module never failed");
+    }
+}

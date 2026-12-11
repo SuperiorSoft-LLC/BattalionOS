@@ -8,8 +8,15 @@
 //!   all reach the SAME version: a swap changes them together.
 //! - A swap happens only at a round boundary: a round is ONE call (`sync.round`, `sync.now`, `sync.run_due`, ...), the slot's
 //!   drain waits for it, and calls that arrive meanwhile queue behind the gate (`sync.swapWaitMs`, see [`slot`]).
-//! - The bookkeeping (heads, the PC's journal, revisions, links, consent) stays on disk in the host's format. The module has no
-//!   state of its own: [`Module::export_state`] is empty, so a swap or a rollback never hands the journal to a module.
+//! - The bookkeeping (heads, the PC's journal, revisions, links, consent) stays on disk in the host's format. The compiled-in
+//!   module has no state of its own; it only carries a wasm version's round journal through unchanged (see [`Sync`]).
+//!
+//! MOD-SYNC-2: a signed wasm version (`modules/sync`) is the ENGINE: it runs rounds as resumable steps (`sync.step`) on `syncfs.*`
+//! and `pclink.call`, and its slot state is the round journal. Every version loaded from a file is wrapped in [`Stepped`] (the
+//! slot's adapter): the policy around a round (back-off, PC check, consent, Settings > Sync, the PC's routes, the migration, conflict
+//! picks) stays this compiled-in code, which drives the module's steps for the data part and is the fallback for every call the
+//! module does not serve; the settings are read here and passed in; and its `health` runs the canary dry round, so a version
+//! that computes anything else than the compiled-in engine never goes live (the old version keeps serving).
 //!
 //! Verbs (args are JSON objects; `now` (ms) is optional everywhere and defaults to the clock):
 //! - phone side: `round {pc, slug, force}`, `now {slug?}`, `status {registry}`, `request|request_again {pc, slug, appId}`,
@@ -41,11 +48,16 @@ pub const PERMISSION: &str = "os.sync";
 pub struct Sync {
     version: String,
     paths: Paths,
+    /// MOD-SYNC-2: a wasm version's round journal, carried through unchanged (a rollback to this version, or a restart before the
+    /// wasm version is loaded again), so the next wasm version can resume it. This version never reads it: its rounds are one
+    /// call. A journal that is stale by then (a round ran in between) is dropped by the wasm version, which checks it against
+    /// the disk before it resumes.
+    held: Mutex<Vec<u8>>,
 }
 
 impl Sync {
     pub fn new(version: &str, paths: &Paths) -> Sync {
-        Sync { version: version.into(), paths: paths.clone() }
+        Sync { version: version.into(), paths: paths.clone(), held: Mutex::new(Vec::new()) }
     }
 }
 
@@ -57,7 +69,15 @@ impl Module for Sync {
     fn call(&self, _caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
         serve_cmd(&self.paths, cmd, args)
     }
-    // No export_state / import_state: the bookkeeping is the host's, on disk (module note).
+
+    fn export_state(&self) -> Result<Vec<u8>, String> {
+        Ok(self.held.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
+    fn import_state(&self, state: &[u8]) -> Result<(), String> {
+        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = state.to_vec();
+        Ok(())
+    }
 }
 
 /// The OS itself, the one caller that holds [`PERMISSION`].
@@ -87,6 +107,10 @@ pub fn slot(paths: &Paths) -> Arc<Slot> {
     let base = ModuleSettings::load(paths);
     let settings = ModuleSettings { drain_ms: base.drain_ms.max(wait), swap_wait_ms: base.swap_wait_ms.max(wait), ..base };
     let s = Slot::new(PREFIX, Some(PERMISSION), Arc::new(Sync::new("1.0.0", paths)), settings).expect("the sync module starts");
+    // MOD-SYNC-2: the round journal of a wasm version is this slot's state (kept across a restart), and every version loaded from
+    // a file is served through `Stepped`.
+    s.persist(paths.module_state(PREFIX.trim_end_matches('.')));
+    s.set_adapter(adapter(paths));
     g.insert(key, s.clone());
     s
 }
@@ -176,10 +200,15 @@ fn limit_of(args: &Value) -> u32 {
 
 /// The 1.0.0 behaviour of every `sync.*` verb (module note).
 pub fn serve_cmd(paths: &Paths, cmd: &str, args: &Value) -> Result<Value, CapError> {
+    serve_cmd_with(paths, cmd, args, &pcsync::Builtin)
+}
+
+/// [`serve_cmd`] with the data part of every round run by `engine` (MOD-SYNC-2: a wasm version's stepped engine).
+pub fn serve_cmd_with(paths: &Paths, cmd: &str, args: &Value, engine: &dyn pcsync::RoundEngine) -> Result<Value, CapError> {
     let verb = cmd.strip_prefix(PREFIX).unwrap_or(cmd);
     match verb {
-        "round" => json_of(pcsync::round(paths, s(args, "pc"), s(args, "slug"), args["force"].as_bool().unwrap_or(false), now_of(args))),
-        "now" => json_of(pcsync::sync_now(paths, args.get("slug").and_then(Value::as_str), now_of(args))),
+        "round" => json_of(pcsync::round_with(paths, s(args, "pc"), s(args, "slug"), args["force"].as_bool().unwrap_or(false), now_of(args), engine)),
+        "now" => json_of(pcsync::sync_now_with(paths, args.get("slug").and_then(Value::as_str), now_of(args), engine)),
         "status" => json_of(pcsync::status(paths, &registry_of(&args["registry"]))),
         "request" | "request_again" => {
             let f = if verb == "request" { pcsync::request } else { pcsync::request_again };
@@ -193,15 +222,15 @@ pub fn serve_cmd(paths: &Paths, cmd: &str, args: &Value) -> Result<Value, CapErr
             pcsync::turn_off(paths, s(args, "pc"), s(args, "slug"));
             Ok(json!({"state": pcsync::OFF}))
         }
-        "on_app_open" => json_of(pcsync::on_app_open(paths, &registry_of(&args["registry"]), s(args, "appId"), s(args, "appName"), now_of(args))),
+        "on_app_open" => json_of(pcsync::on_app_open_with(paths, &registry_of(&args["registry"]), s(args, "appId"), s(args, "appName"), now_of(args), engine)),
         "local_change" => {
             pcsync::local_change(paths, s(args, "slug"), now_of(args));
             Ok(json!({}))
         }
-        "run_due" => json_of(pcsync::run_due(paths, now_of(args))),
+        "run_due" => json_of(pcsync::run_due_with(paths, now_of(args), engine)),
         "on_notices" => {
             let notices: Vec<PcNotice> = args["notices"].as_array().into_iter().flatten().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
-            json_of(pcsync::on_notices(paths, &notices, now_of(args)))
+            json_of(pcsync::on_notices_with(paths, &notices, now_of(args), engine))
         }
         "check_pc" => pcsync::check_pc(paths, s(args, "pc")).map(|b| json!({"speaks": b})).map_err(|e| CapError::new("pc", format!("{e:?}"))),
         "conflict_count" => Ok(json!({"count": replica(paths, args)?.link(s(args, "peer")).conflicts.len()})),
@@ -270,4 +299,172 @@ pub fn serve_cmd(paths: &Paths, cmd: &str, args: &Value) -> Result<Value, CapErr
 
 fn s_dev(args: &Value) -> &str {
     s(args, "device")
+}
+
+// ---- MOD-SYNC-2: a wasm version of the engine ------------------------------------------------------------------------------
+
+/// The `sync.` slot's adapter: every version loaded from a file is served through [`Stepped`].
+pub fn adapter(paths: &Paths) -> crate::modules::Adapter {
+    let paths = paths.clone();
+    Arc::new(move |inner, who| Arc::new(Stepped { inner, paths: paths.clone(), who: who.cloned(), fault: Mutex::new(None) }) as Arc<dyn Module>)
+}
+
+/// A wasm version of the engine as the `sync.` slot serves it (module note). The module itself answers `sync.step`
+/// (one step of a round), `sync.dry` (the canary), `sync.journal` (its round journal) and `sync.abandon` (drop one round).
+pub struct Stepped {
+    inner: Arc<dyn Module>,
+    paths: Paths,
+    /// The access its host calls run as (held read-only during the canary).
+    who: Option<crate::hostcall::HostAccess>,
+    /// A trap of the module inside a round driven from here: the round's answer becomes this error, so the slot counts it toward
+    /// the rollback of this version like any trap.
+    fault: Mutex<Option<CapError>>,
+}
+
+/// The time of the canary's scratch collection (the dry round answers no time stamps; this only feeds the module's clock).
+const CANARY_NOW: u64 = 1_765_000_000_000;
+
+/// The canary's scratch collection: every row of the decision table over three rounds (create on both sides; then an edit on
+/// each side, a conflict, the same content reached on both sides by different edits, a delete here, a create there; then a quiet round).
+pub fn canary_script() -> Value {
+    let r = |id: &str, t: &str| json!({"id": id, "title": t});
+    json!([
+        {"local": "a", "values": r("a", "A")}, {"local": "b", "values": r("b", "B")}, {"local": "c", "values": r("c", "C")},
+        {"remote": "d", "values": r("d", "D")}, {"remote": "e", "values": r("e", "E")},
+        {"round": true},
+        {"local": "a", "values": r("a", "A2")}, {"remote": "d", "values": r("d", "D2")},
+        {"local": "b", "values": r("b", "B phone")}, {"remote": "b", "values": r("b", "B pc")},
+        {"local": "c", "values": r("c", "C2")}, {"remote": "c", "values": r("c", "C draft")}, {"remote": "c", "values": r("c", "C2")},
+        {"local": "e", "values": null}, {"remote": "f", "values": r("f", "F")},
+        {"round": true},
+        {"round": true}
+    ])
+}
+
+/// What the compiled-in engine computes for [`canary_script`] (a test runs the compiled-in engine on it and compares).
+pub fn canary_expected() -> Value {
+    serde_json::from_str(CANARY_EXPECTED).expect("the canary's expected answer is JSON")
+}
+
+const CANARY_EXPECTED: &str = r#"{"bases":{"a":"2-5f59933f3a72030e","b":"1-10c5385dc4107b4a","c":"3-c697a035d0e8fd89","d":"2-9ef15eff61733ea8","e":"2-7a921b34a7510eb7","f":"1-e22d472e9109d77a"},"conflicts":["b"],"local":{"a":"2-5f59933f3a72030e","b":"2-fed0f2d0d0eec56a","c":"3-c697a035d0e8fd89","d":"2-9ef15eff61733ea8","e":"2-7a921b34a7510eb7","f":"1-e22d472e9109d77a"},"remote":{"a":"2-5f59933f3a72030e","b":"2-016f220b77f77462","c":"3-c697a035d0e8fd89","d":"2-9ef15eff61733ea8","e":"2-7a921b34a7510eb7","f":"1-e22d472e9109d77a"},"rounds":[{"conflicts":[],"converged":0,"pulled":2,"pushConflicts":[],"pushed":3,"refused":0},{"conflicts":["b"],"converged":1,"pulled":2,"pushConflicts":[],"pushed":2,"refused":0},{"conflicts":[],"converged":0,"pulled":0,"pushConflicts":[],"pushed":0,"refused":0}]}"#;
+
+/// A module error as the transport error a round classifies (`offline`, `unpaired`, `wrong-pc`, `refused`, `pc-status` = "NNN: text").
+fn transport(e: &CapError) -> Option<crate::armory::pcsource::PcCallError> {
+    use crate::armory::pcsource::PcCallError;
+    let m = e.message.clone();
+    match e.code.as_str() {
+        "offline" => Some(PcCallError::Offline(m)),
+        "unpaired" => Some(PcCallError::Unpaired(m)),
+        "wrong-pc" => Some(PcCallError::WrongPc(m)),
+        "refused" => Some(PcCallError::Refused(m)),
+        "pc-status" => {
+            let (n, rest) = m.split_once(':').unwrap_or((m.as_str(), ""));
+            n.trim().parse::<u16>().ok().map(|n| PcCallError::Status(n, rest.trim().to_string()))
+        }
+        _ => None,
+    }
+}
+
+impl Stepped {
+    /// `args` with the settings (os.json `sync`, read here, so a swap never resets them) and `now` filled in.
+    fn args(&self, args: &Value) -> Value {
+        let mut a = match args {
+            Value::Object(m) => Value::Object(m.clone()),
+            _ => json!({}),
+        };
+        if a.get("settings").is_none() {
+            a["settings"] = serde_json::to_value(collsync::Settings::load(&self.paths)).unwrap_or_default();
+        }
+        if a.get("now").and_then(Value::as_u64).is_none() {
+            a["now"] = json!(collsync::now_ms());
+        }
+        a
+    }
+
+    fn note_fault(&self, e: &CapError) {
+        if e.code == "internal" || e.code == "trap" {
+            *self.fault.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.clone());
+        }
+    }
+
+    /// One `sync.step` asked for on the bus: under the replica's lock, like a whole round.
+    fn step(&self, args: &Value) -> Result<Value, CapError> {
+        let slug = slug_of(args)?.to_string();
+        let lock = pcsync::replica_lock(&self.paths, &slug);
+        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.inner.call(&os_caller(), "sync.step", &self.args(args))
+    }
+}
+
+impl pcsync::RoundEngine for Stepped {
+    fn run(&self, paths: &Paths, pc: &str, slug: &str, settings: &collsync::Settings) -> Result<(collsync::Report, Vec<String>), (String, Option<crate::armory::pcsource::PcCallError>)> {
+        let lock = pcsync::replica_lock(paths, slug);
+        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let settings_json = serde_json::to_value(settings).unwrap_or_default();
+        for _ in 0..settings.max_steps_per_round.max(1) {
+            let args = json!({"pc": pc, "slug": slug, "settings": settings_json, "now": collsync::now_ms()});
+            match self.inner.call(&os_caller(), "sync.step", &args) {
+                Ok(v) if v["done"] == true => {
+                    let report: collsync::Report = serde_json::from_value(v["report"].clone()).map_err(|e| (format!("the sync module's report does not read: {e}"), None))?;
+                    let conflicts = v["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                    return Ok((report, conflicts));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.note_fault(&e);
+                    return Err((format!("{}: {}", e.code, e.message), transport(&e)));
+                }
+            }
+        }
+        // A version that never finishes: drop its journal of this round (the disk is consistent at every step boundary).
+        let _ = self.inner.call(&os_caller(), "sync.abandon", &json!({"pc": pc, "slug": slug}));
+        Err((format!("the sync module did not finish the round in sync.maxStepsPerRound ({}) steps", settings.max_steps_per_round), None))
+    }
+}
+
+impl Module for Stepped {
+    fn version(&self) -> String {
+        self.inner.version()
+    }
+
+    fn init(&self) -> Result<(), String> {
+        self.inner.init()
+    }
+
+    fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+        let verb = cmd.strip_prefix(PREFIX).unwrap_or(cmd);
+        match verb {
+            "step" => self.step(args),
+            "dry" | "journal" | "abandon" => self.inner.call(caller, cmd, &self.args(args)),
+            _ => {
+                *self.fault.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                let out = serve_cmd_with(&self.paths, cmd, args, self);
+                match self.fault.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    Some(e) => Err(e),
+                    None => out,
+                }
+            }
+        }
+    }
+
+    /// The module's own health, then the canary: a dry round on the scratch collection while its host calls may only read; it
+    /// must compute exactly what the compiled-in engine computes. Any `Err` stops the swap and the old version keeps serving.
+    fn health(&self) -> Result<(), String> {
+        self.inner.health()?;
+        let _read_only = self.who.as_ref().map(|w| w.bus.hold_read_only(&w.id));
+        let args = json!({"script": canary_script(), "settings": collsync::Settings::default(), "now": CANARY_NOW});
+        let got = self.inner.call(&os_caller(), "sync.dry", &args).map_err(|e| format!("the canary dry round failed ({}): {}", e.code, e.message))?;
+        if got != canary_expected() {
+            return Err(format!("the canary dry round computed something else than the compiled-in engine: {got}"));
+        }
+        Ok(())
+    }
+
+    fn export_state(&self) -> Result<Vec<u8>, String> {
+        self.inner.export_state()
+    }
+
+    fn import_state(&self, state: &[u8]) -> Result<(), String> {
+        self.inner.import_state(state)
+    }
 }

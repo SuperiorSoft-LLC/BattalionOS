@@ -22,7 +22,7 @@
 //! The host capabilities only a module may hold (an app's manifest cannot name these permissions, so no app reaches them):
 //! - [`PclinkCap`] `pclink.call {pc, method, path, body?}` (permission `pclink`): one JSON call on a paired PC; the device bearer
 //!   never leaves the host, the module sees `{status, body}` (or `{status, error}` for a non-2xx answer).
-//! - [`SyncfsCap`] `syncfs.read|write|append|list|rename|exists` (permission `syncfs`): files under TWO roots only, `collections`
+//! - [`SyncfsCap`] `syncfs.read|write|append|list|rename|exists|remove` (permission `syncfs`): files under TWO roots only, `collections`
 //!   (`Collections/` under the Files root) and `sync` (`<home>/sync/`). Relative paths of plain segments; `..`, absolute paths,
 //!   drive prefixes and any symlink / junction on the way are refused. Writes are atomic (`store::write_atomic`).
 
@@ -52,6 +52,8 @@ pub const FORBIDDEN: &[&str] = &[battalion_app_api::manifest::PERM_KEYSTORE, bat
 const FORBIDDEN_PREFIXES: &[&str] = &["modules.", "keystore."];
 /// Single commands a module may never call.
 const FORBIDDEN_CMDS: &[&str] = &["net.request_origin"];
+/// MOD-SYNC-2: the only host calls a module held read-only ([`HostBus::hold_read_only`]) may make: they change nothing.
+const READ_ONLY_CMDS: &[&str] = &["syncfs.read", "syncfs.list", "syncfs.exists"];
 
 /// May a module ever hold `permission`?
 pub fn grantable(permission: &str) -> bool {
@@ -90,6 +92,26 @@ pub struct HostBus {
     /// MOD-PCNOTICES-2: how a module id got its grants (`bundled` = laid down from the OS bundle, signed by the OS key).
     sources: Mutex<BTreeMap<String, String>>,
     running: Arc<Mutex<BTreeMap<String, Running>>>,
+    /// MOD-SYNC-2: module ids whose host calls may only read for now (a canary that must write nothing).
+    read_only: Mutex<BTreeMap<String, usize>>,
+}
+
+/// While it lives, the module id it names may only read (`syncfs.read|list|exists`); every other host call is refused `read-only`.
+pub struct ReadOnly {
+    bus: Arc<HostBus>,
+    id: String,
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let mut g = self.bus.read_only.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = g.get_mut(&self.id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                g.remove(&self.id);
+            }
+        }
+    }
 }
 
 fn grants_file(paths: &Paths) -> PathBuf {
@@ -117,7 +139,14 @@ impl HostBus {
             }
             Err(_) => (BTreeMap::new(), BTreeMap::new()),
         };
-        Arc::new(HostBus { paths: paths.clone(), settings, dispatch: Mutex::new(Weak::new()), grants: Mutex::new(grants), sources: Mutex::new(sources), running: Arc::default() })
+        Arc::new(HostBus { paths: paths.clone(), settings, dispatch: Mutex::new(Weak::new()), grants: Mutex::new(grants), sources: Mutex::new(sources), running: Arc::default(), read_only: Mutex::default() })
+    }
+
+    /// MOD-SYNC-2: hold module `id` read-only until the guard drops (the `sync.` canary's dry round: it may read, never write
+    /// a file or call a PC). Nested holds count.
+    pub fn hold_read_only(self: &Arc<Self>, id: &str) -> ReadOnly {
+        *self.read_only.lock().unwrap_or_else(|p| p.into_inner()).entry(id.to_string()).or_default() += 1;
+        ReadOnly { bus: self.clone(), id: id.to_string() }
     }
 
     /// The dispatch host calls go to. Until this runs every host call is answered `unavailable`.
@@ -258,6 +287,9 @@ impl HostBus {
         }
         if FORBIDDEN_PREFIXES.iter().any(|p| cmd.starts_with(p)) || FORBIDDEN_CMDS.contains(&cmd) {
             return Err(self.refuse(who, cmd, CapError::new("permission", format!("'{cmd}' is never a module's call"))));
+        }
+        if !READ_ONLY_CMDS.contains(&cmd) && self.read_only.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&who.id) {
+            return Err(self.refuse(who, cmd, CapError::new("read-only", format!("{module} may only read right now (a dry round), so '{cmd}' is refused"))));
         }
         let Some(dispatch) = self.dispatch.lock().unwrap_or_else(|p| p.into_inner()).upgrade() else {
             return Err(CapError::new("unavailable", "the OS bus is not ready yet"));
@@ -501,6 +533,19 @@ impl Capability for SyncfsCap {
                 Ok(out)
             }
             "syncfs.exists" => Ok(json!({ "exists": self.resolve(args, "path")?.exists() })),
+            // MOD-SYNC-2: a tombstone removes a record file, a trim a kept version. Files only, never a folder or a link.
+            "syncfs.remove" => {
+                let p = self.resolve(args, "path")?;
+                match std::fs::symlink_metadata(&p) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({ "removed": false })),
+                    Err(e) => Err(io(e)),
+                    Ok(m) if !m.is_file() => Err(CapError::bad_args("only a file can be removed")),
+                    Ok(_) => {
+                        std::fs::remove_file(&p).map_err(io)?;
+                        Ok(json!({ "removed": true }))
+                    }
+                }
+            }
             "syncfs.write" => {
                 let bytes = self.data(args)?;
                 let p = self.parent_ready(args, "path")?;

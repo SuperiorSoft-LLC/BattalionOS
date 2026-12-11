@@ -94,8 +94,21 @@ pub fn make_rev(parent: Option<&str>, deleted: bool, values: Option<&Value>) -> 
 }
 
 /// A record id (the file name `<id>.json`): the pcrepo `safe_name` rule.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn safe_id(id: &str) -> bool {
     crate::armory::pcrepo::repo::safe_name(id) && !id.ends_with(".tmp")
+}
+
+/// The same rule in the `sync.` wasm module, which has no pcrepo (a host test checks the two agree).
+#[cfg(target_arch = "wasm32")]
+pub fn safe_id(id: &str) -> bool {
+    safe_id_rule(id)
+}
+
+/// `safe_name` of pcrepo, spelled out for a build without it: 1-200 of `[A-Za-z0-9._-]`, not starting with `.`, not `.tmp`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn safe_id_rule(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && !id.starts_with('.') && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-')) && !id.ends_with(".tmp")
 }
 
 /// A collection slug: lower-case letters, digits and `-`, at most 64 (design section 2.1).
@@ -139,6 +152,22 @@ pub fn check_doc(doc: &Doc, settings: &Settings) -> std::result::Result<(), Stri
 }
 
 /// Milliseconds since the Unix epoch.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+// MOD-SYNC-2: wasm32 has no clock. The host passes `now` with every call into the `sync.` module, which sets it here first.
+#[cfg(target_arch = "wasm32")]
+thread_local! { static NOW_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(target_arch = "wasm32")]
+pub fn now_ms() -> u64 {
+    NOW_MS.with(|n| n.get())
+}
+
+/// The time the module's code reads as "now" (set from the call's `now`).
+#[cfg(target_arch = "wasm32")]
+pub fn set_now_ms(ms: u64) {
+    NOW_MS.with(|n| n.set(ms))
 }

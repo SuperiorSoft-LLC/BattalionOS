@@ -341,7 +341,7 @@ any file outside the two roots. Signing (Q2) is therefore the real gate.
   like a looping one and counts toward the slot's rollback), `syncfsMaxBytes` 16 MiB.
 - `pclink.call {pc, method?, path, body?}` (permission `pclink`): `pcsource::pc_call`; answers `{status: 200, body}` or
   `{status, error}` for a non-2xx; `offline`, `unpaired`, `wrong-pc`, `refused` errors. The bearer never leaves the host.
-- `syncfs.read|write|append|list|rename|exists {root: "collections"|"sync", path}` (permission `syncfs`): `Collections/` under
+- `syncfs.read|write|append|list|rename|exists|remove {root: "collections"|"sync", path}` (permission `syncfs`; `remove` since MOD-SYNC-2, files only): `Collections/` under
   the Files root and `<home>/sync/`. Plain relative segments only (no `..`, `.`, empty, absolute, drive, `:` stream); every
   existing component on the way is checked: a symlink is refused, and a junction / reparse point is refused when its real path
   leaves the root; `list` never shows a link; a rename stays in its root. Writes are atomic (`store::write_atomic`).
@@ -424,6 +424,36 @@ the migration (`sync.migrate`) all reach the same version. Extra verbs beyond th
 new setting `sync.swapWaitMs` (default 120000), so a swap asked mid-round waits for it and new calls queue; a round longer than that
 fails the swap (`Drain`) and the old version finishes it. A PC route answers 503 while a call is refused `busy`. The module has no
 state (`export_state` empty, no state file): the journal and every bookkeeping file stay on disk. Tests: `tests/modules_sync.rs`.
+
+**As built (MOD-SYNC-2).** The engine as a signed wasm module, `modules/sync` (permissions `syncfs` and `pclink`), built from the
+host's OWN engine source: `collsync/{types,engine,rev,keep,file,memory,canary}.rs` are included by path, so the module and the
+compiled-in engine cannot drift. What changed in the host to make that possible: the types moved to `collsync/types.rs`; the file
+replica runs on a `Disk` (`collsync::StdDisk` here, `syncfs.*` in the module); `now_ms` / `safe_id` have a wasm32 branch (the host
+passes `now`; a test checks the id rule matches pcrepo's).
+- **Resumable steps.** A round is `collsync::step` over a `Round` journal (phases start/pull/decide/keep/push/finish, at most one
+  remote call each); `collsync::sync` = every step in one go, so the compiled-in rounds are unchanged (same tests). The round's
+  link changes stay in the journal and reach the disk only at the finish, as before; a dropped journal leaves a cut round, which
+  is restartable. The module answers `sync.step {pc, slug}` (`{done, phase|report, conflicts}`), `sync.dry`, `sync.journal`,
+  `sync.abandon`. Its slot state is the round journal (`module-state/sync/state.bin`, persisted). A journal resumes only while the
+  disk is exactly as its last step left it (heads and link); otherwise it is dropped and the round starts over.
+- **Journal formats.** 1 (`{"v":1,"rounds":{"<pc>/<slug>":..}}`, 1.1.0) and 2 (`{"v":2,"rounds":[..],"compat":<format 1>}`,
+  feature `v2`). A version reads every format it knows, else the `compat` copy, else refuses at `import_state` (the swap fails,
+  the old version serves). So an upgrade reads the old journal and a rollback reads the new one.
+- **The slot's adapter** (`Slot::set_adapter`, a generic seam: the owner of a slot wraps every version loaded from a file; `modhost`
+  applies it). For `sync.` it is `collsync::module::Stepped`: the policy around a round (back-off, PC check, consent, Settings > Sync,
+  the PC's `serve.*` routes, the migration, conflict picks) stays the compiled-in code and is the fallback for every call the module
+  does not serve; it drives the module's steps for the data part (`pcsync::RoundEngine`, compiled-in = `pcsync::Builtin`) under the
+  replica lock, bounded by the new setting `sync.maxStepsPerRound` (10000); the settings (os.json `sync`) are read by the host and
+  passed in; a trap inside a round answers the round with that error, so it counts toward the rollback.
+- **Canary.** `Stepped::health` (the swap's health gate, after the journal is handed over): the module's own `health`, then a dry
+  round (`sync.dry`) of a fixed scratch script (every row of the decision table, three rounds) on the in-memory replica and remote,
+  while `HostBus::hold_read_only` lets that module only `syncfs.read|list|exists`. Its answer must equal what the compiled-in
+  engine computes (`module::canary_expected`, pinned by a host test). Any difference or refusal fails the swap; the old version
+  (wasm or compiled-in) keeps serving.
+- On-disk format: unchanged (same `file.rs`), so no read-both/write-new step was needed in this ticket.
+- Not built here: the module is not bundled (`build-modules.ps1 -Ids` unchanged), so the compiled-in 1.0.0 serves until a signed
+  `sync` module is installed and granted; the module runs the phone (client) side only, the PC keeps serving with the compiled-in
+  code. Tests: `tests/modules_sync_wasm.rs`, the collsync unit tests.
 
 ### 14.6 Ticket breakdown (one implementation ticket per module or small group)
 

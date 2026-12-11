@@ -5,6 +5,7 @@
 use super::*;
 use serde_json::{json, Value};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
 const PC: &str = "pc-1";
 
@@ -775,4 +776,64 @@ fn file_replica_trims_on_disk_and_keeps_the_version_before_a_delete() {
     let back = restore(&mut f, "a").unwrap();
     let on_disk: Value = serde_json::from_slice(&std::fs::read(d.records.join("a.json")).unwrap()).unwrap();
     assert_eq!(Some(on_disk), back.values);
+}
+
+// ---- MOD-SYNC-2 -------------------------------------------------------------------------------------------------------
+
+/// The canary a wasm version must pass is what the compiled-in engine computes for the scratch collection.
+#[test]
+fn the_canary_dry_round_is_what_the_compiled_in_engine_computes() {
+    let got = canary::dry_round(&module::canary_script(), &Settings::default()).unwrap();
+    println!("CANARY {got}");
+    assert_eq!(got, module::canary_expected());
+    // and it covers the decision table: pushes, pulls, a converge, a conflict, then a quiet round
+    let rounds = got["rounds"].as_array().unwrap();
+    assert_eq!((rounds[0]["pushed"].as_u64(), rounds[0]["pulled"].as_u64()), (Some(3), Some(2)));
+    assert_eq!((rounds[1]["pushed"].as_u64(), rounds[1]["pulled"].as_u64(), rounds[1]["converged"].as_u64()), (Some(2), Some(2), Some(1)));
+    assert_eq!(rounds[1]["conflicts"], json!(["b"]));
+    assert_eq!((rounds[2]["pushed"].as_u64(), rounds[2]["pulled"].as_u64()), (Some(0), Some(0)));
+    assert_eq!(got["conflicts"], json!(["b"]));
+}
+
+/// A round taken step by step, with the journal written out and read back between every two steps (what a swap does), ends
+/// exactly where the round in one go ends.
+#[test]
+fn a_round_resumed_from_its_journal_at_every_step_ends_like_one_in_one_go() {
+    let script_round = |stepped: bool| {
+        let (mut p, r) = (phone(), pc());
+        for id in ["a", "b", "c"] {
+            p.records.insert(id.into(), json!({"id": id, "title": id}));
+        }
+        r.edit("d", Some(json!({"id": "d", "title": "d"})));
+        let s = Settings { page_size: 1, ..Settings::default() };
+        let report = if stepped {
+            let mut round = Round::new(PC);
+            let mut steps = 0;
+            loop {
+                let text = serde_json::to_string(&round).unwrap();
+                round = serde_json::from_str(&text).unwrap();
+                steps += 1;
+                if let Some(rep) = step(&mut p, &r, &mut round, &s).unwrap() {
+                    assert!(steps > 4, "a page of one makes many steps: {steps}");
+                    break rep;
+                }
+            }
+        } else {
+            sync(&mut p, &r, PC, &s).unwrap()
+        };
+        let heads: BTreeMap<String, String> = r.heads().into_iter().map(|(k, d)| (k, d.rev)).collect();
+        (report, heads, p.link(PC).bases.clone(), p.link(PC).cursor.clone())
+    };
+    let (a, b) = (script_round(false), script_round(true));
+    assert_eq!(a, b);
+    assert_eq!((a.0.pushed, a.0.pulled), (3, 1), "nothing sent twice, nothing lost");
+}
+
+/// The record-id rule the wasm module spells out is the host's rule.
+#[test]
+fn the_wasm_record_id_rule_is_the_host_rule() {
+    let long = "x".repeat(201);
+    for id in ["a", "A-b_c.d", "", ".x", "x.tmp", "x/y", "x\\y", "..", "é", "a b", long.as_str(), &long[..200], "x.TMP", "-", "_"] {
+        assert_eq!(rev::safe_id_rule(id), safe_id(id), "{id:?}");
+    }
 }

@@ -51,7 +51,9 @@ pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
 fn make(v: &Verified, slot: &Slot) -> Result<Arc<dyn Module>, String> {
     // MOD-HOSTCALL-1: its host calls run as `module:<id>` with the permissions its signed manifest declares (and the OS granted).
     let who = slot.host().map(|bus| crate::hostcall::HostAccess { bus, id: v.manifest.id.clone(), prefix: v.manifest.prefix.clone(), declared: v.manifest.permissions.clone() });
-    Ok(Arc::new(crate::modules::wasm::WasmModuleImpl::with_host(&v.manifest.version, &v.bytes, slot.settings(), who)?))
+    let module: Arc<dyn Module> = Arc::new(crate::modules::wasm::WasmModuleImpl::with_host(&v.manifest.version, &v.bytes, slot.settings(), who.clone())?);
+    // MOD-SYNC-2: the slot's owner may wrap every version it serves (settings passed in, fallback, canary).
+    Ok(slot.adapt(module, who.as_ref()))
 }
 
 #[cfg(not(feature = "wasm"))]
