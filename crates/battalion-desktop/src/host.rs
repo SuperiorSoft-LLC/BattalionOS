@@ -20,6 +20,11 @@ pub struct Host {
     /// UR-4: the session principal (who is signed in) and the users whose apps run in the background after a switch. Login off
     /// (the default): `login.defaultUser` (the owner) signed in by `auto` at start.
     pub session: Mutex<battalion_host::Session>,
+    /// UR-7: the BattalionOS session lock (login on: locked at start until the login window signs someone in, and after a lock).
+    /// Mirrored into `access::set_shell_locked`, which refuses the shell's commands while it is set.
+    pub login: Mutex<battalion_host::auth::SessionLock>,
+    /// UR-7: the sign-in providers (`auto`, `password`).
+    pub auth: battalion_host::auth::Providers,
     pub armory: std::sync::Arc<Armory>,
     /// One loopback origin per open app window.
     pub servers: Mutex<HashMap<String, AppServer>>,
@@ -191,17 +196,16 @@ fn start_tools(paths: &Paths) {
     });
 }
 
-/// UR-4: the principal a start signs in. Login off: `login.defaultUser` by `auto` (the desktop is a local transport). Login on
-/// needs the login page (UR-7), which this build does not have yet: the start signs the owner in and says so in the OS log, so
-/// the OS stays usable exactly as before; a damaged `etc/users.json` does the same and is never replaced.
-fn sign_in_at_start(paths: &Paths) -> battalion_host::Principal {
-    match battalion_host::principal::sign_in_auto(paths, battalion_host::Transport::Local) {
-        Ok(p) => p,
-        Err(e) => {
-            battalion_host::oslog::line(format!("sign-in at start: {e}; the owner is signed in"));
-            battalion_host::Principal::owner()
-        }
+/// UR-4/UR-7: the principal and lock of a start. Login off: `login.defaultUser` by `auto` (the desktop is a local transport),
+/// unlocked, exactly as before. Login on: the session starts locked and the login window signs the person in (main.rs opens it).
+/// A damaged `etc/users.json` signs the owner in, says so in the OS log, and is never replaced.
+fn sign_in_at_start(paths: &Paths) -> (battalion_host::Principal, battalion_host::auth::SessionLock) {
+    let (who, lock, note) = battalion_host::auth::start(paths);
+    if let Some(n) = note {
+        battalion_host::oslog::line(format!("sign-in at start: {n}"));
     }
+    crate::access::set_shell_locked(lock.locked());
+    (who, lock)
 }
 
 impl Host {
@@ -217,7 +221,9 @@ impl Host {
         battalion_host::armory::pcsource::set_client_version(os_version);
         let sup = Supervisor::new(paths.clone());
         let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
-        let session = Mutex::new(battalion_host::Session::new(sign_in_at_start(&paths)));
+        let (who, login) = sign_in_at_start(&paths);
+        let session = Mutex::new(battalion_host::Session::new(who));
+        let login = Mutex::new(login);
         let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), os_version));
         // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
         // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
@@ -252,7 +258,7 @@ impl Host {
         battalion_host::armory::catalogmod::sync_in_background(catalog.clone(), "start");
         start_tools(&paths);
         Host {
-            pc_repo, windows, paths, sup, sups, session, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
+            pc_repo, windows, paths, sup, sups, session, login, auth: battalion_host::auth::Providers::shipped(), armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
     }
 
     /// MOD-CATALOG-2: sync the module feeds in the background (the auto-update timer's pass; `by` is for the log). Returns at once.

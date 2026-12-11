@@ -37,6 +37,8 @@ pub enum Denied {
     NoRight { command: String, needs: String },
     ShellOnly(String),
     AppOnly(String),
+    /// UR-7: the BattalionOS session is locked; the shell's commands wait for the login window to unlock it.
+    Locked(String),
 }
 
 impl std::fmt::Display for Denied {
@@ -48,6 +50,7 @@ impl std::fmt::Display for Denied {
             Denied::NoRight { command, needs } => write!(f, "'{command}' needs the right {needs}, which your role does not hold"),
             Denied::ShellOnly(c) => write!(f, "'{c}' is for the OS shell only"),
             Denied::AppOnly(c) => write!(f, "'{c}' is for an app window only"),
+            Denied::Locked(c) => write!(f, "'{c}' waits: the session is locked [locked]"),
         }
     }
 }
@@ -91,9 +94,25 @@ pub fn authorize_app(label: &str, target: &str) -> Result<(), Denied> {
     }
 }
 
-/// OS-wide commands (list, install, remove): the main window only.
+/// UR-7: whether the BattalionOS session is locked (login on: at start until a sign-in, and after a lock). The host sets it; the
+/// shell's commands are refused while it is set. Apps keep running and their own calls are not affected.
+static SHELL_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_shell_locked(locked: bool) {
+    SHELL_LOCKED.store(locked, std::sync::atomic::Ordering::SeqCst);
+}
+pub fn shell_locked() -> bool {
+    SHELL_LOCKED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// OS-wide commands (list, install, remove): the main window only, and not while the session is locked (UR-7).
 pub fn authorize_shell(label: &str, command: &str) -> Result<(), Denied> {
+    authorize_shell_when(label, command, shell_locked())
+}
+
+/// [authorize_shell] with the lock state given (the testable form).
+pub fn authorize_shell_when(label: &str, command: &str, locked: bool) -> Result<(), Denied> {
     match caller_of(label)? {
+        Caller::Main(_) if locked => Err(Denied::Locked(command.to_string())),
         Caller::Main(_) => Ok(()),
         _ => Err(Denied::ShellOnly(command.to_string())),
     }
@@ -120,6 +139,7 @@ const USE: &str = "os.apps.use";
 const UPDATE: &str = "os.update";
 const TRUST: &str = "os.trust";
 const SETTINGS: &str = "os.settings";
+const LOGIN_RIGHT: &str = "os.login";
 
 /// Every shell command (`authorize_shell` in this crate) and the rights it takes: the caller must hold ANY of the listed rights.
 /// An empty list = a signed-in user is enough. A guard test lists the source and fails when a command is missing here.
@@ -161,6 +181,12 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_local_repo_remove", &[TRUST]),
     ("os_local_repo_rename", &[TRUST]),
     ("os_local_repos", &[]),
+    // UR-7: locking and reading the login state need a signed-in person; setting your own password too; turning login on or off
+    // is `os.login`.
+    ("os_lock", &[]),
+    ("os_login_password_set", &[]),
+    ("os_login_set", &[LOGIN_RIGHT]),
+    ("os_login_status", &[]),
     ("os_main_inset", &[]),
     ("os_net_grant_revoke", &[]),
     ("os_net_grants", &[]),
@@ -455,6 +481,17 @@ mod tests {
             assert!(authorize_os(l, &owner, "os_list_apps").is_err(), "{l}");
         }
         assert!(authorize_os("main", &owner, "not_in_the_table").is_err(), "an unlisted command is refused");
+    }
+
+    #[test]
+    fn a_locked_session_refuses_the_shell_and_nothing_else() {
+        assert_eq!(authorize_shell_when(MAIN, "os_list_apps", true), Err(Denied::Locked("os_list_apps".into())));
+        assert!(authorize_shell_when(MAIN, "os_list_apps", false).is_ok());
+        // Other windows are refused as before (the login window has its own commands, which check its label).
+        assert_eq!(authorize_shell_when(LOGIN, "os_list_apps", true), Err(Denied::ShellOnly("os_list_apps".into())));
+        assert_eq!(authorize_shell_when("app-aa", "os_list_apps", false), Err(Denied::ShellOnly("os_list_apps".into())));
+        // An app acting on itself is not a shell command and is not locked out.
+        assert!(authorize_app("app-aa", "aa").is_ok());
     }
 
     /// UR-5 guard: every command a source file in this crate gates with `authorize_shell(window.label(), "<name>")` is in RIGHTS,

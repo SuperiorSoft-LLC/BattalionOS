@@ -226,6 +226,19 @@ from the registered user whose run folder holds the token; `keystore.`, `ssh.`, 
 - **Recovery.** Forgotten owner password: `bos-app users reset-login owner`, run by the same Windows account that owns the home
   (the OS account is the trust root on a desktop). It turns login off; it never shows or recovers a secret.
 
+**As built (UR-7).** `battalion-host/src/auth.rs`: `trait AuthProvider { id, is_method, enrolled, verify, enroll, unenroll }`,
+`Providers::shipped()` = `auto` + `password`, `Providers::with` adds a later one by id (a SuperiorSoft provider is another
+`AuthProvider` and another `Credential` kind). `password` keeps an argon2id PHC string (argon2 0.5, default parameters, random salt)
+in `keys/auth/<uid>/password`; `users.json` holds only `{provider: "password", ref: "keys/auth/<uid>/password"}`. A method counts
+only when it is in the person's `auth` list AND set up. `set_login(true)` is refused without an owner method, and on a home never
+migrated (writing `etc/users.json` there would move the data root, UR-2). `login.minPasswordChars` (default 8) is the shortest
+password. `SessionLock`: login on starts locked; `lock` is refused with login off; `unlock` is a sign-in (the locked person, or
+another one switching in). Desktop: the shell's commands are refused (`[locked]`) while locked, the `login` window covers the
+desktop and cannot be closed until a sign-in; `os_lock`, `os_login_status`, `os_login_set` (`os.login`), `os_login_password_set`
+(main), `os_login_users`, `os_login_submit` (login window). The OS lock locks the session with login on and `login.lockOnOsLock`;
+the OS unlocking does not unlock it. `bos-app users reset-login <uid>`: login off, `defaultUser` = `<uid>`, no secret read or
+changed. Not built: the idle lock (`login.lockAfterMs`), the Settings card (UR-8).
+
 ## 5. Browser-ready (not built; nothing here may block it)
 
 The headless core (DETACH-1) serves many people at once over WebSocket. The same model applies, with these rules:

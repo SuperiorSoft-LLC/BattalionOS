@@ -37,10 +37,18 @@ pub struct LoginSettings {
     /// turns this on.
     #[serde(default)]
     pub guest_enabled: bool,
+    /// UR-7: the shortest password the `password` provider takes (counted in characters).
+    #[serde(default = "default_min_password_chars")]
+    pub min_password_chars: usize,
+}
+/// UR-7: the shipped shortest password, the same as the keystore's passphrase floor.
+pub const DEFAULT_MIN_PASSWORD_CHARS: usize = 8;
+fn default_min_password_chars() -> usize {
+    DEFAULT_MIN_PASSWORD_CHARS
 }
 impl Default for LoginSettings {
     fn default() -> Self {
-        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true, stop_apps_on_switch: false, guest_enabled: false }
+        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true, stop_apps_on_switch: false, guest_enabled: false, min_password_chars: DEFAULT_MIN_PASSWORD_CHARS }
     }
 }
 

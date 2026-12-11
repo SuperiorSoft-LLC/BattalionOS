@@ -17,6 +17,13 @@ const COMMANDS: &[&str] = &[
     "os_install_app",
     "os_open_login",
     "os_login_done",
+    // UR-7: login + lock (the shell's side, then the login window's).
+    "os_lock",
+    "os_login_status",
+    "os_login_set",
+    "os_login_password_set",
+    "os_login_users",
+    "os_login_submit",
     "os_update_app",
     "os_update_later",
     "os_set_app_channel",

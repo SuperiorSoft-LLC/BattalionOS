@@ -184,6 +184,14 @@ impl SystemPaths {
     pub fn keys_dir(&self) -> PathBuf {
         self.root.join("keys")
     }
+    /// UR-7: the sign-in secrets of each person, `keys/auth/<uid>/` (system: the machine's key area, never `users.json`).
+    pub fn auth_dir(&self, uid: &UserId) -> PathBuf {
+        self.keys_dir().join("auth").join(uid.as_str())
+    }
+    /// UR-7: the `password` provider's argon2id hash (a PHC string) of `uid`.
+    pub fn auth_password_file(&self, uid: &UserId) -> PathBuf {
+        self.auth_dir(uid).join("password")
+    }
     pub fn local_repo_key_file(&self) -> PathBuf {
         self.keys_dir().join("local-repo.key")
     }

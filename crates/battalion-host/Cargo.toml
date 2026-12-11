@@ -36,6 +36,8 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "crypt
 # SVC-APP-2: the OS keystore (keyvault.rs) and the loopback server of the OS capabilities an app's process part calls (caps.rs).
 battalion-keystore = { path = "../battalion-keystore" }
 zeroize = "1"
+# UR-7: the `password` sign-in provider (auth.rs): argon2id PHC hashes, the same vetted RustCrypto crate the keystore uses.
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 tiny_http = "0.12"
 # OS-GAP-NET-1: the origin of a url an app asks for (net.rs); already in the tree through ureq.
 url = "2"

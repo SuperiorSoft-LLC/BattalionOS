@@ -227,6 +227,12 @@ fn main() {
             os_install_app,
             os_open_login,
             os_login_done,
+            os_lock,
+            os_login_status,
+            os_login_set,
+            os_login_password_set,
+            os_login_users,
+            os_login_submit,
             os_update_app,
             os_update_later,
             os_set_app_channel,
@@ -318,6 +324,12 @@ fn main() {
             let h_session = app.handle().clone();
             if !battalion_desktop::session_lock::watch(move |locked| battalion_desktop::commands::session_changed(&h_session, locked)) {
                 oslog::line("keystore: the OS session lock is not watched on this system");
+            }
+            // UR-7: login on: the start is locked until the login window signs a person in (it covers the desktop).
+            if battalion_desktop::access::shell_locked() {
+                if let Err(e) = battalion_desktop::commands::open_login_window(app.handle(), true) {
+                    oslog::line(format!("login: the login window could not open: {e}"));
+                }
             }
             #[cfg(feature = "dev")]
             battalion_desktop::devmode::start(app.handle(), &dev_ids);

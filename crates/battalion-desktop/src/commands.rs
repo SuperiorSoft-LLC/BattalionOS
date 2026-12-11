@@ -1434,15 +1434,158 @@ pub async fn os_exit(window: WebviewWindow, app: AppHandle) -> R<()> {
 #[tauri::command]
 pub async fn os_open_login(window: WebviewWindow, app: AppHandle) -> R<()> {
     authorize_shell(window.label(), "os_open_login").map_err(|e| e.to_string())?;
+    open_login_window(&app, false)
+}
+
+/// UR-7: open (or focus) the login window. `cover`: the session is locked, so the window covers the desktop (full screen, on top)
+/// and cannot be closed until a sign-in unlocks it; apps keep running underneath.
+pub fn open_login_window(app: &AppHandle, cover: bool) -> R<()> {
     if let Some(w) = app.get_webview_window(crate::access::LOGIN) {
+        if cover {
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_fullscreen(true);
+        }
+        let _ = w.show();
         return w.set_focus().map_err(|e| e.to_string());
     }
-    crate::os_window::builder(&app, crate::access::LOGIN, WebviewUrl::App("login.html".into()), None)?
-        .title("Sign in")
-        .inner_size(420.0, 560.0)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let b = crate::os_window::builder(app, crate::access::LOGIN, WebviewUrl::App("login.html".into()), None)?.title("Sign in");
+    let b = if cover { b.always_on_top(true).fullscreen(true) } else { b.inner_size(420.0, 560.0) };
+    let w = b.build().map_err(|e| e.to_string())?;
+    let h = app.clone();
+    w.on_window_event(move |ev| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+            if crate::access::shell_locked() {
+                // The lock window stays until a sign-in: closing it would uncover a locked desktop.
+                api.prevent_close();
+                if let Some(w) = h.get_webview_window(crate::access::LOGIN) {
+                    let _ = w.set_focus();
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// UR-7: lock the BattalionOS session (the shell's Lock, an OS lock with `login.lockOnOsLock`). Refused with login off. The shell
+/// is covered by the login window and refuses its commands until a sign-in; apps keep running.
+pub fn lock_session(app: &AppHandle, host: &Host) -> R<()> {
+    let users = battalion_host::userreg::load_users(&host.paths.system()).map_err(|e| e.to_string())?;
+    host.login.lock().unwrap_or_else(|p| p.into_inner()).lock(&users).map_err(|e| e.to_string())?;
+    crate::access::set_shell_locked(true);
+    let _ = app.emit(crate::events::LOGIN_CHANGED, json!({ "locked": true }));
+    open_login_window(app, true)
+}
+
+/// UR-7: lock the session now (main). Refused with login off: nothing but `auto` could unlock it.
+#[tauri::command]
+pub async fn os_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<()> {
+    authorize_shell(window.label(), "os_lock").map_err(|e| e.to_string())?;
+    lock_session(&app, &host)
+}
+
+/// UR-7: the login state for the shell: `{enabled, locked, user, methods, providers, lockOnOsLock, minPasswordChars}`. Never a
+/// secret. Main.
+#[tauri::command]
+pub async fn os_login_status(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    authorize_shell(window.label(), "os_login_status").map_err(|e| e.to_string())?;
+    let users = battalion_host::userreg::load_users(&host.paths.system()).map_err(|e| e.to_string())?;
+    let who = host.principal();
+    let methods = battalion_host::auth::methods(&host.paths, &host.auth, &users, &who.uid);
+    Ok(json!({
+        "enabled": users.login.enabled,
+        "locked": host.login.lock().unwrap_or_else(|p| p.into_inner()).locked(),
+        "user": who.uid.as_str(),
+        "methods": methods,
+        "providers": host.auth.ids(),
+        "lockOnOsLock": users.login.lock_on_os_lock,
+        "minPasswordChars": users.login.min_password_chars,
+    }))
+}
+
+/// UR-7: turn login on or off (`os.login`). On is refused until the owner has a sign-in method. Returns `os_login_status`'s
+/// `enabled`.
+#[tauri::command]
+pub async fn os_login_set(window: WebviewWindow, host: State<'_, Host>, enabled: bool) -> R<Value> {
+    authorize_shell(window.label(), "os_login_set").map_err(|e| e.to_string())?;
+    crate::access::authorize_os(window.label(), &host.principal(), "os_login_set").map_err(|e| e.to_string())?;
+    let paths = host.paths.clone();
+    let users = blocking(move || battalion_host::auth::set_login(&paths, &battalion_host::auth::Providers::shipped(), enabled)).await?.map_err(|e| e.to_string())?;
+    battalion_host::oslog::line(format!("login: turned {}", if users.login.enabled { "on" } else { "off" }));
+    Ok(json!({ "enabled": users.login.enabled }))
+}
+
+/// UR-7: set the signed-in person's own password. When they already have one, `current` must match it. Main.
+#[tauri::command]
+pub async fn os_login_password_set(window: WebviewWindow, host: State<'_, Host>, password: String, current: Option<String>) -> R<()> {
+    use battalion_host::auth::{self, Credential, Providers, PASSWORD};
+    authorize_shell(window.label(), "os_login_password_set").map_err(|e| e.to_string())?;
+    let (paths, uid) = (host.paths.clone(), host.principal().uid);
+    let (password, current) = (Credential::secret(password), current.map(Credential::secret));
+    blocking(move || {
+        let ps = Providers::shipped();
+        let users = battalion_host::userreg::load_users(&paths.system()).map_err(|e| e.to_string())?;
+        if auth::methods(&paths, &ps, &users, &uid).iter().any(|m| m == PASSWORD) {
+            let cur = current.unwrap_or(Credential::None);
+            auth::sign_in(&paths, &ps, &uid, PASSWORD, &cur, battalion_host::Transport::Local).map_err(|_| "the current password did not match".to_string())?;
+        }
+        auth::enroll(&paths, &ps, &uid, PASSWORD, &password).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+/// UR-7: the people the login window offers: `{enabled, locked, current, users: [{id, name, methods}]}`. Guests only when guest
+/// sign-in is on. Never a secret. Login window only.
+#[tauri::command]
+pub async fn os_login_users(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    if window.label() != crate::access::LOGIN {
+        return Err("os_login_users is for the login window only".into());
+    }
+    let users = battalion_host::userreg::load_users(&host.paths.system()).map_err(|e| e.to_string())?;
+    let list: Vec<Value> = users
+        .users
+        .iter()
+        .filter(|u| users.login.guest_enabled || u.role != battalion_host::userreg::GUEST_ROLE)
+        .filter_map(|u| {
+            let uid = battalion_host::UserId::new(&u.id).ok()?;
+            Some(json!({ "id": u.id, "name": u.name, "methods": battalion_host::auth::methods(&host.paths, &host.auth, &users, &uid) }))
+        })
+        .collect();
+    Ok(json!({
+        "enabled": users.login.enabled,
+        "locked": host.login.lock().unwrap_or_else(|p| p.into_inner()).locked(),
+        "current": host.principal().uid.as_str(),
+        "users": list,
+    }))
+}
+
+/// UR-7: a sign-in from the login window: `user` and their `password`. On success the session is unlocked, switched to that
+/// person when it is another one (their previous user's apps keep running unless `login.stopAppsOnSwitch`), the shell hears
+/// `os://login-changed` `{user, locked: false}` and the login window closes. A failure says only that it did not match.
+#[tauri::command]
+pub async fn os_login_submit(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, user: String, password: String) -> R<Value> {
+    use battalion_host::auth::{Credential, Providers, PASSWORD};
+    if window.label() != crate::access::LOGIN {
+        return Err("os_login_submit is for the login window only".into());
+    }
+    let uid = battalion_host::UserId::new(&user).map_err(|_| "unknown user".to_string())?;
+    let (paths, cred, uid2) = (host.paths.clone(), Credential::secret(password), uid.clone());
+    let who = blocking(move || battalion_host::auth::sign_in(&paths, &Providers::shipped(), &uid2, PASSWORD, &cred, battalion_host::Transport::Local)).await?.map_err(|e| match e {
+        battalion_host::auth::AuthError::Wrong => "the password did not match".to_string(),
+        e => e.to_string(),
+    })?;
+    let stop_apps = battalion_host::userreg::load_users(&host.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
+    let on_switch = host.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
+    if let battalion_host::principal::OnSwitch::Stop(prev) = &on_switch {
+        let sup = host.sups.for_user(prev);
+        let _ = blocking(move || sup.stop_all()).await;
+    }
+    // The sign-in unlocks: whoever signed in is now the session's person.
+    *host.login.lock().unwrap_or_else(|p| p.into_inner()) = battalion_host::auth::SessionLock::new();
+    crate::access::set_shell_locked(false);
+    battalion_host::oslog::line(format!("login: '{}' signed in", uid.as_str()));
+    let _ = app.emit(crate::events::LOGIN_CHANGED, json!({ "user": uid.as_str(), "locked": false }));
+    let _ = window.close();
+    Ok(json!({ "user": uid.as_str() }))
 }
 
 /// The login window says it is finished; the host closes it and tells the shell.
@@ -3196,6 +3339,13 @@ pub fn session_changed(app: &AppHandle, locked: bool) {
     let host = app.state::<Host>();
     if locked && host.vault.locks_on_os_lock() {
         lock_keystore(app, &host);
+    }
+    // UR-7: with login on and `login.lockOnOsLock`, the OS lock also locks the BattalionOS session; the OS unlocking does not
+    // unlock it (that needs the person's credential in the login window). Login off: unchanged.
+    if locked && battalion_host::userreg::load_users(&host.paths.system()).is_ok_and(|u| battalion_host::auth::SessionLock::follows_os_lock(&u)) {
+        if let Err(e) = lock_session(app, &host) {
+            battalion_host::oslog::line(format!("login: the OS lock could not lock the session: {e}"));
+        }
     }
     if let Some(d) = host.cap_dispatch() {
         d.set_session_locked(locked);

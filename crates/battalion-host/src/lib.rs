@@ -8,6 +8,7 @@ pub mod appfiles;
 pub mod applog;
 pub mod appstore;
 pub mod armory;
+pub mod auth;
 pub mod boot;
 pub mod caps;
 pub mod collections;

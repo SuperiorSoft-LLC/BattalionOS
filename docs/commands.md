@@ -177,7 +177,7 @@ path leaves the folder (symlink, junction), checks the `Host` header (rebinding)
 
 `capabilities/main.json` (label `main`): every command. `capabilities/app.json` (label `app-*`, remote
 URL `http://127.0.0.1:*/*`): `os_window_info`, `os_app_status`, `os_app_health`, `os_close_app_window`, `os_badge`, `os_show_desktop`.
-`capabilities/login.json` (label `login`): `os_window_info`, `os_login_done`.
+`capabilities/login.json` (label `login`): `os_window_info`, `os_login_done`, `os_login_users`, `os_login_submit`.
 Every command checks the label again in Rust: an `app-a` window cannot act on app `b`.
 
 ## Commands (all `async`; blocking work runs on a blocking thread; errors are strings)
@@ -228,6 +228,12 @@ Every command checks the label again in Rust: an `app-a` window cannot act on ap
 | `os_install_app` | `id`, `channel?` (default `stable`) | main | `{ok}` |
 | `os_open_login` | | main | nothing |
 | `os_login_done` | | login | nothing; closes the login window, emits `os://login-changed` |
+| `os_lock` | | main | UR-7: locks the BattalionOS session: the login window covers the desktop (cannot be closed) and every shell command is refused (`[locked]`) until a sign-in; apps keep running. Refused with login off. An OS lock (Win+L) does the same when login is on and `login.lockOnOsLock`; the OS unlocking does not unlock it. Emits `os://login-changed` `{locked: true}` |
+| `os_login_status` | | main | UR-7: `{enabled, locked, user, methods, providers, lockOnOsLock, minPasswordChars}` (`etc/users.json` `login`; `methods` = the signed-in person's sign-in methods that are set up). Never a secret |
+| `os_login_set` | `enabled` | main, `os.login` | UR-7: turns login on or off (`etc/users.json` `login.enabled`, off by default). On is refused until the owner has a sign-in method, and on a home never migrated. `{enabled}`. With login on, each start opens the login window locked |
+| `os_login_password_set` | `password`, `current?` | main | UR-7: sets the signed-in person's own password (argon2id in `keys/auth/<uid>/password`, never in `users.json`); `current` must match when they already have one. Shorter than `login.minPasswordChars` (default 8) is refused |
+| `os_login_users` | | login | UR-7: `{enabled, locked, current, users: [{id, name, methods}]}` for the login page (guests only with `login.guestEnabled`). Never a secret |
+| `os_login_submit` | `user`, `password` | login | UR-7: signs `user` in with the `password` provider. Success unlocks the session, switches to that person when it is another one (`login.stopAppsOnSwitch` decides the previous person's apps), emits `os://login-changed` `{user, locked: false}`, closes the window, `{user}`. Failure: "the password did not match", nothing changes. Recovery: `bos-app users reset-login <uid>` turns login off |
 
 | `os_update_app` | `id`, `now?` | main | `{id, from, to}`, or `{id, notReady: true, version, reason, etaMs}` when the running app did not get ready within `armory.prepareWaitMs` (UPDATE-LIVE-1: the new version is staged first, the app is asked to get ready and the update applies by itself once it is; `now: true` = "Update now", the app checkpoints at once). Refused: up to date, bad signature, other key. Stops and starts only this app; emits `os://app-updated` when it is done |
 | `os_set_app_channel` | `id`, `channel` | main | nothing. Moves an installed app to another channel its catalog entry lists (refused: not installed, or a channel the entry does not list). Installs nothing: only the app's channel is saved, then the channel's feed is read (a channel with no feed is no offer, not an error). An update from there still refuses a version not newer than the installed one |
