@@ -494,6 +494,7 @@ fn unify_1_window_commands_answer_the_same_over_the_socket_and_the_shell_api() {
         ("os_shell_win_main", json!({"id": APP})),
         // Refusals: no OS windows here, an app call from the shell's label, another app's wid, a bad zone.
         ("os_shell_win_pop_out", json!({"id": APP, "wid": wid})),
+        ("os_shell_win_pop_in", json!({"id": APP, "wid": wid})),
         ("os_win_open", json!({"key": "x"})),
         ("os_frame_win_close", json!({"id": APP, "args": {"wid": "w-other-app-1"}})),
         ("os_shell_win", json!({"id": APP, "cmd": "os_win_snap", "args": {"wid": wid, "zone": "middle"}})),
@@ -549,4 +550,7 @@ fn unify_1_window_commands_answer_the_same_over_the_socket_and_the_shell_api() {
     assert_eq!(kinds, vec![("n", "float"), ("bos:main", "float")], "{list}");
     let e = wire_api.call(&desktop_ctx(), "os_shell_win_pop_out", json!({"id": APP, "wid": "w-files-probe-1"})).unwrap_err();
     assert_eq!(e.message, "this device has no windows of its own");
+    // WIN-POPIN-1: nothing is popped out on a server, so dock-back answers the defined `not_available`.
+    let e = wire_api.call(&desktop_ctx(), "os_shell_win_pop_in", json!({"id": APP, "wid": "w-files-probe-1"})).unwrap_err();
+    assert_eq!(e.code, "not_available", "{e:?}");
 }

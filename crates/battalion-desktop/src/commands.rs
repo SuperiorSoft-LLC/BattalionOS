@@ -1444,6 +1444,12 @@ pub async fn os_shell_win_bounds(window: WebviewWindow, host: State<'_, Host>, i
     shell_call(&window, &host, "os_shell_win_bounds", json!({"id": id, "wid": wid, "bounds": bounds})).await
 }
 
+/// WIN-POPIN-1: "Dock back into BattalionOS": the popped-out native window `wid` closes and its float opens in the OS.
+#[tauri::command]
+pub async fn os_shell_win_pop_in(window: WebviewWindow, host: State<'_, Host>, id: String, wid: String) -> R<Value> {
+    shell_call(&window, &host, "os_shell_win_pop_in", json!({"id": id, "wid": wid})).await
+}
+
 /// WM-8 (owner 11-28): "Pop out to its own window" on a float's title bar.
 #[tauri::command]
 pub async fn os_shell_win_pop_out(window: WebviewWindow, host: State<'_, Host>, id: String, wid: String) -> R<Value> {

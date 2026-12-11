@@ -183,6 +183,7 @@ macro_rules! __bos_handlers {
                 $crate::commands::os_frame_win_set,
                 $crate::commands::os_frame_win_list,
                 $crate::commands::os_shell_win_bounds,
+                $crate::commands::os_shell_win_pop_in,
                 $crate::commands::os_shell_win_pop_out,
                 $crate::commands::os_shell_win_main,
                 $crate::commands::os_shell_win,

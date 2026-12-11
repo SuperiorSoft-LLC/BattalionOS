@@ -229,6 +229,7 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_shell_win", &[]),
     ("os_shell_win_bounds", &[]),
     ("os_shell_win_main", &[]),
+    ("os_shell_win_pop_in", &[]),
     ("os_shell_win_pop_out", &[]),
     ("os_start_app", &[USE]),
     ("os_stop_app", &[USE]),

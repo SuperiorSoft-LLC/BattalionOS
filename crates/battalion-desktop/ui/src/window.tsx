@@ -4,10 +4,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../kit/styles.css";
-import { WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
+import { ChromeButton, WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
+import { ExternalLink } from "lucide-react";
 import { winTokens } from "../kit/lib/win-tokens";
 import { answer, themeEvents, winEventFor, type FrameEntry } from "./frames";
-import { chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE } from "./nativeWindow";
+import { chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE, popInCall } from "./nativeWindow";
 import { hostOs } from "./os";
 
 const me = identity((window as unknown as { __BOS_WIN?: unknown }).__BOS_WIN);
@@ -56,6 +57,12 @@ function NativeWindow() {
       onMinimize={() => call("os_win_minimize")}
       onMaximize={() => call(maximized ? "os_win_restore" : "os_win_maximize")}
       onClose={() => call("os_win_close")}
+      actions={
+        // WIN-POPIN-1: the way back to the OS (the float of the same key), where pop-out is the way out.
+        <ChromeButton label="Dock back into BattalionOS" onClick={() => void popInCall(me, (c, a) => hostOs.invoke(c, a)).catch(() => {})}>
+          <ExternalLink size={14} style={{ transform: "scaleX(-1)" }} />
+        </ChromeButton>
+      }
       onDragStart={() => void hostOs.currentWindow().startDragging()}
       onResizeStart={(edge) => void hostOs.currentWindow().startResizeDragging(edge)}
     >

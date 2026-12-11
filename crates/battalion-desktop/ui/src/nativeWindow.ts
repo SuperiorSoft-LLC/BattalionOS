@@ -47,6 +47,15 @@ export function chromeCall(me: NativeIdentity, invoke: Invoke, cmd: "os_win_mini
   });
 }
 
+/** WIN-POPIN-1: "Dock back into BattalionOS": this window closes and the app's float of the same key, route and size opens in the OS
+ *  (`os_shell_win_pop_in`, the mirror of pop-out). The host accepts it from this window for its own wid only. A refusal is logged. */
+export function popInCall(me: NativeIdentity, invoke: Invoke): Promise<unknown> {
+  return invoke("os_shell_win_pop_in", { id: me.app, wid: me.wid }).catch((e) => {
+    console.error(`dock back of ${me.wid} failed:`, e);
+    throw e;
+  });
+}
+
 /** The bridge backend of the frame in native window `me`. Closing or minimizing the content acts on this window. The app calls go
  *  through `os`, the same host calls as the shell's frames (no second copy of the API). */
 export function nativeBackend(me: NativeIdentity, invoke: Invoke, os: NativeOs): FrameBackend {

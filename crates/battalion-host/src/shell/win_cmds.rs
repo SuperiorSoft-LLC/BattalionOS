@@ -39,6 +39,7 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_shell_win", os_shell_win),
     ("os_shell_win_bounds", os_shell_win_bounds),
     ("os_shell_win_pop_out", os_shell_win_pop_out),
+    ("os_shell_win_pop_in", os_shell_win_pop_in),
     ("os_shell_win_main", os_shell_win_main),
 ];
 
@@ -301,6 +302,45 @@ fn os_shell_win_pop_out(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     // WINDOW-MODEL-1: a main window pops out as the OS's (its `bos:main` key, no `window` permission asked).
     let main = args.get("main").and_then(Value::as_bool).unwrap_or(false);
     Ok(api.win_run(uid, &id, OPEN, args, main, take_surface(a))?)
+}
+
+/// WIN-POPIN-1 (owner 12-11: "the only way to reattach is to close the window and open again"): "Dock back into BattalionOS", the
+/// mirror of pop-out. Native window `wid` of app `id` closes (the app keeps running; only the OS window goes) and the in-OS float of
+/// the same key, route, title and icon opens at its saved size (a main window reopens from its manifest, as it was first opened).
+/// Called by the shell (taskbar, menu) or by the native window's own bar, for its own window only. Answers the new window's
+/// `os_win_open` result. A host with no OS windows of its own has nothing popped out: `not_available`. The app's page reloads
+/// (the float is a new frame); its process part is not touched.
+fn os_shell_win_pop_in(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, wid) = (str_arg(a, "id")?, str_arg(a, "wid")?);
+    if ctx.label.starts_with(WIN_PREFIX) {
+        match win_calls::wid_of_label(&ctx.label) {
+            Some((app, own)) if app == id && own == wid => {}
+            _ => return Err(format!("the bar of {} docks its own window only", ctx.label).into()),
+        }
+    } else {
+        authorize_shell(&ctx.label, "os_shell_win_pop_in")?;
+    }
+    app_label(&id)?;
+    if !api.hooks().win_device().native {
+        return Err(ShellError::new("not_available", "this device has no windows of its own, so nothing is popped out"));
+    }
+    let uid = ctx.principal.uid.as_str();
+    let wm = api.windows_of(uid)?;
+    let (was, args, done) = win_calls::pop_in(&wm, &id, &wid)?;
+    api.hooks().win_closed(&was);
+    if let Some(ev) = done.event {
+        api.emit_win(uid, &id, ev);
+    }
+    let open = match args {
+        Some(args) => args,
+        None => {
+            let m = super::manifest::manifest_of(&api.core.paths, &id)?;
+            let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
+            win_calls::main_open_args(ui, &m.name)
+        }
+    };
+    // The OS's own call (no `window` permission of the app), as the main window's pop-out is.
+    Ok(api.win_run(uid, &id, OPEN, open, true, take_surface(a))?)
 }
 
 /// WINDOW-MODEL-1: open app `id`'s main window from its installed `ui.window` (mode `fill` | `windowed` | `external`, size, chrome,

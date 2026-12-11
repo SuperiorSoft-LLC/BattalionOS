@@ -128,6 +128,7 @@ restore keeps its bounds). Floats close when their app stops. The frame in a flo
 | Command | Args | Result |
 |---|---|---|
 | `os_shell_win_bounds` | `id`, `wid`, `bounds` | `{state, bounds}`: the OS moved or resized float `wid` (clamped to the work area, state `normal`). Refused for any other kind. |
+| `os_shell_win_pop_in` | `id`, `wid` | WIN-POPIN-1: the `os_win_open` answer of the float that replaces popped-out native window `wid` (same key, route, title, saved size; a main window reopens from its manifest). The native window closes first; the app keeps running, its page reloads. Called by the shell or by that native window's own bar. A host with no OS windows answers `not_available`. |
 | `os_shell_win_pop_out` | `id`, `wid` | The `os_win_open` answer of a native window with the float's key, route, title and size; the float closes first. |
 
 A native window is a real OS window: it shows in the Windows taskbar and minimizes there; the BOS taskbar does not list it as minimized.

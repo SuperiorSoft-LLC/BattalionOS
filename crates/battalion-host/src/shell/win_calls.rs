@@ -462,6 +462,27 @@ pub fn pop_out(wm: &Windows, app: &str, wid: &str) -> Result<(Value, Done), Stri
     Ok((args, Done { result: Value::Null, event: Some(json!({"wid": wid, "change": "closed"})) }))
 }
 
+/// WIN-POPIN-1: the mirror of `pop_out_args`: the `os_win_open` arguments that turn native window `w` back into the in-OS float with
+/// the same key, route, title and icon (its size is the one saved for `(app, key)`). Only a native window that is not the app's main
+/// window comes back this way; a main window reopens from its manifest (`main_open_args`), so the caller asks `w.main`.
+pub fn pop_in_args(w: &Window) -> Result<Value, String> {
+    if w.kind != Kind::Native {
+        return Err(format!("window {} is not popped out (it is not a native window)", w.wid));
+    }
+    Ok(json!({"key": w.key, "kind": "float", "title": w.title, "icon": w.icon, "route": w.route.clone().unwrap_or_else(|| "/".into())}))
+}
+
+/// WIN-POPIN-1: close native window `wid` of `app` (as a table entry: the host closes the OS window) and return the window as it was,
+/// what to open in its place (`pop_in_args`, or `None` for a main window, which reopens from its manifest) and the `closed` event.
+/// The app is not stopped: only the window goes (closing a main window by hand is Exit; docking it back is not).
+pub fn pop_in(wm: &Windows, app: &str, wid: &str) -> Result<(Window, Option<Value>, Done), String> {
+    super::access::authorize_wid(app, wid).map_err(|e| e.to_string())?;
+    let w = find(wm, app, wid)?.ok_or_else(|| format!("no window {wid}"))?;
+    let args = pop_in_args(&w)?;
+    wm.close(app, wid).map_err(|e| e.to_string())?;
+    Ok((w.clone(), (!w.main).then_some(args), Done { result: Value::Null, event: Some(json!({"wid": wid, "change": "closed"})) }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,6 +788,37 @@ mod tests {
         assert_eq!(n["bounds"]["w"], 600.0, "the size the float had");
         let w = &wm.list(Some("aa")).unwrap()[0];
         assert_eq!((w.key.as_str(), w.route.as_deref()), ("session.7", Some("/s/1")));
+    }
+
+    #[test]
+    fn pop_in_returns_a_popped_out_window_to_a_float_with_the_same_key_route_and_size() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let wid = float(&wm, "aa", "session.7");
+        let (args, _) = pop_out(&wm, "aa", &wid).unwrap();
+        let n = call(&wm, "aa", &win(), OPEN, &args, BIG).unwrap().result;
+        let nwid = n["wid"].as_str().unwrap().to_string();
+        let (before, args, done) = pop_in(&wm, "aa", &nwid).unwrap();
+        assert_eq!(done.event, Some(json!({"wid": nwid, "change": "closed"})));
+        assert_eq!(before.kind, Kind::Native);
+        assert!(wm.list(Some("aa")).unwrap().is_empty(), "the native window left the table");
+        let f = call(&wm, "aa", &win(), OPEN, &args.unwrap(), BIG).unwrap().result;
+        assert_eq!(f["kind"], "float");
+        assert_eq!(f["bounds"]["w"], 600.0, "the size the window had");
+        let w = &wm.list(Some("aa")).unwrap()[0];
+        assert_eq!((w.key.as_str(), w.route.as_deref(), w.title.as_str()), ("session.7", Some("/s/1"), "S"));
+    }
+
+    #[test]
+    fn pop_in_of_a_window_that_is_not_popped_out_is_a_clear_error() {
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let f = float(&wm, "aa", "k");
+        assert!(pop_in(&wm, "aa", &f).unwrap_err().contains("not popped out"));
+        assert_eq!(wm.list(Some("aa")).unwrap().len(), 1, "the float stays");
+        assert!(pop_in(&wm, "aa", "w-aa-99").unwrap_err().contains("no window"));
+        let theirs = float(&wm, "bb", "k");
+        assert!(pop_in(&wm, "aa", &theirs).unwrap_err().contains("may not act"));
     }
 
     #[test]
