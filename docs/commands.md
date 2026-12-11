@@ -354,6 +354,10 @@ native window an `os_open_with` that needs the person's choice opens nothing (`{
 | `os_notice_click` | `id`, `tag?`, `route?` | main | nothing; the person clicked an in-OS notice: emits `os://app-open` and `os://frame-notify-click` (OS-NOTIFY-1) |
 | `os_take_os_notices` | | main | the OS's own waiting notices ("BattalionOS recovered"), once, shaped as `os://os-notice` with an empty `id` (OS-NOTIFY-2) |
 | `os_frame_phone_call` | `id`, `cmd`, `args?` | main | `{call, args}` checked for the app's slot (AND-4) |
+| `os_telemetry_get` | | main | the telemetry settings, the live minute and the histogram bounds (WEB-7; right `os.telemetry.read`) |
+| `os_telemetry_range` | `from?`, `to?` (seconds), `group?` (`minute`, `hour`, `day`) | main | the written minutes of `[from, to)`, grouped (WEB-7; right `os.telemetry.read`) |
+| `os_telemetry_set` | `enabled?`, `retainDays?`, `maxMb?`, `prometheus?` | main | the stored settings; switches the sampler or changes its retention (WEB-7; right `os.settings`) |
+| `os_telemetry_clear` | | main | nothing; deletes the telemetry folder (WEB-7 "Clear telemetry"; right `os.settings`) |
 
 Events to the shell: `os://frame-login-url` `{id, url}` (the sign-in window reached a web address) and `os://frame-login-closed` `{id}`.
 The shell sends them on to that app's frame only, as `{bos: 1, event: "os_login_url", url}` and `{bos: 1, event: "os_login_closed"}`.

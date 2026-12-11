@@ -490,7 +490,7 @@ fn an_app_notice_shows_inside_the_os_never_as_a_host_toast() {
     // same `emit_to("main", ..)` by the desktop's listener, shell_events.rs).
     let notify = &with_shell_body("os_frame_notify", notify);
     assert!(!notify.contains("toast::"), "os_frame_notify must not open a host OS toast");
-    assert!(notify.contains("emit_to(\"main\", super::events::OS_NOTICE"), "os_frame_notify must tell the shell only");
+    assert!(notify.contains("emit_user_to(ctx.principal.uid.as_str(), \"main\", super::events::OS_NOTICE"), "os_frame_notify must tell the caller's own shell (main) only");
     let click = src.split("pub async fn os_notice_click(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
     assert!(click.contains("authorize_shell("), "os_notice_click is the shell's only");
     assert!(click.contains("FRAME_NOTIFY_CLICK") && click.contains("APP_OPEN"), "a click opens the app and tells its frame");
