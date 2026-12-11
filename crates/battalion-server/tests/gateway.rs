@@ -106,6 +106,24 @@ fn next(ws: &mut Ws) -> Value {
     }
 }
 
+/// The handshake returns before the gateway has subscribed the socket, so an event emitted right after it can be missed. Emit
+/// `os://probe` until this socket hears one (no sleep that depends on machine speed), then restore the long read timeout.
+fn wait_subscribed(api: &battalion_host::shell::ShellApi, ws: &mut Ws) {
+    for _ in 0..100 {
+        api.emit("os://probe", json!({}));
+        if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+            s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        }
+        if matches!(ws.read(), Ok(Message::Text(t)) if t.as_str().contains("os://probe")) {
+            if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+                s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            }
+            return;
+        }
+    }
+    panic!("the socket never subscribed");
+}
+
 /// Send call `{id, cmd, args}` and return its answer, collecting the events that came before it.
 fn call(ws: &mut Ws, id: u64, cmd: &str, args: Value) -> (Value, Vec<Value>) {
     ws.send(Message::text(json!({"id": id, "cmd": cmd, "args": args}).to_string())).unwrap();
@@ -286,6 +304,7 @@ fn events_are_pushed_and_a_reconnect_resumes_after_its_last_seq() {
     // Live: an event published after the socket opened is pushed (no `since` = start at the newest, nothing replayed).
     api.emit("os://before", json!({"n": 0}));
     let mut ws = connect(addr, "");
+    wait_subscribed(&api, &mut ws);
     api.emit("os://network", json!({"n": 1}));
     let first = next(&mut ws);
     assert_eq!((first["event"].as_str(), first["payload"].clone()), (Some("os://network"), json!({"n": 1})));

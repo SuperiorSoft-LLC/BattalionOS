@@ -18,6 +18,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -63,6 +65,8 @@ pub struct Sessions {
     file: Option<PathBuf>,
     limits: Limits,
     rows: Mutex<Vec<Row>>,
+    /// Milliseconds added to the wall clock; only a test moves it (`Gateway::advance_clock`), so idle time needs no sleep.
+    skew: Arc<AtomicU64>,
 }
 
 /// `n` random bytes, base64url: a session id or a setup token.
@@ -98,7 +102,16 @@ impl Sessions {
     /// in memory only (tests).
     pub fn open(file: Option<PathBuf>, limits: Limits) -> Sessions {
         let rows = file.as_ref().and_then(|f| battalion_host::store::read_json::<File>(f).ok().flatten()).map(|f| f.sessions).unwrap_or_default();
-        Sessions { file, limits, rows: Mutex::new(rows) }
+        Sessions { file, limits, rows: Mutex::new(rows), skew: Arc::new(AtomicU64::new(0)) }
+    }
+
+    /// This table's clock: the wall clock in ms plus the skew.
+    pub fn now(&self) -> u64 {
+        crate::signin::now_ms().saturating_add(self.skew.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn skew(&self) -> Arc<AtomicU64> {
+        self.skew.clone()
     }
 
     fn rows(&self) -> std::sync::MutexGuard<'_, Vec<Row>> {

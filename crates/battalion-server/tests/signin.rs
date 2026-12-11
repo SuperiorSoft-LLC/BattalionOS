@@ -105,7 +105,10 @@ fn send(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, String)], 
     s.write_all(head.as_bytes()).unwrap();
     s.write_all(b.as_bytes()).unwrap();
     let mut out = Vec::new();
-    s.read_to_end(&mut out).unwrap();
+    // A reset after the reply was sent (the server closing with our bytes unread) still leaves the reply in `out`.
+    if let Err(e) = s.read_to_end(&mut out) {
+        assert!(!out.is_empty(), "{e}");
+    }
     let raw = String::from_utf8_lossy(&out).to_string();
     let status = raw.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     let text = raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
@@ -414,11 +417,13 @@ fn sign_out_and_removing_the_person_close_their_sockets() {
 fn a_session_ends_after_its_idle_time() {
     let d = tempfile::tempdir().unwrap();
     let paths = login_on_home(d.path());
-    let gw = Gateway::start(shell_on(&paths), WebSettings { session_idle_ms: 1_500, ..loopback() }, true).unwrap();
+    let gw = Gateway::start(shell_on(&paths), WebSettings { session_idle_ms: 60_000, ..loopback() }, true).unwrap();
     let addr = gw.addr();
     let b = sign_in(addr, "sam", SAM_PW);
     assert_eq!(call(addr, &b, "os_login_status").status, 200);
-    std::thread::sleep(Duration::from_millis(2_000));
+    gw.advance_clock(30_000);
+    assert_eq!(call(addr, &b, "os_login_status").status, 200, "a use inside the idle time keeps it");
+    gw.advance_clock(61_000);
     assert_eq!(call(addr, &b, "os_login_status").code(), Some("sign_in"));
     let s = send(addr, "GET", "/v1/session", &b.headers(addr), None);
     assert_eq!(s.body["value"]["signedIn"], json!(false));
@@ -467,6 +472,28 @@ fn redirect_sign_in_routes_dispatch_by_provider_id() {
     assert_eq!(send(addr, "GET", &format!("/v1/auth/test-idp/callback?state={state}&user=sam"), &[], None).code(), Some("sign_in_failed"));
 }
 
+/// The handshake returns before the gateway has subscribed the socket, so an event emitted right after it can be missed. Probe
+/// (machine-wide `os://probe`, which `heard` drops) until both sockets have heard one: no sleep that depends on machine speed.
+fn wait_subscribed(api: &ShellApi, a: &mut Ws, b: &mut Ws) {
+    let (mut a_up, mut b_up) = (false, false);
+    for _ in 0..100 {
+        api.emit("os://probe", json!({}));
+        a_up |= probed(a);
+        b_up |= probed(b);
+        if a_up && b_up {
+            return;
+        }
+    }
+    panic!("both sockets subscribe");
+}
+
+fn probed(ws: &mut Ws) -> bool {
+    if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+        s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    }
+    matches!(ws.read(), Ok(Message::Text(t)) if t.as_str().contains("os://probe"))
+}
+
 /// The event names `ws` is pushed within `wait` (frames of any other kind are ignored).
 fn heard(ws: &mut Ws, wait: Duration) -> Vec<String> {
     if let MaybeTlsStream::Plain(s) = ws.get_ref() {
@@ -478,7 +505,7 @@ fn heard(ws: &mut Ws, wait: Duration) -> Vec<String> {
         match ws.read() {
             Ok(Message::Text(t)) => {
                 let v: Value = serde_json::from_str(t.as_str()).unwrap();
-                if let Some(e) = v["event"].as_str() {
+                if let Some(e) = v["event"].as_str().filter(|e| *e != "os://probe") {
                     got.push(e.to_string());
                 }
             }
@@ -506,6 +533,7 @@ fn web_fix_3_a_persons_shell_events_reach_only_their_sockets() {
         tungstenite::connect(r).unwrap().0
     };
     let (mut wa, mut wb) = (conn(&alice, ""), conn(&bob, ""));
+    wait_subscribed(&api, &mut wa, &mut wb);
     let since = api.events().seq();
 
     api.emit_user("owner", "os://frame-fs-changed", json!({"id": "files"}));
@@ -539,6 +567,7 @@ fn web_fix_4_app_badge_open_action_collection_events_reach_only_their_person() {
         tungstenite::connect(r).unwrap().0
     };
     let (mut wa, mut wb) = (conn(&alice, ""), conn(&bob, ""));
+    wait_subscribed(&api, &mut wa, &mut wb);
     let since = api.events().seq();
 
     api.emit_user("owner", "os://app-state", json!({"id": "a"}));
@@ -577,6 +606,7 @@ fn web_fix_5_app_state_and_origin_prompt_reach_only_their_person() {
         tungstenite::connect(r).unwrap().0
     };
     let (mut wa, mut wb) = (conn(&alice), conn(&bob));
+    wait_subscribed(&api, &mut wa, &mut wb);
 
     // app-state / app-updated: announced to the person who acted (alice), never bob.
     api.announce("owner", "some-app");

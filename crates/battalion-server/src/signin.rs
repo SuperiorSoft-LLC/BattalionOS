@@ -155,7 +155,7 @@ pub(crate) struct Signed {
 pub(crate) fn signed(req: &Request, shared: &Shared) -> Result<Signed, Reply> {
     let need = || Reply::error("sign_in", "sign in first (POST /v1/login)");
     let sid = cookie_sid(req).ok_or_else(need)?;
-    let row = shared.sessions.touch(&sid, now_ms()).ok_or_else(need)?;
+    let row = shared.sessions.touch(&sid, shared.sessions.now()).ok_or_else(need)?;
     match resolve(shared, &row) {
         Some(who) => Ok(Signed { sid, row, who }),
         None => {
@@ -197,7 +197,7 @@ fn user_created(shared: &Shared, uid: &str) -> Option<u64> {
 /// Start a session for `who`: the answer with its cookie.
 fn open_session(shared: &Shared, req: &Request, who: &Principal, method: &str, reply: impl FnOnce(Value) -> Reply) -> Reply {
     let Some(created) = user_created(shared, who.uid.as_str()) else { return Reply::error("sign_in_failed", "the sign-in did not match") };
-    match shared.sessions.create(who.uid.as_str(), created, method, now_ms()) {
+    match shared.sessions.create(who.uid.as_str(), created, method, shared.sessions.now()) {
         Ok((sid, row)) => {
             battalion_host::oslog::line(format!("web: '{}' signed in ({method})", who.uid.as_str()));
             reply(session_value(shared, &sid, &row, who)).with_header("Set-Cookie", set_cookie(shared, req, &sid))
@@ -236,7 +236,7 @@ pub(crate) fn login(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
         Ok(p) => Credential::secret(p),
         Err(r) => return r,
     };
-    let now = now_ms();
+    let now = shared.sessions.now();
     if let Err(wait) = shared.limiter.check(ip, &user, now) {
         return rate_limited(wait);
     }
@@ -262,7 +262,7 @@ pub(crate) fn login(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
 /// `POST /v1/logout`.
 pub(crate) fn logout(req: &Request, shared: &Shared) -> Reply {
     let clear = |r: Reply| r.with_header("Set-Cookie", clear_cookie(shared, req));
-    if cookie_sid(req).and_then(|sid| shared.sessions.touch(&sid, now_ms())).is_none() {
+    if cookie_sid(req).and_then(|sid| shared.sessions.touch(&sid, shared.sessions.now())).is_none() {
         // No live session: nothing to end; the cookie goes anyway.
         return clear(Reply::json(crate::http::OK, &json!({"ok": true, "value": null})));
     }
@@ -315,7 +315,7 @@ pub(crate) fn unlock(req: &Request, body: &Value, ip: &str, shared: &Shared) -> 
         Ok(p) => Credential::secret(p),
         Err(r) => return r,
     };
-    let now = now_ms();
+    let now = shared.sessions.now();
     if let Err(wait) = shared.limiter.check(ip, &s.row.uid, now) {
         return rate_limited(wait);
     }
@@ -346,7 +346,7 @@ pub(crate) fn setup(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
     // One setup at a time: the token is used once.
     let _one = shared.setup_lock.lock().unwrap_or_else(|p| p.into_inner());
     let key = "\0setup";
-    let now = now_ms();
+    let now = shared.sessions.now();
     if let Err(wait) = shared.limiter.check(ip, key, now) {
         return rate_limited(wait);
     }
@@ -387,7 +387,7 @@ pub(crate) fn redirect_route(req: &Request, id: &str, step: &str, shared: &Share
         return Reply::error("not_available", "web sign-in is not open on this server now");
     }
     let callback = callback_url(shared, req, id);
-    let now = now_ms();
+    let now = shared.sessions.now();
     match step {
         "start" => {
             let state = match sessions::random_token(shared.settings.token_bytes) {

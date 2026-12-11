@@ -171,6 +171,7 @@ pub struct Gateway {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    clock: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Gateway {
@@ -190,7 +191,7 @@ impl Gateway {
         let addr = listener.local_addr()?;
         let root = (!settings.root.trim().is_empty()).then(|| {
             let r = PathBuf::from(settings.root.trim());
-            let r = if r.is_absolute() { r } else { shell.core.paths.root().join(r) };
+            let r = shell.core.paths.resolve(r);
             r.canonicalize().unwrap_or(r)
         });
         if gate {
@@ -201,6 +202,7 @@ impl Gateway {
         let sessions = Sessions::open(Some(shell.core.paths.state_dir().join("web-sessions.json")), Limits::of(&settings));
         let limiter = Limiter::new(Rules::of(&settings));
         let origins = RwLock::new(settings.public_origins.clone());
+        let clock = sessions.skew();
         let shared = Arc::new(Shared {
             shell,
             settings,
@@ -219,10 +221,15 @@ impl Gateway {
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
         let thread = std::thread::Builder::new().name("bos-gateway".into()).spawn(move || accept(listener, shared, st))?;
-        Ok(Gateway { addr, stop, thread: Some(thread) })
+        Ok(Gateway { addr, stop, thread: Some(thread), clock })
     }
 
     /// The address it listens on (the port chosen when `web.listen` named port 0).
+    /// Move this gateway's session clock forward by `ms` (tests: idle time without sleeping).
+    pub fn advance_clock(&self, ms: u64) {
+        self.clock.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -394,7 +401,7 @@ impl battalion_host::telemetry::Source for GatewaySource {
     fn people(&self) -> battalion_host::telemetry::People {
         let Some(s) = self.0.upgrade() else { return Default::default() };
         let window = s.shell.telemetry().settings().active_ms;
-        let (live, active) = s.sessions.counts(signin::now_ms(), window);
+        let (live, active) = s.sessions.counts(s.sessions.now(), window);
         let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
         battalion_host::telemetry::People { sessions: n(live), active: n(active), sockets: n(s.conns.len()) }
     }
@@ -499,7 +506,7 @@ pub(crate) struct NotRun {
 pub(crate) fn socket_ctx(shared: &Shared, who: &Who) -> Result<ShellCtx, NotRun> {
     let Who::Session { hash, .. } = who else { return Ok(ctx_of(shared.shell.core.principal())) };
     let ended = || NotRun { error: ShellError::new("sign_in", "the session ended; sign in again"), close: true };
-    let row = shared.sessions.touch_hash(hash, signin::now_ms()).ok_or_else(ended)?;
+    let row = shared.sessions.touch_hash(hash, shared.sessions.now()).ok_or_else(ended)?;
     let Some(p) = signin::resolve(shared, &row) else {
         signin::end_user(shared, &row.uid);
         return Err(ended());

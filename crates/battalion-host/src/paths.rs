@@ -113,6 +113,18 @@ impl SystemPaths {
     pub fn os_lock(&self) -> PathBuf {
         self.root.join("os.lock")
     }
+    /// The server's single-instance lock (`run/bos-server.lock`).
+    pub fn server_lock(&self) -> PathBuf {
+        self.root.join("run").join("bos-server.lock")
+    }
+    /// The first-run setup token file (`run/setup-token`).
+    pub fn setup_token(&self) -> PathBuf {
+        self.root.join("run").join("setup-token")
+    }
+    /// A path given in settings: absolute stays as is, relative resolves under the home.
+    pub fn resolve(&self, p: impl AsRef<Path>) -> PathBuf {
+        self.root.join(p)
+    }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }

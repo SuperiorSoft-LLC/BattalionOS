@@ -29,7 +29,7 @@ pub enum FirstRun {
 
 /// Where the setup token waits.
 pub fn token_file(paths: &Paths) -> std::path::PathBuf {
-    paths.root().join("run").join("setup-token")
+    paths.setup_token()
 }
 
 /// Whether a setup token waits to be used.

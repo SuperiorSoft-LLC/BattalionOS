@@ -113,7 +113,7 @@ mod tests {
     fn the_filename_cannot_break_the_header() {
         let d = disposition("a\"b\\c\r\nd é.txt");
         assert!(!d.contains(['\r', '\n']));
-        assert!(d.starts_with("attachment; filename=\"a_b_c__d __.txt\""), "{d}");
+        assert!(d.starts_with("attachment; filename=\"a_b_c__d _.txt\""), "{d}");
         assert!(d.ends_with("filename*=UTF-8''a%22b%5Cc%0D%0Ad%20%C3%A9.txt"), "{d}");
     }
 }

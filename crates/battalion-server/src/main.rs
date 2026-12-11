@@ -18,7 +18,7 @@ fn main() {
 
 /// One server per home: the lock is held for the life of the process (the OS releases it when the process ends).
 fn hold_home(paths: &battalion_host::Paths) -> Result<battalion_host::Lock, String> {
-    battalion_host::Lock::try_acquire(&paths.root().join("run").join("bos-server.lock")).map_err(|e| format!("another bos-server holds this home ({e})"))
+    battalion_host::Lock::try_acquire(&paths.server_lock()).map_err(|e| format!("another bos-server holds this home ({e})"))
 }
 
 fn run() -> Result<(), String> {
