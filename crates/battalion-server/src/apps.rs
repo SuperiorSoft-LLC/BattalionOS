@@ -331,6 +331,6 @@ mod tests {
         s.app_origins = "sideways".into();
         assert!(mode(&s, "localhost").is_err());
         assert_eq!(app_base("127.0.0.1").as_deref(), Some("localhost"));
-        assert_eq!(app_base("10.0.0.2"), None);
+        assert_eq!(app_base("203.0.113.7"), None);
     }
 }
