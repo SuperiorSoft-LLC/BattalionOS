@@ -267,6 +267,13 @@ instance with user-keyed state would use less memory, but every module would hav
 bug leaks one user's data to another; per-user instances make isolation the host's job. The swap protocol swaps every instance
 of the module (each hands over its own state).
 
+**As built (UR-6).** The owner's instance is the slot itself and keeps its state at `module-state/<id>/state.bin` (nothing moves);
+another person's instance has state at `users/<uid>/module-state/<id>/state.bin`. `Slot::per_user` makes a slot per person;
+`Slot::swap_with` builds every instance's module first and switches all or none; an instance idle for `modules.userIdleMs`
+(default 600000, 0 = never) is stopped after its state is written. `HostAccess.user` puts the person on every host call, so
+`syncfs` resolves that person's folders. Per person today: notices, openwith, sync. `schedule` stays system until its timer
+walks the users (it fires as the owner only), `pcqueue`, `pcnotices`, `catalog` are system as the table says.
+
 ## 7. Ticket breakdown
 
 Tests in every ticket: only the new tests and the existing tests of the touched area, plus `cargo test -p <crate> --lib` of the

@@ -18,10 +18,11 @@ pub mod schedule_logic;
 pub mod wasm;
 
 use crate::caps::{Caller, CapError, Capability};
+use crate::paths::UserId;
 use crate::Paths;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,11 +67,14 @@ pub struct ModuleSettings {
     pub host_call_fuel: u64,
     /// MOD-HOSTCALL-1: the largest file a module reads or writes through `syncfs.*` (bytes).
     pub syncfs_max_bytes: usize,
+    /// UR-6: how long a person's instance of a user-scoped module may sit unused before it is stopped (its state is written first,
+    /// and it starts again on that person's next call). 0 = never. The owner's instance is never stopped.
+    pub user_idle_ms: u64,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0, state_write_ms: 500, state_max_bytes: 1_048_576, host_call_ms: 15_000, host_calls_per_call: 256, host_call_fuel: 1_000_000, syncfs_max_bytes: 16 * 1024 * 1024 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0, state_write_ms: 500, state_max_bytes: 1_048_576, host_call_ms: 15_000, host_calls_per_call: 256, host_call_fuel: 1_000_000, syncfs_max_bytes: 16 * 1024 * 1024, user_idle_ms: 600_000 }
     }
 }
 
@@ -169,6 +173,33 @@ pub struct Slot {
     host: Mutex<Option<Arc<crate::hostcall::HostBus>>>,
     /// MOD-SYNC-2: what the owner of this slot wraps around every module version loaded from a file (`None` = served as is).
     adapter: Mutex<Option<Adapter>>,
+    /// UR-6: the person this slot serves. The owner for every slot made by [`Slot::new`] (the machine's, and the owner's instance
+    /// of a user-scoped module); another person for an instance the slot made for them.
+    uid: Mutex<UserId>,
+    /// UR-6: set on a user-scoped slot: how to make a person's instance. `None` = a system slot (one instance, as before).
+    scope: Mutex<Option<UserScope>>,
+    /// UR-6: how the version serving now is made for any instance (set by [`Slot::swap_with`]); `None` = the compiled-in version.
+    maker: Mutex<Option<ModuleMaker>>,
+    /// UR-6: the other people's instances (the slot itself is the owner's).
+    users: Mutex<BTreeMap<String, Instance>>,
+}
+
+/// UR-6: makes the compiled-in module of one person's instance of a user-scoped module (`docs/user-roles.md` section 6).
+pub type UserModule = Arc<dyn Fn(&UserId) -> Result<Arc<dyn Module>, String> + Send + Sync>;
+
+/// UR-6: makes the module a slot or instance serves from a loaded file; it is called once per instance, so each has its own
+/// (wasm instance, host access as that person).
+pub type ModuleMaker = Arc<dyn Fn(&Slot) -> Result<Arc<dyn Module>, String> + Send + Sync>;
+
+#[derive(Clone)]
+struct UserScope {
+    paths: Paths,
+    make: UserModule,
+}
+
+struct Instance {
+    slot: Arc<Slot>,
+    used: Instant,
 }
 
 /// MOD-SYNC-2: wraps a module version loaded from a file before it is swapped in (with the access its host calls run as), so the
@@ -185,7 +216,7 @@ impl Slot {
     pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
-        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), why: Mutex::new(String::new()), host: Mutex::new(None), adapter: Mutex::new(None) }))
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), why: Mutex::new(String::new()), host: Mutex::new(None), adapter: Mutex::new(None), uid: Mutex::new(UserId::owner()), scope: Mutex::new(None), maker: Mutex::new(None), users: Mutex::new(BTreeMap::new()) }))
     }
 
     /// OS-MODULES-3: keep this slot's module state in `path`. A state file already there is handed to the serving module now
@@ -255,10 +286,101 @@ impl Slot {
         if let Ok(state) = cur.module.export_state() {
             self.save(&state, true);
         }
+        let others: Vec<Arc<Slot>> = self.users.lock().unwrap_or_else(|p| p.into_inner()).values().map(|i| i.slot.clone()).collect();
+        for o in others {
+            o.flush();
+        }
     }
 
     pub fn prefix(&self) -> &'static str {
         self.prefix
+    }
+
+    /// UR-6: the person this slot serves (host calls of its module run as them).
+    pub fn user(&self) -> UserId {
+        self.uid.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// UR-6: serve this slot per person: the slot stays the owner's instance (same state file, same behaviour as before) and every
+    /// other person who calls gets an instance of their own, made by `make`, with its state under that person
+    /// ([`Paths::module_state_for`]). Call before the slot serves.
+    pub fn per_user(&self, paths: &Paths, make: UserModule) {
+        *self.scope.lock().unwrap_or_else(|p| p.into_inner()) = Some(UserScope { paths: paths.system(), make });
+    }
+
+    pub fn is_per_user(&self) -> bool {
+        self.scope.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
+    /// `user` for a per-person slot, `system` for the machine's.
+    pub fn scope_name(&self) -> &'static str {
+        if self.is_per_user() { "user" } else { "system" }
+    }
+
+    /// The people with a running instance besides the owner (sorted).
+    pub fn instance_users(&self) -> Vec<String> {
+        self.users.lock().unwrap_or_else(|p| p.into_inner()).keys().cloned().collect()
+    }
+
+    /// One person's instance, started now when they have none. `None` for a system slot and for the owner (the slot itself serves them).
+    fn instance_for(&self, uid: &UserId) -> Result<Option<Arc<Slot>>, CapError> {
+        let Some(scope) = self.scope.lock().unwrap_or_else(|p| p.into_inner()).clone() else { return Ok(None) };
+        if *uid == self.user() {
+            return Ok(None);
+        }
+        let mut g = self.users.lock().unwrap_or_else(|p| p.into_inner());
+        // Stop what has sat idle (nobody holds it: no call in flight), writing its state first (Drop).
+        if self.settings.user_idle_ms > 0 {
+            let idle = Duration::from_millis(self.settings.user_idle_ms);
+            g.retain(|_, i| i.used.elapsed() < idle || Arc::strong_count(&i.slot) > 1);
+        }
+        if let Some(i) = g.get_mut(uid.as_str()) {
+            i.used = Instant::now();
+            return Ok(Some(i.slot.clone()));
+        }
+        let fail = |e: String| CapError::new("internal", format!("'{}' could not start for {uid}: {e}", self.prefix));
+        let module = (scope.make)(uid).map_err(fail)?;
+        let child = Slot::new(self.prefix, self.permission, module, self.settings.clone()).map_err(fail)?;
+        *child.uid.lock().unwrap_or_else(|p| p.into_inner()) = uid.clone();
+        *child.host.lock().unwrap_or_else(|p| p.into_inner()) = self.host();
+        *child.adapter.lock().unwrap_or_else(|p| p.into_inner()) = self.adapter.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        child.persist(scope.paths.module_state_for(uid, self.prefix.trim_end_matches('.')));
+        // The version the slot serves now (a loaded file) is the version a new instance starts on.
+        let maker = self.maker.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(mk) = maker {
+            let m = mk(&child).map_err(fail)?;
+            child.swap(m).map_err(|e| fail(e.to_string()))?;
+        }
+        g.insert(uid.as_str().to_string(), Instance { slot: child.clone(), used: Instant::now() });
+        Ok(Some(child))
+    }
+
+    /// UR-6: swap in the version `make` builds, on this slot and on EVERY running instance of it, or on none: every module is built
+    /// first (a build that fails changes nothing), and if a later swap is refused the ones already switched go back. An instance
+    /// started afterwards starts on the new version. For a system slot this is [`Slot::swap`] of one module.
+    pub fn swap_with(&self, make: ModuleMaker) -> Result<(), SwapError> {
+        // Held to the end: an instance cannot start half-way through and miss the new version.
+        let users = self.users.lock().unwrap_or_else(|p| p.into_inner());
+        let mut targets: Vec<&Slot> = vec![self];
+        targets.extend(users.values().map(|i| &*i.slot));
+        let mut built = Vec::new();
+        for t in &targets {
+            built.push(make(t).map_err(SwapError::Init)?);
+        }
+        let mut done: Vec<&Slot> = Vec::new();
+        for (t, m) in targets.iter().zip(built) {
+            if let Err(e) = t.swap(m) {
+                for d in done {
+                    let _ = d.rollback_why("another instance refused the swap");
+                }
+                return Err(e);
+            }
+            done.push(t);
+        }
+        if self.is_per_user() {
+            *self.maker.lock().unwrap_or_else(|p| p.into_inner()) = Some(make);
+        }
+        Ok(())
     }
 
     /// MOD-HOSTCALL-1: the bus the module versions loaded into this slot from now on call the host through.
@@ -313,6 +435,10 @@ impl Slot {
     /// Serve one call through the current module. A call during a swap waits (bounded); a module that traps or errs
     /// counts against the rollback window.
     pub fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+        // UR-6: a per-person slot answers each person from their own instance.
+        if let Some(inst) = self.instance_for(&caller.user)? {
+            return inst.call(caller, cmd, args);
+        }
         let act = {
             let mut g = self.lock();
             let deadline = Instant::now() + Duration::from_millis(self.settings.swap_wait_ms);
@@ -372,7 +498,16 @@ impl Slot {
 
     /// Go back to the previous version (kept for the rollback window) and mark the current one bad.
     pub fn rollback(&self) -> Result<(), SwapError> {
-        self.rollback_why("asked for")
+        let out = self.rollback_why("asked for");
+        // UR-6: a per-person slot goes back everywhere (an instance with nothing to go back to stays as it is).
+        let others: Vec<Arc<Slot>> = self.users.lock().unwrap_or_else(|p| p.into_inner()).values().map(|i| i.slot.clone()).collect();
+        for o in others {
+            let _ = o.rollback_why("asked for");
+        }
+        if out.is_ok() {
+            *self.maker.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        out
     }
 
     fn rollback_why(&self, why: &str) -> Result<(), SwapError> {
@@ -477,6 +612,8 @@ mod tests;
 pub fn notices_slot(paths: &Paths) -> Arc<Slot> {
     let slot = Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts");
     slot.persist(paths.module_state(notices::PREFIX.trim_end_matches('.')));
+    // UR-6: notices are a person's own list: one instance per person (the owner's is this slot, in its place as before).
+    slot.per_user(paths, Arc::new(|_| Ok(Arc::new(notices::Notices::new("1.0.0")) as Arc<dyn Module>)));
     slot
 }
 
@@ -502,6 +639,8 @@ pub fn openwith_slot(paths: &Paths) -> Arc<Slot> {
     if imported {
         slot.flush();
     }
+    // UR-6: the remembered defaults are per person (the owner's is this slot, in its place as before).
+    slot.per_user(paths, Arc::new(|_| Ok(Arc::new(openwith::OpenWith::new("1.0.0")) as Arc<dyn Module>)));
     slot
 }
 

@@ -129,6 +129,15 @@ impl SystemPaths {
     pub fn module_state(&self, id: &str) -> PathBuf {
         self.root.join("module-state").join(id).join("state.bin")
     }
+    /// UR-6: where `uid`'s instance of a user-scoped module keeps its state. The owner keeps the place it always had
+    /// (`module-state/<id>/state.bin`, so nothing moves and nothing is lost); another person gets `users/<uid>/module-state/<id>/state.bin`.
+    pub fn module_state_for(&self, uid: &UserId, id: &str) -> PathBuf {
+        if uid.is_owner() {
+            self.module_state(id)
+        } else {
+            self.users_dir().join(uid.as_str()).join("module-state").join(id).join("state.bin")
+        }
+    }
     pub fn apps(&self) -> PathBuf {
         self.root.join("apps")
     }
@@ -405,9 +414,13 @@ impl UserPaths {
     pub fn windows_file(&self, app: &str) -> PathBuf {
         self.scoped().windows_file(app)
     }
-    /// Module state stays machine-wide until UR-6 (`stateScope`).
+    /// Where a SYSTEM-scoped module keeps its state (machine-wide).
     pub fn module_state(&self, id: &str) -> PathBuf {
         self.system.module_state(id)
+    }
+    /// UR-6: where this person's instance of a USER-scoped module keeps its state.
+    pub fn user_module_state(&self, id: &str) -> PathBuf {
+        self.system.module_state_for(&self.uid, id)
     }
     pub fn vault(&self) -> PathBuf {
         self.scoped().vault_dir()

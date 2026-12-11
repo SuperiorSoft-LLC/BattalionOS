@@ -14,6 +14,25 @@ pub struct Api {
     pub version: String,
 }
 
+/// UR-6: whose data a module's state is. `system` (the default, so every module from before behaves as it did) is one instance
+/// for the machine; `user` is one instance per person, with state under that person (`docs/user-roles.md` section 6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StateScope {
+    #[default]
+    System,
+    User,
+}
+
+impl StateScope {
+    pub fn name(self) -> &'static str {
+        match self {
+            StateScope::System => "system",
+            StateScope::User => "user",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleManifest {
@@ -34,6 +53,14 @@ pub struct ModuleManifest {
     /// AND granted to the module id (`modules.grant`); see `crate::hostcall`. Absent = none (a module from before has none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
+    /// UR-6: `system` (default) or `user`. A `user` module runs one instance per person; the OS refuses it in a slot it does not
+    /// serve per person (its state could not be kept apart).
+    #[serde(default, skip_serializing_if = "is_system")]
+    pub state_scope: StateScope,
+}
+
+fn is_system(s: &StateScope) -> bool {
+    *s == StateScope::System
 }
 
 impl ModuleManifest {

@@ -50,7 +50,8 @@ pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
 #[cfg(feature = "wasm")]
 fn make(v: &Verified, slot: &Slot) -> Result<Arc<dyn Module>, String> {
     // MOD-HOSTCALL-1: its host calls run as `module:<id>` with the permissions its signed manifest declares (and the OS granted).
-    let who = slot.host().map(|bus| crate::hostcall::HostAccess { bus, id: v.manifest.id.clone(), prefix: v.manifest.prefix.clone(), declared: v.manifest.permissions.clone() });
+    // UR-6: and as the person this instance serves.
+    let who = slot.host().map(|bus| crate::hostcall::HostAccess { bus, id: v.manifest.id.clone(), prefix: v.manifest.prefix.clone(), declared: v.manifest.permissions.clone(), user: slot.user() });
     let module: Arc<dyn Module> = Arc::new(crate::modules::wasm::WasmModuleImpl::with_host(&v.manifest.version, &v.bytes, slot.settings(), who.clone())?);
     // MOD-SYNC-2: the slot's owner may wrap every version it serves (settings passed in, fallback, canary).
     Ok(slot.adapt(module, who.as_ref()))
@@ -79,8 +80,13 @@ pub fn swap_installed(paths: &Paths, slots: &[Arc<Slot>], key: &str, id: &str, v
             None => return Err("the module declares permissions but this slot has no module bus".into()),
         }
     }
-    let module = make(&v, slot)?;
-    slot.swap(module).map_err(|e| e.to_string())?;
+    // UR-6: a module that keeps a person's state apart cannot be served by a slot that has one instance for everyone.
+    if v.manifest.state_scope == crate::modules::manifest::StateScope::User && !slot.is_per_user() {
+        return Err(format!("'{id}' declares stateScope user but the '{}' slot serves one instance for everyone", v.manifest.prefix));
+    }
+    // UR-6: the swap reaches every instance of the slot (built first, switched together; one refusal leaves all as they were).
+    let v = Arc::new(v);
+    slot.swap_with(Arc::new(move |s: &Slot| make(&v, s))).map_err(|e| e.to_string())?;
     Ok(slot.version())
 }
 
@@ -338,7 +344,7 @@ impl Capability for ModulesCap {
     fn call(&self, _caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
         match cmd {
-            "modules.status" => Ok(json!({ "modules": self.slots.iter().map(|s| json!({ "prefix": s.prefix(), "version": s.version(), "previous": s.previous(), "sha256": served_sha256(&self.paths, s) })).collect::<Vec<_>>() })),
+            "modules.status" => Ok(json!({ "modules": self.slots.iter().map(|s| json!({ "prefix": s.prefix(), "version": s.version(), "previous": s.previous(), "sha256": served_sha256(&self.paths, s), "stateScope": s.scope_name(), "instances": s.instance_users() })).collect::<Vec<_>>() })),
             "modules.swap" => {
                 let (Some(id), Some(version)) = (s("id"), s("version")) else { return Err(CapError::bad_args("id and version are required")) };
                 swap_installed(&self.paths, &self.slots, &self.key, &id, &version).map(|v| json!({ "version": v })).map_err(|e| CapError::new("refused", e))

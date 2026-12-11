@@ -111,6 +111,9 @@ pub fn slot(paths: &Paths) -> Arc<Slot> {
     // a file is served through `Stepped`.
     s.persist(paths.module_state(PREFIX.trim_end_matches('.')));
     s.set_adapter(adapter(paths));
+    // UR-6: the collections are a person's own: one engine instance per person (the owner's is this slot).
+    let base = paths.clone();
+    s.per_user(paths, Arc::new(move |uid| Ok(Arc::new(Sync::new("1.0.0", &base.as_user(uid))) as Arc<dyn Module>)));
     g.insert(key, s.clone());
     s
 }
@@ -118,7 +121,9 @@ pub fn slot(paths: &Paths) -> Arc<Slot> {
 /// One `sync.*` call as the OS, through this home's slot (the callers that hold no dispatch: the phone's JNI entry points, the
 /// PC's routes, the migration on app open).
 pub fn call(paths: &Paths, cmd: &str, args: Value) -> Result<Value, CapError> {
-    slot(paths).call(&os_caller(), cmd, &args)
+    // UR-6: as the person `paths` is scoped to (the owner when unscoped).
+    let me = Caller { user: paths.user(), ..os_caller() };
+    slot(paths).call(&me, cmd, &args)
 }
 
 // ---- the registry on the wire ----------------------------------------------------------------------------------------------
@@ -306,7 +311,11 @@ fn s_dev(args: &Value) -> &str {
 /// The `sync.` slot's adapter: every version loaded from a file is served through [`Stepped`].
 pub fn adapter(paths: &Paths) -> crate::modules::Adapter {
     let paths = paths.clone();
-    Arc::new(move |inner, who| Arc::new(Stepped { inner, paths: paths.clone(), who: who.cloned(), fault: Mutex::new(None) }) as Arc<dyn Module>)
+    // UR-6: a version loaded for another person's instance works that person's collections and sync folder.
+    Arc::new(move |inner, who| {
+        let p = who.map(|w| paths.as_user(&w.user)).unwrap_or_else(|| paths.clone());
+        Arc::new(Stepped { inner, paths: p, who: who.cloned(), fault: Mutex::new(None) }) as Arc<dyn Module>
+    })
 }
 
 /// A wasm version of the engine as the `sync.` slot serves it (module note). The module itself answers `sync.step`

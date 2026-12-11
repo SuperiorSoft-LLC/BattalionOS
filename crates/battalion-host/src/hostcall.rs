@@ -74,6 +74,17 @@ pub struct HostAccess {
     pub prefix: String,
     /// `permissions` of its signed `module.json`.
     pub declared: Vec<String>,
+    /// UR-6: the person this instance serves (`owner` for a system module and for the owner's instance). Every host call it makes
+    /// runs as this user, so `syncfs`, `pclink` and the rest resolve that person's folders.
+    pub user: crate::paths::UserId,
+}
+
+impl HostAccess {
+    /// The key of this instance's in-flight and timed-out host calls: the module id, and the person for anyone but the owner, so one
+    /// person's stuck call never makes another person's instance `busy`.
+    fn run_key(&self) -> String {
+        if self.user.is_owner() { self.id.clone() } else { format!("{}@{}", self.id, self.user) }
+    }
 }
 
 #[derive(Default)]
@@ -270,7 +281,7 @@ impl HostBus {
     pub fn caller(&self, who: &HostAccess) -> Caller {
         let granted = self.granted(&who.id);
         let permissions = who.declared.iter().filter(|p| granted.contains(p) && grantable(p)).cloned().collect();
-        Caller { id: caller_id(&who.id), permissions, user: crate::paths::UserId::owner() }
+        Caller { id: caller_id(&who.id), permissions, user: who.user.clone() }
     }
 
     fn refuse(&self, who: &HostAccess, cmd: &str, e: CapError) -> CapError {
@@ -309,7 +320,7 @@ impl HostBus {
         let caller = self.caller(who);
         {
             let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
-            let e = r.entry(who.id.clone()).or_default();
+            let e = r.entry(who.run_key()).or_default();
             if e.abandoned > 0 {
                 return Err(self.refuse(who, cmd, CapError::new("busy", format!("an earlier host call of {module} timed out and is still running"))));
             }
@@ -317,7 +328,7 @@ impl HostBus {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let abandoned = Arc::new(AtomicBool::new(false));
-        let (ab, running, id, c, a) = (abandoned.clone(), self.running.clone(), who.id.clone(), cmd.to_string(), args.clone());
+        let (ab, running, id, c, a) = (abandoned.clone(), self.running.clone(), who.run_key(), cmd.to_string(), args.clone());
         let spawned = std::thread::Builder::new().name("bos-hostcall".into()).spawn(move || {
             let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch.call(&caller, &c, &a))).unwrap_or_else(|_| Err(CapError::new("failed", "the host call panicked")));
             let _ = tx.send(out);
@@ -331,7 +342,7 @@ impl HostBus {
         });
         if let Err(e) = spawned {
             let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(x) = r.get_mut(&who.id) {
+            if let Some(x) = r.get_mut(&who.run_key()) {
                 x.running = x.running.saturating_sub(1);
             }
             return Err(CapError::new("failed", format!("the host call could not start: {e}")));
@@ -345,7 +356,7 @@ impl HostBus {
                     Ok(out) => out,
                     Err(_) => {
                         abandoned.store(true, Ordering::SeqCst);
-                        r.entry(who.id.clone()).or_default().abandoned += 1;
+                        r.entry(who.run_key()).or_default().abandoned += 1;
                         drop(r);
                         return Err(self.refuse(who, cmd, CapError::new("timeout", format!("'{cmd}' did not answer within modules.hostCallMs ({} ms)", self.settings.host_call_ms))));
                     }
@@ -614,7 +625,7 @@ mod tests {
         HostBus::with_settings(&Paths::new(dir), ModuleSettings { host_call_ms: ms, ..ModuleSettings::default() })
     }
     fn who(bus: &Arc<HostBus>, declared: &[&str]) -> HostAccess {
-        HostAccess { bus: bus.clone(), id: "sync".into(), prefix: "sync.".into(), declared: declared.iter().map(|s| s.to_string()).collect() }
+        HostAccess { bus: bus.clone(), id: "sync".into(), prefix: "sync.".into(), declared: declared.iter().map(|s| s.to_string()).collect(), user: crate::paths::UserId::owner() }
     }
 
     /// Answers the caller it saw, or sleeps `sleep_ms` first.

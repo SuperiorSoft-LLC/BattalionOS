@@ -307,7 +307,7 @@ mod tests {
         let bus = HostBus::with_settings(&crate::Paths::new(dir.path()), st.clone());
         let d = Arc::new(Dispatch::new(vec![Arc::new(Cap("syncfs.", Some("syncfs"), 0)), Arc::new(Cap("slow.", None, 600))], Events::new(4)));
         bus.bind(&d);
-        let who = HostAccess { bus: bus.clone(), id: "sync".into(), prefix: "sync.".into(), declared: declared.iter().map(|s| s.to_string()).collect() };
+        let who = HostAccess { bus: bus.clone(), id: "sync".into(), prefix: "sync.".into(), declared: declared.iter().map(|s| s.to_string()).collect(), user: crate::paths::UserId::owner() };
         (dir, bus, d, who)
     }
 
