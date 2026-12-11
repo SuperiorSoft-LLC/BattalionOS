@@ -84,6 +84,11 @@ fn module_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::S
     use battalion_host::modules::SwapCap;
     use std::sync::Arc;
     let slots = slots.to_vec();
+    // MOD-HOSTCALL-1: one bus for every slot, set before any module file loads, bound to the dispatch once it exists (start_caps).
+    let bus = battalion_host::hostcall::HostBus::new(paths);
+    for s in &slots {
+        s.set_host(bus.clone());
+    }
     let key = crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default();
     if !key.is_empty() {
         // OS-MODULES-1 step 5: the signed modules this build carries (`bundled/modules/<id>/<version>`, packaging/build-modules.ps1) are
@@ -98,7 +103,12 @@ fn module_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::S
         }
     }
     boot::watch(paths.clone(), slots.clone(), key.clone(), battalion_host::modules::ModuleSettings::load(paths).watch_ms);
-    let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key))];
+    // MOD-HOSTCALL-1: the module-only host caps (an app's manifest cannot name `pclink` or `syncfs`, so no app reaches them).
+    let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
+        Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key).with_bus(bus)),
+        Arc::new(battalion_host::hostcall::PclinkCap::new(paths.clone())),
+        Arc::new(battalion_host::hostcall::SyncfsCap::new(paths.clone())),
+    ];
     caps.extend(slots.into_iter().map(|s| Arc::new(SwapCap(s)) as Arc<dyn battalion_host::caps::Capability>));
     // test homes only (never the default home): modules.* / notices.* callable from a file, no GUI (modules.probeMs, default off)
     boot::probe(paths.clone(), caps.clone(), battalion_host::modules::ModuleSettings::load(paths).probe_ms);
@@ -123,6 +133,7 @@ fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Sl
         Ok(s) => {
             sup.set_os_url(Some(s.url().to_string()));
             let d = s.dispatch();
+            bind_module_bus(slots, &d);
             (Some(s), Some(d))
         }
         Err(e) => {
@@ -138,7 +149,16 @@ fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Sl
 fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
     use battalion_host::caps::{CapsSettings, Dispatch, Events};
     let settings = CapsSettings::load(paths);
-    (None, Some(std::sync::Arc::new(Dispatch::new(page_caps(paths, slots, vault, grants), Events::new(settings.max_events)))))
+    let d = std::sync::Arc::new(Dispatch::new(page_caps(paths, slots, vault, grants), Events::new(settings.max_events)));
+    bind_module_bus(slots, &d);
+    (None, Some(d))
+}
+
+/// MOD-HOSTCALL-1: the modules' host calls go to this dispatch from now on (before it, they answer `unavailable`).
+fn bind_module_bus(slots: &[std::sync::Arc<battalion_host::modules::Slot>], d: &std::sync::Arc<battalion_host::caps::Dispatch>) {
+    if let Some(bus) = slots.first().and_then(|s| s.host()) {
+        bus.bind(d);
+    }
 }
 
 /// OS-BIN-1: at start, off the UI thread: the OS tools folder follows every app's current version (`tools::sync_all`), and the

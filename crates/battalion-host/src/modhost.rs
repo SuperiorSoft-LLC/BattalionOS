@@ -49,7 +49,9 @@ pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
 
 #[cfg(feature = "wasm")]
 fn make(v: &Verified, slot: &Slot) -> Result<Arc<dyn Module>, String> {
-    Ok(Arc::new(crate::modules::wasm::WasmModuleImpl::new(&v.manifest.version, &v.bytes, &slot.settings())?))
+    // MOD-HOSTCALL-1: its host calls run as `module:<id>` with the permissions its signed manifest declares (and the OS granted).
+    let who = slot.host().map(|bus| crate::hostcall::HostAccess { bus, id: v.manifest.id.clone(), prefix: v.manifest.prefix.clone(), declared: v.manifest.permissions.clone() });
+    Ok(Arc::new(crate::modules::wasm::WasmModuleImpl::with_host(&v.manifest.version, &v.bytes, slot.settings(), who)?))
 }
 
 #[cfg(not(feature = "wasm"))]
@@ -281,16 +283,24 @@ pub fn install_from_index(paths: &Paths, key: &str, index_json: &str, fetch: &dy
     }).collect()
 }
 
-/// The OS's own control of the module host: `modules.status`, `modules.swap {id, version}`, `modules.rollback {prefix}`.
+/// The OS's own control of the module host: `modules.status`, `modules.swap {id, version}`, `modules.rollback {prefix}`, and with
+/// the bus (MOD-HOSTCALL-1) `modules.grants`, `modules.grant {id, permissions}`, `modules.revoke {id, permissions?}`.
 pub struct ModulesCap {
     paths: Paths,
     slots: Vec<Arc<Slot>>,
     key: String,
+    bus: Option<Arc<crate::hostcall::HostBus>>,
 }
 
 impl ModulesCap {
     pub fn new(paths: Paths, slots: Vec<Arc<Slot>>, key: String) -> ModulesCap {
-        ModulesCap { paths, slots, key }
+        ModulesCap { paths, slots, key, bus: None }
+    }
+
+    /// MOD-HOSTCALL-1: also grant and revoke the modules' host-call permissions on `bus`.
+    pub fn with_bus(mut self, bus: Arc<crate::hostcall::HostBus>) -> ModulesCap {
+        self.bus = Some(bus);
+        self
     }
 }
 
@@ -313,6 +323,27 @@ impl Capability for ModulesCap {
                 let prefix = s("prefix").ok_or_else(|| CapError::bad_args("prefix is required"))?;
                 let slot = self.slots.iter().find(|x| x.prefix() == prefix).ok_or_else(|| CapError::new("unknown", "no such slot"))?;
                 slot.rollback().map(|_| json!({ "version": slot.version() })).map_err(|e| CapError::new("refused", e.to_string()))
+            }
+            "modules.grants" | "modules.grant" | "modules.revoke" => {
+                let bus = self.bus.as_ref().ok_or_else(|| CapError::new("unavailable", "this OS has no module bus"))?;
+                if cmd == "modules.grants" {
+                    return Ok(json!({ "grants": bus.all_grants() }));
+                }
+                let id = s("id").ok_or_else(|| CapError::bad_args("id is required"))?;
+                let perms: Vec<String> = match args.get("permissions") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(a)) => a.iter().map(|p| p.as_str().map(String::from).ok_or_else(|| CapError::bad_args("permissions are strings"))).collect::<Result<_, _>>()?,
+                    Some(_) => return Err(CapError::bad_args("permissions is a list")),
+                };
+                if cmd == "modules.grant" {
+                    if perms.is_empty() {
+                        return Err(CapError::bad_args("permissions is required"));
+                    }
+                    bus.grant(&id, &perms)
+                } else {
+                    bus.revoke(&id, &perms)
+                }
+                .map(|now| json!({ "id": id, "granted": now }))
             }
             _ => Err(CapError::new("unknown", format!("'{cmd}' is not a modules call"))),
         }

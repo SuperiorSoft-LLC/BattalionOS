@@ -63,6 +63,13 @@ now: wasmi does not run it and the JSON bus already is the contract. Cost: one h
 Android: the engine runs inside the Rust lib (`battalion-android`); modules are files in the OS home, loaded with no JNI.
 Browser UI: modules run in the OS core (Rust); the page reaches them over the same frame calls as today.
 
+**ABI as built (MOD-HOSTCALL-1, additive).** Exports `memory`, `alloc`, `call`, optional `health`, `export_state`,
+`import_state` (`modules/wasm.rs`), and ONE optional import `battalion.host_call(ptr: i32, len: i32) -> i64`: the request
+`{"cmd","args"}` is at ptr; the host writes the answer `{"ok": value}` or `{"err": {"code","message"}}` into the guest's memory
+through the guest's own `alloc` and returns `(ptr << 32) | len`, the same packing as `call`. A module that imports nothing loads
+as before; any other import is refused at load. The `log`/`now` imports named above were not built: both are host calls if a
+module ever needs them.
+
 ## 5. Manifest (`module.json`, next to the `.wasm` or beside a built-in)
 
 `{ id, version, category (one of the 8), provides:[{api:"bos.notices", version:"1.0.0", oldest:"1.0.0"}], requires:[{api,version}],
@@ -303,6 +310,34 @@ New host caps it needs (thin, in the host, behind existing gates):
 Threat note (asked for by section 13 decision 4(b)): a hostile *signed* module could read/write any collection record and the
 sync bookkeeping, and talk to the paired PC as this device. It cannot read keys, pair, install apps, open a raw socket, or reach
 any file outside the two roots. Signing (Q2) is therefore the real gate.
+
+**As built (MOD-HOSTCALL-1, `crates/battalion-host/src/hostcall.rs`).**
+- The import goes to `HostBus::call`, which hands it to the same `Dispatch` as an app's call with caller `module:<id>`. The
+  permissions of that caller are the signed `module.json` `permissions` (new optional field) AND the grants of that module id,
+  kept by the OS in `<home>/state/module-grants.json` and changed only through `modules.grant {id, permissions}`,
+  `modules.revoke {id, permissions?}`, `modules.grants` (on `modules.`, permission `os.modules`, so only the OS shell). A revoke
+  applies to the next host call. A missing piece answers `permission` with which one is missing ("does not declare" / "was not
+  granted"). Nothing grants automatically yet: the ticket that ships the first module with host calls (MOD-PCNOTICES-2 /
+  MOD-SYNC-1) decides how its bundled module gets its grant.
+- Never a module's, whatever it declares or is granted (`modules.grant` refuses them too): `keystore`, `ssh`, `terminal`,
+  `process.spawn`, every `os.*` and every privileged permission (`PRIVILEGED_PERMISSIONS`). Refused before the dispatch: the
+  module's own prefix, `modules.`, `keystore.`, and `net.request_origin` (no person to ask). The plan's "unless the OS key signed
+  it AND the manifest names it" was NOT built: the stricter rule (never) holds until a module needs one of these.
+- Bounds (os.json `modules`, cheapest defaults): `hostCallMs` 15000 (each host call runs on its own thread and is answered
+  `timeout` after it; while a timed-out call of that module still runs, its next host calls answer `busy` at once, so a hung PC
+  holds a module for at most one timeout and never piles up threads), `hostCallsPerCall` 256 (more answer `too-many`),
+  `hostCallFuel` 1000000 (each host call, refused or not, costs this much of `wasmFuel`, so a spamming module traps out of fuel
+  like a looping one and counts toward the slot's rollback), `syncfsMaxBytes` 16 MiB.
+- `pclink.call {pc, method?, path, body?}` (permission `pclink`): `pcsource::pc_call`; answers `{status: 200, body}` or
+  `{status, error}` for a non-2xx; `offline`, `unpaired`, `wrong-pc`, `refused` errors. The bearer never leaves the host.
+- `syncfs.read|write|append|list|rename|exists {root: "collections"|"sync", path}` (permission `syncfs`): `Collections/` under
+  the Files root and `<home>/sync/`. Plain relative segments only (no `..`, `.`, empty, absolute, drive, `:` stream); every
+  existing component on the way is checked: a symlink is refused, and a junction / reparse point is refused when its real path
+  leaves the root; `list` never shows a link; a rename stays in its root. Writes are atomic (`store::write_atomic`).
+- Apps never reach `pclink.` or `syncfs.`: an app manifest cannot name those permissions (unknown permissions are refused).
+- Not built here (follow-up for MOD-CATALOG-1): module grants for `net.fetch` origins. A module granted `net.user-origins`
+  today holds the origins granted to `module:<id>` in `net/grants.json`, which nothing writes yet.
+- Logged per module id (`oslog`): every refusal and error; a success only with `modules.logCalls`.
 
 ### 14.4 Order (by dependency and risk)
 

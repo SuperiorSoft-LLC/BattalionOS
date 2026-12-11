@@ -56,11 +56,21 @@ pub struct ModuleSettings {
     pub state_write_ms: u64,
     /// OS-MODULES-3: the largest state file a module may persist (bytes). A bigger state is not written and is logged.
     pub state_max_bytes: usize,
+    /// MOD-HOSTCALL-1: the longest one host call of a module may take before it is answered `timeout` (ms). A timed-out call
+    /// that is still running makes that module's next host calls answer `busy` until it returns.
+    pub host_call_ms: u64,
+    /// MOD-HOSTCALL-1: the most host calls one call into a module may make; more are answered `too-many`.
+    pub host_calls_per_call: u32,
+    /// MOD-HOSTCALL-1: the fuel one host call costs the module (counted against `wasmFuel`, refused or not), so a module that spams
+    /// host calls runs out of fuel like one that loops.
+    pub host_call_fuel: u64,
+    /// MOD-HOSTCALL-1: the largest file a module reads or writes through `syncfs.*` (bytes).
+    pub syncfs_max_bytes: usize,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0, state_write_ms: 500, state_max_bytes: 1_048_576 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0, state_write_ms: 500, state_max_bytes: 1_048_576, host_call_ms: 15_000, host_calls_per_call: 256, host_call_fuel: 1_000_000, syncfs_max_bytes: 16 * 1024 * 1024 }
     }
 }
 
@@ -151,6 +161,8 @@ pub struct Slot {
     st: Mutex<State>,
     cv: Condvar,
     store: Mutex<Option<Store>>,
+    /// MOD-HOSTCALL-1: the bus a wasm module loaded into this slot calls the host through (`None` = it gets `unavailable`).
+    host: Mutex<Option<Arc<crate::hostcall::HostBus>>>,
 }
 
 fn active(module: Arc<dyn Module>) -> Arc<Active> {
@@ -162,7 +174,7 @@ impl Slot {
     pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
-        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None) }))
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), host: Mutex::new(None) }))
     }
 
     /// OS-MODULES-3: keep this slot's module state in `path`. A state file already there is handed to the serving module now
@@ -216,6 +228,15 @@ impl Slot {
 
     pub fn prefix(&self) -> &'static str {
         self.prefix
+    }
+
+    /// MOD-HOSTCALL-1: the bus the module versions loaded into this slot from now on call the host through.
+    pub fn set_host(&self, bus: Arc<crate::hostcall::HostBus>) {
+        *self.host.lock().unwrap_or_else(|p| p.into_inner()) = Some(bus);
+    }
+
+    pub fn host(&self) -> Option<Arc<crate::hostcall::HostBus>> {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn settings(&self) -> &ModuleSettings {
