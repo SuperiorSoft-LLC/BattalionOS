@@ -26,7 +26,7 @@ fn text(e: battalion_host::caps::CapError) -> String {
 /// field key -> label, from the collection's `collection.json` (`fields` as a list of `{key|name, label}` or a map key -> `{label}`).
 fn labels(paths: &Paths, slug: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(fs) = battalion_host::fs::Fs::open(paths) else { return out };
+    let Ok(fs) = battalion_host::fs::open_for(paths) else { return out };
     let path = fs.root().join("Collections").join(slug).join("collection.json");
     let Some(def) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return out };
     let label_of = |v: &Value| v.get("label").and_then(Value::as_str).map(str::to_string);

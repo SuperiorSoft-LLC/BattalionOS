@@ -13,7 +13,13 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WindowEvent};
 
 pub struct Host {
     pub paths: Paths,
+    /// The signed-in user's supervisor; with login off that is the owner's, as before UR-4.
     pub sup: Supervisor,
+    /// UR-4: the supervisors of every user (apps keyed `(user, app)`); `sups.owner()` is `sup`.
+    pub sups: battalion_host::supervisor::Supervisors,
+    /// UR-4: the session principal (who is signed in) and the users whose apps run in the background after a switch. Login off
+    /// (the default): `login.defaultUser` (the owner) signed in by `auto` at start.
+    pub session: Mutex<battalion_host::Session>,
     pub armory: std::sync::Arc<Armory>,
     /// One loopback origin per open app window.
     pub servers: Mutex<HashMap<String, AppServer>>,
@@ -185,13 +191,33 @@ fn start_tools(paths: &Paths) {
     });
 }
 
+/// UR-4: the principal a start signs in. Login off: `login.defaultUser` by `auto` (the desktop is a local transport). Login on
+/// needs the login page (UR-7), which this build does not have yet: the start signs the owner in and says so in the OS log, so
+/// the OS stays usable exactly as before; a damaged `etc/users.json` does the same and is never replaced.
+fn sign_in_at_start(paths: &Paths) -> battalion_host::Principal {
+    match battalion_host::principal::sign_in_auto(paths, battalion_host::Transport::Local) {
+        Ok(p) => p,
+        Err(e) => {
+            battalion_host::oslog::line(format!("sign-in at start: {e}; the owner is signed in"));
+            battalion_host::Principal::owner()
+        }
+    }
+}
+
 impl Host {
+    /// The signed-in principal (a copy).
+    pub fn principal(&self) -> battalion_host::Principal {
+        self.session.lock().unwrap_or_else(|p| p.into_inner()).current().clone()
+    }
+
     /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
     /// Armory judges each app's `minOs` and APP-COMPAT-1 `engines.battalionos` against it.
     pub fn new(paths: Paths, os_version: &str) -> Host {
         // PHONE-SYNC-LIVE-1: every call to a paired PC names this build (X-Battalion-Client), so the PC can tell which phone calls.
         battalion_host::armory::pcsource::set_client_version(os_version);
         let sup = Supervisor::new(paths.clone());
+        let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
+        let session = Mutex::new(battalion_host::Session::new(sign_in_at_start(&paths)));
         let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), os_version));
         // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
         // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
@@ -226,7 +252,7 @@ impl Host {
         battalion_host::armory::catalogmod::sync_in_background(catalog.clone(), "start");
         start_tools(&paths);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
+            pc_repo, windows, paths, sup, sups, session, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
     }
 
     /// MOD-CATALOG-2: sync the module feeds in the background (the auto-update timer's pass; `by` is for the log). Returns at once.
@@ -242,7 +268,7 @@ impl Host {
     /// MOD-OPENWITH-1: one `openwith.*` call as the OS shell (the permission `os.openwith`), over the OS bus; the slot itself when
     /// the bus did not start. A refusal comes back as `"<message> [<code>]"`, the form the page calls use.
     pub fn openwith(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
-        let me = battalion_host::caps::Caller { id: "os".into(), permissions: vec![battalion_host::modules::openwith::PERMISSION.into()] };
+        let me = battalion_host::caps::Caller { id: "os".into(), permissions: vec![battalion_host::modules::openwith::PERMISSION.into()], user: battalion_host::UserId::owner() };
         let out = match self.cap_dispatch() {
             Some(d) => d.call(&me, cmd, &args),
             None => self.openwith.call(&me, cmd, &args),

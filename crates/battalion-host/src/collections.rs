@@ -54,7 +54,7 @@ pub fn seed_definitions(paths: &Paths, manifest: &Manifest, content: &Path) {
 
 fn seed(paths: &Paths, slug: &str, content: &Path, def: &str) -> Result<(), String> {
     let err = |e: FsError| e.to_string();
-    let fs = Fs::open(paths).map_err(err)?;
+    let fs = crate::fs::open_for(paths).map_err(err)?;
     // A link at `Collections` or at the collection would put the file somewhere else.
     if first_link(&fs, &[FOLDER, slug, DEFINITION]).is_some() {
         return Err("a link is in the way".into());

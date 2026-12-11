@@ -146,7 +146,7 @@ fn os_bin_1_a_cli_tool_installs_resolves_runs_by_bare_name_swaps_and_goes() {
 
     // the capability (bos.tools): any app, no permission, from a process part or a page
     let d = Dispatch::new(vec![Arc::new(ToolsCap::new(w.paths.clone()))], Events::new(8));
-    let caller = Caller { id: "any-app".into(), permissions: vec![] };
+    let caller = Caller { id: "any-app".into(), permissions: vec![], user: battalion_host::UserId::owner() };
     let found = d.call(&caller, "tools.find", &json!({"name": "hello-tool"})).unwrap();
     assert_eq!(found["app"], "tool-maker");
     assert_eq!(d.page_call(&caller, "tools.find", &json!({"name": "nope"})).unwrap_err().code, "not_found");
@@ -322,7 +322,7 @@ fn os_cli_only_1_a_tool_only_package_installs_resolves_and_uninstalls() {
     let listed = a.installed().unwrap();
     assert!(listed.len() == 1 && listed[0].id == "only-tools" && listed[0].tool_only, "{listed:?}");
     let d = Dispatch::new(vec![Arc::new(ToolsCap::new(w.paths.clone()))], Events::new(8));
-    let caller = Caller { id: "any-app".into(), permissions: vec![] };
+    let caller = Caller { id: "any-app".into(), permissions: vec![], user: battalion_host::UserId::owner() };
     assert_eq!(d.call(&caller, "tools.find", &json!({"name": "lone-tool"})).unwrap()["app"], "only-tools");
     assert!(tools::view(&w.paths).folders[0].tools.iter().any(|t| t.name == "lone-tool" && t.app.as_deref() == Some("only-tools")));
     assert!(run_like_the_os(&w, "lone-tool").contains("lone"));
@@ -398,7 +398,7 @@ fn os_bin_1_an_mcp_entry_is_listed_with_what_starts_it_and_starts() {
 
     // find and list say the kind
     let d = Dispatch::new(vec![Arc::new(ToolsCap::new(w.paths.clone()))], Events::new(8));
-    let caller = Caller { id: "any-app".into(), permissions: vec![] };
+    let caller = Caller { id: "any-app".into(), permissions: vec![], user: battalion_host::UserId::owner() };
     let f = d.call(&caller, "tools.find", &json!({"name": "echo-mcp"})).unwrap();
     assert_eq!((f["kind"].as_str(), f["transport"].as_str()), (Some("mcp"), Some("stdio")));
     assert_eq!(d.call(&caller, "tools.find", &json!({"name": "plain"})).unwrap()["kind"], "cli");

@@ -55,8 +55,8 @@ fn signed_wasm_loads_at_start_swaps_live_and_rolls_back() {
     assert_eq!(slot.version(), "1.1.0", "the wasm file serves");
     let caps: Vec<Arc<dyn Capability>> = vec![Arc::new(SwapCap(slot.clone())), Arc::new(boot::ModulesCap::new(paths.clone(), vec![slot.clone()], pubkey.clone()))];
     let d = Arc::new(Dispatch::new(caps, Events::new(8)));
-    let app = Caller { id: "app".into(), permissions: vec![] };
-    let os = Caller { id: "os".into(), permissions: vec![boot::PERMISSION.into()] };
+    let app = Caller { id: "app".into(), permissions: vec![], user: battalion_host::UserId::owner() };
+    let os = Caller { id: "os".into(), permissions: vec![boot::PERMISSION.into()], user: battalion_host::UserId::owner() };
     assert!(d.call(&app, "modules.swap", &json!({"id": "notices", "version": "1.1.0"})).is_err(), "an app cannot reach the module control");
 
     // notices flow from 4 threads while the OS swaps.

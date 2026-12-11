@@ -450,7 +450,7 @@ impl NetCap {
         let body_file = match args.get("bodyFile") {
             None | Some(Value::Null) => None,
             Some(Value::String(rel)) => {
-                let (path, size) = crate::appfiles::for_read(self.files()?, &caller.id, rel, "bodyFile")?;
+                let (path, size) = crate::appfiles::for_read(&caller.paths(self.files()?), &caller.id, rel, "bodyFile")?;
                 if size > self.settings.max_file_bytes {
                     return Err(CapError::new("too-large", format!("a bodyFile is at most {} bytes (net.maxFileBytes)", self.settings.max_file_bytes)));
                 }
@@ -511,7 +511,7 @@ impl NetCap {
         }
         if let Some(rel) = save_to.filter(|_| (200..300).contains(&status)) {
             let max = self.settings.max_file_bytes;
-            let part = crate::appfiles::for_write(self.files()?, &caller.id, &rel, "saveTo")?;
+            let part = crate::appfiles::for_write(&caller.paths(self.files()?), &caller.id, &rel, "saveTo")?;
             let mut out = std::fs::File::create(&part.part).map_err(|e| CapError::new("failed", format!("saveTo: {e}")))?;
             let size = std::io::copy(&mut res.into_reader().take(max + 1), &mut out).map_err(|e| CapError::new("failed", format!("reading the answer of {} failed: {e}", o.text)))?;
             if size > max {
@@ -582,7 +582,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn caller(id: &str) -> Caller {
-        Caller { id: id.into(), permissions: vec!["net.user-origins".into()] }
+        Caller { id: id.into(), permissions: vec!["net.user-origins".into()], user: crate::paths::UserId::owner() }
     }
 
     fn cap(dir: &std::path::Path, answer: bool) -> (NetCap, Arc<Mutex<Vec<OriginAsk>>>) {

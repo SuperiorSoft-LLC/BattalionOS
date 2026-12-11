@@ -270,7 +270,7 @@ impl HostBus {
     pub fn caller(&self, who: &HostAccess) -> Caller {
         let granted = self.granted(&who.id);
         let permissions = who.declared.iter().filter(|p| granted.contains(p) && grantable(p)).cloned().collect();
-        Caller { id: caller_id(&who.id), permissions }
+        Caller { id: caller_id(&who.id), permissions, user: crate::paths::UserId::owner() }
     }
 
     fn refuse(&self, who: &HostAccess, cmd: &str, e: CapError) -> CapError {
@@ -424,10 +424,14 @@ impl SyncfsCap {
         SyncfsCap { paths, fixed: Some((collections, sync)), max_bytes }
     }
 
-    fn root(&self, name: &str) -> Result<PathBuf, CapError> {
+    fn root(&self, caller: &Caller, name: &str) -> Result<PathBuf, CapError> {
         let (coll, sync) = match &self.fixed {
             Some((c, s)) => (c.clone(), s.clone()),
-            None => (crate::fs::Fs::open(&self.paths).ok().map(|f| f.root().join("Collections")), self.paths.sync_dir()),
+            // UR-4: the two roots of the caller's user (their Files root's `Collections`, their `sync`).
+            None => {
+                let p = caller.paths(&self.paths);
+                (crate::fs::open_for(&p).ok().map(|f| f.root().join("Collections")), p.sync_dir())
+            }
         };
         match name {
             "collections" => coll.ok_or_else(|| CapError::new("no-root", "there is no Files root on this device")),
@@ -437,8 +441,8 @@ impl SyncfsCap {
     }
 
     /// `root` + `rel`, refused unless it stays inside the root: plain segments only, and no symlink or junction on the way.
-    fn resolve(&self, args: &Value, key: &str) -> Result<PathBuf, CapError> {
-        let root = self.root(arg_str(args, "root")?)?;
+    fn resolve(&self, caller: &Caller, args: &Value, key: &str) -> Result<PathBuf, CapError> {
+        let root = self.root(caller, arg_str(args, "root")?)?;
         let rel = arg_str(args, key)?;
         inside(&root, rel)
     }
@@ -500,12 +504,12 @@ impl SyncfsCap {
     }
 
     /// Make the parent folder, then check again that it is still inside (a folder made in between cannot be a link).
-    fn parent_ready(&self, args: &Value, key: &str) -> Result<PathBuf, CapError> {
-        let p = self.resolve(args, key)?;
+    fn parent_ready(&self, caller: &Caller, args: &Value, key: &str) -> Result<PathBuf, CapError> {
+        let p = self.resolve(caller, args, key)?;
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        self.resolve(args, key)
+        self.resolve(caller, args, key)
     }
 }
 
@@ -516,11 +520,11 @@ impl Capability for SyncfsCap {
     fn permission(&self) -> Option<&'static str> {
         Some(PERM_SYNCFS)
     }
-    fn call(&self, _caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
+    fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
         use base64::Engine;
         match cmd {
             "syncfs.read" => {
-                let p = self.resolve(args, "path")?;
+                let p = self.resolve(caller, args, "path")?;
                 let len = std::fs::metadata(&p).map_err(io)?.len();
                 if len > self.max_bytes as u64 {
                     return Err(CapError::new("too-large", format!("{len} bytes is over modules.syncfsMaxBytes")));
@@ -532,10 +536,10 @@ impl Capability for SyncfsCap {
                 }
                 Ok(out)
             }
-            "syncfs.exists" => Ok(json!({ "exists": self.resolve(args, "path")?.exists() })),
+            "syncfs.exists" => Ok(json!({ "exists": self.resolve(caller, args, "path")?.exists() })),
             // MOD-SYNC-2: a tombstone removes a record file, a trim a kept version. Files only, never a folder or a link.
             "syncfs.remove" => {
-                let p = self.resolve(args, "path")?;
+                let p = self.resolve(caller, args, "path")?;
                 match std::fs::symlink_metadata(&p) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({ "removed": false })),
                     Err(e) => Err(io(e)),
@@ -548,14 +552,14 @@ impl Capability for SyncfsCap {
             }
             "syncfs.write" => {
                 let bytes = self.data(args)?;
-                let p = self.parent_ready(args, "path")?;
+                let p = self.parent_ready(caller, args, "path")?;
                 crate::store::write_atomic(&p, &bytes).map_err(io)?;
                 Ok(json!({ "bytes": bytes.len() }))
             }
             "syncfs.append" => {
                 use std::io::Write;
                 let bytes = self.data(args)?;
-                let p = self.parent_ready(args, "path")?;
+                let p = self.parent_ready(caller, args, "path")?;
                 let have = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 if have + bytes.len() as u64 > self.max_bytes as u64 {
                     return Err(CapError::new("too-large", "the file would grow over modules.syncfsMaxBytes"));
@@ -565,7 +569,7 @@ impl Capability for SyncfsCap {
                 Ok(json!({ "bytes": have + bytes.len() as u64 }))
             }
             "syncfs.list" => {
-                let root = self.root(arg_str(args, "root")?)?;
+                let root = self.root(caller, arg_str(args, "root")?)?;
                 let dir = match args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     Some(rel) => inside(&root, rel)?,
                     None => {
@@ -591,8 +595,8 @@ impl Capability for SyncfsCap {
                 if args.get("toRoot").is_some_and(|r| r != &args["root"]) {
                     return Err(CapError::bad_args("a rename stays in its root"));
                 }
-                let from = self.resolve(args, "from")?;
-                let to = self.parent_ready(args, "to")?;
+                let from = self.resolve(caller, args, "from")?;
+                let to = self.parent_ready(caller, args, "to")?;
                 std::fs::rename(&from, &to).map_err(io)?;
                 Ok(json!({ "renamed": true }))
             }
@@ -705,7 +709,7 @@ mod tests {
         let coll = dir.path().join("files").join("Collections");
         let sync = dir.path().join("home").join("sync");
         let fs = SyncfsCap::with_roots(Paths::new(dir.path().join("home")), Some(coll.clone()), sync.clone(), 1024);
-        let c = Caller { id: "module:sync".into(), permissions: vec![PERM_SYNCFS.into()] };
+        let c = Caller { id: "module:sync".into(), permissions: vec![PERM_SYNCFS.into()], user: crate::paths::UserId::owner() };
         fs.call(&c, "syncfs.write", &json!({"root": "collections", "path": "notes/records/a.json", "text": "{}"})).unwrap();
         assert_eq!(std::fs::read_to_string(coll.join("notes/records/a.json")).unwrap(), "{}");
         fs.call(&c, "syncfs.append", &json!({"root": "sync", "path": "journal.jsonl", "text": "a\n"})).unwrap();
@@ -740,7 +744,7 @@ mod tests {
         let made = std::os::windows::fs::symlink_dir(&away, sync.join("link")).is_ok() || std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(sync.join("link")).arg(&away).output().is_ok_and(|o| o.status.success());
         assert!(made, "the test could not make a link or junction");
         let fs = SyncfsCap::with_roots(Paths::new(dir.path()), None, sync.clone(), 1024);
-        let c = Caller { id: "module:sync".into(), permissions: vec![PERM_SYNCFS.into()] };
+        let c = Caller { id: "module:sync".into(), permissions: vec![PERM_SYNCFS.into()], user: crate::paths::UserId::owner() };
         for verb in ["syncfs.read", "syncfs.write", "syncfs.exists"] {
             assert_eq!(fs.call(&c, verb, &json!({"root": "sync", "path": "link/secret.txt", "text": "x"})).unwrap_err().code, "outside", "{verb}");
         }
@@ -754,7 +758,7 @@ mod tests {
     fn pclink_refuses_an_unpaired_pc_and_a_bad_path() {
         let dir = crate::test_dir::TestDir::new("hostcall-pclink");
         let p = PclinkCap::new(Paths::new(dir.path()));
-        let c = Caller { id: "module:sync".into(), permissions: vec![PERM_PCLINK.into()] };
+        let c = Caller { id: "module:sync".into(), permissions: vec![PERM_PCLINK.into()], user: crate::paths::UserId::owner() };
         assert_eq!(p.call(&c, "pclink.call", &json!({"pc": "nope", "path": "v1/hello"})).unwrap_err().code, "refused");
         assert_eq!(p.call(&c, "pclink.call", &json!({"pc": "nope", "path": "../x"})).unwrap_err().code, "refused");
         assert_eq!(p.call(&c, "pclink.call", &json!({"path": "v1/hello"})).unwrap_err().code, "bad-args");

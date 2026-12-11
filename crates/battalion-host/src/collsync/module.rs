@@ -82,7 +82,7 @@ impl Module for Sync {
 
 /// The OS itself, the one caller that holds [`PERMISSION`].
 pub fn os_caller() -> Caller {
-    Caller { id: "os".into(), permissions: vec![PERMISSION.into()] }
+    Caller { id: "os".into(), permissions: vec![PERMISSION.into()], user: crate::paths::UserId::owner() }
 }
 
 fn slots() -> &'static Mutex<HashMap<PathBuf, Arc<Slot>>> {
@@ -168,7 +168,7 @@ pub fn sync_err(e: SyncError) -> CapError {
 }
 
 fn files_root(paths: &Paths) -> Result<PathBuf, CapError> {
-    crate::fs::Fs::open(paths).map(|f| f.root().to_path_buf()).map_err(|e| CapError::new("io", e.to_string()))
+    crate::fs::open_for(paths).map(|f| f.root().to_path_buf()).map_err(|e| CapError::new("io", e.to_string()))
 }
 
 fn slug_of(args: &Value) -> Result<&str, CapError> {

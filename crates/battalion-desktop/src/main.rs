@@ -447,9 +447,13 @@ fn main() {
         tauri::RunEvent::Exit => {
             if let Some(h) = handle.try_state::<Host>() {
                 // SVC-APP-2: the keystore's keys leave memory before the apps stop.
-                h.vault.lock();
+                h.vault.lock_all();
                 for (id, e) in h.armory.exit_os() {
                     eprintln!("stop {id} at exit: {e}");
+                }
+                // UR-4: the apps of users signed out by a switch (kept running) stop too.
+                for (user, id, e) in h.sups.stop_all() {
+                    eprintln!("stop {id} of {user} at exit: {e}");
                 }
             }
             // BOS-P0-1: a clean end is not a failed start.

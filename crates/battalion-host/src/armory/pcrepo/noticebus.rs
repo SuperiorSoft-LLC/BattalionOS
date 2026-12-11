@@ -105,7 +105,7 @@ impl NoticeBus {
     }
 
     fn call(&self, cmd: &str, args: Value) -> io::Result<Value> {
-        self.slot.call(&Caller { id: "os".into(), permissions: Vec::new() }, cmd, &args).map_err(|e| io::Error::other(e.to_string()))
+        self.slot.call(&Caller { id: "os".into(), permissions: Vec::new(), user: crate::paths::UserId::owner() }, cmd, &args).map_err(|e| io::Error::other(e.to_string()))
     }
 
     pub fn push(&self, devices: &[String], n: &NewNotice, now: u64, cap: usize, ttl_ms: u64) -> io::Result<usize> {
@@ -117,7 +117,7 @@ impl NoticeBus {
     fn mirror_post(&self, n: &NewNotice, limit: usize) {
         let slot = self.mirror.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(slot) = slot {
-            let _ = slot.call(&Caller { id: "os".into(), permissions: Vec::new() }, "notices.post", &json!({ "title": n.title, "body": n.text, "limit": limit.max(1) }));
+            let _ = slot.call(&Caller { id: "os".into(), permissions: Vec::new(), user: crate::paths::UserId::owner() }, "notices.post", &json!({ "title": n.title, "body": n.text, "limit": limit.max(1) }));
         }
     }
 
@@ -174,7 +174,7 @@ mod tests {
         let (_d, b) = bus();
         let store = Slot::new(PREFIX, None, Arc::new(Notices::new("1.0.0")), ModuleSettings::default()).unwrap();
         b.set_mirror(store.clone());
-        let os = Caller { id: "os".into(), permissions: Vec::new() };
+        let os = Caller { id: "os".into(), permissions: Vec::new(), user: crate::paths::UserId::owner() };
         b.push(&["d1".into()], &n("one"), 1000, 10, 60_000).unwrap();
         store.swap(Arc::new(Notices::new("1.0.1"))).unwrap();
         b.push(&["d1".into()], &n("two"), 1001, 10, 60_000).unwrap();

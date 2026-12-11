@@ -374,7 +374,7 @@ fn fs_poller(app: AppHandle, paths: battalion_host::Paths) {
         return;
     }
     std::thread::spawn(move || loop {
-        let fs = battalion_host::fs::Fs::open(&paths);
+        let fs = battalion_host::fs::open_for(&paths);
         let wait = fs.as_ref().map(|f| f.settings.watch_poll_ms).unwrap_or(1000).max(50);
         std::thread::sleep(std::time::Duration::from_millis(wait));
         let Ok(fs) = fs else { continue };
@@ -415,7 +415,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
                 if declared.is_empty() {
                     return Err(e);
                 }
-                let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+                let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
                 crate::frame_calls::collection_call(&id2, &declared, &fs, cmd, &args2)
             })
             .await??;
@@ -467,9 +467,9 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
         // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
         let touched = if phone_scope_only() { crate::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
         let out = blocking(move || -> R<Value> {
-            use battalion_host::fs::{Fs, UNWATCH, WATCH};
+            use battalion_host::fs::{UNWATCH, WATCH};
             let err = |e: battalion_host::fs::FsError| format!("{e} [{}]", e.code());
-            let fs = Fs::open(&paths).map_err(err)?;
+            let fs = battalion_host::fs::open_for(&paths).map_err(err)?;
             let mut ws = FS_WATCHES.lock().unwrap_or_else(|p| p.into_inner());
             let ws = ws.get_or_insert_with(Default::default);
             match cmd {
@@ -604,7 +604,7 @@ async fn cross_root(app: AppHandle, paths: battalion_host::Paths, roots: battali
     let key = job.clone().map(|j| (id.clone(), j));
     let out = blocking(move || -> R<Value> {
         let settings = battalion_host::fs::Settings::load(&paths);
-        let local = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+        let local = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
         let le = LocalEnd(&local);
         let end = |v: Value| -> R<&dyn End> {
             Ok(match roots.target(&json!({"root": v})).map_err(|e| e.to_string())? {
@@ -714,7 +714,7 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
         let (rel, ext) = blocking(move || -> R<(String, String)> {
             // The caller must be an installed app; it needs no permission beyond knowing the path.
             crate::host::permissions_of(&paths, &caller)?;
-            let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+            let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
             file_to_open(&fs, &args).map_err(|e| format!("{e} [{}]", e.code()))
         })
         .await??;
@@ -736,7 +736,7 @@ pub async fn os_open_with_pick(window: WebviewWindow, app: AppHandle, host: Stat
         use battalion_host::openwith::file_to_open;
         let paths = host.paths.clone();
         let (rel, ext) = blocking(move || -> R<(String, String)> {
-            let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+            let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
             file_to_open(&fs, &json!({ "path": path })).map_err(|e| format!("{e} [{}]", e.code()))
         })
         .await??;
@@ -774,7 +774,7 @@ pub async fn os_fs_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value
     authorize_shell(window.label(), "os_fs_info").map_err(|e| e.to_string())?;
     let paths = host.paths.clone();
     blocking(move || {
-        let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
+        let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
         Ok(json!({"root": battalion_host::fs::display(fs.root())}))
     })
     .await?
@@ -3102,9 +3102,10 @@ pub fn set_app_handle(app: AppHandle) {
 /// (-1 before setup: nothing was started).
 pub fn shell_closed() -> i32 {
     let Some(app) = APP_HANDLE.get() else { return -1 };
-    let failed = app.state::<Host>().sup.stop_all();
-    for (id, e) in &failed {
-        battalion_host::oslog::line(format!("shell closed: could not stop {id}: {e}"));
+    // UR-4: every user's apps (the background users' too).
+    let failed = app.state::<Host>().sups.stop_all();
+    for (user, id, e) in &failed {
+        battalion_host::oslog::line(format!("shell closed: could not stop {id} of {user}: {e}"));
     }
     failed.len() as i32
 }
@@ -3143,7 +3144,8 @@ pub fn keystore_changed(app: &AppHandle, host: &Host) {
 
 /// Lock the vault now (the tray's "Lock now", the OS session locking) and say so.
 pub fn lock_keystore(app: &AppHandle, host: &Host) {
-    host.vault.lock();
+    host.vault.lock_all(); // UR-4: every user's vault opened in this run
+
     keystore_changed(app, host);
 }
 
@@ -3245,7 +3247,7 @@ pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: Stri
     let args = args.unwrap_or(Value::Null);
     blocking(move || -> R<Value> {
         let permissions = crate::host::permissions_of(&paths, &id)?;
-        let caller = battalion_host::caps::Caller { id, permissions };
+        let caller = battalion_host::caps::Caller { id, permissions, user: battalion_host::UserId::owner() };
         dispatch.page_call(&caller, &cmd, &args).map_err(|e| format!("{} [{}]", e.message, e.code))
     })
     .await?

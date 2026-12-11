@@ -235,7 +235,7 @@ impl Outcome {
 
 /// The Files root of this device (the replica's records live under it).
 fn files_root(paths: &Paths) -> Option<PathBuf> {
-    crate::fs::Fs::open(paths).ok().map(|f| f.root().to_path_buf())
+    crate::fs::open_for(paths).ok().map(|f| f.root().to_path_buf())
 }
 
 fn backoff(settings: &collsync::Settings, failures: u32) -> u64 {

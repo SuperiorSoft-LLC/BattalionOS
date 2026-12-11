@@ -25,7 +25,7 @@ fn build(feature: &str, out: &Path) -> Vec<u8> {
 }
 
 fn os() -> Caller {
-    Caller { id: "os".into(), permissions: vec!["os.openwith".into()] }
+    Caller { id: "os".into(), permissions: vec!["os.openwith".into()], user: battalion_host::UserId::owner() }
 }
 fn apps() -> Value {
     json!([{"id": "notes", "name": "Notes", "ui": true, "fileTypes": [{"label": "Markdown", "extensions": ["md"]}]},

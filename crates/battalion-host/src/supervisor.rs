@@ -22,7 +22,7 @@
 //! Numbers live in `os.json` under `"supervisor"` ([`Settings`]); every one has a default.
 
 use crate::lock::{Lock, LockError};
-use crate::paths::{BadAppId, Paths};
+use crate::paths::{BadAppId, Paths, UserId};
 use crate::process::{self, ProcId, Worker, WorkerSpec};
 use crate::state::{AppState, Current};
 use crate::store;
@@ -271,6 +271,24 @@ impl Supervisor {
         self.inner.paths.app_dir(id)?; // validates the id
         Ok(self.inner.paths.run_dir(id))
     }
+    /// UR-4: app `id`'s `current.json` as this supervisor's user sees it, and the file its run transitions go to. The owner:
+    /// `apps/<id>/current.json`, unchanged. Another user: the install record (version, key) from `current.json` with that
+    /// user's own run state (`users/<uid>/run/<id>/state.json`, `stopped` until they first start it), so the owner's state and
+    /// theirs never mix. While the install engine holds the app (downloading, updating, removing ...) its state shows through
+    /// and a start is refused.
+    fn load_current(&self, id: &str) -> Result<Option<(Current, PathBuf)>, SupError> {
+        let paths = &self.inner.paths;
+        let sys_path = paths.current_json(id)?;
+        let Some(mut cur) = Current::load(&sys_path).map_err(io_err)? else { return Ok(None) };
+        let own = paths.run_state_json(id)?;
+        if own == sys_path {
+            return Ok(Some((cur, sys_path)));
+        }
+        if matches!(cur.state, AppState::Stopped | AppState::Starting | AppState::Running | AppState::Stopping | AppState::Failed(_)) {
+            cur.state = Current::load(&own).map_err(io_err)?.map(|c| c.state).unwrap_or(AppState::Stopped);
+        }
+        Ok(Some((cur, own)))
+    }
 
     // ---- public API -------------------------------------------------------------------------
 
@@ -306,8 +324,7 @@ impl Supervisor {
     }
 
     pub fn status(&self, id: &str) -> Result<AppStatus, SupError> {
-        let cur_path = self.inner.paths.current_json(id)?;
-        let state = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?.state;
+        let state = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?.0.state;
         let e = self.entry(id);
         let live = e.live.lock().unwrap().clone();
         let last_error = e.last_error.lock().unwrap().clone();
@@ -364,8 +381,7 @@ impl Supervisor {
     pub fn recover(&self, id: &str) -> Result<bool, SupError> {
         let e = self.entry(id);
         let _op = e.op.lock().unwrap();
-        let cur_path = self.inner.paths.current_json(id)?;
-        let Some(mut cur) = Current::load(&cur_path).map_err(io_err)? else { return Ok(false) };
+        let Some((mut cur, cur_path)) = self.load_current(id)? else { return Ok(false) };
         if e.live.lock().unwrap().is_some() || e.page.load(Ordering::SeqCst) {
             return Ok(false); // ours, this run
         }
@@ -413,8 +429,7 @@ impl Supervisor {
     fn start_locked(&self, id: &str, e: &Arc<Entry>) -> Result<(), SupError> {
         let paths = &self.inner.paths;
         let st = &self.inner.settings;
-        let cur_path = paths.current_json(id)?;
-        let mut cur = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
+        let (mut cur, cur_path) = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
         if e.live.lock().unwrap().is_some() || e.page.load(Ordering::SeqCst) {
             return Err(SupError::WrongState(format!("app '{id}' is already running")));
         }
@@ -603,8 +618,7 @@ impl Supervisor {
     // ---- stop -------------------------------------------------------------------------------
 
     fn stop_locked(&self, id: &str, e: &Arc<Entry>) -> Result<(), SupError> {
-        let cur_path = self.inner.paths.current_json(id)?;
-        let mut cur = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
+        let (mut cur, cur_path) = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
         let run = self.run_dir(id)?;
         if e.page.swap(false, Ordering::SeqCst) {
             // A page-only app: nothing to end but its state.
@@ -736,9 +750,9 @@ impl Supervisor {
             live.worker.kill();
             process::wait_gone(&live.rec.id, Settings::ms(self.inner.settings.kill_wait_ms));
             live.worker.try_exit();
-            if let (Ok(run), Ok(cp)) = (self.run_dir(id), self.inner.paths.current_json(id)) {
+            if let Ok(run) = self.run_dir(id) {
                 self.cleanup(&run);
-                if let Ok(Some(mut cur)) = Current::load(&cp) {
+                if let Ok(Some((mut cur, cp))) = self.load_current(id) {
                     self.mark_dead(&mut cur, &cp, &reason);
                 }
             }
@@ -757,10 +771,8 @@ impl Supervisor {
             if n >= st.max_restarts {
                 let msg = format!("{}; gave up after {n} restarts", e.last_error.lock().unwrap().clone().unwrap_or_default());
                 *e.last_error.lock().unwrap() = Some(msg.clone());
-                if let Ok(cp) = self.inner.paths.current_json(id) {
-                    if let Ok(Some(mut cur)) = Current::load(&cp) {
-                        let _ = cur.transition(&cp, AppState::Failed(msg));
-                    }
+                if let Ok(Some((mut cur, cp))) = self.load_current(id) {
+                    let _ = cur.transition(&cp, AppState::Failed(msg));
                 }
                 return;
             }
@@ -793,6 +805,69 @@ impl Supervisor {
     fn mark_dead(&self, cur: &mut Current, path: &std::path::Path, why: &str) {
         let _ = cur.transition(path, AppState::Failed(why.into()));
         let _ = cur.transition(path, AppState::Stopped);
+    }
+}
+
+/// UR-4: the supervisors of one home, one per user, so apps are keyed `(user, app)`: each person's app process has its own
+/// run folder, token, page port and state, and two people can run the same app at once. The owner's supervisor is the one the
+/// OS always had (unscoped paths, `apps/<id>/current.json`), so a login-off start is unchanged. Another user's supervisor is
+/// made on first use, with the same settings, worker program, capabilities url and safe-mode holds.
+#[derive(Clone)]
+pub struct Supervisors {
+    owner: Supervisor,
+    others: Arc<Mutex<HashMap<UserId, Supervisor>>>,
+}
+
+impl Supervisors {
+    pub fn new(owner: Supervisor) -> Supervisors {
+        Supervisors { owner, others: Arc::new(Mutex::new(HashMap::new())) }
+    }
+    pub fn owner(&self) -> &Supervisor {
+        &self.owner
+    }
+    /// The supervisor of `uid`'s app processes.
+    pub fn for_user(&self, uid: &UserId) -> Supervisor {
+        if uid.is_owner() {
+            return self.owner.clone();
+        }
+        let mut m = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        m.entry(uid.clone())
+            .or_insert_with(|| {
+                let o = &self.owner.inner;
+                let sup = Supervisor::with_worker_exe(o.paths.system().as_user(uid), o.settings.clone(), o.worker_exe.clone());
+                sup.set_os_url(o.os_url.lock().unwrap_or_else(|p| p.into_inner()).clone());
+                *sup.inner.held.lock().unwrap_or_else(|p| p.into_inner()) = o.held.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                sup
+            })
+            .clone()
+    }
+    /// Every user's supervisor gets the url (and every one made later).
+    pub fn set_os_url(&self, url: Option<String>) {
+        self.owner.set_os_url(url.clone());
+        for s in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.set_os_url(url.clone());
+        }
+    }
+    /// Safe mode holds app `id` for every user.
+    pub fn hold(&self, id: &str) {
+        self.owner.hold(id);
+        for s in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.hold(id);
+        }
+    }
+    /// Stop one user's apps (a switch with `login.stopAppsOnSwitch`, a sign-out). Returns (app, error) of those that failed.
+    pub fn stop_user(&self, uid: &UserId) -> Vec<(String, String)> {
+        if uid.is_owner() {
+            return self.owner.stop_all();
+        }
+        let sup = self.others.lock().unwrap_or_else(|p| p.into_inner()).get(uid).cloned();
+        sup.map(|s| s.stop_all()).unwrap_or_default()
+    }
+    /// The OS exits: every user's apps stop.
+    pub fn stop_all(&self) -> Vec<(UserId, String, String)> {
+        let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
+        users.push((UserId::owner(), self.owner.clone()));
+        users.into_iter().flat_map(|(u, s)| s.stop_all().into_iter().map(move |(a, e)| (u.clone(), a, e))).collect()
     }
 }
 

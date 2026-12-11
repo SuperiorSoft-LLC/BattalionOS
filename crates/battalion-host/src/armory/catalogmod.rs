@@ -123,7 +123,7 @@ impl Module for CatalogModule {
 
 /// The OS itself, the one caller that holds [`PERMISSION`].
 pub fn os_caller() -> Caller {
-    Caller { id: "os".into(), permissions: vec![PERMISSION.into()] }
+    Caller { id: "os".into(), permissions: vec![PERMISSION.into()], user: crate::paths::UserId::owner() }
 }
 
 fn slots() -> &'static Mutex<HashMap<PathBuf, Arc<Slot>>> {

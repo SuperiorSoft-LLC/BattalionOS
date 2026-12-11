@@ -4,8 +4,8 @@
 
 use battalion_host::process::{self, ProcId};
 use battalion_host::state::{AppState, Current};
-use battalion_host::supervisor::{platform_key, Settings, SupError, Supervisor};
-use battalion_host::{store, Paths};
+use battalion_host::supervisor::{platform_key, Settings, SupError, Supervisor, Supervisors};
+use battalion_host::{store, Paths, UserId};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -574,4 +574,36 @@ fn a_page_only_app_runs_as_its_page_and_stops() {
     assert!(s.stop_all().is_empty());
     assert_eq!(h.state("page-app"), AppState::Stopped);
     assert!(s.start("bare-app").is_err(), "an app with no page and no process part never runs");
+}
+
+/// UR-4: the supervisor is keyed (user, app): the owner and sam each run their own process of the same app, with their own
+/// run folder, token, state dir and run state; stopping one leaves the other running.
+#[test]
+fn two_users_run_the_same_app_apart() {
+    let h = Home::new("two-users");
+    let mut reg = battalion_host::userreg::Users::default();
+    reg.users.push(battalion_host::userreg::UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
+    battalion_host::userreg::save_users(&h.paths, &reg).unwrap();
+    h.install("app-a", &[], 10_000);
+    let sups = Supervisors::new(h.sup());
+    let sam = UserId::new("sam").unwrap();
+    let (owner, theirs) = (sups.owner().clone(), sups.for_user(&sam));
+    let a = owner.start("app-a").unwrap();
+    let b = theirs.start("app-a").unwrap();
+    assert_eq!((a.state.as_str(), b.state.as_str()), ("running", "running"));
+    assert_ne!(a.pid, b.pid, "one process per (user, app)");
+    let sam_paths = h.paths.as_user(&sam);
+    let (ta, tb) = (std::fs::read_to_string(h.paths.run_dir("app-a").join("token")).unwrap(), std::fs::read_to_string(sam_paths.run_dir("app-a").join("token")).unwrap());
+    assert_ne!(ta, tb, "own per-start tokens");
+    assert!(sam_paths.data_dir("app-a").unwrap().is_dir() && h.paths.data_dir("app-a").unwrap().is_dir());
+    assert_eq!(h.state("app-a"), AppState::Running, "the owner's state is in current.json");
+    assert_eq!(Current::load(&sam_paths.run_state_json("app-a").unwrap()).unwrap().unwrap().state, AppState::Running);
+    // Sam's apps stop (a switch with login.stopAppsOnSwitch): the owner's keep running.
+    assert!(sups.stop_user(&sam).is_empty());
+    assert_eq!(theirs.status("app-a").unwrap().state, "stopped");
+    assert!(!process::pid_running(b.pid.unwrap()));
+    assert_eq!(owner.status("app-a").unwrap().state, "running");
+    assert!(owner.health("app-a").unwrap().ok);
+    assert!(sups.stop_all().is_empty());
+    assert_eq!(h.state("app-a"), AppState::Stopped);
 }

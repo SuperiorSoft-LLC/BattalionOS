@@ -183,7 +183,7 @@ pub fn probe(paths: Paths, caps: Vec<Arc<dyn crate::caps::Capability>>, every_ms
 pub fn probe_once(paths: &Paths, caps: &[Arc<dyn crate::caps::Capability>]) -> usize {
     let dir = paths.test_probe_dir();
     let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
-    let me = Caller { id: "os".into(), permissions: vec![PERMISSION.into()] };
+    let me = Caller { id: "os".into(), permissions: vec![PERMISSION.into()], user: crate::paths::UserId::owner() };
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();

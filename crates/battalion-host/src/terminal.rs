@@ -175,6 +175,12 @@ impl Terminals {
 
     /// Start `spec` for `owner` (an app id, or `os`). The program runs until it ends or [`Terminals::kill`].
     pub fn open(&self, owner: &str, spec: &OpenSpec) -> Result<SessionInfo, TermError> {
+        self.open_as(&self.paths.user(), owner, spec)
+    }
+
+    /// UR-4: as [`Self::open`], for a session of `user` (the data folders it gets are that user's).
+    pub fn open_as(&self, user: &crate::paths::UserId, owner: &str, spec: &OpenSpec) -> Result<SessionInfo, TermError> {
+        let user_paths = self.paths.system().as_user(user);
         self.check(spec)?;
         {
             let s = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
@@ -197,7 +203,7 @@ impl Terminals {
         let mut env: Vec<(String, String)> = vec![("TERM".into(), "xterm-256color".into()), ("COLORTERM".into(), "truecolor".into())];
         env.extend(spec.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         crate::tools::apply_to_env(&self.paths, &mut env);
-        crate::appenv::apply(&self.paths, &data_dir_for(&self.paths, owner, spec), &mut env);
+        crate::appenv::apply(&user_paths, &data_dir_for(&user_paths, owner, spec), &mut env);
         for (k, v) in &env {
             cmd.env(k, v);
         }
@@ -455,7 +461,7 @@ impl Capability for TerminalCap {
         match cmd {
             "terminal.open" => {
                 let spec: OpenSpec = serde_json::from_value(args.clone()).map_err(|e| CapError::bad_args(format!("{{command, args?, cwd?, title?, env?}}: {e}")))?;
-                let info = self.terminals.open(&caller.id, &spec)?;
+                let info = self.terminals.open_as(&caller.user, &caller.id, &spec)?;
                 if let Err(e) = (self.opener)(&info) {
                     let _ = self.terminals.kill(info.id);
                     return Err(CapError::new("internal", format!("the terminal window did not open: {e}")));
@@ -771,8 +777,8 @@ mod tests {
         let o = opened.clone();
         let cap = TerminalCap::new(t.clone(), Arc::new(move |i: &SessionInfo| (o.lock().unwrap().push(i.clone()), Ok(())).1));
         assert_eq!(cap.permission(), Some("terminal"));
-        let me = Caller { id: "svc".into(), permissions: vec!["terminal".into()] };
-        let other = Caller { id: "other".into(), permissions: vec!["terminal".into()] };
+        let me = Caller { id: "svc".into(), permissions: vec!["terminal".into()], user: crate::paths::UserId::owner() };
+        let other = Caller { id: "other".into(), permissions: vec!["terminal".into()], user: crate::paths::UserId::owner() };
         let s = shell(if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" });
         let v = cap.call(&me, "terminal.open", &json!({"command": s.command, "args": s.args, "title": "Probe"})).unwrap();
         let id = v["terminal"].as_u64().unwrap();

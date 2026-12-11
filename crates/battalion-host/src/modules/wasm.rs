@@ -219,7 +219,7 @@ mod tests {
         .unwrap()
     }
     fn caller() -> Caller {
-        Caller { id: "t".into(), permissions: vec![] }
+        Caller { id: "t".into(), permissions: vec![], user: crate::paths::UserId::owner() }
     }
 
     #[test]

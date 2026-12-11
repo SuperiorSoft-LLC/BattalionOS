@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPaths {
     root: PathBuf,
+    /// UR-4: the person the user rows resolve for. `None` = the signed-in default (the owner): exactly the pre-UR-4 paths.
+    /// Set only through [`SystemPaths::as_user`]; the system rows ignore it.
+    user: Option<UserId>,
 }
 /// The name call sites use today; the same type as [`SystemPaths`].
 pub type Paths = SystemPaths;
@@ -35,7 +38,34 @@ impl std::error::Error for BadAppId {}
 
 impl SystemPaths {
     pub fn new(root: impl Into<PathBuf>) -> SystemPaths {
-        SystemPaths { root: root.into() }
+        SystemPaths { root: root.into(), user: None }
+    }
+
+    /// UR-4: the same home with the user rows ([`USER_ROWS`]: data, webview, run, ui-ports, windows, vault, sync, ssh, inbox)
+    /// resolved for `uid`. The owner resolves exactly as an unscoped `Paths` (legacy or `users/owner`); any other user gets
+    /// `users/<uid>/<row>`. The system rows (apps, os.json, keys, pc-repo, local-repos, ...) stay machine-wide.
+    pub fn as_user(&self, uid: &UserId) -> SystemPaths {
+        SystemPaths { root: self.root.clone(), user: if uid.is_owner() { None } else { Some(uid.clone()) } }
+    }
+    /// UR-4: the person the user rows resolve for (`owner` when unscoped).
+    pub fn user(&self) -> UserId {
+        self.user.clone().unwrap_or_else(UserId::owner)
+    }
+    /// UR-4: the machine-wide view (the user scope dropped).
+    pub fn system(&self) -> SystemPaths {
+        SystemPaths { root: self.root.clone(), user: None }
+    }
+    /// UR-4: where the supervisor keeps the run state (`current.json` state field) of app `id` for this scope. The owner keeps
+    /// it in `apps/<id>/current.json` (unchanged); another user in `users/<uid>/run/<id>/state.json`, so two people running the
+    /// same app never overwrite each other's state.
+    pub fn run_state_json(&self, id: &str) -> Result<PathBuf, BadAppId> {
+        match &self.user {
+            None => self.current_json(id),
+            Some(_) => {
+                self.app(id)?;
+                Ok(self.run_dir(id).join("state.json"))
+            }
+        }
     }
 
     /// `BATTALION_HOME` if set and non-empty, else `%LOCALAPPDATA%\SuperiorSoft\BattalionOS`
@@ -227,6 +257,9 @@ impl SystemPaths {
     /// (legacy mode: never migrated, or the migration was refused). Read from disk at each call, so every process on this home
     /// (the OS, `bos-app`) agrees, and a revert takes effect at once.
     pub fn user_root(&self) -> PathBuf {
+        if let Some(uid) = &self.user {
+            return self.users_dir().join(uid.as_str());
+        }
         if self.users_migrated() { self.users_dir().join(OWNER_ID) } else { self.root.clone() }
     }
     /// UR-2: one user row at its legacy place (`<home>/<rel>`) and under the owner's folder (`users/owner/<rel>`).
@@ -348,38 +381,51 @@ impl UserPaths {
     pub fn apps_json(&self) -> PathBuf {
         self.home().join("apps.json")
     }
+    /// UR-4: the home scoped to this person; every user row below resolves through it.
+    pub fn scoped(&self) -> SystemPaths {
+        self.system.as_user(&self.uid)
+    }
     pub fn data_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
-        self.system.data_dir(id)
+        self.scoped().data_dir(id)
     }
     pub fn webview_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
-        self.system.webview_dir(id)
+        self.scoped().webview_dir(id)
     }
     pub fn run_dir(&self, id: &str) -> PathBuf {
-        self.system.run_dir(id)
+        self.scoped().run_dir(id)
     }
     pub fn ui_port_file(&self, id: &str) -> Result<PathBuf, BadAppId> {
-        self.system.ui_port_file(id)
+        self.scoped().ui_port_file(id)
     }
     pub fn windows_file(&self, app: &str) -> PathBuf {
-        self.system.windows_file(app)
+        self.scoped().windows_file(app)
     }
+    /// Module state stays machine-wide until UR-6 (`stateScope`).
     pub fn module_state(&self, id: &str) -> PathBuf {
         self.system.module_state(id)
     }
     pub fn vault(&self) -> PathBuf {
-        self.system.vault_dir()
+        self.scoped().vault_dir()
     }
     pub fn sync(&self) -> PathBuf {
-        self.system.sync_dir()
+        self.scoped().sync_dir()
     }
     pub fn ssh(&self, app: &str) -> PathBuf {
-        self.system.ssh_dir(app)
+        self.scoped().ssh_dir(app)
     }
     pub fn inbox(&self) -> PathBuf {
-        self.system.inbox_dir()
+        self.scoped().inbox_dir()
     }
     pub fn webview_os(&self) -> PathBuf {
-        self.system.webview_os_dir()
+        self.scoped().webview_os_dir()
+    }
+    pub fn tool_data_dir(&self, clean: &str) -> PathBuf {
+        self.scoped().tool_data_dir(clean)
+    }
+    /// UR-4 (owner question 3): the default Files root of a user other than the owner, inside the home. The owner keeps
+    /// `fs.root` (or `~/BattalionOS Files`), which is never moved.
+    pub fn files_dir(&self) -> PathBuf {
+        self.home().join("Files")
     }
 }
 

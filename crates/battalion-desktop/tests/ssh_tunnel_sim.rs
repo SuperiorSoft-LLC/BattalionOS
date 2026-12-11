@@ -123,7 +123,7 @@ fn a_website_on_a_fresh_box_through_the_ssh_tunnel() {
     let vault = KeyVault::open_with(&paths, &VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() });
     vault.create("sim-server-3 tunnel passphrase").unwrap();
     let cap = SshCap::new(paths, vault, SshCapSettings::default());
-    let app = Caller { id: "services".into(), permissions: vec!["ssh".into()] };
+    let app = Caller { id: "services".into(), permissions: vec!["ssh".into()], user: battalion_host::UserId::owner() };
     let call = |cmd: &str, args: Value| cap.call(&app, cmd, &args).unwrap_or_else(|e| panic!("{cmd}: {e}"));
 
     // ---------------------------------------------------------------- 1. the app's key, the pinned host key
@@ -186,7 +186,7 @@ fn a_website_on_a_fresh_box_through_the_ssh_tunnel() {
     assert!(page.contains("bos-sim-site-ok"), "{page}");
     let listed = call("ssh.tunnels", Value::Null)["tunnels"].clone();
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
-    let other = Caller { id: "other-app".into(), permissions: vec!["ssh".into()] };
+    let other = Caller { id: "other-app".into(), permissions: vec!["ssh".into()], user: battalion_host::UserId::owner() };
     assert_eq!(cap.call(&other, "ssh.tunnels", &Value::Null).unwrap()["tunnels"], json!([]), "another app does not see it");
     assert_eq!(cap.call(&other, "ssh.tunnel_close", &json!({"id": id})).unwrap()["closed"], false, "nor close it");
     assert!(get(local).unwrap().contains("bos-sim-site-ok"), "still open after the other app tried");

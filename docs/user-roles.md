@@ -195,6 +195,17 @@ one at a time; headless: one per connection).
   Both are checked: a user without `os.apps.install` running the Armory app cannot install system-wide, even though the Armory
   holds `armory.manage`.
 
+UR-4 as built: `battalion-host/src/principal.rs` holds `Principal { uid, role, rights, method }`, `sign_in_auto(paths,
+Transport)` (refused on `Transport::Remote` and when `login.enabled`) and the desktop `Session` (current principal + background
+users; `switch` honours `login.stopAppsOnSwitch`, default off). `SystemPaths::as_user(uid)` scopes the user rows (`USER_ROWS`)
+to `users/<uid>/`; the owner's scope is the unscoped home, so a login-off start resolves every path as before. The supervisor is
+keyed `(user, app)` through `supervisor::Supervisors` (one `Supervisor` per user; another user's run state is
+`users/<uid>/run/<app>/state.json`, the owner's stays in `current.json`). `caps::Caller` carries `user`, set by `authenticate`
+from the registered user whose run folder holds the token; `keystore.`, `ssh.`, `net.` files, `terminal.` data folders and
+`syncfs` resolve through `Caller::paths`. `KeyVault::for_user` opens `users/<uid>/vault`. `fs::open_for` gives a non-owner
+`users/<uid>/Files`. `uiport` never picks a port another user keeps. The desktop `Host` holds `session` and `sups`; with login on
+(no login page before UR-7) the start signs the owner in and logs it.
+
 ## 4. Login off by default
 
 - **Off (default).** At start the host reads `login.defaultUser` and signs that user in with method `auto`. No window, no

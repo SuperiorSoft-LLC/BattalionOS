@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! UR-1: the user registry (`etc/users.json`) and the rights table (`etc/roles.json`), `docs/user-roles.md` 2.3 and 3.1.
-//! Data, not code: the code knows rights and exactly one role by name (`owner`). Written atomically; nothing reads
-//! these files yet (UR-4 and UR-5 do), so a home without them behaves as before.
+//! Data, not code: the code knows rights and exactly one role by name (`owner`). Written atomically. UR-4 reads them at
+//! sign-in ([`crate::principal`]); a home without them signs in the built-in owner, as before.
 
 use crate::paths::{SystemPaths, OWNER_ID};
 use crate::store;
@@ -28,10 +28,13 @@ pub struct LoginSettings {
     pub enabled: bool,
     pub default_user: String,
     pub lock_on_os_lock: bool,
+    /// UR-4 (owner question 5): stop the previous user's apps on a desktop user switch. Off: they keep running.
+    #[serde(default)]
+    pub stop_apps_on_switch: bool,
 }
 impl Default for LoginSettings {
     fn default() -> Self {
-        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true }
+        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true, stop_apps_on_switch: false }
     }
 }
 
@@ -142,6 +145,9 @@ mod tests {
         let v = serde_json::to_value(Users::default()).unwrap();
         assert_eq!(v["login"]["defaultUser"], "owner");
         assert_eq!(v["login"]["lockOnOsLock"], true);
+        assert_eq!(v["login"]["stopAppsOnSwitch"], false);
+        let old: Users = serde_json::from_str(r#"{"version":1,"login":{"enabled":false,"defaultUser":"owner","lockOnOsLock":true},"users":[]}"#).unwrap();
+        assert!(!old.login.stop_apps_on_switch, "a UR-1 file without the key reads as off");
         assert_eq!(v["users"][0]["auth"], serde_json::json!([]));
     }
     #[test]

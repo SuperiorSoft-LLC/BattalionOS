@@ -11,13 +11,18 @@
 //! - Locked: every app call that needs the keys fails with [`VaultError::Locked`] (code `locked`); the app asks the OS to show
 //!   its unlock sheet (`keystore.unlock_prompt`) and waits for the `keystore` event.
 //!
+//! - UR-4: one vault per user. The owner's is `<root>/vault/` (`users/owner/vault` once migrated); another user's is
+//!   `users/<uid>/vault/` ([`KeyVault::for_user`]), with its own passphrase and its own lock. An app call reaches the vault of
+//!   the user whose process made it.
+//!
 //! Hard rule: nothing goes to Windows Credential Manager or DPAPI; the keys live only in the vault files.
 
 use crate::Paths;
 use battalion_keystore::{Error as KsError, KdfParams, Keystore, Options, RecordKind};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use battalion_keystore::KeyUse;
@@ -199,6 +204,11 @@ pub struct KeyVault {
     lock_after_ms: Arc<AtomicU64>,
     lock_on_os_lock: Arc<AtomicBool>,
     min_passphrase_chars: usize,
+    /// UR-4: the home this vault was opened for (its user scope) and the settings, to open the other users' vaults.
+    home: Paths,
+    settings: VaultSettings,
+    /// UR-4: the other users' vaults, opened on first use and kept (so an unlock lasts), shared by every clone.
+    others: Arc<Mutex<HashMap<crate::paths::UserId, KeyVault>>>,
 }
 
 impl KeyVault {
@@ -214,6 +224,32 @@ impl KeyVault {
             lock_after_ms: Arc::new(AtomicU64::new(settings.lock_after_ms)),
             lock_on_os_lock: Arc::new(AtomicBool::new(settings.lock_on_os_lock)),
             min_passphrase_chars: settings.min_passphrase_chars,
+            home: paths.clone(),
+            settings: settings.clone(),
+            others: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// UR-4: the vault of `uid`: this one when it is theirs, else theirs at `users/<uid>/vault/` (opened once, locked, with
+    /// the same settings). Two users never share a vault, a passphrase or an unlock.
+    pub fn for_user(&self, uid: &crate::paths::UserId) -> KeyVault {
+        if self.home.user() == *uid {
+            return self.clone();
+        }
+        let mut m = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        m.entry(uid.clone()).or_insert_with(|| KeyVault::open_with(&self.home.system().as_user(uid), &self.settings)).clone()
+    }
+
+    /// UR-4: whose vault this is.
+    pub fn user(&self) -> crate::paths::UserId {
+        self.home.user()
+    }
+
+    /// UR-4: lock this vault and every other user's opened through it (shutdown, the OS session locking).
+    pub fn lock_all(&self) {
+        self.lock();
+        for v in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            v.lock();
         }
     }
 

@@ -182,7 +182,7 @@ impl World {
 }
 
 fn caller(id: &str) -> Caller {
-    Caller { id: id.into(), permissions: vec!["ssh".into()] }
+    Caller { id: id.into(), permissions: vec!["ssh".into()], user: battalion_host::UserId::owner() }
 }
 
 fn bytes(n: usize) -> Vec<u8> {

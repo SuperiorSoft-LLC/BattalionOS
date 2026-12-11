@@ -70,9 +70,16 @@ impl CapsSettings {
 pub struct Caller {
     pub id: String,
     pub permissions: Vec<String>,
+    /// UR-4: the person whose app process (or page) makes the call. It comes from where the token was found (never from a
+    /// header the app sets); a capability that touches user data resolves its folder for this user ([`Caller::paths`]).
+    pub user: crate::paths::UserId,
 }
 
 impl Caller {
+    /// The home scoped to this caller's user: what a capability uses for the caller's data, vault, sync, Files root.
+    pub fn paths(&self, paths: &Paths) -> Paths {
+        paths.system().as_user(&self.user)
+    }
     pub fn holds(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
@@ -210,17 +217,33 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Who is asking: the app named in the header, if the token is its current per-start token.
+/// Who is asking: the app named in the header, if the token is its current per-start token. UR-4: the token is looked for in
+/// the run folder of every registered user (the owner first); the user whose folder holds the matching token is the caller's
+/// user. A damaged `etc/users.json` leaves only the owner's folder checked.
 pub fn authenticate(paths: &Paths, app: Option<&str>, authorization: Option<&str>) -> Result<Caller, CapError> {
     let auth = || CapError::new("auth", "name the app (X-Battalion-App) and give its token (Authorization: Bearer <tokenFile>)");
     let id = app.map(str::trim).filter(|i| battalion_app_api::manifest::valid_id(i)).ok_or_else(auth)?;
     let given = authorization.and_then(|a| a.trim().strip_prefix("Bearer ")).map(str::trim).filter(|t| !t.is_empty()).ok_or_else(auth)?;
-    let want = std::fs::read(paths.run_dir(id).join("token")).map_err(|_| CapError::new("auth", format!("app '{id}' is not running")))?;
-    if !same(given.as_bytes(), String::from_utf8_lossy(&want).trim().as_bytes()) {
-        return Err(CapError::new("auth", "the token is not this app's"));
+    let system = paths.system();
+    let mut users = vec![crate::paths::UserId::owner()];
+    if let Ok(reg) = crate::userreg::load_users(&system) {
+        users.extend(reg.users.iter().filter_map(|u| crate::paths::UserId::new(&u.id).ok()).filter(|u| !u.is_owner()));
     }
-    let permissions = granted_permissions(paths, id).ok_or_else(|| CapError::new("auth", format!("app '{id}' is not installed")))?;
-    Ok(Caller { id: id.to_string(), permissions })
+    let mut running = false;
+    let mut user = None;
+    for uid in users {
+        let Ok(want) = std::fs::read(system.as_user(&uid).run_dir(id).join("token")) else { continue };
+        running = true;
+        if same(given.as_bytes(), String::from_utf8_lossy(&want).trim().as_bytes()) && user.is_none() {
+            user = Some(uid);
+        }
+    }
+    if !running {
+        return Err(CapError::new("auth", format!("app '{id}' is not running")));
+    }
+    let user = user.ok_or_else(|| CapError::new("auth", "the token is not this app's"))?;
+    let permissions = granted_permissions(&system, id).ok_or_else(|| CapError::new("auth", format!("app '{id}' is not installed")))?;
+    Ok(Caller { id: id.to_string(), permissions, user })
 }
 
 /// The capabilities and the events, without the HTTP: one call from an authenticated app.
@@ -461,9 +484,11 @@ impl Capability for KeystoreCap {
             let s = v.status();
             json!({"exists": s.exists, "unlocked": s.unlocked})
         };
-        let app = self.vault.app(&caller.id)?;
+        // UR-4: the vault of the user whose process (or page) calls.
+        let vault = self.vault.for_user(&caller.user);
+        let app = vault.app(&caller.id)?;
         Ok(match cmd {
-            "keystore.status" => status(&self.vault),
+            "keystore.status" => status(&vault),
             "keystore.key" => {
                 let usage = battalion_keystore::KeyUse::from_name(arg_str(args, "use")?).ok_or_else(|| CapError::bad_args("'use' is 'sign' or 'ssh'"))?;
                 json!({"public": app.ensure_key(arg_str(args, "name")?, usage)?})
@@ -482,8 +507,9 @@ impl Capability for KeystoreCap {
             "keystore.remove" => json!({"removed": app.remove(arg_str(args, "name")?)?}),
             "keystore.list" => json!({"names": app.list()?.into_iter().map(|(name, kind)| json!({"name": name, "kind": kind})).collect::<Vec<_>>()}),
             "keystore.unlock_prompt" => {
-                let s = self.vault.status();
-                let asked = !s.unlocked && self.prompter.is_some();
+                let s = vault.status();
+                // The OS's unlock sheet unlocks the signed-in user's vault: another user's app is not shown it (UR-7 adds theirs).
+                let asked = !s.unlocked && self.prompter.is_some() && caller.user == self.vault.user();
                 if asked {
                     let reason = args.get("reason").and_then(Value::as_str).map(|r| r.chars().filter(|c| !c.is_control()).take(200).collect());
                     (self.prompter.as_ref().unwrap())(&caller.id, reason);
@@ -501,7 +527,7 @@ mod tests {
     use crate::keyvault::{KeyVault, VaultSettings};
 
     fn caller(perms: &[&str]) -> Caller {
-        Caller { id: "example-a".into(), permissions: perms.iter().map(|p| p.to_string()).collect() }
+        Caller { id: "example-a".into(), permissions: perms.iter().map(|p| p.to_string()).collect(), user: crate::paths::UserId::owner() }
     }
 
     fn vault(dir: &std::path::Path) -> KeyVault {
@@ -579,7 +605,7 @@ mod tests {
         assert_eq!(d.page_call(&c, "session.state", &Value::Null).unwrap_err().code, "unknown");
         // The same record as the process part's call: one namespace per app.
         assert_eq!(d.call(&c, "keystore.value_get", &json!({"name": "server/token"})).unwrap()["value"], b64(b"t"));
-        let other = Caller { id: "example-b".into(), permissions: vec!["keystore".into()] };
+        let other = Caller { id: "example-b".into(), permissions: vec!["keystore".into()], user: crate::paths::UserId::owner() };
         assert_eq!(d.page_call(&other, "keystore.value_get", &json!({"name": "server/token"})).unwrap_err().code, "not-found");
     }
 

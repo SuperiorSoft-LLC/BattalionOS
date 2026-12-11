@@ -309,7 +309,7 @@ impl Shared {
     }
 
     fn files_root(&self) -> Option<PathBuf> {
-        crate::fs::Fs::open(&self.paths).ok().map(|f| f.root().to_path_buf())
+        crate::fs::open_for(&self.paths).ok().map(|f| f.root().to_path_buf())
     }
 
     /// The collection when it may be served to `device` now (module note), else `None` (the route answers 404).
@@ -587,7 +587,7 @@ impl Shared {
 
     fn definition(&self, slug: &str) -> Option<Vec<u8>> {
         let root = self.files_root()?;
-        let fs = crate::fs::Fs::open(&self.paths).ok()?;
+        let fs = crate::fs::open_for(&self.paths).ok()?;
         if crate::collections::first_link(&fs, &[crate::collections::FOLDER, slug, crate::collections::DEFINITION]).is_some() {
             return None;
         }

@@ -30,7 +30,7 @@ fn fault(v: &'static str) -> Fault {
     Fault { v, init: true, health: true, fail_calls: false, panic: false }
 }
 fn caller() -> Caller {
-    Caller { id: "t".into(), permissions: vec![] }
+    Caller { id: "t".into(), permissions: vec![], user: crate::paths::UserId::owner() }
 }
 fn slot(m: Arc<dyn Module>, s: ModuleSettings) -> Arc<Slot> {
     Slot::new("x.", None, m, s).unwrap()
@@ -280,7 +280,7 @@ mod openwith_tests {
         ])
     }
     fn os() -> Caller {
-        Caller { id: "os".into(), permissions: vec!["os.openwith".into()] }
+        Caller { id: "os".into(), permissions: vec!["os.openwith".into()], user: crate::paths::UserId::owner() }
     }
     fn home() -> (tempfile::TempDir, Paths) {
         let d = tempfile::tempdir().unwrap();
@@ -386,7 +386,7 @@ mod openwith_tests {
         let s = openwith_slot(&p);
         let cap = super::super::SwapCap(s);
         let d = crate::caps::Dispatch::new(vec![Arc::new(cap)], crate::caps::Events::new(4));
-        let app = Caller { id: "evil".into(), permissions: vec![] };
+        let app = Caller { id: "evil".into(), permissions: vec![], user: crate::paths::UserId::owner() };
         assert_eq!(d.call(&app, "openwith.set", &json!({"ext": "md", "app": "evil"})).unwrap_err().code, "permission");
         assert!(d.call(&os(), "openwith.defaults", &json!({})).is_ok());
     }

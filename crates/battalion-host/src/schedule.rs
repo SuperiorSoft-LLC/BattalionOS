@@ -62,7 +62,7 @@ pub fn now_ms() -> u64 {
 }
 
 fn host() -> Caller {
-    Caller { id: "os".into(), permissions: vec![battalion_app_api::manifest::PERM_SCHEDULE.into()] }
+    Caller { id: "os".into(), permissions: vec![battalion_app_api::manifest::PERM_SCHEDULE.into()], user: crate::paths::UserId::owner() }
 }
 
 impl Schedules {
@@ -85,14 +85,14 @@ impl Schedules {
 
     /// Wake app `id` every `minutes` as `name`, the first time `minutes` from `now` (epoch ms). Setting the same name again replaces it.
     pub fn every_at(&self, id: &str, name: &str, minutes: u32, now: u64) -> Result<(), CapError> {
-        let who = Caller { id: id.into(), permissions: host().permissions };
+        let who = Caller { id: id.into(), permissions: host().permissions, user: crate::paths::UserId::owner() };
         self.slot.call(&who, "schedule.every", &json!({"name": name, "minutes": minutes, "now": now, "limits": self.limits()}))?;
         self.changed();
         Ok(())
     }
 
     pub fn cancel(&self, id: &str, name: &str) -> bool {
-        let who = Caller { id: id.into(), permissions: host().permissions };
+        let who = Caller { id: id.into(), permissions: host().permissions, user: crate::paths::UserId::owner() };
         let gone = self.slot.call(&who, "schedule.cancel", &json!({"name": name})).ok().and_then(|v| v["cancelled"].as_bool()).unwrap_or(false);
         self.changed();
         gone
@@ -106,7 +106,7 @@ impl Schedules {
 
     /// App `id`'s schedules: `(name, minutes, ms until the next wake)`.
     pub fn list_at(&self, id: &str, now: u64) -> Vec<(String, u32, u64)> {
-        let who = Caller { id: id.into(), permissions: host().permissions };
+        let who = Caller { id: id.into(), permissions: host().permissions, user: crate::paths::UserId::owner() };
         let v = self.slot.call(&who, "schedule.list", &json!({"now": now})).unwrap_or(Value::Null);
         v["schedules"].as_array().into_iter().flatten().map(|s| (s["name"].as_str().unwrap_or("").to_string(), s["minutes"].as_u64().unwrap_or(0) as u32, s["nextInMs"].as_u64().unwrap_or(0))).collect()
     }
@@ -199,7 +199,7 @@ mod tests {
     const MIN: u64 = 60_000;
 
     fn caller(id: &str) -> Caller {
-        Caller { id: id.into(), permissions: vec!["schedule".into()] }
+        Caller { id: id.into(), permissions: vec!["schedule".into()], user: crate::paths::UserId::owner() }
     }
     fn slot(settings: &ModuleSettings) -> Arc<Slot> {
         Slot::new("schedule.", Some("schedule"), Arc::new(Schedule::new("1.0.0")), settings.clone()).unwrap()

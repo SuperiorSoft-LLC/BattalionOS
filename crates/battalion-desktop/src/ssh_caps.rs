@@ -145,7 +145,7 @@ impl SshCap {
 
     /// A file of the app's own folder to send: opened, its size checked against `maxTransferBytes`.
     fn local_source(&self, caller: &Caller, rel: &str, what: &str) -> Result<(std::path::PathBuf, u64), CapError> {
-        let (path, size) = appfiles::for_read(&self.paths, &caller.id, rel, what)?;
+        let (path, size) = appfiles::for_read(&caller.paths(&self.paths), &caller.id, rel, what)?;
         if size > self.settings.max_transfer_bytes {
             return Err(CapError::new("too-large", format!("'{what}' is {size} bytes; a transfer is at most {} (ssh.maxTransferBytes)", self.settings.max_transfer_bytes)));
         }
@@ -188,7 +188,7 @@ impl SshCap {
     fn download(&self, caller: &Caller, args: &Value) -> Result<Value, CapError> {
         let (target, auth, policy) = self.prepare(caller, args)?;
         let remote = remote_path(args)?;
-        let part = appfiles::for_write(&self.paths, &caller.id, text(args, "file")?, "file")?;
+        let part = appfiles::for_write(&caller.paths(&self.paths), &caller.id, text(args, "file")?, "file")?;
         let limits = self.transfer_limits(args);
         let max = self.settings.max_transfer_bytes;
         let id_meter = self.meter(caller, args, "download", None)?;
@@ -231,8 +231,9 @@ impl SshCap {
         result
     }
 
-    fn known_hosts(&self, app: &str) -> KnownHosts {
-        KnownHosts::in_dir(self.paths.ssh_dir(app))
+    /// UR-4: the known hosts of the caller's user, per app.
+    fn known_hosts(&self, caller: &Caller) -> KnownHosts {
+        KnownHosts::in_dir(caller.paths(&self.paths).ssh_dir(&caller.id))
     }
 
     /// The target, the login and the host-key policy of one call.
@@ -249,14 +250,15 @@ impl SshCap {
         if user.is_empty() || user.len() > 64 || user.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(CapError::bad_args("'user' is a user name"));
         }
-        let app = self.vault.app(&caller.id).map_err(CapError::from)?;
+        let vault = self.vault.for_user(&caller.user);
+        let app = vault.app(&caller.id).map_err(CapError::from)?;
         let key = key_of(args);
-        let signer = VaultSshSigner::new(self.vault.keystore(), &app.vault_name(key)?).map_err(|e| match e {
+        let signer = VaultSshSigner::new(vault.keystore(), &app.vault_name(key)?).map_err(|e| match e {
             battalion_ssh::SignError::Locked => CapError::from(VaultError::Locked),
             battalion_ssh::SignError::Failed(m) if m.starts_with("no keystore") => CapError::from(VaultError::NoVault),
             battalion_ssh::SignError::Failed(m) => CapError::new("failed", m),
         })?;
-        let known_hosts = self.known_hosts(&caller.id);
+        let known_hosts = self.known_hosts(caller);
         let policy = match args.get("hostKey").and_then(Value::as_str) {
             Some(fp) if fp.starts_with("SHA256:") && fp.len() < 128 => HostKeyPolicy::Pinned { known_hosts, fingerprint: fp.to_string() },
             Some(_) => return Err(CapError::bad_args("'hostKey' is a SHA256:... fingerprint")),
@@ -376,7 +378,7 @@ impl Capability for SshCap {
     fn call(&self, caller: &Caller, cmd: &str, args: &Value) -> Result<Value, CapError> {
         match cmd {
             "ssh.key" => {
-                let app = self.vault.app(&caller.id)?;
+                let app = self.vault.for_user(&caller.user).app(&caller.id)?;
                 Ok(json!({"public": app.ensure_key(key_of(args), KeyUse::Ssh)?}))
             }
             "ssh.exec" => self.exec(caller, args),
@@ -563,7 +565,7 @@ mod tests {
     }
 
     fn caller() -> Caller {
-        Caller { id: "example-a".into(), permissions: vec!["ssh".into()] }
+        Caller { id: "example-a".into(), permissions: vec!["ssh".into()], user: battalion_host::UserId::owner() }
     }
 
     #[test]
@@ -574,7 +576,7 @@ mod tests {
         vault.create("correct horse battery").unwrap();
         let p = c.call(&caller(), "ssh.key", &Value::Null).unwrap()["public"].as_str().unwrap().to_string();
         assert!(p.starts_with("ssh-ed25519 "));
-        let other = Caller { id: "example-b".into(), permissions: vec!["ssh".into()] };
+        let other = Caller { id: "example-b".into(), permissions: vec!["ssh".into()], user: battalion_host::UserId::owner() };
         assert_ne!(c.call(&other, "ssh.key", &Value::Null).unwrap()["public"].as_str().unwrap(), p, "each app has its own SSH key");
         vault.lock();
         assert_eq!(c.call(&caller(), "ssh.key", &Value::Null).unwrap()["public"].as_str().unwrap(), p, "the public half reads locked");

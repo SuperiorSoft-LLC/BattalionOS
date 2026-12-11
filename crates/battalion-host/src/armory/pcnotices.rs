@@ -105,7 +105,7 @@ pub fn slot(paths: &Paths) -> Arc<Slot> {
 
 /// The OS itself is the caller of its own module.
 pub fn os_caller() -> Caller {
-    Caller { id: "os".into(), permissions: vec![PERMISSION.into()] }
+    Caller { id: "os".into(), permissions: vec![PERMISSION.into()], user: crate::paths::UserId::owner() }
 }
 
 /// The paired PCs as the module needs them (`id`, `name` only: no certificate, endpoint or key leaves the host).
