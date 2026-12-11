@@ -141,6 +141,13 @@ Runs once at the first start of the version that ships UR-2, before any app star
 7. **Revert.** `bos-app users migrate --revert` (and an Armory row for the owner) reads the manifest and renames back, then
    removes `etc/users.json`. The backup stays until the owner deletes it from Settings (the OS never deletes it by itself).
 
+UR-2 as built (`battalion-host/src/usermigrate.rs`): the moving rows are `paths::USER_ROWS` (module state waits for UR-6);
+`SystemPaths::user_root()` is `users/owner` once `etc/users.json` exists, so every process on the home agrees. The backup is
+`backup/user-migration-<ts>/{files/, manifest.json}`. `etc/users-migration.json` records `migrated` / `reverted` and the
+backup; after a revert the start stays in legacy mode until `bos-app users migrate` is run again. `user.json` is
+`{"version":1,"filesRoot":..,"sections":{<user sections of os.json>}}` (UR-3 layers it). The running OS holds `os.lock`, so
+the CLI refuses (exit 2, `busy`) while it runs. An error after the backup rolls the rows back; a crash resumes at the next start.
+
 Android: same steps under `app_data_dir/os`; one user, login off, no UI change.
 
 ## 3. Roles and permissions

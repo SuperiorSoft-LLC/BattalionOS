@@ -181,29 +181,29 @@ impl SystemPaths {
     }
     /// Shared tool data (`data/_tools/<name>`); the caller cleans `name`.
     pub fn tool_data_dir(&self, clean: &str) -> PathBuf {
-        self.root.join("data").join("_tools").join(clean)
+        self.user_root().join("data").join("_tools").join(clean)
     }
     pub fn sync_dir(&self) -> PathBuf {
-        self.root.join("sync")
+        self.user_root().join("sync")
     }
     /// Per-app run folder (token, dev copy). The id is not checked here: callers hand it over as they always did.
     pub fn run_dir(&self, id: &str) -> PathBuf {
-        self.root.join("run").join(id)
+        self.user_root().join("run").join(id)
     }
     pub fn windows_file(&self, app: &str) -> PathBuf {
-        self.state_dir().join("windows").join(format!("{app}.json"))
+        self.user_root().join("state").join("windows").join(format!("{app}.json"))
     }
     pub fn webview_os_dir(&self) -> PathBuf {
-        self.root.join("webview-os")
+        self.user_root().join("webview-os")
     }
     pub fn ssh_dir(&self, app: &str) -> PathBuf {
-        self.root.join("ssh").join(app)
+        self.user_root().join("ssh").join(app)
     }
     pub fn vault_dir(&self) -> PathBuf {
-        self.root.join("vault")
+        self.user_root().join("vault")
     }
     pub fn inbox_dir(&self) -> PathBuf {
-        self.root.join("inbox")
+        self.user_root().join("inbox")
     }
     /// UR-1: `users/` (the per-user trees, from UR-2 on), and the two registry files of `docs/user-roles.md` 2.3, 3.1.
     pub fn users_dir(&self) -> PathBuf {
@@ -214,6 +214,27 @@ impl SystemPaths {
     }
     pub fn roles_json(&self) -> PathBuf {
         self.etc().join("roles.json")
+    }
+    /// UR-2: the migration's backups (`backup/user-migration-<ts>/`); the OS never deletes one by itself.
+    pub fn backup_dir(&self) -> PathBuf {
+        self.root.join("backup")
+    }
+    /// UR-2: true once the owner's data lives under `users/owner/` (the migration's commit point, `etc/users.json`, exists).
+    pub fn users_migrated(&self) -> bool {
+        self.users_json().is_file()
+    }
+    /// UR-2: the folder the user rows ([`USER_ROWS`]) of this home live in: `users/owner` once migrated, else the home itself
+    /// (legacy mode: never migrated, or the migration was refused). Read from disk at each call, so every process on this home
+    /// (the OS, `bos-app`) agrees, and a revert takes effect at once.
+    pub fn user_root(&self) -> PathBuf {
+        if self.users_migrated() { self.users_dir().join(OWNER_ID) } else { self.root.clone() }
+    }
+    /// UR-2: one user row at its legacy place (`<home>/<rel>`) and under the owner's folder (`users/owner/<rel>`).
+    pub fn legacy_row(&self, rel: &str) -> PathBuf {
+        rel.split('/').fold(self.root.clone(), |p, s| p.join(s))
+    }
+    pub fn owner_row(&self, rel: &str) -> PathBuf {
+        rel.split('/').fold(self.users_dir().join(OWNER_ID), |p, s| p.join(s))
     }
 
     // Per app. The id is checked first: it becomes a folder name, so `..` never gets in.
@@ -243,14 +264,14 @@ impl SystemPaths {
     /// deletes a folder it did not create.
     pub fn data_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
         if valid_id(id) {
-            Ok(self.root.join("data").join(id))
+            Ok(self.user_root().join("data").join(id))
         } else {
             Err(BadAppId(id.to_string()))
         }
     }
     pub fn webview_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
         if valid_id(id) {
-            Ok(self.root.join("webview").join(id))
+            Ok(self.user_root().join("webview").join(id))
         } else {
             Err(BadAppId(id.to_string()))
         }
@@ -259,7 +280,7 @@ impl SystemPaths {
     /// The one page port of app `id`, kept between runs (`uiport::port_for`).
     pub fn ui_port_file(&self, id: &str) -> Result<PathBuf, BadAppId> {
         if valid_id(id) {
-            Ok(self.root.join("ui-ports").join(id))
+            Ok(self.user_root().join("ui-ports").join(id))
         } else {
             Err(BadAppId(id.to_string()))
         }
@@ -273,6 +294,11 @@ impl SystemPaths {
         Ok(())
     }
 }
+
+/// UR-2: the rows of `docs/user-roles.md` table 1 with scope "user", relative to the home (`/`-separated). The migration
+/// moves each one to `users/owner/<row>`; the methods of these rows resolve through [`SystemPaths::user_root`]. Module state
+/// stays where it is until UR-6 (scope per module); machine keys stay system.
+pub const USER_ROWS: &[&str] = &["data", "webview", "webview-os", "ui-ports", "run", "state/windows", "vault", "sync", "ssh", "inbox"];
 
 /// UR-1: a stable user slug (`valid_id` rules, never the display name, never reused). The first user is `owner`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -298,8 +324,8 @@ impl std::fmt::Display for UserId {
     }
 }
 
-/// UR-1: one person's scope. Until UR-2 migrates the data, EVERY user resolves to the legacy (machine-wide) path of each
-/// row, so nothing moves; the per-user folder `users/<uid>/` is only named by `user_json` and `apps_json`, which are new.
+/// UR-1: one person's scope. UR-2: the rows resolve through [`SystemPaths::user_root`]: the legacy (machine-wide) path of
+/// each row until the owner's data is migrated, `users/owner/<row>` after. Other users get their own folders in UR-4.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserPaths {
     pub system: SystemPaths,

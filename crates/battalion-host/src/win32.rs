@@ -15,4 +15,6 @@ pub const DETACHED_PROCESS: u32 = 0x0000_0008;
 extern "system" {
     pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
     pub fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+    /// UR-2: free bytes on a volume (`usermigrate::free_space`).
+    pub fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
 }

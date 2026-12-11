@@ -166,6 +166,10 @@ pub fn run() {
                 oslog::line(format!("start: SAFE MODE after {} failed starts in a row; no app starts on its own; held: {:?}", plan.failed_before, plan.hold));
             }
             let safe_mode = plan.safe_mode;
+            // UR-2: the owner's data under users/owner/ (once, backup first; a refusal leaves legacy mode), before anything reads it.
+            if let Some(n) = battalion_host::usermigrate::at_start(&paths) {
+                oslog::line(format!("notice: {n}"));
+            }
             // AND-2: the same public catalog as the Windows installer's first-run.json (data, carried in the build; a
             // phone has no folder beside an exe). Seeded only while os.json names no source; a source set by hand stays.
             const PLAN: &str = include_str!("../../../packaging/first-run.json");

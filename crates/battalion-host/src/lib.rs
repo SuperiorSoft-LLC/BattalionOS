@@ -39,6 +39,7 @@ pub mod tls;
 pub mod tools;
 pub mod userpath;
 pub mod userreg;
+pub mod usermigrate;
 pub mod supervisor;
 pub mod uiport;
 pub mod win32;

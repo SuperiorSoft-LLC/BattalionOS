@@ -28,6 +28,10 @@ impl Armory {
         let j = crate::journal::Journal::open(self.paths.journal())?;
         let mut out = Vec::new();
         for p in j.pending()? {
+            // UR-2: a user-data migration or revert in flight is `usermigrate`'s to finish (it runs first at every start).
+            if p.op == crate::usermigrate::OP_MIGRATE || p.op == crate::usermigrate::OP_REVERT {
+                continue;
+            }
             let done = |outcome: &str| Recovered { tx: p.tx, app: p.app.clone(), op: p.op.clone(), outcome: outcome.into() };
             let Ok(_lock) = self.lock_app(&p.app) else {
                 out.push(done("skipped (busy)"));

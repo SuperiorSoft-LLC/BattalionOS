@@ -66,6 +66,9 @@ fn main() {
             std::process::exit(1);
         }
     }
+    // UR-2: the owner's data under users/owner/ (once, backup first, under os.lock which this process then holds; a refusal
+    // leaves legacy mode and a notice). Before anything reads a user row.
+    let user_notice = battalion_host::usermigrate::at_start(&paths);
     // BOS-P0-1: the startup crash guard. This start counts as failed until its window's page loaded and it ran on a while.
     let pid = std::process::id();
     let boot_plan = boot::begin(&paths, &launch, &version, pid, &battalion_host::process::start_token_of(pid).unwrap_or_default()).unwrap_or_else(|e| {
@@ -77,7 +80,7 @@ fn main() {
     }
     // The helper copy of an earlier OS update is no longer running.
     let _ = std::fs::remove_file(paths.staging().join(battalion_desktop::update_helper::HELPER_EXE));
-    let notices: Vec<String> = [boot_plan.safe_mode.then(|| boot::safe_mode_notice(&boot_plan, &paths.logs())), battalion_desktop::update_helper::take_rollback_notice(paths.root())].into_iter().flatten().collect();
+    let notices: Vec<String> = [boot_plan.safe_mode.then(|| boot::safe_mode_notice(&boot_plan, &paths.logs())), battalion_desktop::update_helper::take_rollback_notice(paths.root()), user_notice].into_iter().flatten().collect();
     // The installer's first-run.json may name the catalog; seed it before the Armory reads os.json.
     if let Some(plan) = battalion_host::firstrun::plan_path_beside_exe() {
         if let Err(e) = battalion_host::firstrun::seed_sources(&paths, &plan) {
