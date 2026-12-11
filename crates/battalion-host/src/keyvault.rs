@@ -237,7 +237,9 @@ impl KeyVault {
             return self.clone();
         }
         let mut m = self.others.lock().unwrap_or_else(|p| p.into_inner());
-        m.entry(uid.clone()).or_insert_with(|| KeyVault::open_with(&self.home.system().as_user(uid), &self.settings)).clone()
+        // UR-FIX-2: opened with the lock settings in force now (a Settings change since start included), not those of the start.
+        let settings = VaultSettings { lock_after_ms: self.lock_after_ms.load(Ordering::Relaxed), lock_on_os_lock: self.locks_on_os_lock(), ..self.settings.clone() };
+        m.entry(uid.clone()).or_insert_with(|| KeyVault::open_with(&self.home.system().as_user(uid), &settings)).clone()
     }
 
     /// UR-4: whose vault this is.
@@ -322,11 +324,15 @@ impl KeyVault {
         }
         paths.ensure().map_err(|e| fail(e.to_string()))?;
         crate::store::write_json(&paths.os_json(), &os).map_err(|e| fail(e.to_string()))?;
-        if let Some(ms) = lock_after_ms {
-            self.set_lock_after_ms(ms);
-        }
-        if let Some(on) = lock_on_os_lock {
-            self.lock_on_os_lock.store(on, Ordering::Relaxed);
+        // UR-FIX-2: the lock settings are the machine's: every user's vault opened through this one follows them too.
+        let others: Vec<KeyVault> = self.others.lock().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
+        for v in std::iter::once(self).chain(others.iter()) {
+            if let Some(ms) = lock_after_ms {
+                v.set_lock_after_ms(ms);
+            }
+            if let Some(on) = lock_on_os_lock {
+                v.lock_on_os_lock.store(on, Ordering::Relaxed);
+            }
         }
         Ok(self.status())
     }

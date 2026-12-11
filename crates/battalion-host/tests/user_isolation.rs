@@ -205,3 +205,120 @@ fn a_login_off_start_is_identical_to_today() {
         assert_eq!(authenticate(&p, Some(APP), Some("Bearer tok")).unwrap().user, UserId::owner());
     }
 }
+
+/// UR-FIX-2: the shell's keystore sheet resolves the vault of the signed-in principal (`Host::my_vault` =
+/// `vault.for_user(principal.uid)`). As alice: create and unlock land in `users/alice/vault` and the owner's vault is never made.
+#[test]
+fn the_shell_keystore_of_a_signed_in_user_is_theirs_alone() {
+    let d = common::TestDir::new("bos-urfix2-vault");
+    let p = two_user_home(&d);
+    let alice = UserId::new("alice").unwrap();
+    let cheap = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
+    let host_vault = KeyVault::open_with(&p, &cheap); // the desktop's `host.vault`: the owner's
+    let signed_in = Principal { uid: alice.clone(), ..Principal::owner() };
+    let mine = host_vault.for_user(&signed_in.uid);
+    assert_eq!(mine.user(), alice);
+    mine.create("alice passphrase ok").unwrap();
+    let alice_vault = p.root().join("users").join("alice").join("vault");
+    assert!(mine.keystore().dir().starts_with(&alice_vault), "{}", mine.keystore().dir().display());
+    assert!(alice_vault.is_dir());
+    assert!(!host_vault.status().exists, "the owner's vault is not made by alice's create");
+    assert!(!p.vault_dir().exists(), "nothing written under the owner's vault folder");
+    assert!(!p.root().join("users").join("owner").join("vault").exists());
+    // Unlock is alice's too: lock, unlock with her passphrase; the owner's still does not exist.
+    mine.lock();
+    assert!(!host_vault.for_user(&alice).status().unlocked);
+    assert_eq!(host_vault.for_user(&alice).unlock("owner passphrase ok").unwrap_err().code(), "wrong-passphrase");
+    host_vault.for_user(&alice).unlock("alice passphrase ok").unwrap();
+    assert!(mine.status().unlocked, "the same kept vault: the unlock lasts");
+    assert!(!host_vault.status().exists);
+    host_vault.lock_all();
+    assert!(!mine.status().unlocked, "lock_all reaches alice's vault");
+}
+
+/// UR-FIX-2: login off (the owner signed in), the shell's vault is the legacy/owner one, unchanged.
+#[test]
+fn the_shell_keystore_with_login_off_is_the_owners_as_before() {
+    let d = common::TestDir::new("bos-urfix2-owner");
+    let p = Paths::new(d.join("home"));
+    p.ensure().unwrap();
+    let cheap = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
+    let host_vault = KeyVault::open_with(&p, &cheap);
+    let who = sign_in_auto(&p, Transport::Local).unwrap();
+    let mine = host_vault.for_user(&who.uid);
+    mine.create("owner passphrase ok").unwrap();
+    assert_eq!(mine.keystore().dir(), p.vault_dir());
+    assert_eq!(p.vault_dir(), p.root().join("vault"), "legacy home: the vault stays at <home>/vault");
+    assert!(host_vault.status().unlocked, "the same vault as host.vault");
+    assert!(!p.root().join("users").exists());
+}
+
+/// UR-FIX-2: the lock settings are the machine's; a Settings change reaches a user vault opened before it, and one opened after.
+#[test]
+fn the_lock_settings_reach_every_users_vault() {
+    let d = common::TestDir::new("bos-urfix2-settings");
+    let p = two_user_home(&d);
+    let host_vault = KeyVault::open_with(&p, &VaultSettings::default());
+    let before = host_vault.for_user(&sam());
+    host_vault.save_settings(&p, Some(120_000), Some(false)).unwrap();
+    assert_eq!(before.status().lock_after_ms, 120_000);
+    assert!(!before.locks_on_os_lock());
+    let after = host_vault.for_user(&UserId::new("alice").unwrap());
+    assert_eq!(after.status().lock_after_ms, 120_000);
+    assert!(!after.locks_on_os_lock());
+}
+
+/// UR-FIX-2: the shell's other per-user state of the signed-in principal (`Host::user_paths` = `principal.scoped(paths)`): the
+/// Files root (os_frame_fs, open-with, os_fs_info, the watch poller), an app's store (os_frame_store), an app window's webview
+/// profile and the window geometry file are alice's, never the owner's.
+#[test]
+fn the_shells_per_user_rows_follow_the_signed_in_user() {
+    let d = common::TestDir::new("bos-urfix2-rows");
+    let p = two_user_home(&d);
+    let alice = UserId::new("alice").unwrap();
+    let who = Principal { uid: alice.clone(), ..Principal::owner() };
+    let up = who.scoped(&p);
+    let home = p.root().join("users").join("alice");
+    let fs = battalion_host::fs::open_for(&up).unwrap();
+    assert!(fs.root().ends_with(std::path::Path::new("users").join("alice").join("Files")), "{}", fs.root().display());
+    assert!(!fs.root().ends_with("owner-files"));
+    let store = battalion_host::appstore::AppStore::open(&up, APP).unwrap();
+    store.call("os_store_set", &json!({"key": "k", "value": "alice"})).unwrap();
+    assert!(home.join("data").join(APP).is_dir());
+    assert!(!p.data_dir(APP).unwrap().exists(), "the owner's app data is untouched");
+    assert!(up.webview_dir(APP).unwrap().starts_with(&home));
+    assert!(up.windows_file(APP).starts_with(&home));
+    assert_ne!(up.windows_file(APP), p.windows_file(APP));
+    // The system rows stay shared: the installed app is the same one.
+    assert_eq!(up.current_json(APP).unwrap(), p.current_json(APP).unwrap());
+    // The owner (login off) resolves exactly as host.paths.
+    assert_eq!(Principal::owner().scoped(&p), p);
+}
+
+/// UR-FIX-2: the keystore capability's unlock sheet is shown to the app of whoever is signed in (`with_signed_in`), not only
+/// the owner's; a background user's app is not shown it.
+#[test]
+fn the_unlock_sheet_follows_the_signed_in_user() {
+    use std::sync::{Arc, Mutex};
+    let d = common::TestDir::new("bos-urfix2-prompt");
+    let p = two_user_home(&d);
+    let cheap = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
+    let host_vault = KeyVault::open_with(&p, &cheap);
+    host_vault.for_user(&sam()).create("sam passphrase is ok").unwrap();
+    host_vault.for_user(&sam()).lock();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let a2 = asked.clone();
+    let now: Arc<Mutex<UserId>> = Arc::new(Mutex::new(sam()));
+    let n2 = now.clone();
+    let cap = battalion_host::caps::KeystoreCap::new(host_vault.clone(), Some(Arc::new(move |id: &str, _r: Option<String>| a2.lock().unwrap().push(id.to_string()))))
+        .with_signed_in(Arc::new(move || n2.lock().unwrap().clone()));
+    let caller = |user: UserId| Caller { id: APP.into(), permissions: vec!["keystore".into()], user };
+    let r = cap.call(&caller(sam()), "keystore.unlock_prompt", &json!({})).unwrap();
+    assert_eq!(r["asked"], true, "sam is signed in: sam's app gets the sheet");
+    let r = cap.call(&caller(UserId::owner()), "keystore.unlock_prompt", &json!({})).unwrap();
+    assert_eq!(r["asked"], false, "the owner runs in the background: no sheet for their app");
+    *now.lock().unwrap() = UserId::owner();
+    let r = cap.call(&caller(sam()), "keystore.unlock_prompt", &json!({})).unwrap();
+    assert_eq!(r["asked"], false, "after the switch, sam's app is the background one");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}

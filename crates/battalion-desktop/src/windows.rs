@@ -276,6 +276,7 @@ enum Cmd {
     AppStopped { app: String, reply: Reply<Vec<Window>> },
     Saved { app: String, reply: Reply<Result<BTreeMap<String, Saved>, WinError>> },
     Flush { reply: Reply<()> },
+    SetPaths { paths: Paths, reply: Reply<()> },
 }
 
 /// A handle to the window manager. Clone it freely.
@@ -338,6 +339,11 @@ impl Windows {
     /// Write every pending change now (shutdown, tests).
     pub async fn flush(&self) -> Result<(), WinError> {
         self.ask(|reply| Cmd::Flush { reply }).await
+    }
+    /// UR-FIX-2: the signed-in user changed: what is pending is written to the previous person's files, then the saved geometry is
+    /// read from and written to `paths` (the new person's `windows` row). The open windows stay in the table.
+    pub async fn set_paths(&self, paths: Paths) -> Result<(), WinError> {
+        self.ask(|reply| Cmd::SetPaths { paths, reply }).await
     }
 }
 
@@ -430,6 +436,12 @@ impl WindowManager {
             }
             Cmd::Flush { reply } => {
                 self.write_dirty().await;
+                let _ = reply.send(());
+            }
+            Cmd::SetPaths { paths, reply } => {
+                self.write_dirty().await;
+                self.saved.clear();
+                self.paths = Some(paths);
                 let _ = reply.send(());
             }
         }
@@ -604,6 +616,34 @@ mod tests {
         let wm2 = start(&p, 10_000);
         let w2 = wm2.open("demo-app", OpenSpec { key: "session.e7".into(), ..Default::default() }, BIG).await.unwrap();
         assert_eq!((w2.bounds, w2.state), (r, WinState::Snap(Snap::Left)));
+    }
+
+    // UR-FIX-2: a sign-in moves the window state to the signed-in user's `windows` row: pending owner changes land in the owner's
+    // file, then alice's geometry is read from and written to hers, and the owner's file is never touched by her.
+    #[tokio::test]
+    async fn the_window_state_follows_the_signed_in_user() {
+        let (_d, p) = home();
+        let wm = start(&p, 10_000);
+        let w = wm.open("demo-app", spec("k"), BIG).await.unwrap();
+        let owner_r = Rect { x: 10.0, y: 10.0, w: 600.0, h: 400.0 };
+        wm.update("demo-app", &w.wid, Patch { bounds: Some(owner_r), ..Default::default() }).await.unwrap();
+        let alice = p.system().as_user(&battalion_host::UserId::new("alice").unwrap());
+        wm.set_paths(alice.clone()).await.unwrap();
+        let owner_file = windows_file(&p, "demo-app").unwrap();
+        let alice_file = windows_file(&alice, "demo-app").unwrap();
+        assert_ne!(owner_file, alice_file);
+        assert!(owner_file.exists(), "the owner's pending change was written to the owner's file");
+        let owner_bytes = std::fs::read(&owner_file).unwrap();
+        // Alice has nothing saved: the same key opens at its spec, not the owner's geometry.
+        wm.close("demo-app", &w.wid).await.unwrap();
+        let w2 = wm.open("demo-app", spec("k"), BIG).await.unwrap();
+        assert_ne!(w2.bounds, owner_r);
+        let alice_r = Rect { x: 50.0, y: 60.0, w: 500.0, h: 300.0 };
+        wm.update("demo-app", &w2.wid, Patch { bounds: Some(alice_r), ..Default::default() }).await.unwrap();
+        wm.flush().await.unwrap();
+        let on_disk: BTreeMap<String, Saved> = serde_json::from_slice(&std::fs::read(&alice_file).unwrap()).unwrap();
+        assert_eq!(on_disk["k"].bounds, alice_r);
+        assert_eq!(std::fs::read(&owner_file).unwrap(), owner_bytes, "the owner's file is untouched by alice");
     }
 
     // BOS-EXIT-TASKBAR-2: closing the main window is Exit for the app; closing another window or minimizing the main one is not.

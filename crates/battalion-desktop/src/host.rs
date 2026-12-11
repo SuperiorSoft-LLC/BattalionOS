@@ -80,7 +80,7 @@ fn page_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slo
     let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
     schedules.start(waker);
     let base: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
-        Arc::new(KeystoreCap::new(vault.clone(), Some(prompter))),
+        Arc::new(KeystoreCap::new(vault.clone(), Some(prompter)).with_signed_in(Arc::new(crate::commands::signed_in_uid))),
         // OS-CAPS-2: `bodyFile` / `saveTo` stream from and to the app's own folder.
         Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), Some(origin_prompter)).with_files(paths.clone())),
         Arc::new(ScheduleCap::new(schedules)),
@@ -212,6 +212,18 @@ impl Host {
     /// The signed-in principal (a copy).
     pub fn principal(&self) -> battalion_host::Principal {
         self.session.lock().unwrap_or_else(|p| p.into_inner()).current().clone()
+    }
+
+    /// UR-FIX-2: the home scoped to the signed-in user: their user rows (data, webview, windows, vault, ssh, Files root), the
+    /// system rows unchanged. Login off (the owner signed in): exactly `paths`, as before.
+    pub fn user_paths(&self) -> Paths {
+        self.principal().scoped(&self.paths)
+    }
+
+    /// UR-FIX-2: the signed-in user's vault (`users/<uid>/vault/`, opened lazily and kept; the owner's is `vault` itself). The
+    /// shell's keystore sheet and status always mean this one.
+    pub fn my_vault(&self) -> battalion_host::keyvault::KeyVault {
+        self.vault.for_user(&self.principal().uid)
     }
 
     /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
@@ -518,13 +530,13 @@ pub fn open_app_window(app: &AppHandle, host: &Host, id: &str) -> Result<(), Str
     // WINDOW-MODEL-1: the window's icon (os_window): the app's own, or the OS icon.
     // COLL-SYNC-8: the one-time migration of the app's own store into its shared collections, before its page opens (the same
     // helper the frame path runs, AUDIT-FIX-1).
-    emit_migration_notices(app, &migrate_collections(&host.paths, id, &m));
+    emit_migration_notices(app, &migrate_collections(&host.user_paths(), id, &m));
 
     let app_icon = m.icon.as_ref().map(|i| vdir.join(i));
     let page_dir = std::path::Path::new(ui.entry.trim_start_matches('/')).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf());
     let srv = AppServer::start_with_page_dir(vdir, page_dir, ui.connect.clone()).map_err(|e| e.to_string())?;
     let url = format!("{}/{}", srv.origin(), ui.entry.trim_start_matches('/'));
-    let data = host.paths.webview_dir(id).map_err(|e| e.0)?;
+    let data = host.user_paths().webview_dir(id).map_err(|e| e.0)?;
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let (w, h) = ui.window.as_ref().map(|w| (w.width.unwrap_or(1100) as f64, w.height.unwrap_or(720) as f64)).unwrap_or((1100.0, 720.0));
     let parsed = url.parse().map_err(|e| format!("{e}"))?;

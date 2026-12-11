@@ -225,7 +225,7 @@ pub async fn os_app_page(window: WebviewWindow, app: AppHandle, host: State<'_, 
     authorize_shell(window.label(), "os_app_page").map_err(|e| e.to_string())?;
     crate::access::authorize_os(window.label(), &host.principal(), "os_app_page").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    let (paths, sup, pages) = (host.paths.clone(), host.sup.clone(), host.pages.clone());
+    let (paths, sup, pages) = (host.user_paths(), host.sup.clone(), host.pages.clone());
     // AUDIT-FIX-1: page_of runs the COLL-SYNC-8 migration before the frame gets the url (desktop frame and phone slot alike).
     let r = blocking(move || crate::host::page_of(&paths, &sup, &pages, &id)).await??;
     crate::host::emit_migration_notices(&app, &r.migrated);
@@ -377,12 +377,13 @@ pub fn phone_notice(id: &str, name: &str, n: &crate::frame_calls::Notice) -> bat
 static FS_WATCHES: std::sync::Mutex<Option<battalion_host::fs::Watches>> = std::sync::Mutex::new(None);
 static FS_POLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn fs_poller(app: AppHandle, paths: battalion_host::Paths) {
+fn fs_poller(app: AppHandle) {
     if FS_POLLER.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || loop {
-        let fs = battalion_host::fs::open_for(&paths);
+        // UR-FIX-2: the signed-in user's Files root, looked up each round (a switch moves the watches with the person).
+        let fs = battalion_host::fs::open_for(&app.state::<Host>().user_paths());
         let wait = fs.as_ref().map(|f| f.settings.watch_poll_ms).unwrap_or(1000).max(50);
         std::thread::sleep(std::time::Duration::from_millis(wait));
         let Ok(fs) = fs else { continue };
@@ -417,7 +418,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
     if let Some(e) = denied {
         if phone_scope_only() || !OPENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
             // COLL-SYNC-2: without the whole-root permission, an app still has its declared collections.
-            let (paths, id2, args2) = (host.paths.clone(), id.clone(), args.clone());
+            let (paths, id2, args2) = (host.user_paths(), id.clone(), args.clone());
             blocking(move || -> R<()> {
                 let declared = crate::host::manifest_of(&paths, &id2)?.collections;
                 if declared.is_empty() {
@@ -429,7 +430,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
             .await??;
         }
     }
-    let paths = host.paths.clone();
+    let paths = host.user_paths();
     {
         // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `battalion-host::roots`; the
         // host holds the token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
@@ -506,7 +507,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
             });
         }
         if cmd == battalion_host::fs::WATCH {
-            fs_poller(app, host.paths.clone());
+            fs_poller(app);
         }
         Ok(out)
     }
@@ -717,7 +718,7 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
     };
     {
         use battalion_host::openwith::file_to_open;
-        let paths = host.paths.clone();
+        let paths = host.user_paths();
         let caller = id.clone();
         let (rel, ext) = blocking(move || -> R<(String, String)> {
             // The caller must be an installed app; it needs no permission beyond knowing the path.
@@ -742,7 +743,7 @@ pub async fn os_open_with_pick(window: WebviewWindow, app: AppHandle, host: Stat
     authorize_shell(window.label(), "os_open_with_pick").map_err(|e| e.to_string())?;
     {
         use battalion_host::openwith::file_to_open;
-        let paths = host.paths.clone();
+        let paths = host.user_paths();
         let (rel, ext) = blocking(move || -> R<(String, String)> {
             let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
             file_to_open(&fs, &json!({ "path": path })).map_err(|e| format!("{e} [{}]", e.code()))
@@ -780,7 +781,7 @@ pub async fn os_frame_open_file_take(window: WebviewWindow, id: String) -> R<Val
 #[tauri::command]
 pub async fn os_fs_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_fs_info").map_err(|e| e.to_string())?;
-    let paths = host.paths.clone();
+    let paths = host.user_paths();
     blocking(move || {
         let fs = battalion_host::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
         Ok(json!({"root": battalion_host::fs::display(fs.root())}))
@@ -796,7 +797,7 @@ pub async fn os_frame_store(window: WebviewWindow, host: State<'_, Host>, id: St
     crate::access::authorize_frame(window.label(), "os_frame_store", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let cmd = battalion_host::appstore::COMMANDS.iter().find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a store call"))?;
-    let paths = host.paths.clone();
+    let paths = host.user_paths();
     let args = args.unwrap_or(Value::Null);
     blocking(move || -> R<Value> {
         // Installed apps only: permissions_of fails for an id with no installed manifest.
@@ -850,7 +851,7 @@ pub async fn os_frame_login_open(window: WebviewWindow, app: AppHandle, host: St
         .await?;
         REPLACING.lock().unwrap_or_else(|p| p.into_inner()).retain(|l| l != &label);
     }
-    let data = host.paths.webview_dir(&id).map_err(|e| e.0)?;
+    let data = host.user_paths().webview_dir(&id).map_err(|e| e.0)?;
     let data = data.with_file_name(format!("{}-login", data.file_name().and_then(|n| n.to_str()).unwrap_or("app")));
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let (seen, app_id) = (app.clone(), id.clone());
@@ -1728,6 +1729,11 @@ async fn finish_sign_in(window: &WebviewWindow, app: &AppHandle, host: &Host, wh
     // The sign-in unlocks: whoever signed in is now the session's person.
     *host.login.lock().unwrap_or_else(|p| p.into_inner()) = battalion_host::auth::SessionLock::new();
     crate::access::set_shell_locked(false);
+    // UR-FIX-2: the per-user state the shell holds follows the person: window geometry is theirs, the lock indicator shows their vault.
+    if let Err(e) = host.windows.set_paths(host.user_paths()).await {
+        battalion_host::oslog::line(format!("login: the window state could not follow '{}': {e}", uid.as_str()));
+    }
+    keystore_changed(app, host);
     battalion_host::oslog::line(format!("login: '{}' signed in", uid.as_str()));
     let _ = app.emit(crate::events::LOGIN_CHANGED, json!({ "user": uid.as_str(), "locked": false }));
     let _ = window.close();
@@ -2280,9 +2286,9 @@ async fn open_native(engine: &crate::native_tauri::TauriNative, host: &Host, id:
     let w = host.windows.list(Some(id)).await.map_err(|e| e.to_string())?.into_iter().find(|w| w.wid == wid).ok_or_else(|| format!("no window {wid}"))?;
     let label = native::label_of(wid).ok_or_else(|| format!("no window {wid}"))?;
     let made: R<native::NativeId> = async {
-        let (paths, sup, pages, id2) = (host.paths.clone(), host.sup.clone(), host.pages.clone(), id.to_string());
+        let (paths, sup, pages, id2) = (host.user_paths(), host.sup.clone(), host.pages.clone(), id.to_string());
         let page = blocking(move || crate::host::page_of(&paths, &sup, &pages, &id2)).await??;
-        let data_dir = host.paths.webview_dir(id).map_err(|e| e.0)?;
+        let data_dir = host.user_paths().webview_dir(id).map_err(|e| e.0)?;
         let route = w.route.clone().unwrap_or_else(|| "/".into());
         let script = native::host_script(id, wid, &w.title, &page.origin, &route);
         let title = if w.title.is_empty() { id.to_string() } else { w.title.clone() };
@@ -3440,6 +3446,11 @@ pub fn shell_closed() -> i32 {
     failed.len() as i32
 }
 
+/// UR-FIX-2: who is signed in now (the owner before setup), for the keystore capability's unlock sheet.
+pub fn signed_in_uid() -> battalion_host::UserId {
+    APP_HANDLE.get().and_then(|app| app.try_state::<Host>().map(|h| h.principal().uid)).unwrap_or_else(battalion_host::UserId::owner)
+}
+
 /// What the shell's unlock sheet is asked to show: the app that asked and why (`os://keystore-request`).
 #[derive(Clone, serde::Serialize)]
 pub struct KeystoreRequest {
@@ -3462,7 +3473,8 @@ pub fn keystore_request(id: &str, reason: Option<String>) {
 /// Tell every window the vault's state changed (`os://keystore`, the status), and every app's process part (the `keystore`
 /// event). The shell's lock indicator and unlock sheet follow it; the idle lock is seen by [`watch_keystore`].
 pub fn keystore_changed(app: &AppHandle, host: &Host) {
-    let s = host.vault.status();
+    // UR-FIX-2: the state of the signed-in user's vault (the owner's with login off, as before).
+    let s = host.my_vault().status();
     if let Some(d) = host.cap_dispatch() {
         d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
     }
@@ -3506,10 +3518,15 @@ pub const KEYSTORE_WATCH_MS: u64 = 2000;
 pub fn watch_keystore(app: AppHandle) {
     std::thread::spawn(move || {
         let host = app.state::<Host>();
-        let mut was = host.vault.status().unlocked;
+        // UR-FIX-2: the signed-in user's vault, looked up each round; a switch to someone else counts as a change too.
+        let mine = |h: &Host| {
+            let v = h.my_vault();
+            (v.user(), v.keystore().is_unlocked())
+        };
+        let mut was = mine(&host);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(KEYSTORE_WATCH_MS));
-            let now = host.vault.keystore().is_unlocked();
+            let now = mine(&host);
             if now != was {
                 was = now;
                 keystore_changed(&app, &host);
@@ -3522,7 +3539,7 @@ pub fn watch_keystore(app: AppHandle) {
 #[tauri::command]
 pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_status").map_err(|e| e.to_string())?;
-    let vault = host.vault.clone();
+    let vault = host.my_vault();
     blocking(move || vault.status()).await
 }
 
@@ -3532,7 +3549,8 @@ pub async fn os_keystore_status(window: WebviewWindow, host: State<'_, Host>) ->
 pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_create").map_err(|e| e.to_string())?;
     let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
-    let vault = host.vault.clone();
+    // UR-FIX-2: the signed-in user's vault (`users/<uid>/vault/` for anyone but the owner), never the owner's.
+    let vault = host.my_vault();
     let s = blocking(move || vault.create(&pass)).await?.map_err(|e| e.to_string())?;
     keystore_changed(&app, &host);
     Ok(s)
@@ -3543,7 +3561,7 @@ pub async fn os_keystore_create(window: WebviewWindow, app: AppHandle, host: Sta
 pub async fn os_keystore_unlock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, passphrase: String) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_unlock").map_err(|e| e.to_string())?;
     let pass = battalion_host::keyvault::Zeroizing::new(passphrase);
-    let vault = host.vault.clone();
+    let vault = host.my_vault();
     let s = blocking(move || vault.unlock(&pass)).await?.map_err(|e| e.to_string())?;
     keystore_changed(&app, &host);
     Ok(s)
@@ -3562,8 +3580,9 @@ pub async fn os_keystore_lock(window: WebviewWindow, app: AppHandle, host: State
 #[tauri::command]
 pub async fn os_keystore_settings(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, lock_after_ms: Option<u64>, lock_on_os_lock: Option<bool>) -> R<battalion_host::keyvault::VaultStatus> {
     authorize_shell(window.label(), "os_keystore_settings").map_err(|e| e.to_string())?;
-    let (vault, paths) = (host.vault.clone(), host.paths.clone());
-    let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock)).await?.map_err(|e| e.to_string())?;
+    // The lock settings are the machine's (os.json): saved through the owner's vault, which applies them to every user's vault.
+    let (vault, mine, paths) = (host.vault.clone(), host.my_vault(), host.paths.clone());
+    let s = blocking(move || vault.save_settings(&paths, lock_after_ms, lock_on_os_lock).map(|_| mine.status())).await?.map_err(|e| e.to_string())?;
     keystore_changed(&app, &host);
     Ok(s)
 }
@@ -3580,11 +3599,12 @@ pub async fn os_frame_cap(window: WebviewWindow, host: State<'_, Host>, id: Stri
     crate::access::authorize_frame(window.label(), "os_frame_cap", &id).map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
     let dispatch = host.cap_dispatch().ok_or_else(|| "the OS capabilities are not running on this device [unavailable]".to_string())?;
-    let paths = host.paths.clone();
+    let (paths, user) = (host.paths.clone(), host.principal().uid);
     let args = args.unwrap_or(Value::Null);
     blocking(move || -> R<Value> {
         let permissions = crate::host::permissions_of(&paths, &id)?;
-        let caller = battalion_host::caps::Caller { id, permissions, user: battalion_host::UserId::owner() };
+        // UR-FIX-2: a page calls as the signed-in user (their vault, Files, ssh keys), as their process part does.
+        let caller = battalion_host::caps::Caller { id, permissions, user };
         dispatch.page_call(&caller, &cmd, &args).map_err(|e| format!("{} [{}]", e.message, e.code))
     })
     .await?

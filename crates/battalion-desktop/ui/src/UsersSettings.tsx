@@ -68,7 +68,7 @@ export function UsersSettings({ api }: { api: UsersApi }) {
           text={<span className="flex flex-col gap-2">New password for {pwFor.name}. They use it at their next sign-in.
             <Input type="password" value={pw} aria-label="New password" autoComplete="new-password" data-user-password-field onChange={(e) => setPw(e.target.value)} /></span>} />
       )}
-      <Field id="users-add" label="Add a person" hint="They sign in with their own name; set their password at first sign-in.">
+      <Field id="users-add" label="Add a person" hint="They sign in with their own name. An owner or admin sets their password with Set password on their row.">
         <div className="flex flex-wrap items-center gap-2">
           <Input id="users-add" value={name} placeholder="Name" aria-label="Name" className="w-40" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
           <Select value={role} onValueChange={setRole}>

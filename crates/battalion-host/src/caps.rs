@@ -444,11 +444,25 @@ pub type UnlockPrompter = dyn Fn(&str, Option<String>) + Send + Sync;
 pub struct KeystoreCap {
     vault: crate::keyvault::KeyVault,
     prompter: Option<Arc<UnlockPrompter>>,
+    signed_in: Option<Arc<SignedIn>>,
 }
+
+/// UR-FIX-2: who is signed in now (the shell's session), so the unlock sheet is shown to the app of that person only.
+pub type SignedIn = dyn Fn() -> crate::paths::UserId + Send + Sync;
 
 impl KeystoreCap {
     pub fn new(vault: crate::keyvault::KeyVault, prompter: Option<Arc<UnlockPrompter>>) -> KeystoreCap {
-        KeystoreCap { vault, prompter }
+        KeystoreCap { vault, prompter, signed_in: None }
+    }
+
+    /// UR-FIX-2: follow the session's signed-in user. Without it the vault's own user (the owner) is taken as signed in.
+    pub fn with_signed_in(mut self, signed_in: Arc<SignedIn>) -> KeystoreCap {
+        self.signed_in = Some(signed_in);
+        self
+    }
+
+    fn signed_in(&self) -> crate::paths::UserId {
+        self.signed_in.as_ref().map(|f| f()).unwrap_or_else(|| self.vault.user())
     }
 }
 
@@ -508,8 +522,8 @@ impl Capability for KeystoreCap {
             "keystore.list" => json!({"names": app.list()?.into_iter().map(|(name, kind)| json!({"name": name, "kind": kind})).collect::<Vec<_>>()}),
             "keystore.unlock_prompt" => {
                 let s = vault.status();
-                // The OS's unlock sheet unlocks the signed-in user's vault: another user's app is not shown it (UR-7 adds theirs).
-                let asked = !s.unlocked && self.prompter.is_some() && caller.user == self.vault.user();
+                // The OS's unlock sheet unlocks the signed-in user's vault (UR-FIX-2): a background user's app is not shown it.
+                let asked = !s.unlocked && self.prompter.is_some() && caller.user == self.signed_in();
                 if asked {
                     let reason = args.get("reason").and_then(Value::as_str).map(|r| r.chars().filter(|c| !c.is_control()).take(200).collect());
                     (self.prompter.as_ref().unwrap())(&caller.id, reason);
