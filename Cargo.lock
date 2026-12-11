@@ -487,6 +487,7 @@ dependencies = [
  "base64 0.22.1",
  "battalion-app-api",
  "battalion-host",
+ "bos-fs-service",
  "getrandom 0.2.17",
  "httparse",
  "regex",
@@ -494,6 +495,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tiny_http",
  "tungstenite",
  "zeroize",
 ]

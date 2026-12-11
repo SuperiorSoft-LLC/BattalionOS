@@ -598,20 +598,7 @@ pub fn cli(paths: &SystemPaths, revert_it: bool) -> Outcome {
 /// Free bytes for this process on the volume of `dir`; `None` when it cannot be told (then the backup's own write errors stop
 /// the migration).
 pub fn free_space(dir: &Path) -> Option<u64> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-        // SAFETY: a NUL-terminated wide string and three valid out pointers.
-        let ok = unsafe { crate::win32::GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-        if ok != 0 { Some(avail) } else { None }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        None
-    }
+    crate::diskspace::disk_space(dir).map(|d| d.free)
 }
 
 #[cfg(test)]

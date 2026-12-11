@@ -106,6 +106,8 @@ pub struct Reply {
 pub enum Body {
     Bytes(Vec<u8>),
     File(std::fs::File, u64),
+    /// UNIFY-5: a body read as it is sent (a file of a remote root), with its length.
+    Stream(Box<dyn io::Read + Send>, u64),
 }
 
 impl Reply {
@@ -135,7 +137,7 @@ impl Reply {
     pub fn write(self, stream: &mut TcpStream, head_only: bool) -> io::Result<()> {
         let len = match &self.body {
             Body::Bytes(b) => b.len() as u64,
-            Body::File(_, n) => *n,
+            Body::File(_, n) | Body::Stream(_, n) => *n,
         };
         let extra: String = self.headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
         let head = format!(
@@ -150,6 +152,9 @@ impl Reply {
                 Body::Bytes(b) => stream.write_all(&b)?,
                 Body::File(mut f, _) => {
                     io::copy(&mut f, stream)?;
+                }
+                Body::Stream(r, n) => {
+                    io::copy(&mut io::Read::take(r, n), stream)?;
                 }
             }
         }

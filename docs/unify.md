@@ -47,10 +47,10 @@ Counts are main sources only: tests are left out unless noted. Notation: `file:l
 | `host/src/tools.rs:381-886` (6) | tool links: symlink (unix) vs hard link / `.cmd` shim (Windows) | **P** | keep |
 | `host/src/terminal.rs` (3) plus `lib.rs:40` `cfg(not(android))` | PTY sessions; the module is left out on Android | **P** (ConPTY / openpty) | the gate must become `not(mobile)` |
 | `host/src/paths.rs:83` `default_home` | `%LOCALAPPDATA%\SuperiorSoft\BattalionOS` vs `~/.local/share/BattalionOS` | **P, wrong on macOS** | macOS should use `~/Library/Application Support/BattalionOS`. **Expensive to reverse once macOS users exist** (a migration). Decide before the first mac build (UNIFY-6, Q3) |
-| `host/src/usermigrate.rs:601` `free_space` | `GetDiskFreeSpaceExW`; `None` elsewhere | **U** (the unix side is missing) | `statvfs` on unix. Today a Linux server skips the UR-2 free-space check |
+| `host/src/usermigrate.rs:601` `free_space` | `GetDiskFreeSpaceExW`; `None` elsewhere | **U** (the unix side is missing) | `statvfs` on unix. Today a Linux server skips the UR-2 free-space check. **Done in UNIFY-5**: `battalion_host::diskspace::disk_space`, read by `free_space` and both probes |
 | `host/src/oslog.rs:56` | point a GUI exe's missing stderr at the log | **P** (Win32 `SetStdHandle`) | keep. A no-op elsewhere is right |
-| `host/src/telemetry/probe.rs:29` | Linux `/proc` probe; `NullProbe` elsewhere | **U** | Windows desktop and Android show empty telemetry. `cfg(target_os = "linux")` also leaves out Android, which has `/proc`. Use `any(linux, android)` now; add a Windows probe (`GetProcessMemoryInfo`, `GetSystemTimes`) later (UNIFY-5) |
-| `host/src/armory/modloader.rs:56` `is_test_home` | the phone's test home is a marker file | **U** | the marker-file rule works on every OS. One rule, no `cfg` (UNIFY-5) |
+| `host/src/telemetry/probe.rs:29` | Linux `/proc` probe; `NullProbe` elsewhere | **U** | Windows desktop and Android show empty telemetry. `cfg(target_os = "linux")` also leaves out Android, which has `/proc`. Use `any(linux, android)` now; add a Windows probe (`GetProcessMemoryInfo`, `GetSystemTimes`) later (UNIFY-5). **Done in UNIFY-5**: `any(linux, android)` plus `WindowsProbe` (memory, CPU, disk, per-process working set, CPU and handles; no load, steal, net or disk throughput) |
+| `host/src/armory/modloader.rs:56` `is_test_home` | the phone's test home is a marker file | **U** | the marker-file rule works on every OS. One rule (UNIFY-5, done): the marker file makes a test home on every system; a default home, where one exists, adds the "not the default home" case. The only `cfg!` left says a phone has no default home |
 | `host/src/armory/pack.rs:217`, `package.rs:116`, `install.rs:374`, `pcsource.rs:334` | Unix execute bit on pack and unpack | **P** (POSIX mode bits) | keep |
 | `host/src/shell/cmds.rs:1350` `os_frame_notify` | Android: refuses (a phone notice goes through `os_frame_phone_call`); else an in-OS toast plus phone push | **U** | the in-OS notice (`os://os-notice`) is shell logic and works on a phone screen too. Only the "also push to paired phones" step depends on the device role. Remove the `cfg`; the phone's own system notification stays in `os_frame_phone_call` (UNIFY-4) |
 | `host/src/shell/frame_calls.rs:538`, `hostcall.rs:752` | tests: junction vs symlink | P (tests) | keep |
@@ -362,6 +362,7 @@ Every ticket: BattalionOS repo, its own branch off `web-series`, scoped tests on
 **UNIFY-5: unify the small core gaps** (risk: low)
 - Steps: `free_space` on unix (`statvfs`), telemetry probe for `any(linux, android)` plus a Windows probe, `is_test_home`
   one rule, `ssh_caps` on mobile if Q5 = yes, file-watch sources gated by kind.
+- Left out on purpose: `ssh_caps` on mobile (Q5, an owner call, not taken here) and the file-watch source gating (`sources.rs`, needs the folder-source decision); UR-5 (Android selfupdate rights) belongs to UNIFY-7 (`authorize_os` for every `os_update_*`). Added: WEB-6 `POST /v1/upload` and `GET /v1/files` take `root=<id>` and reach a remote root through its `os_fs_*` calls in chunks.
 - Done when: telemetry shows numbers on the Windows desktop; UR-2 free-space check runs on Linux.
 - Tests: `usermigrate` tests, `telemetry` tests, `modloader` tests.
 

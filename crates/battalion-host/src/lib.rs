@@ -14,6 +14,7 @@ pub mod caps;
 pub mod collections;
 pub mod collsync;
 pub mod dev;
+pub mod diskspace;
 pub mod firstrun;
 pub mod fs;
 pub mod hostcall;

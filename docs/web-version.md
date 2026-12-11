@@ -416,7 +416,7 @@ ticket).
 
 **WEB-6 Files in a browser.**
 Goal: open, save, upload and download without native dialogs.
-Steps: `POST /v1/upload` (streamed into the person's Files, `fs.maxUploadMb` setting), `GET /v1/files/<path>` (download,
+Steps (UNIFY-5: both routes also take `root=<id>`, a remote `fs.roots` entry, moved in chunks through its `os_fs_*` calls): `POST /v1/upload` (streamed into the person's Files, `fs.maxUploadMb` setting), `GET /v1/files/<path>` (download,
 `Content-Disposition`), the shell's picker (the existing `PickSheet` over Files) replaces OS file dialogs on `server`;
 FS-REMOTE roots keep working. Done when: a file uploaded in the browser shows in Files and downloads byte-equal. Tests: route
 tests (path escape refusals reuse the `fs` cases, size limit), picker vitest.

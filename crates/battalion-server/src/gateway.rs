@@ -431,7 +431,7 @@ fn metrics_route(req: &Request, shared: &Shared) -> Reply {
 fn finish(stream: &mut TcpStream, r: Reply, head_only: bool) {
     let len = match &r.body {
         Body::Bytes(b) => b.len() as u64,
-        Body::File(_, n) => *n,
+        Body::File(_, n) | Body::Stream(_, n) => *n,
     };
     SENT.with(|s| s.set((r.status, len)));
     let _ = r.write(stream, head_only);

@@ -8,19 +8,29 @@
 //! - `GET /v1/files/<path>`: a file is sent as an attachment (`Content-Disposition`); a folder answers its entries as JSON
 //!   (`{ok, value: {entries, next?}}`, `?cursor=` and `?limit=`), which the in-page picker lists.
 //!
+//! - UNIFY-5: both routes take `root=<id>` (as `os_fs_*` do): a remote root (`fs.roots`) is read and written through its own
+//!   `os_fs_*` calls in chunks, so the browser reaches it with the same two routes. An upload lands in a temp name beside the
+//!   target and is renamed in (a failed one is deleted); a download streams chunk by chunk.
+//!
 //! A person sees only their own Files: the root is looked up from the session's person on every request.
 
 use crate::gateway::{percent_decode, Shared};
 use crate::http::{self, Body, Reply, Request};
 use crate::signin;
 use battalion_host::fs::{Fs, FsError};
-use serde_json::json;
+use battalion_host::roots::{Remote, RootError, Roots, Target};
+use battalion_host::Paths;
+use base64::Engine as _;
+use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::net::TcpStream;
 
+/// Bytes in a megabyte (`fs.maxUploadMb` counts in them).
+const BYTES_PER_MB: u64 = 1024 * 1024; // not-a-limit: the size of a megabyte, a unit
+
 /// The person's Files: their `Fs`, or the reply that refuses the request.
-fn files_of(req: &Request, shared: &Shared, post: bool) -> Result<Fs, Reply> {
+fn files_of(req: &Request, shared: &Shared, post: bool) -> Result<(Paths, Fs), Reply> {
     let principal = if shared.gate() {
         let s = if post { signin::signed_post(req, shared)? } else { signin::signed(req, shared)? };
         if s.row.locked {
@@ -31,7 +41,8 @@ fn files_of(req: &Request, shared: &Shared, post: bool) -> Result<Fs, Reply> {
         shared.shell.core.principal()
     };
     let home = principal.scoped(&shared.shell.core.paths);
-    battalion_host::fs::open_for(&home).map_err(refuse)
+    let fs = battalion_host::fs::open_for(&home).map_err(refuse)?;
+    Ok((home, fs))
 }
 
 fn refuse(e: FsError) -> Reply {
@@ -40,7 +51,7 @@ fn refuse(e: FsError) -> Reply {
 
 /// `POST /v1/upload`.
 pub(crate) fn upload(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
-    let fs = match files_of(req, shared, true) {
+    let (home, fs) = match files_of(req, shared, true) {
         Ok(f) => f,
         Err(r) => return r,
     };
@@ -60,6 +71,11 @@ pub(crate) fn upload(stream: &mut TcpStream, req: &Request, shared: &Shared) -> 
     // The head's leftover bytes are the start of the body; the rest streams from the socket. Nothing is held in memory.
     let have = (req.rest.len() as u64).min(len) as usize;
     let mut body = std::io::Cursor::new(&req.rest[..have]).chain(&mut *stream);
+    match root_of(req, &home) {
+        Err(r) => return r,
+        Ok(Some(remote)) => return upload_remote(&fs, &remote, &path, &mut body, len, overwrite),
+        Ok(None) => {}
+    }
     match fs.write_stream(&path, &mut body, len, overwrite) {
         Ok(v) => Reply::json(http::OK, &json!({"ok": true, "value": v})),
         Err(e) => refuse(e),
@@ -68,12 +84,17 @@ pub(crate) fn upload(stream: &mut TcpStream, req: &Request, shared: &Shared) -> 
 
 /// `GET /v1/files/<path>`: the file as an attachment, or a folder's entries.
 pub(crate) fn download(req: &Request, shared: &Shared) -> Reply {
-    let fs = match files_of(req, shared, false) {
+    let (home, fs) = match files_of(req, shared, false) {
         Ok(f) => f,
         Err(r) => return r,
     };
     let Some(path) = percent_decode(req.path.strip_prefix("/v1/files").unwrap_or("")) else { return Reply::error("bad_request", "the path does not decode") };
     let rel = path.trim_matches('/');
+    match root_of(req, &home) {
+        Err(r) => return r,
+        Ok(Some(remote)) => return download_remote(req, &fs, remote, rel),
+        Ok(None) => {}
+    }
     let file = if rel.is_empty() { Err(FsError::NotAFile) } else { fs.open_file(rel) };
     match file {
         Ok((file, len, name)) => Reply { status: http::OK, content_type: "application/octet-stream", body: Body::File(file, len), headers: Vec::new() }.with_header("Content-Disposition", disposition(&name)),
@@ -87,6 +108,126 @@ pub(crate) fn download(req: &Request, shared: &Shared) -> Reply {
             }
         }
         Err(e) => refuse(e),
+    }
+}
+
+/// The remote root `?root=` names; `None` for the local root (missing or `local`).
+fn root_of(req: &Request, home: &Paths) -> Result<Option<Remote>, Reply> {
+    let Some(id) = req.query("root").and_then(percent_decode).filter(|r| r != battalion_host::roots::LOCAL) else { return Ok(None) };
+    let roots = Roots::load(home);
+    match roots.target(&json!({"root": id})) {
+        Ok(Target::Remote(_)) => {}
+        Ok(Target::Local) => return Ok(None),
+        Err(e) => return Err(refuse_root(e)),
+    }
+    // `Remote` is not `Clone`: take the one the id names out of the loaded set.
+    Ok(roots.remotes.into_iter().find(|r| r.id == id))
+}
+
+fn refuse_root(e: RootError) -> Reply {
+    Reply::error(&e.code, e.to_string())
+}
+
+/// The bytes one call to a remote root moves: what the local Files read in one call, never more than it writes in one call.
+fn chunk_bytes(fs: &Fs) -> usize {
+    fs.settings.read_max_bytes.min(fs.settings.write_max_bytes).max(1) as usize
+}
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+/// `POST /v1/upload?root=<remote>`: chunks into a temp name beside the target, then renamed in.
+fn upload_remote(fs: &Fs, remote: &Remote, path: &str, body: &mut dyn Read, len: u64, overwrite: bool) -> Reply {
+    let max = fs.settings.max_upload_mb.saturating_mul(BYTES_PER_MB);
+    if len > max {
+        return Reply::error("too_large", format!("more than {} MB (fs.maxUploadMb)", fs.settings.max_upload_mb));
+    }
+    let exists = remote.call("os_fs_stat", &json!({"path": path})).is_ok();
+    if exists && !overwrite {
+        return Reply::error("exists", "the target exists; send overwrite=1 to replace it");
+    }
+    let tmp = format!("{path}.upload-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let result = (|| -> Result<(), RootError> {
+        let mut buf = vec![0u8; chunk_bytes(fs)];
+        let (mut sent, mut first) = (0u64, true);
+        while sent < len || first {
+            let want = (len - sent).min(buf.len() as u64) as usize;
+            body.read_exact(&mut buf[..want]).map_err(|_| RootError::new("io", "the upload ended before its Content-Length"))?;
+            remote.call("os_fs_write", &json!({"path": tmp, "data": b64().encode(&buf[..want]), "as": "base64", "overwrite": false, "append": !first}))?;
+            sent += want as u64;
+            first = false;
+        }
+        if exists {
+            remote.call("os_fs_delete", &json!({"path": path}))?;
+        }
+        remote.call("os_fs_rename", &json!({"from": tmp, "to": path}))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Reply::json(http::OK, &json!({"ok": true, "value": {"path": path, "size": len}})),
+        Err(e) => {
+            let _ = remote.call("os_fs_delete", &json!({"path": tmp}));
+            refuse_root(e)
+        }
+    }
+}
+
+/// A remote file as an attachment (read in chunks while it is sent), or a remote folder's entries.
+fn download_remote(req: &Request, fs: &Fs, remote: Remote, rel: &str) -> Reply {
+    let stat = match remote.call("os_fs_stat", &json!({"path": rel})) {
+        Ok(v) => v,
+        Err(e) => return refuse_root(e),
+    };
+    if stat.get("target").and_then(Value::as_str) == Some("dir") || rel.is_empty() {
+        let mut args = json!({"path": rel});
+        if let Some(l) = req.query("limit").and_then(|l| l.parse::<usize>().ok()) {
+            args["limit"] = json!(l);
+        }
+        if let Some(c) = req.query("cursor").and_then(percent_decode) {
+            args["cursor"] = json!(c);
+        }
+        return match remote.call("os_fs_list", &args) {
+            Ok(v) => Reply::json(http::OK, &json!({"ok": true, "value": v})),
+            Err(e) => refuse_root(e),
+        };
+    }
+    let size = stat.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let name = stat.get("name").and_then(Value::as_str).unwrap_or("download").to_string();
+    let reader = RemoteReader { remote, path: rel.to_string(), offset: 0, size, chunk: chunk_bytes(fs), buf: Vec::new(), at: 0 };
+    Reply { status: http::OK, content_type: "application/octet-stream", body: Body::Stream(Box::new(reader), size), headers: Vec::new() }.with_header("Content-Disposition", disposition(&name))
+}
+
+/// Reads a remote file through `os_fs_read` one chunk at a time.
+struct RemoteReader {
+    remote: Remote,
+    path: String,
+    offset: u64,
+    size: u64,
+    chunk: usize,
+    buf: Vec<u8>,
+    at: usize,
+}
+
+impl Read for RemoteReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.at >= self.buf.len() {
+            if self.offset >= self.size {
+                return Ok(0);
+            }
+            let v = self.remote.call("os_fs_read", &json!({"path": self.path, "offset": self.offset, "length": self.chunk, "as": "base64"})).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let data = v.get("data").and_then(Value::as_str).unwrap_or("");
+            self.buf = b64().decode(data).map_err(|e| std::io::Error::other(e.to_string()))?;
+            self.at = 0;
+            if self.buf.is_empty() {
+                return Ok(0);
+            }
+            self.offset += self.buf.len() as u64;
+        }
+        let n = out.len().min(self.buf.len() - self.at);
+        out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }
 

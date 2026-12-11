@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! WEB-7: what the sampler reads from the machine. The parsers are plain functions over text (tested everywhere); the Linux
-//! probe feeds them from `/proc` and the cgroup files, so a container's numbers read against its own limit. Other systems get
-//! [`NullProbe`]: every field `None`, the rest of the telemetry (calls, routes, people) works the same.
+//! probe (Linux and Android) feeds them from `/proc` and the cgroup files, so a container's numbers read against its own limit;
+//! Windows reads the kernel counters (UNIFY-5). Other systems get [`NullProbe`]: every field `None`, the rest of the telemetry (calls, routes, people) works the same.
 
 use super::HostSample;
 
@@ -26,11 +26,16 @@ impl Probe for NullProbe {
 
 /// The probe of this system.
 pub fn system_probe(clock_ticks: u64) -> Box<dyn Probe> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         Box::new(linux::LinuxProbe::new(clock_ticks))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _ = clock_ticks;
+        Box::new(windows::WindowsProbe::new())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     {
         let _ = clock_ticks;
         Box::new(NullProbe)
@@ -120,7 +125,7 @@ pub fn parse_vmrss(text: &str) -> Option<u64> {
     Some(kb.saturating_mul(super::BYTES_PER_KB))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux {
     use super::*;
     use std::collections::HashMap;
@@ -144,16 +149,10 @@ mod linux {
     }
 
     fn disk(home: &Path) -> (Option<u64>, Option<u64>) {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = std::ffi::CString::new(home.as_os_str().as_bytes()) else { return (None, None) };
-        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-            return (None, None);
+        match crate::diskspace::disk_space(home) {
+            Some(d) => (Some(d.total.saturating_sub(d.free)), Some(d.free)),
+            None => (None, None),
         }
-        let frag = s.f_frsize as u64;
-        let total = (s.f_blocks as u64).saturating_mul(frag);
-        let free = (s.f_bavail as u64).saturating_mul(frag);
-        (Some(total.saturating_sub(free)), Some(free))
     }
 
     impl Probe for LinuxProbe {
@@ -212,6 +211,126 @@ mod linux {
             });
             self.pids.insert(pid, (ticks, now));
             Some((cpu, rss, threads, fds))
+        }
+    }
+}
+
+/// UNIFY-5: the Windows probe: memory (`GlobalMemoryStatusEx`), CPU (`GetSystemTimes`), disk of the home, and per process the
+/// working set (`GetProcessMemoryInfo`), CPU time (`GetProcessTimes`) and handle count. Load, steal, network and disk
+/// throughput stay `None` (no cheap equivalent); the rest of the telemetry works the same.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::collections::HashMap;
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{GetProcessHandleCount, GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// A FILETIME is 100 ns units: this many per second.
+    const FILETIME_PER_SEC: f64 = 10_000_000.0;
+
+    pub struct WindowsProbe {
+        cpu: Option<(u64, u64)>,
+        pids: HashMap<u32, (u64, Instant)>,
+    }
+
+    impl WindowsProbe {
+        pub fn new() -> WindowsProbe {
+            WindowsProbe { cpu: None, pids: HashMap::new() }
+        }
+    }
+
+    fn ft(f: &FILETIME) -> u64 {
+        ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
+    }
+
+    impl Probe for WindowsProbe {
+        fn host(&mut self, home: &std::path::Path) -> HostSample {
+            let mut h = HostSample::default();
+            let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+            // SAFETY: three valid out pointers. Kernel time already includes idle time.
+            if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0 {
+                let now = (ft(&kernel) + ft(&user), ft(&idle));
+                if let Some(before) = self.cpu {
+                    let total = now.0.saturating_sub(before.0) as f64;
+                    if total > 0.0 {
+                        let idle = now.1.saturating_sub(before.1) as f64;
+                        h.cpu_pct = Some(((total - idle) / total).clamp(0.0, 1.0) * super::super::PERCENT);
+                    }
+                }
+                self.cpu = Some(now);
+            }
+            // SAFETY: dwLength is set, the struct is a valid out pointer.
+            let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+            m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+                h.mem_used = Some(m.ullTotalPhys.saturating_sub(m.ullAvailPhys));
+                h.mem_avail = Some(m.ullAvailPhys);
+                // The page file holds the commit that does not fit in RAM; its use is what is swap here.
+                let page_total = m.ullTotalPageFile.saturating_sub(m.ullTotalPhys);
+                let page_avail = m.ullAvailPageFile.saturating_sub(m.ullAvailPhys);
+                h.swap_used = Some(page_total.saturating_sub(page_avail));
+            }
+            if let Some(d) = crate::diskspace::disk_space(home) {
+                h.disk_used = Some(d.total.saturating_sub(d.free));
+                h.disk_free = Some(d.free);
+            }
+            h
+        }
+
+        fn process(&mut self, pid: u32) -> Option<(Option<f64>, u64, u32, u32)> {
+            // SAFETY: a limited-query handle, closed below on every path.
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if handle.is_null() {
+                self.pids.remove(&pid);
+                return None;
+            }
+            let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+            // SAFETY: valid handle and out pointers.
+            let times = unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } != 0;
+            let mut mem: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+            mem.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let rss = if unsafe { GetProcessMemoryInfo(handle, &mut mem, mem.cb) } != 0 { mem.WorkingSetSize as u64 } else { 0 };
+            let mut handles = 0u32;
+            let handle_count = if unsafe { GetProcessHandleCount(handle, &mut handles) } != 0 { handles } else { 0 };
+            unsafe { CloseHandle(handle) };
+            if !times {
+                return None;
+            }
+            let ticks = ft(&kernel) + ft(&user);
+            let now = Instant::now();
+            let cpu = self.pids.get(&pid).and_then(|(t0, at)| {
+                let secs = now.duration_since(*at).as_secs_f64();
+                (secs > 0.0).then(|| (ticks.saturating_sub(*t0) as f64 / FILETIME_PER_SEC) / secs * super::super::PERCENT)
+            });
+            self.pids.insert(pid, (ticks, now));
+            // The thread count needs a snapshot of the whole process table; 0 reads as "not told".
+            Some((cpu, rss, 0, handle_count))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_windows_probe_reads_this_machine_and_this_process() {
+            let mut p = WindowsProbe::new();
+            let dir = std::env::temp_dir();
+            let first = p.host(&dir);
+            assert!(first.mem_used.unwrap_or(0) > 0 && first.mem_avail.unwrap_or(0) > 0);
+            assert!(first.disk_free.unwrap_or(0) > 0);
+            let me = std::process::id();
+            let (_, rss, _, handles) = p.process(me).expect("this process is readable");
+            assert!(rss > 0 && handles > 0);
+            assert!(p.process(u32::MAX - 1).is_none());
+            // The second read has a CPU figure.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(p.host(&dir).cpu_pct.is_some());
         }
     }
 }

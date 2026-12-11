@@ -49,20 +49,16 @@ fn home_test_key(paths: &Paths) -> Option<String> {
     from_json.or_else(|| std::fs::read_to_string(paths.test_home_file()).ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// True when `paths` is a home that is NOT the default home (a sandbox / test home). Test-only hooks check this first.
+/// True when `paths` is a test home: one that carries the marker file `test-home` (the same rule on every system), or, where a
+/// default home exists (a desktop or a server), one that is NOT the default home. A phone has no default home folder to compare
+/// with, so only the marker counts there (only `adb shell run-as` on a debuggable build can write it into the app's storage).
 pub fn is_test_home(paths: &Paths) -> bool {
-    // A phone has no "default home" folder to compare with (the home is the app's private storage). A test home there is one that
-    // carries the marker file `test-home`, which only `adb shell run-as` on a debuggable build can write into the app's storage.
-    #[cfg(bos_mobile)]
-    {
-        return paths.test_home_file().is_file();
+    if paths.test_home_file().is_file() {
+        return true;
     }
-    #[cfg(not(bos_mobile))]
-    let Some(default) = Paths::default_home() else { return false };
-    #[cfg(not(bos_mobile))]
     let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']));
-    #[cfg(not(bos_mobile))]
-    return !same(paths.root(), default.root());
+    // A phone's HOME (if set at all) is no default home: only the marker counts there.
+    !cfg!(bos_mobile) && Paths::default_home().is_some_and(|d| !same(paths.root(), d.root()))
 }
 
 /// The refusal text for a failed signature check. A signature made by another key and a file changed after signing are
@@ -188,6 +184,16 @@ mod tests {
     /// A fixture module signed by a fresh key; the test home carries that key in the marker file (or os.json).
     fn home_key_fixture(name: &str, tamper: bool) -> (crate::test_dir::TestDir, Paths, PathBuf, String) {
         fixture(name, tamper, true, "")
+    }
+
+    #[test]
+    fn the_marker_file_makes_a_test_home_on_every_system() {
+        let (_root, paths, _dir, _id) = fixture("marker", false, true, "");
+        // A custom home is a test home by location on a desktop; the marker alone decides on a phone. Here: marker present is always true.
+        std::fs::write(paths.test_home_file(), "key").unwrap();
+        assert!(is_test_home(&paths));
+        std::fs::remove_file(paths.test_home_file()).unwrap();
+        assert_eq!(is_test_home(&paths), !cfg!(bos_mobile) && Paths::default_home().is_some());
     }
 
     #[test]

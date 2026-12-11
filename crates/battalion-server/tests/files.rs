@@ -252,3 +252,54 @@ fn a_person_sees_only_their_own_files_and_a_stranger_nothing() {
     let cur = &sam; // sam still signed in after the refusals
     assert_eq!(cur.get("/v1/files/sams.txt").status, 200);
 }
+
+/// UNIFY-5: a remote root (`fs.roots`, a real bos-fs-service in this process) is reached with `root=<id>` on both routes.
+#[test]
+fn a_remote_root_uploads_and_downloads_byte_equal_through_the_same_routes() {
+    const TOKEN: &str = "unify5-remote-token-0123456789abcdef0123";
+    let d = tempfile::tempdir().unwrap();
+    let cfg = bos_fs_service::Config {
+        root: d.path().join("nas-data"),
+        label: "nas".into(),
+        token: TOKEN.into(),
+        origins: vec![],
+        settings: serde_json::from_value(json!({})).unwrap(),
+        bind: "127.0.0.1:0".into(),
+        max_conns: 8,
+    };
+    let (svc, _server) = bos_fs_service::start(&cfg).unwrap();
+    let paths = home(d.path(), 8);
+    std::fs::write(paths.root().join("nas.token"), TOKEN).unwrap();
+    let mut doc: Value = battalion_host::store::read_json(&paths.os_json()).unwrap().unwrap();
+    doc["fs"]["roots"] = json!([{"id": "nas", "label": "Home NAS", "url": format!("http://{svc}"), "tokenFile": "nas.token"}]);
+    battalion_host::store::write_json(&paths.os_json(), &doc).unwrap();
+    let gw = Gateway::start(shell_on(&paths), WebSettings { listen: "127.0.0.1:0".into(), ..WebSettings::default() }, true).unwrap();
+    let owner = Browser::sign_in(gw.addr(), "owner", OWNER_PW);
+    // Bigger than one chunk (the local read limit is 4 MB), so the chunk loops run more than once.
+    let data = blob(5 * 1024 * 1024 + 123);
+    let up = |path: &str, overwrite: bool, bytes: &[u8]| {
+        let q = format!("/v1/upload?root=nas&path={path}{}", if overwrite { "&overwrite=1" } else { "" });
+        let h = [("Origin", format!("http://{}", gw.addr())), ("Cookie", format!("bos_sid={}", owner.sid)), ("X-BOS-CSRF", owner.csrf.clone()), ("Content-Type", "application/octet-stream".into()), ("Content-Length", bytes.len().to_string())];
+        raw(gw.addr(), "POST", &q, &h, bytes)
+    };
+    let first = up("big.bin", false, &data);
+    assert_eq!(first.status, 200, "{}", first.head);
+    // It is on the remote root, not in the person's own Files.
+    assert!(d.path().join("nas-data").join("big.bin").is_file());
+    assert_eq!(owner.get("/v1/files/big.bin").status, 404);
+    let down = owner.get("/v1/files/big.bin?root=nas");
+    assert_eq!(down.status, 200, "{}", down.head);
+    assert_eq!(down.body, data, "the remote download is byte-equal");
+    assert!(down.header("Content-Disposition").unwrap().starts_with("attachment; filename=\"big.bin\""));
+    // The folder listing of the remote root, no temp file left behind.
+    let list = owner.get("/v1/files/?root=nas");
+    let names: Vec<String> = list.json()["value"]["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["big.bin".to_string()]);
+    // overwrite rules and an unknown root
+    assert_eq!(up("big.bin", false, b"x").code().as_deref(), Some("exists"));
+    assert_eq!(up("big.bin", true, b"x").status, 200);
+    assert_eq!(owner.get("/v1/files/big.bin?root=nas").body, b"x");
+    assert_eq!(owner.get("/v1/files/big.bin?root=ghost").code().as_deref(), Some("no_root"));
+    // the token is never in an answer
+    assert!(!String::from_utf8_lossy(&down.body[..64]).contains(TOKEN));
+}
