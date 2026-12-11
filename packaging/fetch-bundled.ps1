@@ -22,7 +22,7 @@ param(
     [ValidateSet('auto', 'release', 'build')][string]$Route = 'auto',
     [string]$PublicKey,
     [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "bos-bundled-$PID"),
-    [ValidateSet('windows-x86_64', 'android-aarch64')][string]$Platform = 'windows-x86_64'
+    [ValidateSet('windows-x86_64', 'android-aarch64', 'linux-x86_64')][string]$Platform = 'windows-x86_64'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

@@ -7,6 +7,7 @@ pub mod apps;
 mod files;
 pub mod firstrun;
 pub mod gateway;
+pub mod homeversion;
 pub mod http;
 #[cfg(feature = "load")]
 pub mod load;

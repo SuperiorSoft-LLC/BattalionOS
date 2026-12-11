@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MPL-2.0
+# WEB-8 (docs/web-version.md section 4): the bos-server image. Build from the repo root:
+#   docker build -f packaging/server/Dockerfile -t bos-server:dev .
+# Bundled apps: run `pwsh packaging/fetch-bundled.ps1 -Platform linux-x86_64 -OutDir packaging/server/bundled` first (signed
+# with the OS key outside the image build). The verify stage checks every package against the OS public key and that every app
+# of packaging/bundled-apps.json is there; a build without them fails, unless --build-arg ALLOW_NO_BUNDLED=1 (a dev image).
+ARG NODE_IMAGE=node:22-slim
+ARG RUST_IMAGE=rust:1-bookworm
+ARG RUNTIME_IMAGE=debian:bookworm-slim
+
+FROM ${NODE_IMAGE} AS ui
+WORKDIR /src/crates/battalion-desktop/ui
+RUN corepack enable
+COPY crates/battalion-desktop/ui/ ./
+# the web entry imports packages outside the ui root (the kit's frame transport)
+COPY packages/ /src/packages/
+RUN pnpm install --frozen-lockfile && pnpm exec vite build --mode web
+
+FROM ${RUST_IMAGE} AS build
+WORKDIR /src
+COPY . .
+ARG FEATURES=""
+RUN cargo build --release -p battalion-server --locked ${FEATURES:+--features $FEATURES}
+
+FROM ${NODE_IMAGE} AS verify
+ARG ALLOW_NO_BUNDLED=0
+WORKDIR /v
+COPY packaging/verify-minisig.mjs packaging/bundled-apps.json ./
+COPY crates/battalion-desktop/tauri.conf.json ./tauri.conf.json
+# the context's bundled/ folder may hold only a .gitkeep; the glob copy never fails on an empty folder
+COPY packaging/server/bundled/ ./bundled/
+RUN node -e ' \
+  const fs=require("fs"),{execFileSync}=require("child_process"); \
+  const key=JSON.parse(fs.readFileSync("tauri.conf.json","utf8")).plugins.updater.pubkey; \
+  const apps=JSON.parse(fs.readFileSync("bundled-apps.json","utf8")).apps; \
+  const files=fs.readdirSync("bundled").filter(f=>f.endsWith(".bosapp")); \
+  if(process.env.ALLOW_NO_BUNDLED==="1"&&files.length===0){console.log("DEV IMAGE: no bundled apps");process.exit(0)} \
+  for(const a of apps){ \
+    const m=files.filter(f=>f.startsWith(a.id+"-")&&f.endsWith("-linux-x86_64.bosapp")); \
+    if(m.length!==1){console.error(a.id+": expected one linux-x86_64 package, found "+m.length);process.exit(1)} \
+  } \
+  for(const f of files){ \
+    execFileSync("node",["verify-minisig.mjs","bundled/"+f,key],{stdio:"inherit"}); \
+    if(!fs.existsSync("bundled/"+f+".minisig")){console.error(f+": no .minisig");process.exit(1)} \
+    console.log("verified "+f) \
+  }' 
+
+FROM ${RUNTIME_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin bos \
+    && mkdir -p /data /usr/share/bos/ui /usr/share/bos/bundled && chown bos:bos /data
+COPY --from=build /src/target/release/bos-server /usr/local/bin/bos-server
+COPY --from=ui /src/crates/battalion-desktop/ui/dist-web/ /usr/share/bos/ui/
+COPY --from=verify /v/bundled/ /usr/share/bos/bundled/
+ENV BATTALION_HOME=/data
+VOLUME /data
+USER bos
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8080/v1/health || exit 1
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/bos-server", "--listen", "0.0.0.0:8080", "--web-root", "/usr/share/bos/ui"]

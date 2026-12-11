@@ -2,7 +2,7 @@
 //! `bos-server [--home <dir>] [--listen <addr>]`: the OS core with no window, serving `/v1` (see the crate doc).
 //!
 //! The home is `--home`, else `BATTALION_HOME` (the volume, `/data` in the image). One server per home: a second start on the
-//! same home is refused. `--listen` replaces os.json `web.listen` for this start.
+//! same home is refused. `--listen` replaces os.json `web.listen` and `--web-root` os.json `web.root` for this start (the image passes both).
 //!
 //! WEB-3, first run (doc 3.5): when the owner has no sign-in method, `BOS_OWNER_PASSWORD_FILE` sets their password, or, with
 //! `--first-run` (or os.json `web.firstRunSetup`), a one-time setup token is written and the server waits for it.
@@ -28,14 +28,16 @@ fn run() -> Result<(), String> {
     let mut home: Option<String> = None;
     let mut listen: Option<String> = None;
     let mut first_run = false;
+    let mut web_root: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--home" => home = Some(args.next().ok_or("--home needs a folder")?),
             "--listen" => listen = Some(args.next().ok_or("--listen needs an address")?),
+            "--web-root" => web_root = Some(args.next().ok_or("--web-root needs a folder")?),
             "--first-run" => first_run = true,
             "-h" | "--help" => {
-                println!("bos-server [--home <dir>] [--listen <addr>] [--first-run]\nbos-server load --users <n> --duration <30s|10m|2h> [--home <dir>]   (a build with --features load)");
+                println!("bos-server [--home <dir>] [--listen <addr>] [--web-root <dir>] [--first-run]\nbos-server load --users <n> --duration <30s|10m|2h> [--home <dir>]   (a build with --features load)");
                 return Ok(());
             }
             other => return Err(format!("unknown argument '{other}' (bos-server --help)")),
@@ -44,11 +46,16 @@ fn run() -> Result<(), String> {
     let home = home.or_else(|| std::env::var("BATTALION_HOME").ok().filter(|h| !h.trim().is_empty())).ok_or("name the home: --home <dir> or BATTALION_HOME")?;
     let paths = battalion_host::Paths::new(home);
     paths.ensure().map_err(|e| format!("the home cannot be prepared: {e}"))?;
+    // WEB-8: an older server refuses a newer home (state/home-version) before it touches anything.
+    battalion_server::homeversion::guard(&paths.state_dir().join("home-version"), battalion_server::OS_VERSION)?;
     // One OS per home: the lock is held for the life of the process (the OS releases it when the process ends).
     let _one = hold_home(&paths)?;
     let mut settings = WebSettings::load(&paths);
     if let Some(l) = listen {
         settings.listen = l;
+    }
+    if let Some(r) = web_root {
+        settings.root = r;
     }
     let pw_file = std::env::var(battalion_server::firstrun::OWNER_PASSWORD_FILE).ok();
     battalion_server::firstrun::prepare(&paths, first_run || settings.first_run_setup, pw_file.as_deref(), settings.token_bytes)?;
