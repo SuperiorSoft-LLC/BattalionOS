@@ -372,6 +372,13 @@ Every ticket: BattalionOS repo, its own branch off `web-series`, scoped tests on
   Linux/macOS; Linux `.desktop` shortcuts; `session_lock` stays Windows (Q6).
 - Done when: a CI `cargo check` on `macos-latest` and a Linux desktop build pass; a unit test proves `final_path` follows the handle.
 - Tests: `battalion-fs` tests (escape/link), `paths` tests, `instance` tests (Linux CI).
+- Done (ticket UNIFY-6): `paths::default_home_for` (pure, per OS; Windows unchanged; macOS `~/Library/Application Support/BattalionOS`,
+  no migration since no mac home exists); `final_path` via `fcntl(F_GETPATH)` on macOS/iOS and `/proc/self/fd` on Android too (a test
+  proves it follows a moved handle); the unix single-instance guard: `<home>/instance.lock` held for the desktop's life plus a local
+  socket (`<home>/run/instance.sock`, or `$XDG_RUNTIME_DIR`/temp when too long) carrying the same NUL payload and busy/ack answer as
+  Windows; no answer means a refusal with a message (nothing is ended off Windows).
+- Left out (the ticket named only home path, single instance and `final_path`): `recycle` via `trash` on Linux/macOS, Linux `.desktop`
+  shortcuts, and a page probe before "ack" on macOS/Linux (they ack once the window is shown).
 
 **UNIFY-7: one OS-update state machine** (risk: high; it can brick updates)
 - Steps: 2.2. `battalion_host::osupdate` with the platform feed keys, `ShellHooks::install_os_update`, Android

@@ -8,7 +8,7 @@ scripts, `:`-separated PATH values, `profile.d` snippets. Windows and macOS are 
 
 ## Layout
 
-Everything is relative to the OS home `<home>` (`~/.local/share/BattalionOS` on Linux, `%LOCALAPPDATA%\SuperiorSoft\BattalionOS`
+Everything is relative to the OS home `<home>` (`~/.local/share/BattalionOS` on Linux, `~/Library/Application Support/BattalionOS` on macOS, `%LOCALAPPDATA%\SuperiorSoft\BattalionOS`
 on Windows, or `BATTALION_HOME`), so it moves with it. Names are lower case, without spaces.
 
 ```text

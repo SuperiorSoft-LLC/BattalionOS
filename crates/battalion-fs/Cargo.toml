@@ -18,3 +18,7 @@ tempfile = "3"
 [target.'cfg(windows)'.dependencies]
 # FS-API-1: the final path (FS-API-2: + the recycle bin, SHFileOperationW) of an open handle (GetFinalPathNameByHandleW), the TOCTOU-safe root check.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# UNIFY-6: fcntl(F_GETPATH), the final path of an open descriptor (the TOCTOU-safe root check, as on Windows and Linux).
+libc = "0.2"

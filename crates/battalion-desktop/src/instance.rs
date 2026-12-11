@@ -17,6 +17,11 @@
 //!    start goes on as the first instance. A mutex held by a program in another folder is reported in a message, not killed.
 //!
 //! The nonce, the event names and the decision are pure and tested; the Windows calls are below them.
+//!
+//! UNIFY-6, macOS and Linux: the same hand-off without the Windows objects. The running desktop holds `<home>/instance.lock` for
+//! its life and listens on a local socket ([`socket_path`]); a second start that finds the lock held sends its command line there
+//! (the same NUL payload, plus `--bos-handoff <nonce>`) and waits for one byte back: `b` busy, `a` its window is shown. No answer
+//! in time: the start is refused with a message (a held lock means the first process is alive; nothing is ended off Windows).
 
 use std::time::Duration;
 
@@ -84,12 +89,63 @@ pub fn instance_id(identifier: &str, home: &std::path::Path, default_home: Optio
     if default_home.is_some_and(|d| norm(d) == h) {
         return identifier.to_string();
     }
+    format!("{identifier}.h{:08x}", fnv32(&h))
+}
+
+/// FNV-1a 64 of `s`, folded to 32 bits (stable across runs and builds).
+fn fnv32(s: &str) -> u32 {
     let mut x: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in h.bytes() {
+    for b in s.bytes() {
         x ^= b as u64;
         x = x.wrapping_mul(0x0100_0000_01b3);
     }
-    format!("{identifier}.h{:08x}", (x >> 32) as u32 ^ x as u32)
+    (x >> 32) as u32 ^ x as u32
+}
+
+/// UNIFY-6: the longest socket path every unix takes (macOS `sun_path` is 104 bytes with its NUL; Linux 108).
+pub const MAX_SOCKET_PATH: usize = 103;
+/// UNIFY-6: the largest hand-off payload the running desktop reads (a command line; anything longer is dropped).
+pub const MAX_HANDOFF_BYTES: usize = 64 * 1024;
+/// UNIFY-6: how long the running desktop waits for a connected start to finish sending its command line.
+pub const HANDOFF_READ_MS: u64 = 2_000;
+/// UNIFY-6: hand-offs whose "ack" is still owed; the oldest is dropped beyond this (its start times out on its own).
+pub const MAX_PENDING_HANDOFFS: usize = 16;
+
+/// UNIFY-6: the hand-off socket of a home on macOS and Linux: `<home>/run/instance.sock`, or, when that path is too long for a
+/// socket, `<tmp>/bos-<8 hex of the home>.sock` (`tmp` = `$XDG_RUNTIME_DIR`, else the temp folder). Pure.
+pub fn socket_path(home: &std::path::Path, tmp: &std::path::Path) -> std::path::PathBuf {
+    let p = home.join("run").join("instance.sock");
+    if p.as_os_str().len() <= MAX_SOCKET_PATH {
+        return p;
+    }
+    let h = home.to_string_lossy().replace('\\', "/");
+    tmp.join(format!("bos-{:08x}.sock", fnv32(h.trim_end_matches('/'))))
+}
+
+/// UNIFY-6: the byte the running desktop answers a waiting start with, and back.
+pub fn signal_byte(s: Signal) -> u8 {
+    match s {
+        Signal::Busy => b'b',
+        Signal::Ack => b'a',
+    }
+}
+pub fn signal_of(b: u8) -> Option<Signal> {
+    match b {
+        b'b' => Some(Signal::Busy),
+        b'a' => Some(Signal::Ack),
+        _ => None,
+    }
+}
+
+/// UNIFY-6: a hand-off payload ([`copydata_payload`]) read back: the cwd and the arguments. `None` when it is not UTF-8 or empty.
+pub fn parse_payload(bytes: &[u8]) -> Option<(String, Vec<String>)> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    if s.is_empty() {
+        return None;
+    }
+    let mut it = s.split('\0');
+    let cwd = it.next()?.to_string();
+    Some((cwd, it.map(str::to_string).collect()))
 }
 
 /// The single-instance plugin's names (tauri-plugin-single-instance 2.x on Windows, without its `semver` feature).
@@ -214,7 +270,7 @@ mod win {
 
     /// Hand over to the first instance, or take over from a stale one. `exe` is this program file; `args` the full command
     /// line (program first), as the single-instance plugin would send it.
-    pub fn guard(identifier: &str, s: &battalion_host::boot::LaunchSettings, exe: &Path, args: &[String]) -> Outcome {
+    pub fn guard(identifier: &str, s: &battalion_host::boot::LaunchSettings, exe: &Path, args: &[String], _home: &battalion_host::Paths) -> Outcome {
         if s.handoff_timeout_ms == 0 || !first_instance_runs(identifier) {
             return Outcome::Primary;
         }
@@ -329,7 +385,8 @@ mod win {
             let id = format!("org.battalionos.test.none.{}", std::process::id());
             assert!(!first_instance_runs(&id));
             let s = battalion_host::boot::LaunchSettings::default();
-            assert_eq!(guard(&id, &s, &std::env::current_exe().unwrap(), &[]), Outcome::Primary);
+            let home = tempfile::Builder::new().prefix("bos-inst-").tempdir().unwrap();
+            assert_eq!(guard(&id, &s, &std::env::current_exe().unwrap(), &[], &battalion_host::Paths::new(home.path())), Outcome::Primary);
         }
     }
 }
@@ -337,19 +394,205 @@ mod win {
 #[cfg(windows)]
 pub use win::{first_instance_runs, guard, refuse_box, signal};
 
-/// Not Windows: the single-instance plugin's own behaviour (no hand-off check yet).
-#[cfg(not(windows))]
-pub fn guard(_identifier: &str, _s: &battalion_host::boot::LaunchSettings, _exe: &std::path::Path, _args: &[String]) -> Outcome {
+#[cfg(windows)]
+/// Windows answers hand-offs through the single-instance plugin's own window message.
+pub fn listen(_on_start: impl Fn(Vec<String>) + Send + 'static) {}
+
+/// UNIFY-6: macOS and Linux (see the module text).
+#[cfg(all(unix, not(bos_mobile)))]
+mod nix {
+    use super::*;
+    use battalion_host::{oslog, process, Lock, LockError};
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    static HELD: Mutex<Option<Lock>> = Mutex::new(None);
+    static LISTENER: Mutex<Option<UnixListener>> = Mutex::new(None);
+    static PENDING: Mutex<Vec<(String, UnixStream)>> = Mutex::new(Vec::new());
+
+    fn tmp_dir() -> PathBuf {
+        std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+    }
+
+    /// The first start on a home takes its lock and opens the socket; a later one hands over to it.
+    pub fn guard(_identifier: &str, s: &battalion_host::boot::LaunchSettings, _exe: &Path, args: &[String], home: &battalion_host::Paths) -> Outcome {
+        if s.handoff_timeout_ms == 0 {
+            return Outcome::Primary;
+        }
+        let sock = socket_path(home.root(), &tmp_dir());
+        match Lock::try_acquire(&home.instance_lock()) {
+            Ok(lock) => {
+                *HELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(lock);
+                // This process holds the lock, so a socket file left there is from a run that died: replace it.
+                let _ = std::fs::remove_file(&sock);
+                if let Some(d) = sock.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                match UnixListener::bind(&sock) {
+                    Ok(l) => {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+                        *LISTENER.lock().unwrap_or_else(|p| p.into_inner()) = Some(l);
+                    }
+                    Err(e) => oslog::line(format!("start: hand-off socket {} not opened ({e}); a second start will be refused, not handed over", sock.display())),
+                }
+                Outcome::Primary
+            }
+            Err(LockError::Io(e)) => {
+                oslog::line(format!("start: single-instance lock not taken ({e}); starting without the hand-off"));
+                Outcome::Primary
+            }
+            Err(LockError::Busy) => hand_over(s, args, &sock),
+        }
+    }
+
+    fn hand_over(s: &battalion_host::boot::LaunchSettings, args: &[String], sock: &Path) -> Outcome {
+        let t0 = Instant::now();
+        let refused = |why: &str| {
+            Outcome::Refused(format!("BattalionOS is already running on this home but {why}. Close it (or end it in your system monitor), then open BattalionOS again."))
+        };
+        let Ok(nonce) = process::random_token() else {
+            return refused("no OS random source was there for the hand-off");
+        };
+        oslog::line("start: BattalionOS already runs on this home; handing this start over and waiting for its window");
+        let mut line: Vec<String> = args.to_vec();
+        line.push(HANDOFF_ARG.into());
+        line.push(nonce);
+        let cwd = std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned();
+        let payload = copydata_payload(&cwd, &line);
+        // The first instance may still be starting: its socket appears once its lock is taken.
+        let mut stream = loop {
+            match UnixStream::connect(sock) {
+                Ok(st) => break Some(st),
+                Err(_) if t0.elapsed() < deadline(s.handoff_timeout_ms, 0, false) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    oslog::line(format!("start: the running BattalionOS does not take the hand-off at {} ({e})", sock.display()));
+                    break None;
+                }
+            }
+        };
+        let mut was_busy = false;
+        if let Some(st) = stream.as_mut() {
+            if st.write_all(&payload).and_then(|_| st.shutdown(std::net::Shutdown::Write)).is_ok() {
+                loop {
+                    let left = deadline(s.handoff_timeout_ms, s.handoff_rebuild_ms, was_busy).saturating_sub(t0.elapsed());
+                    if left.is_zero() || st.set_read_timeout(Some(left)).is_err() {
+                        break;
+                    }
+                    let mut b = [0u8; 1];
+                    match st.read(&mut b) {
+                        Ok(1) => match signal_of(b[0]) {
+                            Some(Signal::Ack) => {
+                                oslog::line(format!("start: handed over in {} ms; the running BattalionOS shows its window", t0.elapsed().as_millis()));
+                                return Outcome::HandedOff;
+                            }
+                            Some(Signal::Busy) => was_busy = true,
+                            None => {}
+                        },
+                        _ => break, // closed, timed out or failed
+                    }
+                }
+            }
+        }
+        oslog::line(format!("start: no working window after {} ms (alive: {was_busy}); refusing this start", t0.elapsed().as_millis()));
+        refused(&format!("did not show its window within {} s", deadline(s.handoff_timeout_ms, s.handoff_rebuild_ms, was_busy).as_secs()))
+    }
+
+    /// The running desktop: read each hand-off and give its arguments to `on_start` (the same callback Tauri's single-instance
+    /// hand-off calls). The connection is kept, by nonce, until [`signal`] answers it.
+    pub fn listen(on_start: impl Fn(Vec<String>) + Send + 'static) {
+        let Some(l) = LISTENER.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut st) = conn else { continue };
+                let _ = st.set_read_timeout(Some(Duration::from_millis(HANDOFF_READ_MS)));
+                let mut buf = Vec::new();
+                if (&mut st).take(MAX_HANDOFF_BYTES as u64 + 1).read_to_end(&mut buf).is_err() || buf.len() > MAX_HANDOFF_BYTES {
+                    oslog::line("hand-off: a start's command line was not read (too long, or it stopped sending)");
+                    continue;
+                }
+                let Some((_cwd, args)) = parse_payload(&buf) else { continue };
+                if let Some(n) = handoff_nonce(&args) {
+                    let mut p = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+                    if p.len() >= MAX_PENDING_HANDOFFS {
+                        p.remove(0);
+                    }
+                    p.push((n, st));
+                }
+                on_start(args);
+            }
+        });
+    }
+
+    /// Answer the start waiting with `nonce`; `false` when none waits (or it went).
+    pub fn signal(_identifier: &str, nonce: &str, s: Signal) -> bool {
+        let mut p = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(i) = p.iter().position(|(n, _)| n == nonce) else { return false };
+        let ok = (&p[i].1).write_all(&[signal_byte(s)]).is_ok();
+        if s == Signal::Ack || !ok {
+            p.remove(i);
+        }
+        ok
+    }
+
+    /// Tell the person why this start ends without a window: the OS log and stderr always, a message box with the GUI.
+    pub fn refuse_box(text: &str) {
+        eprintln!("{text}");
+        #[cfg(feature = "gui")]
+        let _ = rfd::MessageDialog::new().set_title("BattalionOS").set_description(text).set_level(rfd::MessageLevel::Warning).show();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_second_start_on_one_home_is_handed_over_and_answered() {
+            let t = tempfile::Builder::new().prefix("bos-inst-").tempdir().unwrap();
+            let home = battalion_host::Paths::new(t.path());
+            let s = battalion_host::boot::LaunchSettings::default();
+            let exe = std::env::current_exe().unwrap();
+            assert_eq!(guard("x", &s, &exe, &[], &home), Outcome::Primary, "the first start on the home");
+            let (tx, rx) = std::sync::mpsc::channel();
+            listen(move |args| {
+                let n = handoff_nonce(&args).unwrap();
+                assert!(signal("x", &n, Signal::Busy));
+                assert!(signal("x", &n, Signal::Ack));
+                assert!(!signal("x", &n, Signal::Ack), "answered once");
+                tx.send(args).unwrap();
+            });
+            // A second start from another process would find the lock held; here the hand-off itself is driven.
+            let sock = socket_path(home.root(), &tmp_dir());
+            assert_eq!(hand_over(&s, &["bos".into(), "--open".into(), "a".into()], &sock), Outcome::HandedOff);
+            let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(&got[..3], &["bos".to_string(), "--open".into(), "a".into()]);
+            let short = battalion_host::boot::LaunchSettings { handoff_timeout_ms: 200, handoff_rebuild_ms: 0, ..Default::default() };
+            assert!(matches!(hand_over(&short, &[], &t.path().join("none.sock")), Outcome::Refused(_)), "nobody listens: refused");
+        }
+    }
+}
+
+#[cfg(all(unix, not(bos_mobile)))]
+pub use nix::{guard, listen, refuse_box, signal};
+
+/// A phone (and anything not Windows or desktop unix): the system owns single instance.
+#[cfg(not(any(windows, all(unix, not(bos_mobile)))))]
+pub fn guard(_identifier: &str, _s: &battalion_host::boot::LaunchSettings, _exe: &std::path::Path, _args: &[String], _home: &battalion_host::Paths) -> Outcome {
     Outcome::Primary
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(unix, not(bos_mobile)))))]
 pub fn signal(_identifier: &str, _nonce: &str, _s: Signal) -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(unix, not(bos_mobile)))))]
 pub fn refuse_box(text: &str) {
     eprintln!("{text}");
 }
+#[cfg(not(any(windows, all(unix, not(bos_mobile)))))]
+pub fn listen(_on_start: impl Fn(Vec<String>) + Send + 'static) {}
 
 /// The first instance's side, GUI: once the desktop window is shown, ask its page to run a script; when the answer comes back
 /// the renderer is alive and the waiting start is told `Ack`. No answer within `probe_ms`: the window is destroyed and built
@@ -460,6 +703,27 @@ mod tests {
             assert_eq!(sand, instance_id("org.battalionos.desktop", Path::new("d:/SANDBOX/os"), Some(def)), "case and slashes fold on Windows");
             assert_eq!(instance_id("org.battalionos.desktop", Path::new("c:/users/user/appdata/local/superiorsoft/battalionos/"), Some(def)), "org.battalionos.desktop");
         }
+    }
+
+    #[test]
+    fn unix_hand_off_socket_payload_and_answers() {
+        use std::path::Path;
+        // UNIFY-6: pure parts of the macOS/Linux hand-off, checked on any machine.
+        let short = Path::new("/home/u/.local/share/BattalionOS");
+        assert_eq!(socket_path(short, Path::new("/run/user/1000")), short.join("run").join("instance.sock"));
+        let long = Path::new("/Users/someone/Library/Application Support/BattalionOS-sandboxes/a-very-long-sandbox-folder-name/os");
+        let p = socket_path(long, Path::new("/tmp"));
+        assert!(p.starts_with("/tmp") && p.as_os_str().len() <= MAX_SOCKET_PATH, "{}", p.display());
+        assert_eq!(p, socket_path(Path::new(&format!("{}/", long.display())), Path::new("/tmp")), "a trailing slash is the same home");
+        assert_ne!(p, socket_path(&long.join("x"), Path::new("/tmp")), "two homes, two sockets");
+        let line = s(&["bos", "--open", "demo-app", HANDOFF_ARG, "Abc12345"]);
+        assert_eq!(parse_payload(&copydata_payload("/w", &line)), Some(("/w".into(), line.clone())));
+        assert_eq!(parse_payload(b""), None);
+        assert_eq!(parse_payload(&[0xff, 0xfe]), None);
+        for sig in [Signal::Busy, Signal::Ack] {
+            assert_eq!(signal_of(signal_byte(sig)), Some(sig));
+        }
+        assert_eq!(signal_of(b'x'), None);
     }
 
     #[test]

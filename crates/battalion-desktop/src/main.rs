@@ -56,7 +56,7 @@ fn main() {
     // BOS-P0-1: a second start hands over to the running OS and checks it shows a working window; a stale one is ended (this
     // program file only) and this start goes on as the first. Before anything of the OS is opened.
     let launch = boot::LaunchSettings::load(&paths);
-    match instance::guard(&identifier, &launch, &exe, &full_argv) {
+    match instance::guard(&identifier, &launch, &exe, &full_argv, &paths) {
         instance::Outcome::Primary => {}
         instance::Outcome::TookOver { killed } => oslog::line(format!("start: took over from a stale BattalionOS ({killed:?})")),
         instance::Outcome::HandedOff => std::process::exit(0),
@@ -113,6 +113,34 @@ fn main() {
     let healthy_after = std::time::Duration::from_millis(launch.healthy_after_ms);
     let (health_paths, exit_paths) = (boot_paths.clone(), boot_paths.clone());
     let page_loaded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // UNIFY-6: one answer to a second start, whether the single-instance plugin or the macOS/Linux hand-off socket brought it.
+    let second_start = std::sync::Arc::new(move |app: &tauri::AppHandle, args: Vec<String>| {
+        let nonce = instance::handoff_nonce(&args);
+        if let Some(n) = &nonce {
+            if instance::busy_on_handoff(app.get_webview_window(battalion_desktop::access::MAIN).is_some()) {
+                instance::signal(&handoff_id, n, instance::Signal::Busy);
+            }
+        }
+        let id = handoff_id.clone();
+        battalion_desktop::front::bring_main_to_front_then(app, move |a| {
+            #[cfg(windows)]
+            if let Some(n) = nonce {
+                instance::ack_when_alive(a, id, n, probe_ms, true);
+            }
+            // UNIFY-6: macOS/Linux have no page probe yet: the window is shown, so the waiting start is told "ack".
+            #[cfg(not(windows))]
+            if let Some(n) = nonce {
+                instance::signal(&id, &n, instance::Signal::Ack);
+            }
+            #[cfg(not(windows))]
+            let _ = a;
+        });
+        if let Some(id) = battalion_desktop::launch::open_request(&args[args.len().min(1)..]) {
+            *app.state::<Host>().open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
+            let _ = tauri::Emitter::emit(app, battalion_desktop::events::OPEN_REQUEST, ());
+        }
+    });
+    let from_tauri = second_start.clone();
     // UNIFY-4: the plugins this platform's native steps need (none on the desktop; the call keeps one setup for both programs).
     let app = battalion_desktop::boot::native_plugins(tauri::Builder::default())
         // Single instance: a second launch focuses the first one's main window.
@@ -120,27 +148,7 @@ fn main() {
         // BOS-P0-1: a start that waits (`--bos-handoff <nonce>`) is told "ack" once the window is shown and its page answered.
         // BOS-P0-2: "busy" (which gives it `handoffRebuildMs` more) only when the desktop window must be built first (it was
         // destroyed by "Run OS in background"); a window that exists answers within `handoffTimeoutMs` or is taken over.
-        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
-            let nonce = instance::handoff_nonce(&args);
-            if let Some(n) = &nonce {
-                if instance::busy_on_handoff(app.get_webview_window(battalion_desktop::access::MAIN).is_some()) {
-                    instance::signal(&handoff_id, n, instance::Signal::Busy);
-                }
-            }
-            let id = handoff_id.clone();
-            battalion_desktop::front::bring_main_to_front_then(app, move |a| {
-                #[cfg(windows)]
-                if let Some(n) = nonce {
-                    instance::ack_when_alive(a, id, n, probe_ms, true);
-                }
-                #[cfg(not(windows))]
-                let _ = (a, id, nonce);
-            });
-            if let Some(id) = battalion_desktop::launch::open_request(&args[args.len().min(1)..]) {
-                *app.state::<Host>().open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
-                let _ = tauri::Emitter::emit(app, battalion_desktop::events::OPEN_REQUEST, ());
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| from_tauri(app, args)))
         // BOS-P0-1: the start is healthy once the desktop page has loaded and the OS ran on for `launch.healthyAfterMs`.
         .on_page_load(move |webview, payload| {
             if webview.label() != battalion_desktop::access::MAIN || !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -188,6 +196,11 @@ fn main() {
             oslog::line(format!("start: the OS could not be built: {e}"));
             panic!("build battalion-desktop: {e}")
         });
+    // UNIFY-6: macOS/Linux hand-offs (a no-op on Windows, where Tauri's single-instance window message brings them).
+    {
+        let handle = app.handle().clone();
+        instance::listen(move |args| second_start(&handle, args));
+    }
     app.run(move |handle, ev| match ev {
         // No window left is not an exit: the OS runs on for its apps until Exit.
         tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),

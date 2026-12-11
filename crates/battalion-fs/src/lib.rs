@@ -408,13 +408,30 @@ fn final_path(f: &File, _p: &Path) -> io::Result<PathBuf> {
     }
 }
 
-#[cfg(target_os = "linux")]
+// UNIFY-6: Android (a phone that is not iOS) has the same `/proc/self/fd` as Linux (it used to fall back to `canonicalize`).
+#[cfg(any(target_os = "linux", all(bos_mobile, not(target_os = "ios"))))]
 fn final_path(f: &File, _p: &Path) -> io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
     std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd()))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// UNIFY-6: macOS and iOS ask the kernel for the path of the open descriptor (`fcntl(F_GETPATH)`), so the root check follows the
+/// handle, not the path (`canonicalize(p)` would resolve the path again: a TOCTOU gap in the escape check).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn final_path(f: &File, _p: &Path) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the descriptor is open for the life of `f`; F_GETPATH writes at most MAXPATHLEN (= PATH_MAX) bytes, NUL included.
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
+}
+
+/// Anything else (no handle query known): the path, resolved again.
+#[cfg(not(any(windows, target_os = "linux", bos_mobile, target_os = "macos")))]
 fn final_path(_f: &File, p: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(p)
 }
@@ -1145,6 +1162,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn final_path_follows_the_open_handle_not_the_path() {
+        // UNIFY-6: the root check resolves the OPEN handle. A file moved after it was opened reports its new place; a check
+        // that resolved the path again would see the old name (gone, or by then a different file or a link).
+        let t = tempfile::Builder::new().prefix("bos-fpath-").tempdir().unwrap();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        std::fs::write(&a, "x").unwrap();
+        let f = open_any(&a).unwrap();
+        std::fs::rename(&a, &b).unwrap();
+        assert_eq!(final_path(&f, &a).unwrap(), std::fs::canonicalize(&b).unwrap(), "the handle's place after the move");
+        // A new file at the old name is not where the handle points.
+        std::fs::write(&a, "y").unwrap();
+        assert_ne!(final_path(&f, &a).unwrap(), std::fs::canonicalize(&a).unwrap());
+    }
 
     #[test]
     fn device_names_whatever_the_case_or_extension() {

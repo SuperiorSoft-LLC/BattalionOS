@@ -36,6 +36,29 @@ impl std::fmt::Display for BadAppId {
 }
 impl std::error::Error for BadAppId {}
 
+/// UNIFY-6: which convention [`default_home_for`] follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeOs {
+    /// `base` = `%LOCALAPPDATA%`.
+    Windows,
+    /// `base` = `$HOME`.
+    MacOs,
+    /// Linux and every other unix; `base` = `$HOME`.
+    OtherUnix,
+}
+
+/// UNIFY-6 (owner Q3, `docs/unify.md` 8.1): the default home per OS. Windows `%LOCALAPPDATA%\SuperiorSoft\BattalionOS` (unchanged:
+/// the owner's real home), macOS `~/Library/Application Support/BattalionOS` (the macOS convention; decided before the first mac
+/// build, when no mac home existed, so nothing migrates), Linux `~/.local/share/BattalionOS`. Pure, so every OS's answer is
+/// tested on any machine.
+pub fn default_home_for(os: HomeOs, base: &Path) -> PathBuf {
+    match os {
+        HomeOs::Windows => base.join("SuperiorSoft").join("BattalionOS"),
+        HomeOs::MacOs => base.join("Library").join("Application Support").join("BattalionOS"),
+        HomeOs::OtherUnix => base.join(".local").join("share").join("BattalionOS"),
+    }
+}
+
 impl SystemPaths {
     pub fn new(root: impl Into<PathBuf>) -> SystemPaths {
         SystemPaths { root: root.into(), user: None }
@@ -68,8 +91,7 @@ impl SystemPaths {
         }
     }
 
-    /// `BATTALION_HOME` if set and non-empty, else `%LOCALAPPDATA%\SuperiorSoft\BattalionOS`
-    /// (Windows) or `~/.local/share/BattalionOS`.
+    /// `BATTALION_HOME` if set and non-empty, else [`Paths::default_home`].
     pub fn from_env() -> Option<Paths> {
         if let Some(h) = std::env::var_os(battalion_app_api::env::HOME).filter(|v| !v.is_empty()) {
             return Some(Paths::new(h));
@@ -77,19 +99,17 @@ impl SystemPaths {
         Self::default_home()
     }
 
-    /// SVC-APP-2: the home a start without `BATTALION_HOME` uses (`%LOCALAPPDATA%\SuperiorSoft\BattalionOS` on Windows, else
-    /// `~/.local/share/BattalionOS`). The single-instance guard keys any other home by its folder too.
+    /// SVC-APP-2: the home a start without `BATTALION_HOME` uses ([`default_home_for`] on this OS). The single-instance guard
+    /// keys any other home by its folder too.
     pub fn default_home() -> Option<Paths> {
         #[cfg(windows)]
-        {
-            let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-            Some(Paths::new(PathBuf::from(base).join("SuperiorSoft").join("BattalionOS")))
-        }
-        #[cfg(not(windows))]
-        {
-            let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-            Some(Paths::new(PathBuf::from(home).join(".local").join("share").join("BattalionOS")))
-        }
+        let (os, base) = (HomeOs::Windows, std::env::var_os("LOCALAPPDATA"));
+        #[cfg(target_os = "macos")]
+        let (os, base) = (HomeOs::MacOs, std::env::var_os("HOME"));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let (os, base) = (HomeOs::OtherUnix, std::env::var_os("HOME"));
+        let base = base.filter(|v| !v.is_empty())?;
+        Some(Paths::new(default_home_for(os, Path::new(&base))))
     }
 
     pub fn root(&self) -> &Path {
@@ -112,6 +132,12 @@ impl SystemPaths {
     /// Single-instance lock of the whole OS.
     pub fn os_lock(&self) -> PathBuf {
         self.root.join("os.lock")
+    }
+    /// UNIFY-6: the desktop's single-instance lock on macOS and Linux (held for the life of the running desktop; a second start
+    /// that finds it held hands over through the local socket). Not `os.lock`: the user migration takes that one in the same
+    /// process, and a file lock does not nest.
+    pub fn instance_lock(&self) -> PathBuf {
+        self.root.join("instance.lock")
     }
     /// The server's single-instance lock (`bos-server.lock` at the home root, beside `os.lock`: not in a user row, so a migration never touches or moves it).
     pub fn server_lock(&self) -> PathBuf {
@@ -482,6 +508,25 @@ mod tests {
         assert!(p.data_dir("A").is_err());
         assert!(p.version_dir("ok-app", "../x").is_err());
         assert!(p.version_dir("ok-app", "1.0.0").unwrap().ends_with("1.0.0"));
+    }
+
+    #[test]
+    fn the_default_home_follows_each_os_convention() {
+        // UNIFY-6 / Q3. Windows must never change (the owner's real home).
+        let w = default_home_for(HomeOs::Windows, Path::new("C:\\Users\\u\\AppData\\Local"));
+        assert_eq!(w, Path::new("C:\\Users\\u\\AppData\\Local").join("SuperiorSoft").join("BattalionOS"));
+        let m = default_home_for(HomeOs::MacOs, Path::new("/Users/u"));
+        assert_eq!(m, Path::new("/Users/u").join("Library").join("Application Support").join("BattalionOS"));
+        let l = default_home_for(HomeOs::OtherUnix, Path::new("/home/u"));
+        assert_eq!(l, Path::new("/home/u").join(".local").join("share").join("BattalionOS"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_default_home_is_unchanged() {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            assert_eq!(Paths::default_home().unwrap().root(), PathBuf::from(base).join("SuperiorSoft").join("BattalionOS"));
+        }
     }
 }
 

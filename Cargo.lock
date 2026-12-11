@@ -420,6 +420,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "battalion-app-api",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
