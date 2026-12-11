@@ -31,7 +31,7 @@ fn with_shell_body(name: &str, chunk: &str) -> String {
     if !chunk.contains(&format!("shell_call(&window, &host, \"{name}\"")) {
         return chunk.to_string();
     }
-    let shell = std::fs::read_to_string(format!("{}/../battalion-host/src/shell/cmds.rs", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let shell = std::fs::read_to_string(format!("{}/../battalion-host/src/shell/cmds.rs", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\r\n", "\n"); // a CRLF checkout (autocrlf) must not run the body past its closing brace
     let body = shell.split(&format!("\nfn {name}(")).nth(1).unwrap_or_else(|| panic!("{name} calls the shell table but battalion-host/src/shell/cmds.rs has no fn {name}"));
     format!("{chunk}\n{}", body.split("\n}\n").next().unwrap())
 }
