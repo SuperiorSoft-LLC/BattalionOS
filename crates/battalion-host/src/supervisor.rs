@@ -269,7 +269,7 @@ impl Supervisor {
     }
     fn run_dir(&self, id: &str) -> Result<PathBuf, SupError> {
         self.inner.paths.app_dir(id)?; // validates the id
-        Ok(self.inner.paths.root().join("run").join(id))
+        Ok(self.inner.paths.run_dir(id))
     }
 
     // ---- public API -------------------------------------------------------------------------

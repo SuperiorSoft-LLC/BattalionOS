@@ -71,7 +71,7 @@ pub fn library_to_load(paths: &Paths, id: &str, original: &std::path::Path) -> R
     if load(paths, id).is_none() {
         return Ok(original.to_path_buf());
     }
-    let dir = paths.root().join("run").join(id).join("dev-lib");
+    let dir = paths.run_dir(id).join("dev-lib");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     // Copies of earlier starts: one a running worker still holds cannot be deleted yet (ignored), the rest go.
     if let Ok(rd) = std::fs::read_dir(&dir) {

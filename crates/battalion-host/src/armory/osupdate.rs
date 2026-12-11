@@ -171,7 +171,7 @@ struct OsSkip {
 }
 
 fn os_skip_path(paths: &Paths) -> PathBuf {
-    paths.root().join(OS_SKIP_FILE)
+    paths.system_file(OS_SKIP_FILE)
 }
 
 /// The versions a check skips (an unreadable file reads as none: it must never stop an update check).
@@ -240,7 +240,7 @@ pub fn os_is_refused(refused: &[OsRefused], upd: &OsUpdate) -> bool {
 }
 
 fn os_refused_path(paths: &Paths) -> PathBuf {
-    paths.root().join(OS_REFUSED_FILE)
+    paths.system_file(OS_REFUSED_FILE)
 }
 
 /// sha256 (hex) of the OS key this device trusts now; an unreadable pin reads as the build's key (a stored refusal is then
@@ -261,14 +261,14 @@ struct OsKeyPin {
 /// SIG-ROT-OS-1: the OS key this device trusts: the rotated key it pinned, else the build's (`feed.pubkey`, base64 of a
 /// minisign `.pub` file). An unreadable pin file is an error (an update is refused, never checked against a guess).
 pub fn os_key(paths: &Paths, feed: &OsFeed) -> Result<String> {
-    match store::read_json::<OsKeyPin>(&paths.root().join(OS_KEY_PIN_FILE))? {
+    match store::read_json::<OsKeyPin>(&paths.system_file(OS_KEY_PIN_FILE))? {
         Some(p) if !p.key.trim().is_empty() => Ok(p.key.trim().to_string()),
         _ => decode_text(&feed.pubkey, "the OS key"),
     }
 }
 
 fn pin_os_key(paths: &Paths, key: &str) -> Result<()> {
-    store::write_json(&paths.root().join(OS_KEY_PIN_FILE), &OsKeyPin { key: sig::key_index(key) })?;
+    store::write_json(&paths.system_file(OS_KEY_PIN_FILE), &OsKeyPin { key: sig::key_index(key) })?;
     Ok(())
 }
 
@@ -668,7 +668,7 @@ impl Armory {
     }
 
     fn os_channel_path(&self) -> PathBuf {
-        self.paths.root().join("os-channel.json")
+        self.paths.os_channel_file()
     }
 
     /// BOS-NIGHTLY-CHANNEL-1: the OS's update channel, one of [`OS_CHANNELS`] (the same names as an app's channels). `stable`
@@ -899,7 +899,7 @@ impl Armory {
     }
 
     fn resume_path(&self) -> PathBuf {
-        self.paths.root().join("os-update-resume.json")
+        self.paths.os_update_resume_file()
     }
 
     /// Ids of the apps that are running now.

@@ -210,7 +210,7 @@ impl KeyVault {
     /// [`Self::open`] with the given settings.
     pub fn open_with(paths: &Paths, settings: &VaultSettings) -> KeyVault {
         KeyVault {
-            ks: Arc::new(Keystore::open_dir(paths.root().join("vault"), settings.options())),
+            ks: Arc::new(Keystore::open_dir(paths.vault_dir(), settings.options())),
             lock_after_ms: Arc::new(AtomicU64::new(settings.lock_after_ms)),
             lock_on_os_lock: Arc::new(AtomicBool::new(settings.lock_on_os_lock)),
             min_passphrase_chars: settings.min_passphrase_chars,

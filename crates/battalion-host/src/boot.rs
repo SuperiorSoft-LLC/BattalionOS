@@ -83,7 +83,7 @@ pub struct BootPlan {
 }
 
 pub fn boot_json(paths: &Paths) -> std::path::PathBuf {
-    paths.root().join("boot.json")
+    paths.boot_json()
 }
 
 /// The record as it is now. An unreadable record reads as none (a torn file must never stop the OS from starting).

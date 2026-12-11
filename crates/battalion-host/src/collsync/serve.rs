@@ -69,7 +69,7 @@ fn locks() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> {
 /// Run `f` on collection `slug` (records under `<files_root>/Collections/<slug>/records`, bookkeeping under
 /// `<home>/sync`), scanned first, holding the collection's lock.
 pub fn with<T>(paths: &crate::paths::Paths, files_root: &Path, slug: &str, settings: &Settings, f: impl FnOnce(&mut Served) -> Result<T>) -> Result<T> {
-    let key = paths.root().join("sync").join("collections").join(slug);
+    let key = paths.sync_dir().join("collections").join(slug);
     let lock = locks().lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone();
     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
     let replica = FileReplica::for_collection(paths, files_root, slug, settings.clone(), true)?;

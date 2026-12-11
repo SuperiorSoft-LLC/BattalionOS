@@ -139,7 +139,7 @@ fn schema_one() -> u32 {
 
 impl Defaults {
     pub fn file(paths: &Paths) -> PathBuf {
-        paths.root().join("state").join("open-with.json")
+        paths.open_with_file()
     }
     /// The saved defaults; none when the file is missing or broken (a broken file only loses the remembered choices).
     pub fn load(paths: &Paths) -> Defaults {

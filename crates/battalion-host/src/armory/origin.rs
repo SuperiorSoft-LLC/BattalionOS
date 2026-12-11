@@ -117,7 +117,7 @@ fn now_secs() -> u64 {
 
 impl Armory {
     fn trust_path(&self) -> PathBuf {
-        self.paths.root().join("armory-trust.json")
+        self.paths.armory_trust_file()
     }
 
     /// The developer sources this device trusts.

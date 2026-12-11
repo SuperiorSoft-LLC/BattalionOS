@@ -69,7 +69,7 @@ pub async fn os_sync_status(window: WebviewWindow, host: State<'_, Host>) -> R<V
                 json!({"deviceId": c.device_id, "deviceName": name, "slug": c.slug, "title": title, "state": c.consent.state, "records": c.consent.records, "at": c.consent.at})
             })
             .collect();
-        let migrations = std::fs::read(paths.root().join("sync").join(collsync::MIGRATIONS)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+        let migrations = std::fs::read(paths.sync_dir().join(collsync::MIGRATIONS)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
         // COLL-SYNC-9: the migration records that still need a pick, per collection (the open conflicts on the migration link).
         let mut slugs: Vec<String> = migrations["done"].as_object().into_iter().flat_map(|apps| apps.values()).filter_map(Value::as_object).flat_map(|m| m.iter()).filter(|(_, d)| d["needPick"].as_array().map_or(false, |a| !a.is_empty())).map(|(s, _)| s.clone()).collect();
         slugs.sort();

@@ -249,7 +249,7 @@ pub fn windows_file(paths: &Paths, app: &str) -> Result<PathBuf, WinError> {
     if !battalion_app_api::manifest::valid_id(app) {
         return Err(WinError::BadApp(app.to_string()));
     }
-    Ok(paths.root().join("state").join("windows").join(format!("{app}.json")))
+    Ok(paths.windows_file(app))
 }
 
 /// The app a wid belongs to: `w-<app>-<n>` (app ids are `[a-z0-9-]`, so the number is after the last dash).

@@ -160,7 +160,7 @@ fn migrate_one(paths: &Paths, files_root: &Path, app: &str, slug: &str) -> Resul
 }
 
 fn migrations_path(paths: &Paths) -> PathBuf {
-    paths.root().join("sync").join(MIGRATIONS)
+    paths.sync_dir().join(MIGRATIONS)
 }
 
 fn load(paths: &Paths) -> Result<File, String> {

@@ -317,7 +317,7 @@ pub fn pc_sources(paths: &Paths) -> Vec<PcSource> {
 }
 
 fn secret_path(paths: &Paths, id: &str) -> PathBuf {
-    paths.root().join("keys").join("pc-sources").join(format!("{id}.secret"))
+    paths.pc_source_secret_file(id)
 }
 
 fn read_secret(paths: &Paths, id: &str) -> Option<String> {

@@ -45,12 +45,12 @@ pub struct LocalRepo {
 }
 
 fn repos_root(paths: &Paths) -> PathBuf {
-    paths.root().join("local-repos")
+    paths.local_repos_dir()
 }
 
 /// This device's local public key (the base64 line), if one was made.
 pub fn device_key(paths: &Paths) -> Option<String> {
-    device_key_line(&std::fs::read_to_string(paths.root().join("keys").join("local-repo.pub")).ok()?)
+    device_key_line(&std::fs::read_to_string(paths.local_repo_pub_file()).ok()?)
 }
 
 /// The base64 key line of a `.pub` file's text.

@@ -215,7 +215,7 @@ pub fn authenticate(paths: &Paths, app: Option<&str>, authorization: Option<&str
     let auth = || CapError::new("auth", "name the app (X-Battalion-App) and give its token (Authorization: Bearer <tokenFile>)");
     let id = app.map(str::trim).filter(|i| battalion_app_api::manifest::valid_id(i)).ok_or_else(auth)?;
     let given = authorization.and_then(|a| a.trim().strip_prefix("Bearer ")).map(str::trim).filter(|t| !t.is_empty()).ok_or_else(auth)?;
-    let want = std::fs::read(paths.root().join("run").join(id).join("token")).map_err(|_| CapError::new("auth", format!("app '{id}' is not running")))?;
+    let want = std::fs::read(paths.run_dir(id).join("token")).map_err(|_| CapError::new("auth", format!("app '{id}' is not running")))?;
     if !same(given.as_bytes(), String::from_utf8_lossy(&want).trim().as_bytes()) {
         return Err(CapError::new("auth", "the token is not this app's"));
     }

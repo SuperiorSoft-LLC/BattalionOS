@@ -101,7 +101,7 @@ impl FileReplica<StdDisk> {
     /// The replica of collection `slug`: records under `<files_root>/Collections/<slug>/records`, bookkeeping under
     /// `<home>/sync`. `journal` on for the device that serves the collection (the PC).
     pub fn for_collection(paths: &crate::paths::Paths, files_root: &Path, slug: &str, settings: Settings, journal: bool) -> Result<FileReplica<StdDisk>> {
-        let sync = paths.root().join("sync");
+        let sync = paths.sync_dir();
         if sync.starts_with(files_root) {
             return Err(SyncError::Bad("the sync bookkeeping may not live under the Files root".into()));
         }

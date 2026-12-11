@@ -202,7 +202,7 @@ pub struct Grants {
 
 impl Grants {
     pub fn open(paths: &Paths) -> Grants {
-        Grants { path: paths.root().join("net").join("grants.json"), lock: Mutex::new(()) }
+        Grants { path: paths.net_grants_file(), lock: Mutex::new(()) }
     }
 
     /// A file that does not read grants nothing (a refusal is the safe side), and says so in the OS log.

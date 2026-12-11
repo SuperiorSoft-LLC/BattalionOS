@@ -115,7 +115,7 @@ impl Drop for ReadOnly {
 }
 
 fn grants_file(paths: &Paths) -> PathBuf {
-    paths.root().join("state").join("module-grants.json")
+    paths.module_grants_file()
 }
 
 impl HostBus {
@@ -427,7 +427,7 @@ impl SyncfsCap {
     fn root(&self, name: &str) -> Result<PathBuf, CapError> {
         let (coll, sync) = match &self.fixed {
             Some((c, s)) => (c.clone(), s.clone()),
-            None => (crate::fs::Fs::open(&self.paths).ok().map(|f| f.root().join("Collections")), self.paths.root().join("sync")),
+            None => (crate::fs::Fs::open(&self.paths).ok().map(|f| f.root().join("Collections")), self.paths.sync_dir()),
         };
         match name {
             "collections" => coll.ok_or_else(|| CapError::new("no-root", "there is no Files root on this device")),

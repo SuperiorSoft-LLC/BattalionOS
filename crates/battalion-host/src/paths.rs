@@ -16,10 +16,13 @@
 use battalion_app_api::manifest::valid_id;
 use std::path::{Path, PathBuf};
 
+/// UR-1: the machine-scoped half of the layout (`docs/user-roles.md` 2.2). `Paths` is the name every caller still uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Paths {
+pub struct SystemPaths {
     root: PathBuf,
 }
+/// The name call sites use today; the same type as [`SystemPaths`].
+pub type Paths = SystemPaths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BadAppId(pub String);
@@ -30,9 +33,9 @@ impl std::fmt::Display for BadAppId {
 }
 impl std::error::Error for BadAppId {}
 
-impl Paths {
-    pub fn new(root: impl Into<PathBuf>) -> Paths {
-        Paths { root: root.into() }
+impl SystemPaths {
+    pub fn new(root: impl Into<PathBuf>) -> SystemPaths {
+        SystemPaths { root: root.into() }
     }
 
     /// `BATTALION_HOME` if set and non-empty, else `%LOCALAPPDATA%\SuperiorSoft\BattalionOS`
@@ -114,6 +117,105 @@ impl Paths {
         self.root.join("share")
     }
 
+    // UR-1: every former `root().join(..)` site of the other crates lives here, named. No path changed.
+    /// A file directly under the home, by name (the OS's own state files whose name is a constant of the module that owns it).
+    pub fn system_file(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+    pub fn boot_json(&self) -> PathBuf {
+        self.root.join("boot.json")
+    }
+    pub fn armory_trust_file(&self) -> PathBuf {
+        self.root.join("armory-trust.json")
+    }
+    pub fn os_channel_file(&self) -> PathBuf {
+        self.root.join("os-channel.json")
+    }
+    pub fn os_update_resume_file(&self) -> PathBuf {
+        self.root.join("os-update-resume.json")
+    }
+    pub fn test_home_file(&self) -> PathBuf {
+        self.root.join("test-home")
+    }
+    pub fn keys_dir(&self) -> PathBuf {
+        self.root.join("keys")
+    }
+    pub fn local_repo_key_file(&self) -> PathBuf {
+        self.keys_dir().join("local-repo.key")
+    }
+    pub fn local_repo_pub_file(&self) -> PathBuf {
+        self.keys_dir().join("local-repo.pub")
+    }
+    pub fn pc_source_secret_file(&self, id: &str) -> PathBuf {
+        self.keys_dir().join("pc-sources").join(format!("{id}.secret"))
+    }
+    pub fn local_repos_dir(&self) -> PathBuf {
+        self.root.join("local-repos")
+    }
+    pub fn pc_repo_dir(&self) -> PathBuf {
+        self.root.join("pc-repo")
+    }
+    pub fn modules_dir(&self) -> PathBuf {
+        self.root.join("modules")
+    }
+    pub fn modules_staging_dir(&self) -> PathBuf {
+        self.root.join("modules-staging")
+    }
+    pub fn test_probe_dir(&self) -> PathBuf {
+        self.root.join("test-probe")
+    }
+    pub fn tray_test_dir(&self) -> PathBuf {
+        self.root.join("tray-test")
+    }
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join("state")
+    }
+    pub fn module_grants_file(&self) -> PathBuf {
+        self.state_dir().join("module-grants.json")
+    }
+    pub fn open_with_file(&self) -> PathBuf {
+        self.state_dir().join("open-with.json")
+    }
+    pub fn net_grants_file(&self) -> PathBuf {
+        self.root.join("net").join("grants.json")
+    }
+    /// Shared tool data (`data/_tools/<name>`); the caller cleans `name`.
+    pub fn tool_data_dir(&self, clean: &str) -> PathBuf {
+        self.root.join("data").join("_tools").join(clean)
+    }
+    pub fn sync_dir(&self) -> PathBuf {
+        self.root.join("sync")
+    }
+    /// Per-app run folder (token, dev copy). The id is not checked here: callers hand it over as they always did.
+    pub fn run_dir(&self, id: &str) -> PathBuf {
+        self.root.join("run").join(id)
+    }
+    pub fn windows_file(&self, app: &str) -> PathBuf {
+        self.state_dir().join("windows").join(format!("{app}.json"))
+    }
+    pub fn webview_os_dir(&self) -> PathBuf {
+        self.root.join("webview-os")
+    }
+    pub fn ssh_dir(&self, app: &str) -> PathBuf {
+        self.root.join("ssh").join(app)
+    }
+    pub fn vault_dir(&self) -> PathBuf {
+        self.root.join("vault")
+    }
+    pub fn inbox_dir(&self) -> PathBuf {
+        self.root.join("inbox")
+    }
+    /// UR-1: `users/` (the per-user trees, from UR-2 on), and the two registry files of `docs/user-roles.md` 2.3, 3.1.
+    pub fn users_dir(&self) -> PathBuf {
+        self.root.join("users")
+    }
+    pub fn users_json(&self) -> PathBuf {
+        self.etc().join("users.json")
+    }
+    pub fn roles_json(&self) -> PathBuf {
+        self.etc().join("roles.json")
+    }
+
     // Per app. The id is checked first: it becomes a folder name, so `..` never gets in.
     fn app(&self, id: &str) -> Result<PathBuf, BadAppId> {
         if valid_id(id) {
@@ -172,6 +274,89 @@ impl Paths {
     }
 }
 
+/// UR-1: a stable user slug (`valid_id` rules, never the display name, never reused). The first user is `owner`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UserId(String);
+pub const OWNER_ID: &str = "owner";
+impl UserId {
+    pub fn new(id: &str) -> Result<UserId, BadAppId> {
+        if valid_id(id) { Ok(UserId(id.to_string())) } else { Err(BadAppId(id.to_string())) }
+    }
+    pub fn owner() -> UserId {
+        UserId(OWNER_ID.to_string())
+    }
+    pub fn is_owner(&self) -> bool {
+        self.0 == OWNER_ID
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Display for UserId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// UR-1: one person's scope. Until UR-2 migrates the data, EVERY user resolves to the legacy (machine-wide) path of each
+/// row, so nothing moves; the per-user folder `users/<uid>/` is only named by `user_json` and `apps_json`, which are new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserPaths {
+    pub system: SystemPaths,
+    pub uid: UserId,
+}
+impl UserPaths {
+    pub fn new(system: SystemPaths, uid: UserId) -> UserPaths {
+        UserPaths { system, uid }
+    }
+    pub fn owner(system: SystemPaths) -> UserPaths {
+        UserPaths { system, uid: UserId::owner() }
+    }
+    /// The folder of this person's own files from UR-2 on (`<home>/users/<uid>`).
+    pub fn home(&self) -> PathBuf {
+        self.system.users_dir().join(self.uid.as_str())
+    }
+    pub fn user_json(&self) -> PathBuf {
+        self.home().join("user.json")
+    }
+    pub fn apps_json(&self) -> PathBuf {
+        self.home().join("apps.json")
+    }
+    pub fn data_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
+        self.system.data_dir(id)
+    }
+    pub fn webview_dir(&self, id: &str) -> Result<PathBuf, BadAppId> {
+        self.system.webview_dir(id)
+    }
+    pub fn run_dir(&self, id: &str) -> PathBuf {
+        self.system.run_dir(id)
+    }
+    pub fn ui_port_file(&self, id: &str) -> Result<PathBuf, BadAppId> {
+        self.system.ui_port_file(id)
+    }
+    pub fn windows_file(&self, app: &str) -> PathBuf {
+        self.system.windows_file(app)
+    }
+    pub fn module_state(&self, id: &str) -> PathBuf {
+        self.system.module_state(id)
+    }
+    pub fn vault(&self) -> PathBuf {
+        self.system.vault_dir()
+    }
+    pub fn sync(&self) -> PathBuf {
+        self.system.sync_dir()
+    }
+    pub fn ssh(&self, app: &str) -> PathBuf {
+        self.system.ssh_dir(app)
+    }
+    pub fn inbox(&self) -> PathBuf {
+        self.system.inbox_dir()
+    }
+    pub fn webview_os(&self) -> PathBuf {
+        self.system.webview_os_dir()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +368,64 @@ mod tests {
         assert!(p.data_dir("A").is_err());
         assert!(p.version_dir("ok-app", "../x").is_err());
         assert!(p.version_dir("ok-app", "1.0.0").unwrap().ends_with("1.0.0"));
+    }
+}
+
+#[cfg(test)]
+mod ur1_tests {
+    use super::*;
+    /// UR-1: every moved site resolves to the exact path the raw join gave, and the owner's `UserPaths` are the legacy paths.
+    #[test]
+    fn named_methods_equal_the_old_raw_joins() {
+        let p = Paths::new("/h");
+        let r = p.root().to_path_buf();
+        assert_eq!(p.boot_json(), r.join("boot.json"));
+        assert_eq!(p.armory_trust_file(), r.join("armory-trust.json"));
+        assert_eq!(p.os_channel_file(), r.join("os-channel.json"));
+        assert_eq!(p.os_update_resume_file(), r.join("os-update-resume.json"));
+        assert_eq!(p.test_home_file(), r.join("test-home"));
+        assert_eq!(p.local_repo_key_file(), r.join("keys").join("local-repo.key"));
+        assert_eq!(p.local_repo_pub_file(), r.join("keys").join("local-repo.pub"));
+        assert_eq!(p.pc_source_secret_file("x"), r.join("keys").join("pc-sources").join("x.secret"));
+        assert_eq!(p.local_repos_dir(), r.join("local-repos"));
+        assert_eq!(p.pc_repo_dir(), r.join("pc-repo"));
+        assert_eq!(p.modules_dir(), r.join("modules"));
+        assert_eq!(p.modules_staging_dir(), r.join("modules-staging"));
+        assert_eq!(p.test_probe_dir(), r.join("test-probe"));
+        assert_eq!(p.tray_test_dir(), r.join("tray-test"));
+        assert_eq!(p.module_grants_file(), r.join("state").join("module-grants.json"));
+        assert_eq!(p.open_with_file(), r.join("state").join("open-with.json"));
+        assert_eq!(p.net_grants_file(), r.join("net").join("grants.json"));
+        assert_eq!(p.tool_data_dir("t"), r.join("data").join("_tools").join("t"));
+        assert_eq!(p.sync_dir(), r.join("sync"));
+        assert_eq!(p.run_dir("a"), r.join("run").join("a"));
+        assert_eq!(p.windows_file("a"), r.join("state").join("windows").join("a.json"));
+        assert_eq!(p.webview_os_dir(), r.join("webview-os"));
+        assert_eq!(p.ssh_dir("a"), r.join("ssh").join("a"));
+        assert_eq!(p.vault_dir(), r.join("vault"));
+        assert_eq!(p.inbox_dir(), r.join("inbox"));
+        assert_eq!(p.system_file("os-key.json"), r.join("os-key.json"));
+    }
+    #[test]
+    fn owner_user_paths_are_the_legacy_paths() {
+        let s = Paths::new("/h");
+        let u = UserPaths::owner(s.clone());
+        assert_eq!(u.data_dir("my-app").unwrap(), s.data_dir("my-app").unwrap());
+        assert_eq!(u.webview_dir("my-app").unwrap(), s.webview_dir("my-app").unwrap());
+        assert_eq!(u.ui_port_file("my-app").unwrap(), s.ui_port_file("my-app").unwrap());
+        assert_eq!(u.run_dir("my-app"), s.run_dir("my-app"));
+        assert_eq!(u.module_state("m"), s.module_state("m"));
+        assert_eq!(u.vault(), s.vault_dir());
+        assert_eq!(u.sync(), s.sync_dir());
+        assert_eq!(u.inbox(), s.inbox_dir());
+        assert_eq!(u.user_json(), s.root().join("users").join("owner").join("user.json"));
+        assert_eq!(s.users_json(), s.root().join("etc").join("users.json"));
+    }
+    #[test]
+    fn user_id_is_a_valid_slug() {
+        assert!(UserId::new("owner").unwrap().is_owner());
+        assert!(UserId::new("..").is_err());
+        assert!(UserId::new("A b").is_err());
+        assert_eq!(UserId::new("sam-2").unwrap().to_string(), "sam-2");
     }
 }

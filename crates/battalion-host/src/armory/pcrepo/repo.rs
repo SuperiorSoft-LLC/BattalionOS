@@ -38,7 +38,7 @@ pub fn safe_name(s: &str) -> bool {
 /// repo (its repo.json carries `path`) is not served.
 pub fn find(paths: &Paths, name: &str) -> Option<PathBuf> {
     let want = name.trim();
-    if let Ok(rd) = std::fs::read_dir(paths.root().join("local-repos")) {
+    if let Ok(rd) = std::fs::read_dir(paths.local_repos_dir()) {
         let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
         for d in dirs {
@@ -128,7 +128,7 @@ pub fn served(paths: &Paths, primary: &str, others: bool) -> Vec<Served> {
 /// then os.json `armory.localRepos` (not linked: kept elsewhere, signed with the device key).
 fn local_repos(paths: &Paths) -> Vec<(String, PathBuf, bool)> {
     let mut out: Vec<(String, PathBuf, bool)> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(paths.root().join("local-repos")) {
+    if let Ok(rd) = std::fs::read_dir(paths.local_repos_dir()) {
         let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
         for d in dirs {

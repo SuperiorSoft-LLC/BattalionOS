@@ -80,7 +80,7 @@ struct PqPins {
 }
 
 fn pins_path(paths: &Paths) -> PathBuf {
-    paths.root().join(PQ_PINS_FILE)
+    paths.system_file(PQ_PINS_FILE)
 }
 
 /// The Ed25519 key's base64 line, the pin's index (a whole `.pub` text and its bare line pin the same key).
@@ -263,12 +263,12 @@ struct EdPins {
 
 /// SIG-ROT-ED-1: the pin of the Ed25519 `key` (its rotation version; 1 when no rotation reached it).
 pub fn ed_pin(paths: &Paths, key: &str) -> Result<PqPin> {
-    let pins: EdPins = store::read_json(&paths.root().join(ED_PINS_FILE))?.unwrap_or_default();
+    let pins: EdPins = store::read_json(&paths.system_file(ED_PINS_FILE))?.unwrap_or_default();
     Ok(ed_key_pin(key, pins.keys.get(&key_index(key)).copied().unwrap_or(1)))
 }
 
 fn pin_ed(paths: &Paths, pin: &PqPin) -> Result<()> {
-    let path = paths.root().join(ED_PINS_FILE);
+    let path = paths.system_file(ED_PINS_FILE);
     let mut pins: EdPins = store::read_json(&path)?.unwrap_or_default();
     let v = pins.keys.entry(key_index(&pin.key)).or_insert(1);
     *v = (*v).max(pin.version);

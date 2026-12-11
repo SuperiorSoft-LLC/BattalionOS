@@ -205,7 +205,7 @@ pub fn is_real_home(paths: &Paths) -> bool {
 
 impl Armory {
     fn auto_update_path(&self) -> std::path::PathBuf {
-        self.paths.root().join(FILE)
+        self.paths.system_file(FILE)
     }
 
     /// The person's choice for this device (the defaults of this home when none was stored, or the file does not read).

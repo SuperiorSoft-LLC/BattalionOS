@@ -486,7 +486,7 @@ pub fn notices_slot(paths: &Paths) -> Arc<Slot> {
 pub fn openwith_slot(paths: &Paths) -> Arc<Slot> {
     let module = Arc::new(openwith::OpenWith::new("1.0.0"));
     let state = paths.module_state(openwith::PREFIX.trim_end_matches('.'));
-    let legacy = (!state.exists()).then(|| std::fs::read(paths.root().join("state").join("open-with.json")).ok()).flatten();
+    let legacy = (!state.exists()).then(|| std::fs::read(paths.open_with_file()).ok()).flatten();
     let imported = match legacy {
         Some(bytes) => match module.import_state(&bytes) {
             Ok(()) => !bytes.is_empty(),

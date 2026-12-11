@@ -175,7 +175,7 @@ pub fn run() {
             }
             // PHONE-ARMORY-1: the apps this build carries live in <home>/bundled (a phone has no folder beside an exe); the
             // desktop's ensure / Repair Armory read them there.
-            let carried_dir = paths.root().join(battalion_host::armory::BUNDLED_DIR);
+            let carried_dir = paths.system_file(battalion_host::armory::BUNDLED_DIR);
             battalion_desktop::host::set_bundled_dir(carried_dir.clone());
             match carried_modules::stage(&carried_dir) {
                 Ok(n) if n > 0 => oslog::line(format!("carried modules: {n} file(s) written to {}", carried_dir.join("modules").display())),

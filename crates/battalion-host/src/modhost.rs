@@ -26,7 +26,7 @@ fn ver(v: &str) -> (u64, u64, u64) {
 fn served_sha256(paths: &Paths, slot: &Slot) -> Value {
     use sha2::{Digest, Sha256};
     let id = slot.prefix().trim_end_matches('.');
-    let file = paths.root().join("modules").join(id).join(slot.version()).join("module.wasm");
+    let file = paths.modules_dir().join(id).join(slot.version()).join("module.wasm");
     match std::fs::read(file) {
         Ok(b) => Value::String(Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect()),
         Err(_) => Value::Null,
@@ -36,7 +36,7 @@ fn served_sha256(paths: &Paths, slot: &Slot) -> Value {
 /// The installed `(id, version, dir)`, oldest first.
 pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
     let mut out = Vec::new();
-    let Ok(ids) = std::fs::read_dir(paths.root().join("modules")) else { return out };
+    let Ok(ids) = std::fs::read_dir(paths.modules_dir()) else { return out };
     for id in ids.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
         let Ok(vs) = std::fs::read_dir(id.path()) else { continue };
         for v in vs.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
@@ -66,7 +66,7 @@ pub fn swap_installed(paths: &Paths, slots: &[Arc<Slot>], key: &str, id: &str, v
     if !battalion_app_api::manifest::valid_id(id) || version.contains(['/', '\\']) || version.contains("..") {
         return Err("the module id or version is not valid".into());
     }
-    let dir = paths.root().join("modules").join(id).join(version);
+    let dir = paths.modules_dir().join(id).join(version);
     let v = modloader::load_signed(paths, &dir, key)?;
     if v.manifest.id != id || v.manifest.version != version {
         return Err("module.json does not match its folder".into());
@@ -181,7 +181,7 @@ pub fn probe(paths: Paths, caps: Vec<Arc<dyn crate::caps::Capability>>, every_ms
 
 /// Answer every pending request of `<home>/test-probe/` once. Returns how many were answered.
 pub fn probe_once(paths: &Paths, caps: &[Arc<dyn crate::caps::Capability>]) -> usize {
-    let dir = paths.root().join("test-probe");
+    let dir = paths.test_probe_dir();
     let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
     let me = Caller { id: "os".into(), permissions: vec![PERMISSION.into()] };
     let mut n = 0;
@@ -224,11 +224,11 @@ pub fn install_module(paths: &Paths, key: &str, f: &ModuleFiles) -> Result<(Stri
     if !battalion_app_api::manifest::valid_id(&m.id) || m.version.contains(['/', '\\']) || m.version.contains("..") || m.entry.contains(['/', '\\']) || m.entry.contains("..") {
         return Err("the module id, version or entry is not valid".into());
     }
-    let dest = paths.root().join("modules").join(&m.id).join(&m.version);
+    let dest = paths.modules_dir().join(&m.id).join(&m.version);
     if dest.exists() {
         return Ok((m.id, m.version));
     }
-    let stage = paths.root().join("modules-staging").join(format!("{}-{}-{}", m.id, m.version, std::process::id()));
+    let stage = paths.modules_staging_dir().join(format!("{}-{}-{}", m.id, m.version, std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     let r = (|| {
@@ -276,7 +276,7 @@ pub fn lay_down_bundled_with(paths: &Paths, key: &str, bundle: &std::path::Path,
                     manifest_json,
                 })
                 .and_then(|f| {
-                    let fresh = !paths.root().join("modules").join(&m.id).join(&m.version).exists();
+                    let fresh = !paths.modules_dir().join(&m.id).join(&m.version).exists();
                     let done = install_module(paths, key, &f)?;
                     if fresh && !m.permissions.is_empty() {
                         bus.grant_bundled(&m.id, &m.permissions).map_err(|e| format!("installed, but the grants were not saved: {}", e.message))?;

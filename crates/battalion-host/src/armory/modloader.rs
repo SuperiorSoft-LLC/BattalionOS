@@ -45,8 +45,8 @@ fn test_key_for(paths: &Paths, debuggable: bool, env: Option<String>) -> Option<
 
 /// The test key written into the test home: os.json `modules.testKey`, else the marker file's text.
 fn home_test_key(paths: &Paths) -> Option<String> {
-    let from_json = std::fs::read_to_string(paths.root().join("os.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("modules")?.get("testKey")?.as_str().map(str::to_string));
-    from_json.or_else(|| std::fs::read_to_string(paths.root().join("test-home")).ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    let from_json = std::fs::read_to_string(paths.os_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("modules")?.get("testKey")?.as_str().map(str::to_string));
+    from_json.or_else(|| std::fs::read_to_string(paths.test_home_file()).ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
 /// True when `paths` is a home that is NOT the default home (a sandbox / test home). Test-only hooks check this first.
@@ -55,7 +55,7 @@ pub fn is_test_home(paths: &Paths) -> bool {
     // carries the marker file `test-home`, which only `adb shell run-as` on a debuggable build can write into the app's storage.
     #[cfg(target_os = "android")]
     {
-        return paths.root().join("test-home").is_file();
+        return paths.test_home_file().is_file();
     }
     #[cfg(not(target_os = "android"))]
     let Some(default) = Paths::default_home() else { return false };

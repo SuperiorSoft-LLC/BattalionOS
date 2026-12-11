@@ -25,10 +25,10 @@ pub struct DeviceKey {
 }
 
 fn key_path(paths: &Paths) -> PathBuf {
-    paths.root().join("keys").join("local-repo.key")
+    paths.local_repo_key_file()
 }
 fn pub_path(paths: &Paths) -> PathBuf {
-    paths.root().join("keys").join("local-repo.pub")
+    paths.local_repo_pub_file()
 }
 
 fn checksum(key_id: &[u8; 8], sk64: &[u8]) -> [u8; 32] {

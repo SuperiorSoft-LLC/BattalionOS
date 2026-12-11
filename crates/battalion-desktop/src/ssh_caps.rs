@@ -232,7 +232,7 @@ impl SshCap {
     }
 
     fn known_hosts(&self, app: &str) -> KnownHosts {
-        KnownHosts::in_dir(self.paths.root().join("ssh").join(app))
+        KnownHosts::in_dir(self.paths.ssh_dir(app))
     }
 
     /// The target, the login and the host-key policy of one call.

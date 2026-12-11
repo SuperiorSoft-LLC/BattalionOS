@@ -71,7 +71,7 @@ pub fn tool_data_dir(paths: &Paths, name: &str) -> PathBuf {
     if clean.is_empty() || clean.chars().all(|c| c == '.') {
         clean = "_".into();
     }
-    paths.root().join("data").join(TOOLS_DATA).join(clean)
+    paths.tool_data_dir(&clean)
 }
 
 /// The ids of the apps with a folder under `<home>/apps/`, sorted.

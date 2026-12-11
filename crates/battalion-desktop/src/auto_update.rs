@@ -156,7 +156,7 @@ fn tell_phones(host: &Host, title: &str, text: &str, tag: &str) {
 }
 
 fn write_last(host: &Host, run: &LastRun) {
-    let _ = battalion_host::store::write_json(&host.armory.paths().root().join(LAST_FILE), run);
+    let _ = battalion_host::store::write_json(&host.armory.paths().system_file(LAST_FILE), run);
 }
 
 /// AUTO-UPDATE-LIVE-1: one line in `<home>/logs/os-update.log` (where the update helper writes its steps), and in os.log, so
@@ -217,7 +217,7 @@ async fn run_install(app: &AppHandle, host: &Host, to: &str, by: &str) {
     write_last(host, &LastRun { from: from.clone(), to: to.into(), by: by.into() });
     tell_phones(host, "Updating your PC", &format!("BattalionOS {from} to {to}. It restarts by itself; you will get the result here."), "pc-update");
     if let Err(e) = crate::commands::install_os_update(app, host).await {
-        let _ = std::fs::remove_file(host.armory.paths().root().join(LAST_FILE));
+        let _ = std::fs::remove_file(host.armory.paths().system_file(LAST_FILE));
         tell_phones(host, "PC update did not start", &e, "pc-update");
         log(host, &format!("auto ({by}): the update to {to} did not start: {e}"));
     }
@@ -275,7 +275,7 @@ async fn update_apps(app: &AppHandle, host: &Host, auto: &AutoUpdate, by: &str) 
 /// At start: if an update left a [`LastRun`], tell the phones how it ended (the version now running against the one asked
 /// for: a rollback shows as "stayed on") and drop the file.
 pub fn report_on_start(app: &AppHandle, host: &Host) {
-    let path = host.armory.paths().root().join(LAST_FILE);
+    let path = host.armory.paths().system_file(LAST_FILE);
     let Ok(Some(run)) = battalion_host::store::read_json::<LastRun>(&path) else { return };
     let _ = std::fs::remove_file(&path);
     let now = app.package_info().version.to_string();

@@ -89,7 +89,7 @@ impl Armory {
         for marker in APP_MARKERS {
             let _ = std::fs::remove_file(app_dir.join(marker));
         }
-        let _ = remove_tree(&self.paths.root().join("run").join(id));
+        let _ = remove_tree(&self.paths.run_dir(id));
         if purge && !custom {
             remove_tree(&self.paths.data_dir(id)?)?;
             remove_tree(&self.paths.webview_dir(id)?)?;

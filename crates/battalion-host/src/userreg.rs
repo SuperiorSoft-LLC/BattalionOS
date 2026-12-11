@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MPL-2.0
+//! UR-1: the user registry (`etc/users.json`) and the rights table (`etc/roles.json`), `docs/user-roles.md` 2.3 and 3.1.
+//! Data, not code: the code knows rights and exactly one role by name (`owner`). Written atomically; nothing reads
+//! these files yet (UR-4 and UR-5 do), so a home without them behaves as before.
+
+use crate::paths::{SystemPaths, OWNER_ID};
+use crate::store;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const OWNER_ROLE: &str = "owner";
+/// Every right the code knows (3.1). The owner holds all of them, always.
+pub const RIGHTS: &[&str] = &[
+    "os.users.manage",
+    "os.apps.install",
+    "os.apps.install.self",
+    "os.apps.use",
+    "os.modules",
+    "os.settings",
+    "os.update",
+    "os.trust",
+    "os.login",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginSettings {
+    pub enabled: bool,
+    pub default_user: String,
+    pub lock_on_os_lock: bool,
+}
+impl Default for LoginSettings {
+    fn default() -> Self {
+        LoginSettings { enabled: false, default_user: OWNER_ID.to_string(), lock_on_os_lock: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthMethod {
+    pub provider: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserRecord {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub created: u64,
+    #[serde(default)]
+    pub auth: Vec<AuthMethod>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Users {
+    pub version: u32,
+    #[serde(default)]
+    pub login: LoginSettings,
+    pub users: Vec<UserRecord>,
+}
+impl Default for Users {
+    /// One built-in `owner`, login off.
+    fn default() -> Self {
+        Users {
+            version: 1,
+            login: LoginSettings::default(),
+            users: vec![UserRecord { id: OWNER_ID.to_string(), name: "Owner".to_string(), role: OWNER_ROLE.to_string(), created: 0, auth: vec![] }],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Roles {
+    pub version: u32,
+    pub roles: BTreeMap<String, Vec<String>>,
+}
+impl Default for Roles {
+    /// The shipped defaults of the 3.1 table. `owner` is listed for readers; the code grants it every right regardless.
+    fn default() -> Self {
+        let r = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut roles = BTreeMap::new();
+        roles.insert(OWNER_ROLE.to_string(), r(RIGHTS));
+        roles.insert("admin".to_string(), r(&["os.users.manage", "os.apps.install", "os.apps.install.self", "os.apps.use", "os.modules", "os.settings", "os.update"]));
+        roles.insert("user".to_string(), r(&["os.apps.install.self", "os.apps.use"]));
+        roles.insert("guest".to_string(), r(&["os.apps.use"]));
+        Roles { version: 1, roles }
+    }
+}
+impl Roles {
+    /// The one place a right is decided: `owner` always holds every right (the lock-out guard); any other role holds what
+    /// the table says; an unknown role holds nothing.
+    pub fn has_right(&self, role: &str, right: &str) -> bool {
+        role == OWNER_ROLE || self.roles.get(role).is_some_and(|v| v.iter().any(|x| x == right))
+    }
+}
+
+/// Load `etc/users.json`. A missing file is the default (one owner); a damaged one is an error, never silently replaced.
+pub fn load_users(paths: &SystemPaths) -> std::io::Result<Users> {
+    Ok(store::read_json::<Users>(&paths.users_json())?.unwrap_or_default())
+}
+pub fn save_users(paths: &SystemPaths, users: &Users) -> std::io::Result<()> {
+    store::write_json(&paths.users_json(), users)
+}
+pub fn load_roles(paths: &SystemPaths) -> std::io::Result<Roles> {
+    Ok(store::read_json::<Roles>(&paths.roles_json())?.unwrap_or_default())
+}
+pub fn save_roles(paths: &SystemPaths, roles: &Roles) -> std::io::Result<()> {
+    store::write_json(&paths.roles_json(), roles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn home(tag: &str) -> SystemPaths {
+        let d = std::env::temp_dir().join(format!("bos-userreg-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        SystemPaths::new(d)
+    }
+    #[test]
+    fn missing_files_give_one_owner_and_no_write() {
+        let p = home("missing");
+        let u = load_users(&p).unwrap();
+        assert_eq!(u.users.len(), 1);
+        assert_eq!(u.users[0].id, "owner");
+        assert!(!u.login.enabled);
+        assert!(!p.users_json().exists(), "loading writes nothing");
+    }
+    #[test]
+    fn users_round_trip_and_leave_no_temp() {
+        let p = home("rt");
+        let mut u = Users::default();
+        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 5, auth: vec![AuthMethod { provider: "password".into(), reference: "k".into() }] });
+        save_users(&p, &u).unwrap();
+        assert_eq!(load_users(&p).unwrap(), u);
+        let names: Vec<_> = std::fs::read_dir(p.etc()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(names, vec!["users.json".to_string()]);
+        let _ = std::fs::remove_dir_all(p.root());
+    }
+    #[test]
+    fn json_shape_matches_the_design() {
+        let v = serde_json::to_value(Users::default()).unwrap();
+        assert_eq!(v["login"]["defaultUser"], "owner");
+        assert_eq!(v["login"]["lockOnOsLock"], true);
+        assert_eq!(v["users"][0]["auth"], serde_json::json!([]));
+    }
+    #[test]
+    fn damaged_file_is_an_error_not_a_reset() {
+        let p = home("bad");
+        std::fs::create_dir_all(p.etc()).unwrap();
+        std::fs::write(p.users_json(), "{nope").unwrap();
+        assert!(load_users(&p).is_err());
+        assert_eq!(std::fs::read_to_string(p.users_json()).unwrap(), "{nope");
+        let _ = std::fs::remove_dir_all(p.root());
+    }
+    #[test]
+    fn rights_table_matches_section_3_1() {
+        let r = Roles::default();
+        for right in RIGHTS {
+            assert!(r.has_right("owner", right));
+        }
+        assert!(r.has_right("owner", "anything.new"), "owner holds every right, listed or not");
+        assert!(r.has_right("admin", "os.users.manage") && !r.has_right("admin", "os.trust") && !r.has_right("admin", "os.login"));
+        assert!(r.has_right("user", "os.apps.install.self") && !r.has_right("user", "os.apps.install"));
+        assert!(r.has_right("guest", "os.apps.use") && !r.has_right("guest", "os.apps.install.self"));
+        assert!(!r.has_right("nobody", "os.apps.use"));
+    }
+    #[test]
+    fn roles_round_trip() {
+        let p = home("roles");
+        let mut r = Roles::default();
+        r.roles.get_mut("user").unwrap().push("os.update".into());
+        save_roles(&p, &r).unwrap();
+        assert_eq!(load_roles(&p).unwrap(), r);
+        let _ = std::fs::remove_dir_all(p.root());
+    }
+}

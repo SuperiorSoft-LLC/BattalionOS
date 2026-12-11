@@ -37,7 +37,7 @@ pub fn build_main<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::Webvie
         .decorations(false);
     // BOS-31, developer builds: the OS window's own web data, inside the dev data folder (never beside the exe or in a shared place).
     #[cfg(feature = "dev")]
-    let win = win.data_directory(app.state::<crate::host::Host>().paths.root().join("webview-os"));
+    let win = win.data_directory(app.state::<crate::host::Host>().paths.webview_os_dir());
     win.build()
 }
 
@@ -238,7 +238,7 @@ pub(crate) mod dev_hook {
     use tauri::menu::MenuItemKind;
 
     fn dir(app: &AppHandle) -> Option<std::path::PathBuf> {
-        Some(app.try_state::<crate::host::Host>()?.paths.root().join("tray-test"))
+        Some(app.try_state::<crate::host::Host>()?.paths.tray_test_dir())
     }
 
     fn kind_json(k: &MenuItemKind<tauri::Wry>) -> serde_json::Value {

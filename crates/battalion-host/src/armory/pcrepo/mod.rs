@@ -284,7 +284,7 @@ pub struct PcRepo {
 }
 
 fn dir_of(paths: &Paths) -> PathBuf {
-    paths.root().join("pc-repo")
+    paths.pc_repo_dir()
 }
 
 fn placeholder_tls() -> Arc<rustls::ServerConfig> {
@@ -324,8 +324,8 @@ impl PcRepo {
         let queue_state = paths.module_state(noticebus::PREFIX.trim_end_matches('.'));
         let queue_settings = crate::modules::ModuleSettings::load(&paths);
         let approvals = approvals::Approvals::load(&dir_of(&paths));
-        let consent = collections::ConsentStore::load(&paths.root().join("sync"));
-        let marks = collections::WatchMarks::load(&paths.root().join("sync"));
+        let consent = collections::ConsentStore::load(&paths.sync_dir());
+        let marks = collections::WatchMarks::load(&paths.sync_dir());
         PcRepo {
             shared: Arc::new(Shared {
                 paths,

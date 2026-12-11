@@ -106,7 +106,7 @@ fn client_lock() -> &'static Mutex<()> {
 }
 
 fn client_path(paths: &Paths) -> PathBuf {
-    paths.root().join("sync").join(CLIENT_FILE)
+    paths.sync_dir().join(CLIENT_FILE)
 }
 
 fn load(paths: &Paths) -> ClientFile {
@@ -138,7 +138,7 @@ fn set_link(paths: &Paths, pc: &str, slug: &str, f: impl FnOnce(&mut Link)) -> L
 /// The replica's lock: one round at a time per collection on this device (MOD-SYNC-2: a module's stepped round holds it too).
 pub fn replica_lock(paths: &Paths, slug: &str) -> Arc<Mutex<()>> {
     static L: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let key = paths.root().join("sync").join("collections").join(slug);
+    let key = paths.sync_dir().join("collections").join(slug);
     L.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone()
 }
 

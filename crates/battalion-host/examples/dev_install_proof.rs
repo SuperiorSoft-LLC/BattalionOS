@@ -39,7 +39,7 @@ fn main() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let (id, version, title, zip) = packed(&app, None);
     pc_mock::publish(&checkout, &id, &title, &version, &platform, &zip, &key, &key);
-    let link = paths.root().join("local-repos").join("dev-local-repo");
+    let link = paths.local_repos_dir().join("dev-local-repo");
     std::fs::create_dir_all(&link).unwrap();
     std::fs::write(link.join("repo.json"), serde_json::json!({"schema": 1, "name": "Dev local repo", "path": checkout.display().to_string()}).to_string()).unwrap();
 

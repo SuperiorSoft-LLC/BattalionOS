@@ -187,7 +187,7 @@ pub fn next_version(manifest: &str, taken: &[String]) -> Option<String> {
 
 /// REF-WR-2: the app-request inbox under the OS root (shared with `bos-app`, which writes into it).
 pub fn inbox_dir(paths: &Paths) -> PathBuf {
-    paths.root().join("inbox")
+    paths.inbox_dir()
 }
 
 /// REF-WR-2: where the answer to request `rid` is written.

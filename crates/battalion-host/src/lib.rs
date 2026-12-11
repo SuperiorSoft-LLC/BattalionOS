@@ -38,6 +38,7 @@ pub mod terminal;
 pub mod tls;
 pub mod tools;
 pub mod userpath;
+pub mod userreg;
 pub mod supervisor;
 pub mod uiport;
 pub mod win32;
@@ -47,6 +48,6 @@ pub(crate) mod test_dir;
 
 pub use journal::{Journal, JournalEntry, Pending};
 pub use lock::{Lock, LockError};
-pub use paths::Paths;
+pub use paths::{Paths, SystemPaths, UserId, UserPaths};
 pub use state::{AppState, Current};
 pub use supervisor::{AppStatus, Settings as SupervisorSettings, SupError, Supervisor};
