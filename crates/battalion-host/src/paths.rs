@@ -113,9 +113,9 @@ impl SystemPaths {
     pub fn os_lock(&self) -> PathBuf {
         self.root.join("os.lock")
     }
-    /// The server's single-instance lock (`run/bos-server.lock`).
+    /// The server's single-instance lock (`bos-server.lock` at the home root, beside `os.lock`: not in a user row, so a migration never touches or moves it).
     pub fn server_lock(&self) -> PathBuf {
-        self.root.join("run").join("bos-server.lock")
+        self.root.join("bos-server.lock")
     }
     /// The first-run setup token file (`run/setup-token`).
     pub fn setup_token(&self) -> PathBuf {

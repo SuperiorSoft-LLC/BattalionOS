@@ -249,3 +249,12 @@ fn the_armory_recovery_leaves_a_migration_in_flight_alone() {
     assert_eq!(pending(&p), 1);
     assert!(matches!(start_with(&p, &opts()), Outcome::Migrated { .. }));
 }
+
+#[test]
+fn the_backup_leaves_lock_files_out() {
+    let (_t, p) = populated();
+    put(p.root(), "run/some-app/held.lock", b"held by a running process");
+    let files: Vec<String> = legacy_files(&p).unwrap().into_iter().map(|(rel, _)| rel).collect();
+    assert!(files.iter().any(|f| f == "run/my-app/token"), "data next to a lock is still backed up");
+    assert!(!files.iter().any(|f| f.ends_with(".lock")), "no lock file is in the backup: {files:?}");
+}

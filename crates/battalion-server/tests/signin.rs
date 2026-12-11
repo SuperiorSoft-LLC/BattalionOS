@@ -620,3 +620,17 @@ fn web_fix_5_app_state_and_origin_prompt_reach_only_their_person() {
     assert_eq!(heard(&mut wb, Duration::from_millis(700)), vec!["os://net-origin-request", "os://net-origin-answered"]);
     assert!(heard(&mut wa, Duration::from_millis(700)).is_empty(), "alice is never shown bob's app prompt");
 }
+
+/// BUG (Windows, os error 33): bos-server holds its home lock before the first-run migration; the UR-2 backup used to
+/// copy that locked file. The first run with a password file must work on a fresh home WITH the home lock held.
+#[test]
+fn the_first_run_with_a_password_file_migrates_while_the_server_holds_its_home_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(d.path().join("h"));
+    p.ensure().unwrap();
+    let _one = battalion_host::Lock::try_acquire(&p.server_lock()).expect("the home lock");
+    let file = d.path().join("owner-secret");
+    std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::PasswordFromFile);
+    assert!(p.users_migrated());
+}

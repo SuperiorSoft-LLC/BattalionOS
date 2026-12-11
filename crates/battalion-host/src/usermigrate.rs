@@ -200,6 +200,11 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result
         return Err(io::Error::other(format!("{} is a link; the backup copies files only", rel())));
     }
     if md.is_file() {
+        // A lock file (any `*.lock`) is held by a running process: on Windows its bytes cannot be read, and
+        // it carries no data (the OS recreates it), so the backup leaves it out on every platform.
+        if dir.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
+            return Ok(());
+        }
         out.push((rel(), dir.to_path_buf()));
         return Ok(());
     }
