@@ -47,7 +47,7 @@ pub const IDLE_AFTER_SECS: u64 = 5 * 60;
 impl AutoUpdate {
     /// The defaults of a home: apps on; the OS on only on a desktop in the real product home.
     pub fn defaults_for(real_home: bool) -> AutoUpdate {
-        AutoUpdate { os: real_home && cfg!(not(target_os = "android")), apps: true, quiet_start: None, quiet_end: None, idle_only: false }
+        AutoUpdate { os: real_home && cfg!(not(bos_mobile)), apps: true, quiet_start: None, quiet_end: None, idle_only: false }
     }
 
     fn clean(mut self) -> AutoUpdate {

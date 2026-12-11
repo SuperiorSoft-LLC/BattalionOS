@@ -186,7 +186,7 @@ impl UserPath for ProfileD {
 }
 
 /// Linux: whether this process runs as root (the `Uid:` line of `/proc/self/status`), so the OS is a system install.
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(unix, not(bos_mobile)))]
 fn is_root() -> bool {
     std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with("Uid:")).and_then(|l| l.split_whitespace().nth(1)).map(|u| u == "0")).unwrap_or(false)
 }
@@ -197,7 +197,7 @@ pub fn system() -> Option<Box<dyn UserPath>> {
     {
         Some(Box::new(PathList { value: registry::RegValue::user_path() }))
     }
-    #[cfg(all(unix, not(target_os = "android")))]
+    #[cfg(all(unix, not(bos_mobile)))]
     {
         let etc = PathBuf::from("/etc/profile.d");
         if is_root() && etc.is_dir() {
@@ -208,7 +208,7 @@ pub fn system() -> Option<Box<dyn UserPath>> {
         let loader = home.join(if cfg!(target_os = "macos") { ".zprofile" } else { ".profile" });
         Some(Box::new(ProfileD { dir: home.join(".profile.d"), loader: Some(loader) }))
     }
-    #[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
+    #[cfg(not(any(windows, all(unix, not(bos_mobile)))))]
     {
         None
     }
@@ -563,7 +563,7 @@ mod tests {
     }
 
     /// The snippet does what it says in a real POSIX shell: BOS_PATH in front of PATH, once, even when sourced twice.
-    #[cfg(all(unix, not(target_os = "android")))]
+    #[cfg(all(unix, not(bos_mobile)))]
     #[test]
     fn the_snippet_runs_in_sh() {
         let d = tempfile::tempdir().unwrap();

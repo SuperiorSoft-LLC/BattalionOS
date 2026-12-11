@@ -165,7 +165,7 @@ impl Drop for Job {
 fn watchdog(pgid: u32) -> io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+    let shell = if cfg!(bos_mobile) { "/system/bin/sh" } else { "/bin/sh" };
     Command::new(shell)
         .args(["-c", "read _; kill -9 \"-$1\"", "bos-job"])
         .arg(pgid.to_string())

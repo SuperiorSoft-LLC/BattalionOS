@@ -168,6 +168,11 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // UNIFY-3: one alias for "a phone or tablet" (android or ios); code says bos_mobile, not the android OS.
+    println!("cargo:rustc-check-cfg=cfg(bos_mobile)");
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("android" | "ios")) {
+        println!("cargo:rustc-cfg=bos_mobile");
+    }
     #[cfg(feature = "gui")]
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)))
         .expect("tauri build");

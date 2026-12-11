@@ -154,7 +154,7 @@ pub async fn os_open_app_window(window: WebviewWindow, app: AppHandle, host: Sta
     let id2 = id.clone();
     blocking(move || crate::host::page_exists(&paths, &id2)).await??;
     // BOS-BG-1: the desktop runs in the background (no window): build it again; its shell opens the app from the open request.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     if app.get_webview_window(crate::access::MAIN).is_none() {
         *host.open_request.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
         crate::front::bring_main_to_front(&app);
@@ -213,12 +213,12 @@ pub async fn os_frame_pick_folder(window: WebviewWindow, host: State<'_, Host>, 
     let title = crate::frame_calls::dialog_title(title.as_deref(), "Choose a folder");
     let w = window.clone();
     // AND-1: no native file dialog on Android yet (a later step uses the system picker).
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (title, w);
         Err("choosing a file is not available on this device yet [not_available]".into())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         let picked = blocking(move || rfd::FileDialog::new().set_title(title).set_parent(&w).pick_folder()).await?;
         Ok(picked.map(|p| p.to_string_lossy().into_owned()))
@@ -233,12 +233,12 @@ pub async fn os_frame_pick_file(window: WebviewWindow, host: State<'_, Host>, id
     let title = crate::frame_calls::dialog_title(title.as_deref(), "Choose a file");
     let w = window.clone();
     // AND-1: no native file dialog on Android yet (a later step uses the system picker).
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (title, w);
         Err("choosing a file is not available on this device yet [not_available]".into())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         let picked = blocking(move || rfd::FileDialog::new().set_title(title).set_parent(&w).pick_file()).await?;
         Ok(picked.map(|p| p.to_string_lossy().into_owned()))
@@ -274,7 +274,7 @@ pub use battalion_host::shell::{os_notice, phone_notice};
 pub async fn os_notice_click(window: WebviewWindow, app: AppHandle, id: String, tag: Option<String>, route: Option<String>) -> R<()> {
     authorize_shell(window.label(), "os_notice_click").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     crate::front::bring_main_to_front(&app);
     let _ = app.emit(crate::events::APP_OPEN, id.as_str());
     app.emit(crate::events::FRAME_NOTIFY_CLICK, json!({"id": id, "tag": tag, "route": route})).map_err(|e| e.to_string())
@@ -455,7 +455,7 @@ pub async fn os_badge(window: WebviewWindow, host: State<'_, Host>, count: Optio
 pub async fn os_show_desktop(window: WebviewWindow, app: AppHandle) -> R<()> {
     authorize_self(window.label(), "os_show_desktop").map_err(|e| e.to_string())?;
     // BOS-BG-1: the desktop runs in the background (no window): build it again, in front, and minimize the caller as below.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     if app.get_webview_window(crate::access::MAIN).is_none() {
         crate::front::bring_main_to_front(&app);
         #[cfg(desktop)]
@@ -1292,7 +1292,7 @@ pub(crate) fn emit_win(app: &AppHandle, id: &str, ev: Value) {
 }
 
 /// A phone has no windows of its own.
-pub(crate) const OS_WINDOWS: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
+pub(crate) const OS_WINDOWS: bool = cfg!(not(bos_mobile));
 
 /// UNIFY-1 (the desktop's `ShellHooks::win_place`): a native window lives on a monitor, not in the OS window: its surface is that
 /// monitor's work area (the saved one while it is attached, else the primary), so a window whose monitor is gone is clamped back on
@@ -1644,12 +1644,12 @@ pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>,
 async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option<String>> {
     let w = window.clone();
     let title = title.to_string();
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (w, title, file);
         Err("choosing a folder is not available on this device yet [not_available]".into())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         let picked = blocking(move || {
             let d = rfd::FileDialog::new().set_title(title).set_parent(&w);
@@ -1668,7 +1668,7 @@ pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>
     authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
     crate::access::authorize_os(window.label(), &host.principal(), "os_install_from_folder").map_err(|e| e.to_string())?;
     // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let a = host.armory.clone();
         if !blocking(move || a.developer_installs()).await? {
@@ -1823,7 +1823,7 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
         approval_offered(host, ev.approval_request(now_ms())).await;
         match ev {
             InboxEvent::Offer(o) => {
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(bos_mobile))]
                 crate::front::bring_main_to_front(app);
                 let _ = app.emit(crate::events::PERSONAL_REQUEST, json!({"rid": o.rid, "id": o.id}));
             }
@@ -1997,7 +1997,7 @@ fn handle_action_event(app: &AppHandle, ev: battalion_host::armory::InboxEvent) 
     use battalion_host::armory::InboxEvent;
     match ev {
         InboxEvent::ActionOffer(o) => {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(bos_mobile))]
             crate::front::bring_main_to_front(app);
             let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": o.rid, "id": o.id}));
             // CM-UI2: the app's page answers the plan first (its preview read); the prompt shows it when it is in.
@@ -2125,7 +2125,7 @@ pub fn keystore_request(_uid: &str, id: &str, reason: Option<String>) {
     let Some(app) = APP_HANDLE.get() else { return };
     let host = app.state::<Host>();
     let name = crate::host::permissions_and_name(&host.paths, id).map(|(_, n)| n).unwrap_or_else(|_| id.to_string());
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     crate::front::bring_main_to_front(app);
     let _ = app.emit(crate::events::KEYSTORE_REQUEST, KeystoreRequest { id: id.to_string(), name, reason });
 }
@@ -2286,7 +2286,7 @@ pub async fn os_path_outside_terminals(window: WebviewWindow, host: State<'_, Ho
 #[tauri::command]
 pub async fn os_terminal_open(window: WebviewWindow, host: State<'_, Host>, command: String, args: Option<Vec<String>>, title: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_terminal_open").map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         let terminals = crate::terminal_win::terminals(&host.paths);
         let (shell, args) = battalion_host::terminal::in_shell(&command, &args.unwrap_or_default())?;
@@ -2301,7 +2301,7 @@ pub async fn os_terminal_open(window: WebviewWindow, host: State<'_, Host>, comm
         }
         Ok(json!({ "terminal": info.id, "title": info.title }))
     }
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (host, command, args, title);
         Err("a phone has no terminal".into())
@@ -2313,7 +2313,7 @@ pub async fn os_terminal_open(window: WebviewWindow, host: State<'_, Host>, comm
 #[tauri::command]
 pub async fn os_term_attach(window: WebviewWindow, app: AppHandle) -> R<Value> {
     let id = crate::access::authorize_terminal(window.label(), "os_term_attach").map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         use base64::Engine;
         let t = crate::terminal_win::started().ok_or("no terminal is running")?;
@@ -2321,7 +2321,7 @@ pub async fn os_term_attach(window: WebviewWindow, app: AppHandle) -> R<Value> {
         let (backlog, exit) = t.attach(id, crate::terminal_win::sink(app, id)).map_err(|e| e.to_string())?;
         Ok(json!({ "terminal": id, "title": info.title, "command": info.command, "backlog": base64::engine::general_purpose::STANDARD.encode(backlog), "exited": exit.is_some(), "exitCode": exit.flatten() }))
     }
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (id, app);
         Err("a phone has no terminal".into())
@@ -2332,12 +2332,12 @@ pub async fn os_term_attach(window: WebviewWindow, app: AppHandle) -> R<Value> {
 #[tauri::command]
 pub async fn os_term_write(window: WebviewWindow, data: String) -> R<()> {
     let id = crate::access::authorize_terminal(window.label(), "os_term_write").map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         let t = crate::terminal_win::started().ok_or("no terminal is running")?;
         blocking(move || t.write(id, data.as_bytes()).map_err(|e| e.to_string())).await?
     }
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (id, data);
         Err("a phone has no terminal".into())
@@ -2348,12 +2348,12 @@ pub async fn os_term_write(window: WebviewWindow, data: String) -> R<()> {
 #[tauri::command]
 pub async fn os_term_resize(window: WebviewWindow, cols: u16, rows: u16) -> R<()> {
     let id = crate::access::authorize_terminal(window.label(), "os_term_resize").map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         let t = crate::terminal_win::started().ok_or("no terminal is running")?;
         t.resize(id, cols, rows).map_err(|e| e.to_string())
     }
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (id, cols, rows);
         Err("a phone has no terminal".into())

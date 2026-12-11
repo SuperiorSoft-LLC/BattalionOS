@@ -53,15 +53,15 @@ fn home_test_key(paths: &Paths) -> Option<String> {
 pub fn is_test_home(paths: &Paths) -> bool {
     // A phone has no "default home" folder to compare with (the home is the app's private storage). A test home there is one that
     // carries the marker file `test-home`, which only `adb shell run-as` on a debuggable build can write into the app's storage.
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         return paths.test_home_file().is_file();
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     let Some(default) = Paths::default_home() else { return false };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']));
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     return !same(paths.root(), default.root());
 }
 

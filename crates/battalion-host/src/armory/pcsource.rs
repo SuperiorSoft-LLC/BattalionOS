@@ -426,7 +426,7 @@ pub fn set_client_version(version: &str) {
 
 /// `BattalionOS-Android/<version>` on a phone, `BattalionOS-Desktop/<version>` elsewhere.
 pub fn client_string(version: &str) -> String {
-    let side = if cfg!(target_os = "android") { "Android" } else { "Desktop" };
+    let side = if cfg!(bos_mobile) { "Android" } else { "Desktop" };
     format!("BattalionOS-{side}/{}", version.trim())
 }
 

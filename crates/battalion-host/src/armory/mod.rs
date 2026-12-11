@@ -167,7 +167,7 @@ impl Default for Settings {
             prepare_poll_ms: 1_000,
             pending_check_ms: 60_000,
             http_timeout_ms: 30_000,
-            pages_only: cfg!(target_os = "android"),
+            pages_only: cfg!(bos_mobile),
             dev_allow_loopback_http: false,
             module_feeds: Vec::new(),
             local_repos: Vec::new(),

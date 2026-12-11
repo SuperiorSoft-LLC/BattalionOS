@@ -125,7 +125,7 @@ fn decide(app: &AppHandle, host: &Host, auto: &AutoUpdate, remote: bool) -> Resu
         installer_stand_in: installer_stand_in(),
         hour: local_hour(),
         idle,
-        android: cfg!(target_os = "android"),
+        android: cfg!(bos_mobile),
     };
     os_decision(&auto, &c)
 }

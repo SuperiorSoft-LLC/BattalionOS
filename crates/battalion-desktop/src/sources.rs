@@ -56,9 +56,9 @@ pub fn start(app: AppHandle) {
     watch_network(tx.clone());
     std::thread::spawn(move || {
         sources.prime();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(bos_mobile))]
         let mut watch = FileWatch::new(sources.clone(), tx.clone());
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(bos_mobile))]
         if let Some(w) = watch.as_mut() {
             w.sync(sources.watch_targets());
         }
@@ -109,7 +109,7 @@ pub fn start(app: AppHandle) {
                     }
                     tell(&app, &c, t);
                 }
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(bos_mobile))]
                 if let Some(w) = watch.as_mut() {
                     w.sync(sources.watch_targets());
                 }
@@ -171,13 +171,13 @@ fn jitter(max_ms: u64) -> Duration {
 }
 
 /// The desktop's file watch (ReadDirectoryChangesW on Windows, inotify or FSEvents elsewhere): a relevant event nudges the runner.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(bos_mobile))]
 struct FileWatch {
     w: notify::RecommendedWatcher,
     on: std::collections::BTreeSet<battalion_host::armory::sources::WatchTarget>,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(bos_mobile))]
 impl FileWatch {
     fn new(sources: Arc<Sources>, tx: Sender<Nudge>) -> Option<FileWatch> {
         let w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| match r {

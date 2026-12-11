@@ -65,7 +65,7 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
     }
 
     fn bring_to_front(&self) {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(bos_mobile))]
         if let Some(app) = crate::commands::app_handle() {
             crate::front::bring_main_to_front(app);
         }
@@ -97,9 +97,9 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
     /// The window state of the app is the shell's (UNIFY-1: `ShellApi::on_removed` drops it); the tray's list follows.
     fn app_removed(&self, _id: &str) {
         let Some((app, _)) = running() else { return };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(bos_mobile))]
         crate::front::refresh_tray_apps(app);
-        #[cfg(target_os = "android")]
+        #[cfg(bos_mobile)]
         let _ = app;
     }
 
@@ -110,9 +110,9 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
         if let Err(e) = crate::shortcuts::sync(&host.paths, &host.armory) {
             eprintln!("start menu shortcuts: {e}");
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(bos_mobile))]
         crate::front::refresh_tray_apps(app);
-        #[cfg(target_os = "android")]
+        #[cfg(bos_mobile)]
         let _ = app;
     }
 
@@ -135,7 +135,7 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
 
     /// The tray's Lock item follows the keystore's state.
     fn keystore_changed(&self) {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(bos_mobile))]
         if let Some(app) = crate::commands::app_handle() {
             crate::front::refresh_tray_apps(app);
         }
@@ -193,7 +193,7 @@ fn os_module_key(paths: &Paths) -> String {
 /// SVC-APP-2: the desktop's own capabilities, beside the shared ones `battalion_host::shell::boot` starts: `ssh.*` (OS-CAPS-2:
 /// transfers tell their app their progress, `ssh.progress`, on the same events) and BOS-TERM-1 `terminal.*` (an app's CLI or TUI in
 /// a BattalionOS terminal window, never an outside console). A phone has no process parts, so none.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(bos_mobile))]
 fn desktop_caps() -> Option<battalion_host::shell::boot::ExtraCaps> {
     Some(Box::new(|paths: &Paths, vault: &battalion_host::keyvault::KeyVault, events: &std::sync::Arc<battalion_host::caps::Events>| {
         vec![
@@ -203,7 +203,7 @@ fn desktop_caps() -> Option<battalion_host::shell::boot::ExtraCaps> {
     }))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(bos_mobile)]
 fn desktop_caps() -> Option<battalion_host::shell::boot::ExtraCaps> {
     None
 }
@@ -229,7 +229,7 @@ impl Host {
                 os_version: os_version.to_string(),
                 module_key: os_module_key(&paths),
                 trust_os_key: crate::osupdate::feed().map(|f| f.pubkey.clone()),
-                serve_caps: !cfg!(target_os = "android"),
+                serve_caps: !cfg!(bos_mobile),
                 extra_caps: desktop_caps(),
                 prompts,
                 hooks: Box::new(DesktopHooks),
@@ -275,7 +275,7 @@ pub struct PageFiles {
 
 /// AND-3b: pages are served by request interception, not by a loopback page server: on Android any other app can reach a loopback
 /// port. The desktop keeps its page server.
-pub const PAGES_BY_INTERCEPTION: bool = cfg!(target_os = "android");
+pub const PAGES_BY_INTERCEPTION: bool = cfg!(bos_mobile);
 
 /// The origin of app `id`'s page when its host serves it by interception: one host name per app, so each app has its own origin.
 /// `http` and not `https`: a `.localhost` origin is a secure context either way, and from `https` the page could not reach a daemon

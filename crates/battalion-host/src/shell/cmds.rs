@@ -1188,7 +1188,7 @@ const PHONE_FS_REFUSAL: &str = "files are not available on this device yet [perm
 
 /// COLL-SYNC-6: true on the phone (Android), where a page's file calls reach `Collections/<slug>/` of its declared slugs only.
 fn phone_scope_only() -> bool {
-    cfg!(target_os = "android")
+    cfg!(bos_mobile)
 }
 
 /// May app `id`'s page make native call `cmd`: the one manifest permission of its kind in its installed manifest.
@@ -1355,12 +1355,12 @@ fn os_frame_notify(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (perms, name) = super::manifest::permissions_and_name(&api.core.paths, &id)?;
     super::frame_calls::require(&id, &perms, super::frame_calls::NOTIFY)?;
     let n = super::frame_calls::notice(&a.get("args").cloned().unwrap_or(Value::Null))?;
-    #[cfg(target_os = "android")]
+    #[cfg(bos_mobile)]
     {
         let _ = (name, n);
         Err("a phone notice is the app slot's own (os_frame_phone_call)".into())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(bos_mobile))]
     {
         super::frame_calls::take_notice(&id)?;
         let _ = api.core.pc_repo.notify(&super::phone_notice(&id, &name, &n));

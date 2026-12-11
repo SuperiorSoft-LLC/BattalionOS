@@ -135,7 +135,7 @@ impl Settings {
     pub fn root_choice(&self, os_home: Option<&Path>) -> Option<RootChoice> {
         match self.root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => Some(RootChoice { path: PathBuf::from(r), mark: false, skipped: vec![] }),
-            None if cfg!(target_os = "android") => os_home.and_then(phone_root).map(|path| RootChoice { path, mark: false, skipped: vec![] }),
+            None if cfg!(bos_mobile) => os_home.and_then(phone_root).map(|path| RootChoice { path, mark: false, skipped: vec![] }),
             None => user_home().and_then(|h| choose_default_root(&h, self.default_root_tries)),
         }
     }

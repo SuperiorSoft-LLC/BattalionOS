@@ -22,7 +22,7 @@ pub mod osupdate;
 pub mod tray_apps;
 pub mod serve;
 pub mod session_lock;
-#[cfg(all(feature = "gui", not(target_os = "android")))]
+#[cfg(all(feature = "gui", not(bos_mobile)))]
 pub mod ssh_caps;
 #[cfg(feature = "gui")]
 pub mod shortcuts;
@@ -40,7 +40,7 @@ pub mod commands;
 pub mod sync_cmds;
 #[cfg(feature = "dev")]
 pub mod devmode;
-#[cfg(all(feature = "gui", not(target_os = "android")))]
+#[cfg(all(feature = "gui", not(bos_mobile)))]
 pub mod front;
 #[cfg(feature = "gui")]
 pub mod host;
@@ -50,6 +50,6 @@ pub mod os_updater;
 pub mod os_window;
 #[cfg(feature = "gui")]
 pub mod sources;
-#[cfg(all(feature = "gui", not(target_os = "android")))]
-#[cfg(all(feature = "gui", not(target_os = "android")))]
+#[cfg(all(feature = "gui", not(bos_mobile)))]
+#[cfg(all(feature = "gui", not(bos_mobile)))]
 pub mod terminal_win;

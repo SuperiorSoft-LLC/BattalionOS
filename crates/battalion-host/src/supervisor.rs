@@ -233,7 +233,7 @@ pub fn not_available(platform: &str) -> String {
 pub fn platform_key() -> String {
     // AND-1: an Android OS runs pages only (no native app content), so every Android device (the x86_64
     // emulator too) takes the feed's one `android-aarch64` package.
-    if cfg!(target_os = "android") {
+    if cfg!(bos_mobile) {
         return "android-aarch64".into();
     }
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
