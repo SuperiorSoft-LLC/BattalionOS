@@ -1241,3 +1241,37 @@ fn a_guest_cannot_install_at_all() {
     let g = battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("g1").unwrap(), "test").unwrap();
     assert!(matches!(a.install_scoped("demo-one", "stable", &g), Err(ArmoryError::Denied(_))));
 }
+
+// ---- UR-5B: private installs are visible only to their owner -------------------------------
+
+fn who_as(uid: &str, role: &str) -> battalion_host::Principal {
+    use battalion_host::userreg::{Roles, UserRecord, Users};
+    let mut users = Users::default();
+    users.users.push(UserRecord { id: uid.into(), name: uid.into(), role: role.into(), created: 0, auth: vec![] });
+    battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new(uid).unwrap(), "test").unwrap()
+}
+
+#[test]
+fn a_private_install_is_listed_only_for_its_owner_and_refused_to_others() {
+    let w = World::new("ur5b-private");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.trust_os_key(&pub_b64(&key(7)));
+    let (ann, bob, admin) = (who_as("ann", "user"), who_as("bob", "user"), who_as("adm", "admin"));
+    a.install_scoped("demo-one", "stable", &ann).unwrap();
+    assert_eq!(a.installed_for(&ann).unwrap().len(), 1);
+    assert!(a.installed_for(&bob).unwrap().is_empty());
+    assert!(matches!(a.ensure_visible("demo-one", &bob), Err(ArmoryError::NotInstalled(_))), "B's launch/uninstall is refused");
+    assert_eq!(a.installed_for(&admin).unwrap().len(), 1, "an admin manages it");
+    assert_eq!(a.installed_for(&battalion_host::Principal::owner()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_system_install_is_visible_to_everyone_and_the_owner_list_is_unchanged() {
+    let w = World::new("ur5b-system");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.install_scoped("demo-one", "stable", &who_as("adm", "admin")).unwrap();
+    assert_eq!(a.installed_for(&who_as("bob", "user")).unwrap().len(), 1);
+    assert_eq!(a.installed_for(&battalion_host::Principal::owner()).unwrap(), a.installed().unwrap());
+}

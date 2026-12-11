@@ -100,7 +100,8 @@ pub async fn os_list_apps(window: WebviewWindow, app: AppHandle, host: State<'_,
 /// `armory.manage` (signed by the OS key): the shell's "Open Armory" opens it and its icon carries the update mark.
 pub(crate) async fn list_apps(app: &AppHandle, host: &Host) -> R<Value> {
     let a = host.armory.clone();
-    let list = blocking(move || a.installed().map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); let m = a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_MANAGE); let pc = m && a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_PC); (x, p, m, pc) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
+    let who = host.principal();
+    let list = blocking(move || a.installed_for(&who).map(|l| l.into_iter().map(|x| { let p = a.personal_app(&x.id); let m = a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_MANAGE); let pc = m && a.holds_privileged(&x.id, battalion_app_api::manifest::PERM_ARMORY_PC); (x, p, m, pc) }).collect::<Vec<_>>())).await?.map_err(|e| e.to_string())?;
     // A badge belongs to a running app: one whose app is no longer running is dropped here.
     let badge_of = |a: &battalion_host::armory::InstalledApp| {
         if a.state == "running" {
@@ -140,6 +141,8 @@ pub async fn os_app_health(window: WebviewWindow, host: State<'_, Host>, id: Str
 pub async fn os_start_app(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_start_app").map_err(|e| e.to_string())?;
     crate::access::authorize_os(window.label(), &host.principal(), "os_start_app").map_err(|e| e.to_string())?;
+    let (a0, who, vid) = (host.armory.clone(), host.principal(), id.clone());
+    blocking(move || a0.ensure_visible(&vid, &who)).await?.map_err(|e| e.to_string())?; // UR-5B: another user's private app
     // UPDATE-LIVE-1: an update "Later" was chosen for is applied before the app starts (the app is not running: nothing waits).
     let (a, pid) = (host.armory.clone(), id.clone());
     if let Ok(Ok(Some(u))) = blocking(move || a.apply_pending(&pid)).await {
@@ -1382,6 +1385,8 @@ pub async fn os_remove_app(window: WebviewWindow, app: AppHandle, host: State<'_
 /// The body of `os_remove_app` (and `os_armory_remove`).
 pub(crate) async fn remove_app(app: &AppHandle, host: &Host, id: String) -> R<Value> {
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
+    let (a0, who, vid) = (host.armory.clone(), host.principal(), id.clone());
+    blocking(move || a0.ensure_visible(&vid, &who)).await?.map_err(|e| e.to_string())?; // UR-5B
     close_app_surfaces(app, host, &id)?;
     let a = host.armory.clone();
     let id2 = id.clone();

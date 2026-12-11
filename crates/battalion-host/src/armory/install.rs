@@ -176,6 +176,25 @@ impl Armory {
         Ok(done)
     }
 
+    /// UR-5B: may `who` see (list, launch, remove) installed app `id`? A system-wide install (no `owner`) is everyone's; a private
+    /// one is its owner's, and managed by whoever holds `os.apps.install` (owner, admin). An app that is not installed: `false`.
+    pub fn visible_to(&self, id: &str, who: &crate::Principal) -> bool {
+        match self.load_current(id) {
+            Ok(Some(cur)) => cur.owner.as_deref().is_none_or(|o| o == who.uid.as_str()) || who.holds("os.apps.install"),
+            _ => false,
+        }
+    }
+
+    /// UR-5B: [`Self::installed`] without the private installs of other users. The owner with login off sees what it saw before.
+    pub fn installed_for(&self, who: &crate::Principal) -> Result<Vec<InstalledApp>> {
+        Ok(self.installed()?.into_iter().filter(|a| self.visible_to(&a.id, who)).collect())
+    }
+
+    /// UR-5B: refuse (as "not installed", so a private app's existence does not leak) when `who` may not see `id`.
+    pub fn ensure_visible(&self, id: &str, who: &crate::Principal) -> Result<()> {
+        if self.visible_to(id, who) { Ok(()) } else { Err(ArmoryError::NotInstalled(id.into())) }
+    }
+
     /// The scope `who` may install `id` in (see [`Self::install_scoped`]); an error when none.
     pub fn install_scope(&self, id: &str, who: &crate::Principal) -> Result<InstallScope> {
         if who.holds("os.apps.install") {
