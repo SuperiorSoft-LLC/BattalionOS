@@ -127,6 +127,18 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_frame_action_done", os_frame_action_done),
     ("os_personal_answer", os_personal_answer),
     ("os_pc_collection_answer", os_pc_collection_answer),
+    // UNIFY-4: were DESKTOP_ONLY. The decision (who may, which user, what to answer) is the shell's; the one native step (the
+    // sign-in screen, a picker, the default browser) is a ShellHooks method (`docs/unify.md` 2.1 #2, #9-12, #16-20).
+    ("os_window_info", os_window_info),
+    ("os_lock", os_lock),
+    ("os_login_users", os_login_users),
+    ("os_login_submit", os_login_submit),
+    ("os_login_guest", os_login_guest),
+    ("os_frame_pick_file", os_frame_pick_file),
+    ("os_frame_pick_folder", os_frame_pick_folder),
+    ("os_install_from_folder", os_install_from_folder),
+    ("os_local_repo_link", os_local_repo_link),
+    ("os_frame_open_external", os_frame_open_external),
 ];
 
 // ---- arguments ---------------------------------------------------------------------------------------------------------
@@ -466,6 +478,164 @@ fn os_keystore_status(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_keystore_status")?;
     let vault = api.core.vault.for_user(&ctx.principal.uid);
     Ok(json!(vault.status()))
+}
+
+// ---- UNIFY-4: the window's identity, the lock and the sign-in screen (were DESKTOP_ONLY) ----------------------------------------
+
+/// The calling window: `{label, app}` (`app`: the app a window of an app speaks for, else null). The label is the caller's own
+/// (the desktop's from the calling webview, a server's connection is `main`), never from the arguments. The host's kind and
+/// features are `os_platform` (UNIFY-2).
+fn os_window_info(_api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    let app = match super::access::caller_of(&ctx.label)? {
+        super::access::Caller::App(id) => Value::String(id),
+        _ => Value::Null,
+    };
+    Ok(json!({"label": ctx.label, "app": app}))
+}
+
+/// UR-7: lock the session now (the shell). Refused with login off (nothing but `auto` could unlock it). The host's sign-in screen
+/// covers the shell ([`ShellHooks::show_login`](super::ShellHooks::show_login)) and the shell's commands wait for a sign-in; apps
+/// keep running. Over the network a session is a browser's own: its gateway locks it (WEB-3, `POST /v1/lock`), never this
+/// host's one session.
+fn os_lock(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_lock")?;
+    if ctx.transport != crate::Transport::Local {
+        return Err(ShellError::new("not_available", "a browser session is locked by its own gateway (POST /v1/lock), never this host's session"));
+    }
+    api.lock_session()?;
+    Ok(Value::Null)
+}
+
+/// UNIFY-4: a sign-in screen call (`os_login_users`, `os_login_submit`, `os_login_guest`): the host's own sign-in window only,
+/// on this device. Over the network a person signs in at `POST /v1/login` (WEB-3): the user list is never sent there, and guest
+/// and automatic sign-in are refused.
+/// `caller`: the calling window (`caller_of(&ctx.label)`, read in each body).
+fn sign_in_screen(ctx: &ShellCtx, caller: super::access::Caller, cmd: &str) -> Result<(), ShellError> {
+    if ctx.transport != crate::Transport::Local {
+        return Err(ShellError::new("not_available", format!("{cmd} is for this device's own sign-in screen; over the network sign in with POST /v1/login")));
+    }
+    match caller {
+        super::access::Caller::Login => Ok(()),
+        _ => Err(ShellError::new("denied", format!("{cmd} is for the login window only"))),
+    }
+}
+
+/// Q2 (`docs/unify.md` 3.1): no guest sign-in on a phone (one person's device): the setting does not apply there.
+fn guest_allowed(api: &ShellApi, users: &crate::userreg::Users) -> bool {
+    users.login.guest_enabled && api.hooks().host_kind() != super::HostKind::Mobile
+}
+
+/// UR-7: the people the login window offers: `{enabled, locked, current, users: [{id, name, methods}], guestEnabled}`. Guests
+/// only when guest sign-in is on (never on a phone). Never a secret. The login window only.
+fn os_login_users(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    sign_in_screen(ctx, super::access::caller_of(&ctx.label)?, "os_login_users")?;
+    let c = &api.core;
+    let users = crate::userreg::load_users(&c.paths.system()).map_err(|e| e.to_string())?;
+    let guest = guest_allowed(api, &users);
+    let list: Vec<Value> = users
+        .users
+        .iter()
+        .filter(|u| guest || u.role != crate::userreg::GUEST_ROLE)
+        .filter_map(|u| {
+            let uid = crate::UserId::new(&u.id).ok()?;
+            Some(json!({ "id": u.id, "name": u.name, "methods": crate::auth::methods(&c.paths, &c.auth, &users, &uid) }))
+        })
+        .collect();
+    Ok(json!({
+        "enabled": users.login.enabled,
+        "locked": c.login.lock().unwrap_or_else(|p| p.into_inner()).locked(),
+        "current": c.principal().uid.as_str(),
+        "users": list,
+        "guestEnabled": guest,
+    }))
+}
+
+/// UR-7: a sign-in from the login window: `user` and their `password`. On success the session is unlocked and switched to that
+/// person when it is another one (the previous user's apps keep running unless `login.stopAppsOnSwitch`), the shell hears
+/// `os://login-changed` `{user, locked: false}` and the sign-in screen closes. A failure says only that it did not match.
+fn os_login_submit(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    use crate::auth::{Credential, Providers, PASSWORD};
+    sign_in_screen(ctx, super::access::caller_of(&ctx.label)?, "os_login_submit")?;
+    let user: String = arg(a, "user")?;
+    let password = Credential::secret(take_string(a, "password")?);
+    let uid = crate::UserId::new(&user).map_err(|_| ShellError::from("unknown user"))?;
+    let who = crate::auth::sign_in(&api.core.paths, &Providers::shipped(), &uid, PASSWORD, &password, ctx.transport).map_err(|e| match e {
+        crate::auth::AuthError::Wrong => "the password did not match".to_string(),
+        e => e.to_string(),
+    })?;
+    Ok(api.finish_sign_in(who))
+}
+
+/// UR-FIX-1: the Guest button of the login window. Signs a guest in with no password: only while `login.guestEnabled` is on, only
+/// on this device (the same rule as `auto`), never on a phone (Q2). Uses the one guest record (made on first use); the guest's
+/// data is wiped when someone else signs in over them (UR-8A). The login window only.
+fn os_login_guest(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    sign_in_screen(ctx, super::access::caller_of(&ctx.label)?, "os_login_guest")?;
+    let paths = &api.core.paths;
+    let users = crate::userreg::load_users(&paths.system()).map_err(|e| e.to_string())?;
+    if !guest_allowed(api, &users) {
+        return Err(crate::principal::SignInError::GuestOff.to_string().into());
+    }
+    let id = crate::usermgmt::ensure_guest(paths, now_ms())?;
+    let uid = crate::UserId::new(&id).map_err(|e| e.to_string())?;
+    let who = crate::auth::sign_in_guest(paths, &uid, ctx.transport).map_err(|e| e.to_string())?;
+    Ok(api.finish_sign_in(who))
+}
+
+impl ShellApi {
+    /// UR-7: lock the host's session (the shell's Lock, the tray's, an OS lock with `login.lockOnOsLock`). Refused with login off.
+    /// The shell hears `os://login-changed` `{locked: true}` and the host's sign-in screen covers it; when the host has none the
+    /// lock is taken back (a lock nobody could open is never left behind).
+    pub fn lock_session(&self) -> Result<(), String> {
+        let c = &self.core;
+        let users = crate::userreg::load_users(&c.paths.system()).map_err(|e| e.to_string())?;
+        c.login.lock().unwrap_or_else(|p| p.into_inner()).lock(&users).map_err(|e| e.to_string())?;
+        super::access::set_shell_locked(true);
+        if let Err(e) = self.hooks().show_login(true) {
+            *c.login.lock().unwrap_or_else(|p| p.into_inner()) = crate::auth::SessionLock::new();
+            super::access::set_shell_locked(false);
+            return Err(e);
+        }
+        self.emit(super::events::LOGIN_CHANGED, json!({ "locked": true }));
+        Ok(())
+    }
+
+    /// The common end of a sign-in on this device's screen: switch the session to `who`, wipe a guest left behind, unlock, tell
+    /// the shell and close the screen. Answers `{user}`.
+    fn finish_sign_in(&self, who: crate::Principal) -> Value {
+        use crate::principal::OnSwitch;
+        let c = &self.core;
+        let uid = who.uid.clone();
+        let stop_apps = crate::userreg::load_users(&c.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
+        let on_switch = c.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
+        if let OnSwitch::Stop(prev) | OnSwitch::KeepRunning(prev) = &on_switch {
+            // UR-FIX-4: the previous user's vault is locked before the next user gets control; signing back in unlocks again.
+            c.vault.lock_user(prev);
+            // UR-8A: a guest signing out loses their data: their apps stop, then `users/<guest>/` is wiped (their rows only).
+            if crate::usermgmt::is_guest(&c.paths, prev.as_str()) {
+                c.sups.for_user(prev).stop_all();
+                let _ = crate::usermgmt::wipe_if_guest(&c.paths, prev.as_str());
+                crate::oslog::line("login: guest signed out, their data wiped");
+            }
+        }
+        if let OnSwitch::Stop(prev) = &on_switch {
+            c.sups.for_user(prev).stop_all();
+        }
+        // The sign-in unlocks: whoever signed in is now the session's person.
+        *c.login.lock().unwrap_or_else(|p| p.into_inner()) = crate::auth::SessionLock::new();
+        super::access::set_shell_locked(false);
+        // UR-FIX-2: the per-user state the shell holds follows the person: window geometry is theirs, the lock indicator their vault.
+        if self.hooks().win_shared_screen() {
+            if let Err(e) = c.windows.shared().set_paths(c.user_paths()) {
+                crate::oslog::line(format!("login: the window state could not follow '{}': {e}", uid.as_str()));
+            }
+        }
+        self.keystore_changed(&uid);
+        crate::oslog::line(format!("login: '{}' signed in", uid.as_str()));
+        self.emit(super::events::LOGIN_CHANGED, json!({ "user": uid.as_str(), "locked": false }));
+        self.hooks().login_done();
+        json!({ "user": uid.as_str() })
+    }
 }
 
 // ---- automatic updates -------------------------------------------------------------------------------------------------------
@@ -1355,19 +1525,13 @@ fn os_frame_notify(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (perms, name) = super::manifest::permissions_and_name(&api.core.paths, &id)?;
     super::frame_calls::require(&id, &perms, super::frame_calls::NOTIFY)?;
     let n = super::frame_calls::notice(&a.get("args").cloned().unwrap_or(Value::Null))?;
-    #[cfg(bos_mobile)]
-    {
-        let _ = (name, n);
-        Err("a phone notice is the app slot's own (os_frame_phone_call)".into())
-    }
-    #[cfg(not(bos_mobile))]
-    {
-        super::frame_calls::take_notice(&id)?;
-        let _ = api.core.pc_repo.notify(&super::phone_notice(&id, &name, &n));
-        // To the shell only: another app's window never hears this app's notice.
-        api.emit_user_to(ctx.principal.uid.as_str(), "main", super::events::OS_NOTICE, super::os_notice(&id, &name, &n));
-        Ok(Value::Null)
-    }
+    // UNIFY-4: the in-OS notice is the shell's on every host (a phone's screen shows it too); the phone's own system notification
+    // stays the app slot's (`os_frame_phone_call`). The push to paired phones is the pcRepo role's: off on a phone, so a no-op there.
+    super::frame_calls::take_notice(&id)?;
+    let _ = api.core.pc_repo.notify(&super::phone_notice(&id, &name, &n));
+    // To the shell only: another app's window never hears this app's notice.
+    api.emit_user_to(ctx.principal.uid.as_str(), "main", super::events::OS_NOTICE, super::os_notice(&id, &name, &n));
+    Ok(Value::Null)
 }
 
 /// AND-4: a native call of an app's page on a phone (`os_pick_folder`, `os_pick_file`, `os_open_external`, `os_notify`,
@@ -1384,6 +1548,107 @@ fn os_frame_phone_call(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         super::frame_calls::take_notice(&id)?;
     }
     Ok(out)
+}
+
+// ---- UNIFY-4: pickers, install from a folder, a linked repo, the default browser (were DESKTOP_ONLY) --------------------------
+
+/// A frame's picker call (`os_frame_pick_file` / `_folder`, the page's `os_pick_file` / `os_pick_folder`) for app `id`, its
+/// caller already checked (the shell names the app; a native window speaks for its own app only): the app must hold `files.user`; then the host's own picker
+/// ([`ShellHooks::pick`](super::ShellHooks::pick)) over the calling window. The path, or null when cancelled.
+fn frame_pick(api: &ShellApi, ctx: &ShellCtx, a: &mut Value, id: &str, folder: bool) -> R {
+    app_label(id)?;
+    let perms = super::manifest::permissions_of(&api.core.paths, id)?;
+    let call = if folder { super::frame_calls::PICK_FOLDER } else { super::frame_calls::PICK_FILE };
+    super::frame_calls::require(id, &perms, call)?;
+    let title: Option<String> = arg(a, "title")?;
+    let what = if folder {
+        super::Pick::Folder { title: super::frame_calls::dialog_title(title.as_deref(), "Choose a folder") }
+    } else {
+        super::Pick::File { title: super::frame_calls::dialog_title(title.as_deref(), "Choose a file"), filter: None }
+    };
+    Ok(json!(api.hooks().pick(&ctx.label, &what)?))
+}
+
+/// Choose one file for the app of the frame (`os_pick_file`): the path, or null when cancelled. Needs `files.user`. A server
+/// answers `client_picks` (the browser's in-app picker, WEB-6).
+fn os_frame_pick_file(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_frame(&ctx.label, "os_frame_pick_file", &id)?;
+    frame_pick(api, ctx, a, &id, false)
+}
+
+/// Choose a folder for the app of the frame (`os_pick_folder`): the path, or null when cancelled. Needs `files.user`. A phone has
+/// no general folder pick: its hook answers `not_available`.
+fn os_frame_pick_folder(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let id: String = arg(a, "id")?;
+    authorize_frame(&ctx.label, "os_frame_pick_folder", &id)?;
+    frame_pick(api, ctx, a, &id, true)
+}
+
+/// Open a link in the default browser for the app of the frame (`os_open_external`). http, https and mailto only. Needs
+/// `network`. Null when the host opened it; `{client_opens: url}` from a host with no browser of its own (a server): the client
+/// opens it.
+fn os_frame_open_external(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (id, url): (String, String) = (arg(a, "id")?, arg(a, "url")?);
+    authorize_frame(&ctx.label, "os_frame_open_external", &id)?;
+    app_label(&id)?;
+    let perms = super::manifest::permissions_of(&api.core.paths, &id)?;
+    super::frame_calls::require(&id, &perms, super::frame_calls::OPEN_EXTERNAL)?;
+    let url = super::frame_calls::external_link(&url)?;
+    if api.hooks().open_external(&url)? {
+        Ok(Value::Null)
+    } else {
+        Ok(json!({ "client_opens": url }))
+    }
+}
+
+/// The path a shell command acts on (`os_install_from_folder`, `os_local_repo_link`): the caller's `path`, else the host's picker
+/// (`what`). On this device a path is the device's own. Over the network it is a path in the caller's own Files (an uploaded
+/// package, WEB-6), resolved and checked there (a path out of the root is refused): a browser never names the server's folders.
+/// `Ok(None)`: the person cancelled the picker. Answers (the path to act on, the path to give back in a `confirm`).
+fn shell_path(api: &ShellApi, ctx: &ShellCtx, path: Option<String>, what: super::Pick) -> Result<Option<(String, String)>, ShellError> {
+    let Some(path) = path else {
+        return Ok(api.hooks().pick(&ctx.label, &what)?.map(|p| (p.clone(), p)));
+    };
+    if ctx.transport == crate::Transport::Local {
+        return Ok(Some((path.clone(), path)));
+    }
+    let fs = crate::fs::open_for(&user_paths(api, ctx)).map_err(|e| format!("{e} [{}]", e.code()))?;
+    let real = fs.resolve(&path).map_err(|e| format!("{e} [{}]", e.code()))?;
+    Ok(Some((real.to_string_lossy().into_owned(), path)))
+}
+
+/// "Install from folder...": `path` (else the picker: a folder, or a package file with `file`). The answer is `{ok, id, version,
+/// from, signing}`, `{cancelled}`, or `{confirm: "unsigned"|"replacesCatalog"|.., message, path}`: call again with that `path` and
+/// `allowUnsigned` / `replaceCatalog` once the person agreed. On a server `path` is an uploaded package in the caller's Files.
+fn os_install_from_folder(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_install_from_folder")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_install_from_folder")?;
+    // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
+    if api.hooks().host_kind() == super::HostKind::Mobile && !api.core.armory.developer_installs() {
+        return Err("turn on Developer installs (Armory > Your PC) to install an app from a file [developer_installs_off]".into());
+    }
+    let (path, file): (Option<String>, Option<bool>) = (arg(a, "path")?, arg(a, "file")?);
+    let (allow_unsigned, replace_catalog): (Option<bool>, Option<bool>) = (arg(a, "allowUnsigned")?, arg(a, "replaceCatalog")?);
+    let title = "Install an app from a folder".to_string();
+    let what = if file.unwrap_or(false) { super::Pick::File { title, filter: Some(("BattalionOS app package".into(), vec!["bosapp".into()])) } } else { super::Pick::Folder { title } };
+    let Some((real, given)) = shell_path(api, ctx, path, what)? else { return Ok(json!({"cancelled": true})) };
+    let mut out = api.install_from_folder(ctx.principal.uid.as_str(), real, allow_unsigned, replace_catalog)?;
+    // A confirm gives back the path the caller named (over the network its Files path, never the server's own).
+    if let Some(p) = out.get_mut("path") {
+        *p = Value::String(given);
+    }
+    Ok(out)
+}
+
+/// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the folder picker.
+fn os_local_repo_link(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_local_repo_link")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_local_repo_link")?;
+    let (name, path): (String, Option<String>) = (arg(a, "name")?, arg(a, "path")?);
+    let what = super::Pick::Folder { title: "Choose a local repo folder (with catalog.json)".into() };
+    let Some((real, _)) = shell_path(api, ctx, path, what)? else { return Ok(json!({"cancelled": true})) };
+    Ok(api.local_repo_link(name, real)?)
 }
 
 // ---- the person's answers (OS-APPROVE-REMOTE-1: each goes through approval_answered_here) ------------------------------------

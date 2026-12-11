@@ -4,14 +4,16 @@
 //! window, dialog, tray, the OS updater or the desktop's page server, so a server has no use for it). WEB-1B moved the last
 //! commands that needed no window (their `os://*` emits are shell events the desktop forwards through a listener, their window
 //! effects `ShellHooks`), so there is no third list. UNIFY-1 moved the window manager (`os_win_*`, `os_frame_win_*`, `os_shell_win*`)
-//! into the table: its state and rules are the shell's, its native step a `ShellHooks` seam. The guard `tests/shell_table_guard.rs` fails when a command is in neither
+//! into the table: its state and rules are the shell's, its native step a `ShellHooks` seam. UNIFY-4 moved the lock, the sign-in
+//! screen's calls, the pickers, install from a folder, a linked repo, "open in the browser" and `os_window_info` the same way
+//! (`ShellHooks::show_login`, `login_done`, `pick`, `open_external`; `docs/unify.md` 2.1): what is left is the native window, the
+//! app page server, terminal windows and the MSI updater (UNIFY-7 moves the updater). The guard `tests/shell_table_guard.rs` fails when a command is in neither
 //! place, or in both. Design: `docs/web-version.md` sections 1.2 and 8 (WEB-1).
 
 /// Commands that stay in `battalion-desktop`, each with its reason.
 pub const DESKTOP_ONLY: &[(&str, &str)] = &[
     // The native window itself.
     ("os_main_inset", "measures the native OS window against its monitor's work area"),
-    ("os_window_info", "describes the calling native webview (its label and app); the platform is the table's os_platform (UNIFY-2)"),
     ("os_exit", "ends the desktop process (the tray's Exit); a server is stopped by its container"),
     ("os_show_desktop", "minimizes the native app windows and brings the main window to the front"),
     ("os_open_app_window", "opens the app in the native main window and brings it to the front"),
@@ -19,19 +21,9 @@ pub const DESKTOP_ONLY: &[(&str, &str)] = &[
     ("os_notice_click", "brings the native main window to the front for a clicked notice"),
     // The native login window (a browser signs in over HTTP, WEB-3).
     ("os_open_login", "opens the native login window"),
-    ("os_lock", "locks by covering the desktop with the native login window"),
-    ("os_login_users", "the native login window's user list"),
-    ("os_login_submit", "the native login window's sign-in; it closes that window and shows the main one"),
-    ("os_login_guest", "the native login window's guest sign-in; it closes that window and shows the main one"),
     ("os_login_done", "closes the native login window"),
     ("os_frame_login_open", "opens a native webview window for an app's own sign-in page"),
     ("os_frame_login_close", "closes that native sign-in window"),
-    // Native dialogs and the host's default handlers (a browser uses the in-app picker and downloads, WEB-6).
-    ("os_frame_pick_file", "native file dialog (rfd)"),
-    ("os_frame_pick_folder", "native folder dialog (rfd)"),
-    ("os_install_from_folder", "picks the package with a native dialog (rfd) and installs from a folder of this machine"),
-    ("os_local_repo_link", "picks the folder to link with a native dialog (rfd)"),
-    ("os_frame_open_external", "opens the url with the host OS's default handler (open::that_detached)"),
     // The app page server (a server serves pages by host name, WEB-5).
     ("os_app_page", "serves the app's page on its loopback port (serve.rs) or by interception (Android)"),
     // Terminal windows (design 10.7: no shell on the server for now).
@@ -58,7 +50,7 @@ pub const NOT_ON_MOBILE: &[(&str, &str)] = &[
     ("os_local_repo_add", "feature localRepos, absent on a phone"),
     ("os_local_repo_rename", "feature localRepos, absent on a phone"),
     ("os_local_repo_remove", "feature localRepos, absent on a phone"),
-    ("os_local_repo_link", "feature localRepos, absent on a phone (and it picks a folder with a native dialog)"),
+    ("os_local_repo_link", "feature localRepos, absent on a phone (and a phone has no general folder pick)"),
     // "My apps" served to paired phones: a role (the PC side). The phone is the client side (os_pc_sources, os_pc_pair ...).
     ("os_pc_repo_status", "the PC side of pairing (pcRepo role); a phone is the client side"),
     ("os_pc_repo_set", "the PC side of pairing (pcRepo role); a phone is the client side"),

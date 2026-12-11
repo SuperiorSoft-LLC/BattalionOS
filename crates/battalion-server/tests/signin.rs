@@ -384,6 +384,45 @@ fn a_locked_session_answers_locked_until_its_person_unlocks_it() {
     assert_eq!(ws_call(&mut ws, 2, "os_login_status")["value"]["user"].as_str(), Some("sam"));
 }
 
+/// UNIFY-4: `os_lock` over `/v1` (HTTP or the socket) locks the calling browser session, the state `POST /v1/lock` sets, and never
+/// another session or the host's own screen lock. The sign-in screen's calls are refused over the network (WEB-3: the user list
+/// is never sent, guest never accepted; a person signs in at `POST /v1/login`).
+#[test]
+fn os_lock_locks_the_calling_session_and_the_sign_in_screen_calls_stay_off_the_network() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let sam = sign_in(addr, "sam", SAM_PW);
+    let owner = sign_in(addr, "owner", OWNER_PW);
+    let mut ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", sam.sid)), origin(addr)]).unwrap();
+    let unlock = |b: &Browser, pw: &str| send(addr, "POST", "/v1/unlock", &b.headers(addr), Some(&json!({"password": pw})));
+
+    // Over HTTP: sam's session locks; the owner's does not; the host's one-session lock stays off.
+    let a = call(addr, &sam, "os_lock");
+    assert_eq!((a.status, &a.body["value"]), (200, &json!({"locked": true})), "{}", a.raw);
+    assert_eq!(call(addr, &sam, "os_login_status").code(), Some("locked"));
+    assert_eq!(ws_call(&mut ws, 1, "os_login_status")["code"].as_str(), Some("locked"));
+    assert_eq!(send(addr, "GET", "/v1/session", &sam.headers(addr), None).body["value"]["locked"], json!(true));
+    assert_eq!(call(addr, &owner, "os_login_status").status, 200);
+    assert!(!battalion_host::shell::access::shell_locked());
+    assert_eq!(unlock(&sam, SAM_PW).status, 200);
+
+    // Over the socket: the same.
+    assert_eq!(ws_call(&mut ws, 2, "os_lock")["value"], json!({"locked": true}));
+    assert_eq!(call(addr, &sam, "os_login_status").code(), Some("locked"));
+    assert_eq!(unlock(&sam, SAM_PW).status, 200);
+    assert_eq!(ws_call(&mut ws, 3, "os_login_status")["value"]["user"].as_str(), Some("sam"));
+
+    // The sign-in screen's calls: refused over the network, naming nobody.
+    for cmd in ["os_login_users", "os_login_submit", "os_login_guest"] {
+        let a = call(addr, &owner, cmd);
+        assert_eq!(a.code(), Some("not_available"), "{cmd}: {}", a.raw);
+        assert!(!a.raw.contains("\"sam\""), "{cmd} names a user: {}", a.raw);
+        assert_eq!(ws_call(&mut ws, 9, cmd)["code"].as_str(), Some("not_available"), "{cmd} over the socket");
+    }
+}
+
 #[test]
 fn sign_out_and_removing_the_person_close_their_sockets() {
     let d = tempfile::tempdir().unwrap();

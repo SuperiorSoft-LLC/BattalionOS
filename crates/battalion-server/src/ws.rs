@@ -197,10 +197,15 @@ fn take_call(text: &str, shared: &Arc<Shared>, who: &Who, site: &crate::apps::Si
         inflight.fetch_sub(1, Ordering::SeqCst);
         return Some((with_id(id, Err(ShellError::new("busy", "too many calls at once on this connection (web.maxCallsPerConnection)"))), false));
     }
+    // UNIFY-4: the session a call speaks for (its hash), for the calls the gateway answers itself (`os_lock`).
+    let session = match who {
+        Who::Session { hash, .. } => Some(hash.clone()),
+        Who::Start => None,
+    };
     let spawned = std::thread::Builder::new().name("bos-gateway-call".into()).spawn({
         let (shared, tx, inflight, id, site) = (shared.clone(), tx.clone(), inflight.clone(), id.clone(), site.clone());
         move || {
-            let out = run_call(&shared, &ctx, &site, &cmd, args);
+            let out = run_call(&shared, &ctx, &site, session.as_deref(), &cmd, args);
             inflight.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(with_id(id, out));
         }

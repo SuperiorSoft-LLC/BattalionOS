@@ -17,7 +17,7 @@ wasm = ["battalion-host/wasm"]
 test-update = []
 # BOS-31 developer mode (compile time; never in a release build): an app from a folder, live reload, its own identity.
 dev = ["battalion-host/dev"]
-gui = ["dep:webview2-com", "dep:windows-core", "dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:rfd", "dep:open"]
+gui = ["dep:webview2-com", "dep:windows-core", "dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:rfd", "dep:open", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener"]
 
 [dependencies]
 battalion-app-api.workspace = true
@@ -39,6 +39,12 @@ base64 = "0.22"
 # SOURCES-LIVE-1: the file watch on os.json, the local repos and their linked folders (ReadDirectoryChangesW on Windows). A phone
 # has none: it reads its sources on a timer and when it comes back to the front.
 notify = { version = "8.2", default-features = false }
+
+# UNIFY-4: a phone's native step of the pickers and of "open in the browser" (ShellHooks::pick / open_external): the system picker
+# (Android SAF, iOS UIDocumentPicker) and the system opener. The desktop keeps rfd and open.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # BOS-P0-1: Win32_System_DataExchange for the single-instance hand-off message (WM_COPYDATA) the guard sends itself. SVC-APP-2:

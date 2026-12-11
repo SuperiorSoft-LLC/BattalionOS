@@ -183,6 +183,29 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
             crate::commands::add_memory(app, list);
         }
     }
+
+    // ---- UNIFY-4: the native step of the lock, the sign-in screen, the pickers and the default browser ----
+
+    fn pick(&self, label: &str, what: &battalion_host::shell::Pick) -> Result<Option<String>, battalion_host::shell::ShellError> {
+        let Some(app) = crate::commands::app_handle() else { return Err(battalion_host::shell::ShellError::new("not_available", "BattalionOS is still starting")) };
+        crate::commands::native_pick(app, label, what)
+    }
+
+    fn open_external(&self, url: &str) -> Result<bool, String> {
+        let Some(app) = crate::commands::app_handle() else { return Err("BattalionOS is still starting".into()) };
+        crate::commands::native_open(app, url).map(|()| true)
+    }
+
+    fn show_login(&self, cover: bool) -> Result<(), String> {
+        let Some(app) = crate::commands::app_handle() else { return Err("BattalionOS is still starting".into()) };
+        crate::commands::open_login_window(app, cover)
+    }
+
+    fn login_done(&self) {
+        if let Some(app) = crate::commands::app_handle() {
+            crate::commands::close_login_window(app);
+        }
+    }
 }
 
 /// The key a module must verify under: the OS update key (a test build's replacement included). Empty when this build has none.

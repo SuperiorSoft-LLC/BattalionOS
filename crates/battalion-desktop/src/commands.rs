@@ -2,7 +2,7 @@
 //! The os_* commands. Every one is async (a blocking call goes through spawn_blocking), and every one
 //! checks the calling window's label (from the runtime, not from the arguments) before it acts.
 
-use crate::access::{authorize_app, authorize_self, authorize_shell, caller_of, Caller};
+use crate::access::{authorize_app, authorize_self, authorize_shell};
 use crate::host::Host;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow};
@@ -80,16 +80,10 @@ mod work_area_tests {
     }
 }
 
+/// The calling native webview: `{label, app}`. UNIFY-4: a shell table body (the label is the caller's own, from the runtime).
 #[tauri::command]
-pub async fn os_window_info(window: WebviewWindow) -> R<Value> {
-    let label = window.label().to_string();
-    let app = match caller_of(&label).map_err(|e| e.to_string())? {
-        Caller::App(id) => Value::String(id),
-        _ => Value::Null,
-    };
-    // UNIFY-2: only the calling native webview (its label and app). The platform, features, dev mark and `groupWindows` are the
-    // host's answer to `os_platform`, which every client asks the same way.
-    Ok(json!({"label": label, "app": app}))
+pub async fn os_window_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_window_info", json!({})).await
 }
 
 #[tauri::command]
@@ -205,53 +199,24 @@ async fn allowed(host: &State<'_, Host>, id: &str, cmd: &'static str) -> R<()> {
     crate::frame_calls::require(id, &perms, cmd)
 }
 
-/// Choose a folder for the app of the frame (`os_pick_folder`): the path, or null when cancelled. Needs `files.user`.
+/// Choose a folder for the app of the frame (`os_pick_folder`): the path, or null when cancelled. Needs `files.user`. UNIFY-4: the
+/// host's picker is `ShellHooks::pick` (rfd here, the system picker on a phone).
 #[tauri::command]
-pub async fn os_frame_pick_folder(window: WebviewWindow, host: State<'_, Host>, id: String, title: Option<String>) -> R<Option<String>> {
-    crate::access::authorize_frame(window.label(), "os_frame_pick_folder", &id).map_err(|e| e.to_string())?;
-    allowed(&host, &id, crate::frame_calls::PICK_FOLDER).await?;
-    let title = crate::frame_calls::dialog_title(title.as_deref(), "Choose a folder");
-    let w = window.clone();
-    // AND-1: no native file dialog on Android yet (a later step uses the system picker).
-    #[cfg(bos_mobile)]
-    {
-        let _ = (title, w);
-        Err("choosing a file is not available on this device yet [not_available]".into())
-    }
-    #[cfg(not(bos_mobile))]
-    {
-        let picked = blocking(move || rfd::FileDialog::new().set_title(title).set_parent(&w).pick_folder()).await?;
-        Ok(picked.map(|p| p.to_string_lossy().into_owned()))
-    }
+pub async fn os_frame_pick_folder(window: WebviewWindow, host: State<'_, Host>, id: String, title: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_pick_folder", json!({"id": id, "title": title})).await
 }
 
 /// Choose one file for the app of the frame (`os_pick_file`): the path, or null when cancelled. Needs `files.user`.
 #[tauri::command]
-pub async fn os_frame_pick_file(window: WebviewWindow, host: State<'_, Host>, id: String, title: Option<String>) -> R<Option<String>> {
-    crate::access::authorize_frame(window.label(), "os_frame_pick_file", &id).map_err(|e| e.to_string())?;
-    allowed(&host, &id, crate::frame_calls::PICK_FILE).await?;
-    let title = crate::frame_calls::dialog_title(title.as_deref(), "Choose a file");
-    let w = window.clone();
-    // AND-1: no native file dialog on Android yet (a later step uses the system picker).
-    #[cfg(bos_mobile)]
-    {
-        let _ = (title, w);
-        Err("choosing a file is not available on this device yet [not_available]".into())
-    }
-    #[cfg(not(bos_mobile))]
-    {
-        let picked = blocking(move || rfd::FileDialog::new().set_title(title).set_parent(&w).pick_file()).await?;
-        Ok(picked.map(|p| p.to_string_lossy().into_owned()))
-    }
+pub async fn os_frame_pick_file(window: WebviewWindow, host: State<'_, Host>, id: String, title: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_frame_pick_file", json!({"id": id, "title": title})).await
 }
 
 /// Open a link in the system browser for the app of the frame (`os_open_external`). http, https and mailto only. Needs `network`.
+/// UNIFY-4: the default handler is `ShellHooks::open_external`.
 #[tauri::command]
-pub async fn os_frame_open_external(window: WebviewWindow, host: State<'_, Host>, id: String, url: String) -> R<()> {
-    crate::access::authorize_frame(window.label(), "os_frame_open_external", &id).map_err(|e| e.to_string())?;
-    allowed(&host, &id, crate::frame_calls::OPEN_EXTERNAL).await?;
-    let url = crate::frame_calls::external_link(&url)?;
-    blocking(move || open::that_detached(url).map_err(|e| e.to_string())).await?
+pub async fn os_frame_open_external(window: WebviewWindow, host: State<'_, Host>, id: String, url: String) -> R<Value> {
+    shell_call(&window, &host, "os_frame_open_external", json!({"id": id, "url": url})).await
 }
 
 /// Show a desktop notice for the app of the frame (`os_notify` on the desktop). OS-NOTIFY-1 ("It is an OS"): the notice shows
@@ -271,11 +236,11 @@ pub use battalion_host::shell::{os_notice, phone_notice};
 /// host toast: BattalionOS comes to the front, the app opens (`os://app-open`) and `os://frame-notify-click` `{id, tag, route}`
 /// tells that app's frame (`os_notify_click`, in the main window or the app's native window). The shell only.
 #[tauri::command]
-pub async fn os_notice_click(window: WebviewWindow, app: AppHandle, id: String, tag: Option<String>, route: Option<String>) -> R<()> {
+pub async fn os_notice_click(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, id: String, tag: Option<String>, route: Option<String>) -> R<()> {
     authorize_shell(window.label(), "os_notice_click").map_err(|e| e.to_string())?;
     crate::access::app_label(&id).map_err(|e| e.to_string())?;
-    #[cfg(not(bos_mobile))]
-    crate::front::bring_main_to_front(&app);
+    // UNIFY-4: the window step is the host's hook (`ShellHooks::bring_to_front`), so the command carries no platform cfg.
+    host.shell.bring_to_front();
     let _ = app.emit(crate::events::APP_OPEN, id.as_str());
     app.emit(crate::events::FRAME_NOTIFY_CLICK, json!({"id": id, "tag": tag, "route": route})).map_err(|e| e.to_string())
 }
@@ -640,6 +605,65 @@ pub async fn os_open_login(window: WebviewWindow, app: AppHandle) -> R<()> {
     open_login_window(&app, false)
 }
 
+/// UNIFY-4: the desktop's `ShellHooks::pick`: the native dialog (rfd) over the calling window `label`. A phone: the system picker
+/// (tauri-plugin-dialog), files only; it has no general folder pick, so a folder answers `not_available`. Runs on the blocking pool
+/// (the shell table's body), so it may wait for the person.
+pub(crate) fn native_pick(app: &AppHandle, label: &str, what: &battalion_host::shell::Pick) -> Result<Option<String>, battalion_host::shell::ShellError> {
+    use battalion_host::shell::Pick;
+    #[cfg(not(bos_mobile))]
+    {
+        let mut d = rfd::FileDialog::new();
+        if let Some(w) = app.get_webview_window(label) {
+            d = d.set_parent(&w);
+        }
+        let picked = match what {
+            Pick::Folder { title } => d.set_title(title).pick_folder(),
+            Pick::File { title, filter: Some((name, exts)) } => d.set_title(title).add_filter(name, exts).pick_file(),
+            Pick::File { title, filter: None } => d.set_title(title).pick_file(),
+        };
+        Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+    }
+    #[cfg(bos_mobile)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let _ = label;
+        match what {
+            Pick::Folder { .. } => Err(battalion_host::shell::ShellError::new("not_available", "choosing a folder is not available on this device [not_available]")),
+            Pick::File { title, filter } => {
+                let mut d = app.dialog().file().set_title(title);
+                if let Some((name, exts)) = filter {
+                    let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+                    d = d.add_filter(name, &exts);
+                }
+                Ok(d.blocking_pick_file().map(|f| f.to_string()))
+            }
+        }
+    }
+}
+
+/// UNIFY-4: the desktop's `ShellHooks::open_external`: the host OS's default handler (`open`); a phone's through
+/// tauri-plugin-opener. `url` is already checked (http, https, mailto).
+pub(crate) fn native_open(app: &AppHandle, url: &str) -> R<()> {
+    #[cfg(not(bos_mobile))]
+    {
+        let _ = app;
+        open::that_detached(url).map_err(|e| e.to_string())
+    }
+    #[cfg(bos_mobile)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    }
+}
+
+/// UNIFY-4: the desktop's `ShellHooks::login_done`: a sign-in finished, the login window closes (the session is already unlocked,
+/// so its close guard lets it go).
+pub(crate) fn close_login_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(crate::access::LOGIN) {
+        let _ = w.close();
+    }
+}
+
 /// UR-7: open (or focus) the login window. `cover`: the session is locked, so the window covers the desktop (full screen, on top)
 /// and cannot be closed until a sign-in unlocks it; apps keep running underneath.
 pub fn open_login_window(app: &AppHandle, cover: bool) -> R<()> {
@@ -674,21 +698,16 @@ pub fn open_login_window(app: &AppHandle, cover: bool) -> R<()> {
     Ok(())
 }
 
-/// UR-7: lock the BattalionOS session (the shell's Lock, an OS lock with `login.lockOnOsLock`). Refused with login off. The shell
-/// is covered by the login window and refuses its commands until a sign-in; apps keep running.
-pub fn lock_session(app: &AppHandle, host: &Host) -> R<()> {
-    let users = battalion_host::userreg::load_users(&host.paths.system()).map_err(|e| e.to_string())?;
-    host.login.lock().unwrap_or_else(|p| p.into_inner()).lock(&users).map_err(|e| e.to_string())?;
-    crate::access::set_shell_locked(true);
-    let _ = app.emit(crate::events::LOGIN_CHANGED, json!({ "locked": true }));
-    open_login_window(app, true)
+/// UR-7: lock the BattalionOS session (the shell's Lock, an OS lock with `login.lockOnOsLock`). Refused with login off. UNIFY-4: the
+/// shell's (`ShellApi::lock_session`); the login window covering the desktop is `ShellHooks::show_login`.
+pub fn lock_session(_app: &AppHandle, host: &Host) -> R<()> {
+    host.shell.lock_session()
 }
 
 /// UR-7: lock the session now (main). Refused with login off: nothing but `auto` could unlock it.
 #[tauri::command]
-pub async fn os_lock(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<()> {
-    authorize_shell(window.label(), "os_lock").map_err(|e| e.to_string())?;
-    lock_session(&app, &host)
+pub async fn os_lock(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_lock", json!({})).await
 }
 
 /// UR-7: the login state for the shell: `{enabled, locked, user, methods, providers, lockOnOsLock, minPasswordChars, guestEnabled}`. Never a
@@ -769,108 +788,20 @@ pub async fn os_guest_set(window: WebviewWindow, host: State<'_, Host>, enabled:
 /// sign-in is on. Never a secret. Login window only.
 #[tauri::command]
 pub async fn os_login_users(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
-    if window.label() != crate::access::LOGIN {
-        return Err("os_login_users is for the login window only".into());
-    }
-    let users = battalion_host::userreg::load_users(&host.paths.system()).map_err(|e| e.to_string())?;
-    let list: Vec<Value> = users
-        .users
-        .iter()
-        .filter(|u| users.login.guest_enabled || u.role != battalion_host::userreg::GUEST_ROLE)
-        .filter_map(|u| {
-            let uid = battalion_host::UserId::new(&u.id).ok()?;
-            Some(json!({ "id": u.id, "name": u.name, "methods": battalion_host::auth::methods(&host.paths, &host.auth, &users, &uid) }))
-        })
-        .collect();
-    Ok(json!({
-        "enabled": users.login.enabled,
-        "locked": host.login.lock().unwrap_or_else(|p| p.into_inner()).locked(),
-        "current": host.principal().uid.as_str(),
-        "users": list,
-        "guestEnabled": users.login.guest_enabled,
-    }))
+    shell_call(&window, &host, "os_login_users", json!({})).await
 }
 
-/// UR-7: a sign-in from the login window: `user` and their `password`. On success the session is unlocked, switched to that
-/// person when it is another one (their previous user's apps keep running unless `login.stopAppsOnSwitch`), the shell hears
-/// `os://login-changed` `{user, locked: false}` and the login window closes. A failure says only that it did not match.
+/// UR-7: a sign-in from the login window: `user` and their `password`. UNIFY-4: the check and the session switch are the shell's;
+/// closing the login window is `ShellHooks::login_done`.
 #[tauri::command]
-pub async fn os_login_submit(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, user: String, password: String) -> R<Value> {
-    use battalion_host::auth::{Credential, Providers, PASSWORD};
-    if window.label() != crate::access::LOGIN {
-        return Err("os_login_submit is for the login window only".into());
-    }
-    let uid = battalion_host::UserId::new(&user).map_err(|_| "unknown user".to_string())?;
-    let (paths, cred, uid2) = (host.paths.clone(), Credential::secret(password), uid.clone());
-    let who = blocking(move || battalion_host::auth::sign_in(&paths, &Providers::shipped(), &uid2, PASSWORD, &cred, battalion_host::Transport::Local)).await?.map_err(|e| match e {
-        battalion_host::auth::AuthError::Wrong => "the password did not match".to_string(),
-        e => e.to_string(),
-    })?;
-    finish_sign_in(&window, &app, &host, who).await
+pub async fn os_login_submit(window: WebviewWindow, host: State<'_, Host>, user: String, password: String) -> R<Value> {
+    shell_call(&window, &host, "os_login_submit", json!({"user": user, "password": password})).await
 }
 
-/// UR-FIX-1: the Guest button of the login window. Signs a guest in with no password: only while `login.guestEnabled` is on and
-/// only on a local transport (the same rule as `auto`). Uses the one guest record (made on first use); the guest's data is
-/// wiped when someone else signs in over them (UR-8A). Login window only.
+/// UR-FIX-1: the Guest button of the login window (guest sign-in on, this device only, never on a phone). Login window only.
 #[tauri::command]
-pub async fn os_login_guest(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    if window.label() != crate::access::LOGIN {
-        return Err("os_login_guest is for the login window only".into());
-    }
-    let paths = host.paths.clone();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let who = blocking(move || {
-        let users = battalion_host::userreg::load_users(&paths.system()).map_err(|e| e.to_string())?;
-        if !users.login.guest_enabled {
-            return Err(battalion_host::principal::SignInError::GuestOff.to_string());
-        }
-        let id = battalion_host::usermgmt::ensure_guest(&paths, now)?;
-        let uid = battalion_host::UserId::new(&id).map_err(|e| e.to_string())?;
-        battalion_host::auth::sign_in_guest(&paths, &uid, battalion_host::Transport::Local).map_err(|e| e.to_string())
-    })
-    .await??;
-    finish_sign_in(&window, &app, &host, who).await
-}
-
-/// The common end of a login-window sign-in: switch the session to `who`, wipe a guest left behind, unlock, tell the shell and
-/// close the window.
-async fn finish_sign_in(window: &WebviewWindow, app: &AppHandle, host: &Host, who: battalion_host::principal::Principal) -> R<Value> {
-    let uid = who.uid.clone();
-    let stop_apps = battalion_host::userreg::load_users(&host.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
-    let on_switch = host.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
-    // UR-FIX-4: the previous user's vault is locked before the next user gets control; signing back in unlocks again.
-    if let battalion_host::principal::OnSwitch::Stop(prev) | battalion_host::principal::OnSwitch::KeepRunning(prev) = &on_switch {
-        host.vault.lock_user(prev);
-    }
-    // UR-8A: a guest signing out loses their data: their apps stop, then `users/<guest>/` is wiped (their rows only).
-    if let battalion_host::principal::OnSwitch::Stop(prev) | battalion_host::principal::OnSwitch::KeepRunning(prev) = &on_switch {
-        let (paths, prev) = (host.paths.clone(), prev.clone());
-        if battalion_host::usermgmt::is_guest(&paths, prev.as_str()) {
-            let sup = host.sups.for_user(&prev);
-            let _ = blocking(move || {
-                sup.stop_all();
-                battalion_host::usermgmt::wipe_if_guest(&paths, prev.as_str())
-            })
-            .await;
-            battalion_host::oslog::line("login: guest signed out, their data wiped");
-        }
-    }
-    if let battalion_host::principal::OnSwitch::Stop(prev) = &on_switch {
-        let sup = host.sups.for_user(prev);
-        let _ = blocking(move || sup.stop_all()).await;
-    }
-    // The sign-in unlocks: whoever signed in is now the session's person.
-    *host.login.lock().unwrap_or_else(|p| p.into_inner()) = battalion_host::auth::SessionLock::new();
-    crate::access::set_shell_locked(false);
-    // UR-FIX-2: the per-user state the shell holds follows the person: window geometry is theirs, the lock indicator shows their vault.
-    if let Err(e) = host.windows.set_paths(host.user_paths()) {
-        battalion_host::oslog::line(format!("login: the window state could not follow '{}': {e}", uid.as_str()));
-    }
-    keystore_changed(app, host);
-    battalion_host::oslog::line(format!("login: '{}' signed in", uid.as_str()));
-    let _ = app.emit(crate::events::LOGIN_CHANGED, json!({ "user": uid.as_str(), "locked": false }));
-    let _ = window.close();
-    Ok(json!({ "user": uid.as_str() }))
+pub async fn os_login_guest(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_login_guest", json!({})).await
 }
 
 /// The login window says it is finished; the host closes it and tells the shell.
@@ -1640,79 +1571,18 @@ pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>,
 
 // ---- ARMORY-LOCAL-2: install from a folder, linked local repos ---------------------------------------------------
 
-/// The native folder (or file) picker of the shell window; `None` when cancelled.
-async fn shell_pick(window: &WebviewWindow, file: bool, title: &str) -> R<Option<String>> {
-    let w = window.clone();
-    let title = title.to_string();
-    #[cfg(bos_mobile)]
-    {
-        let _ = (w, title, file);
-        Err("choosing a folder is not available on this device yet [not_available]".into())
-    }
-    #[cfg(not(bos_mobile))]
-    {
-        let picked = blocking(move || {
-            let d = rfd::FileDialog::new().set_title(title).set_parent(&w);
-            if file { d.add_filter("BattalionOS app package", &["bosapp"]).pick_file() } else { d.pick_folder() }
-        })
-        .await?;
-        Ok(picked.map(|p| p.to_string_lossy().into_owned()))
-    }
-}
-
-/// "Install from folder…": `path` (else the picker: a folder, or a package file with `file`). The answer is
+/// "Install from folder…": `path` (else the host's picker: a folder, or a package file with `file`). The answer is
 /// `{ok, id, version, from, signing}`, `{cancelled}`, or `{confirm: "unsigned"|"replacesCatalog", message, path}`:
-/// call again with that `path` and `allowUnsigned` / `replaceCatalog` once the person agreed.
+/// call again with that `path` and `allowUnsigned` / `replaceCatalog` once the person agreed. UNIFY-4: a shell table body.
 #[tauri::command]
 pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
-    authorize_shell(window.label(), "os_install_from_folder").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_install_from_folder").map_err(|e| e.to_string())?;
-    // DEV-INSTALL-1: on a phone a package file comes from outside (open with, share, the picker), so it needs Developer installs.
-    #[cfg(bos_mobile)]
-    {
-        let a = host.armory.clone();
-        if !blocking(move || a.developer_installs()).await? {
-            return Err("turn on Developer installs (Armory > Your PC) to install an app from a file [developer_installs_off]".into());
-        }
-    }
-    let path = match path {
-        Some(p) => p,
-        None => match shell_pick(&window, file.unwrap_or(false), "Install an app from a folder").await? {
-            Some(p) => p,
-            None => return Ok(json!({"cancelled": true})),
-        },
-    };
-    install_from_folder(&host, path, allow_unsigned, replace_catalog).await
+    shell_call(&window, &host, "os_install_from_folder", json!({"path": path, "file": file, "allowUnsigned": allow_unsigned, "replaceCatalog": replace_catalog})).await
 }
 
-/// The body of `os_install_from_folder` once the path is known (WEB-1B: `ShellApi::install_from_folder`, which the Armory app's
-/// `os_armory_install_from_folder` runs too).
-pub(crate) async fn install_from_folder(host: &Host, path: String, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
-    let shell = host.shell.clone();
-    let uid = shell.signed_in_uid();
-    blocking(move || shell.install_from_folder(&uid, path, allow_unsigned, replace_catalog)).await?
-}
-
-/// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the folder picker.
+/// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the host's folder picker.
 #[tauri::command]
 pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, name: String, path: Option<String>) -> R<Value> {
-    authorize_shell(window.label(), "os_local_repo_link").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_local_repo_link").map_err(|e| e.to_string())?;
-    let path = match path {
-        Some(p) => p,
-        None => match shell_pick(&window, false, "Choose a local repo folder (with catalog.json)").await? {
-            Some(p) => p,
-            None => return Ok(json!({"cancelled": true})),
-        },
-    };
-    local_repo_link(&host, name, path).await
-}
-
-/// The body of `os_local_repo_link` once the path is known (WEB-1B: `ShellApi::local_repo_link`, which the Armory app's
-/// `os_armory_local_repo_link` runs too).
-pub(crate) async fn local_repo_link(host: &Host, name: String, path: String) -> R<Value> {
-    let shell = host.shell.clone();
-    blocking(move || shell.local_repo_link(name, path)).await?
+    shell_call(&window, &host, "os_local_repo_link", json!({"name": name, "path": path})).await
 }
 
 // ---- PCREPO-4: "Your PC", the phone's paired PC as an Armory source ---------------------------------------------------------------
@@ -1823,8 +1693,7 @@ pub async fn process_inbox(app: &AppHandle, host: &Host) {
         approval_offered(host, ev.approval_request(now_ms())).await;
         match ev {
             InboxEvent::Offer(o) => {
-                #[cfg(not(bos_mobile))]
-                crate::front::bring_main_to_front(app);
+                host.shell.bring_to_front();
                 let _ = app.emit(crate::events::PERSONAL_REQUEST, json!({"rid": o.rid, "id": o.id}));
             }
             InboxEvent::Answered(r) => {
@@ -1997,8 +1866,7 @@ fn handle_action_event(app: &AppHandle, ev: battalion_host::armory::InboxEvent) 
     use battalion_host::armory::InboxEvent;
     match ev {
         InboxEvent::ActionOffer(o) => {
-            #[cfg(not(bos_mobile))]
-            crate::front::bring_main_to_front(app);
+            app.state::<Host>().shell.bring_to_front();
             let _ = app.emit(crate::events::ACTION_REQUEST, json!({"rid": o.rid, "id": o.id}));
             // CM-UI2: the app's page answers the plan first (its preview read); the prompt shows it when it is in.
             if o.previewing() {
@@ -2125,8 +1993,7 @@ pub fn keystore_request(_uid: &str, id: &str, reason: Option<String>) {
     let Some(app) = APP_HANDLE.get() else { return };
     let host = app.state::<Host>();
     let name = crate::host::permissions_and_name(&host.paths, id).map(|(_, n)| n).unwrap_or_else(|_| id.to_string());
-    #[cfg(not(bos_mobile))]
-    crate::front::bring_main_to_front(app);
+    host.shell.bring_to_front();
     let _ = app.emit(crate::events::KEYSTORE_REQUEST, KeystoreRequest { id: id.to_string(), name, reason });
 }
 

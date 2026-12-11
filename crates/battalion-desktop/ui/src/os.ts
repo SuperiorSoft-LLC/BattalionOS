@@ -778,6 +778,11 @@ export function createWebOs(env: WebEnv = {}): Os {
     webFiles,
     framePickFile: (_id, title) => picker.request("file", title),
     framePickFolder: (_id, title) => picker.request("folder", title),
+    // UNIFY-4: the server checks the link and the app's `network` permission, then answers `{client_opens: url}`: the browser opens it.
+    frameOpenExternal: async (id, url) => {
+      const r = (await t.invoke("os_frame_open_external", { id, url })) as { client_opens?: unknown } | null;
+      if (r && typeof r.client_opens === "string") globalThis.open?.(r.client_opens, "_blank", "noopener,noreferrer");
+    },
     window: {
       minimize: tabWindow.minimize,
       toggleMaximize: tabWindow.toggleMaximize,

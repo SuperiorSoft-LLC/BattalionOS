@@ -61,7 +61,8 @@ fn crash_test(layer: &str) {
 pub fn run() {
     // AND-UPD-1: the Armory app's OS update calls go to the phone's updater (selfupdate.rs), not the desktop's installer.
     selfupdate::register();
-    tauri::Builder::default()
+    // UNIFY-4: the system picker and opener behind the shell's pickers and "open in the browser".
+    battalion_desktop::boot::native_plugins(tauri::Builder::default())
         // UNIFY-2: the desktop's one command list (battalion-desktop handlers.rs): every command but `NOT_ON_MOBILE`, plus the phone's
         // own OS updater (the APK feed and Android's installer) until UNIFY-7 makes one update state machine.
         .invoke_handler(battalion_desktop::bos_handlers!(

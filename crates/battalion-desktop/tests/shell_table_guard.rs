@@ -80,3 +80,17 @@ fn no_command_left_in_the_tauri_crate_reaches_a_moved_body() {
         assert!(!item.contains("shell_call("), "{name} ({file}) calls a shell table command; move it into the table instead");
     }
 }
+
+/// UNIFY-4 (`docs/unify.md` 2.1, 6): the lock, the sign-in screen's calls, the pickers, install from a folder, a linked repo, "open in
+/// the browser" and `os_window_info` are the shell table's (their native step a `ShellHooks` method). DESKTOP_ONLY keeps the 15 that
+/// are the native window or the page server, plus the 4 OS update commands UNIFY-7 moves: 19.
+#[test]
+fn unify_4_left_only_the_native_window_the_page_server_and_the_updater_on_desktop_only() {
+    let moved = ["os_window_info", "os_lock", "os_login_users", "os_login_submit", "os_login_guest", "os_frame_pick_file", "os_frame_pick_folder", "os_install_from_folder", "os_local_repo_link", "os_frame_open_external"];
+    let table: BTreeSet<&str> = ShellApi::commands().collect();
+    for name in moved {
+        assert!(table.contains(name), "{name} must be a shell table command (UNIFY-4)");
+        assert!(!DESKTOP_ONLY.iter().any(|(n, _)| *n == name), "{name} is back on DESKTOP_ONLY");
+    }
+    assert_eq!(DESKTOP_ONLY.len(), 19, "UNIFY-4 done-when: 15 native plus the 4 update commands; a new one needs its reason and this count");
+}

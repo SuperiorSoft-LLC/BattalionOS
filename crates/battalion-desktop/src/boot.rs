@@ -140,3 +140,12 @@ pub fn setup(app: &mut App, platform: impl Platform) -> SetupResult {
     battalion_host::oslog::line("start: setup done, the shell window is built");
     Ok(())
 }
+
+/// UNIFY-4: the Tauri plugins the native steps of the shell need on this platform, added to the app's builder. A phone: the system
+/// picker (tauri-plugin-dialog) and opener (tauri-plugin-opener) behind `ShellHooks::pick` and `open_external`; the desktop needs
+/// none (rfd and the OS's default handler). Both programs call it, so neither names a platform's plugin itself.
+pub fn native_plugins<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
+    #[cfg(bos_mobile)]
+    let b = b.plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
+    b
+}

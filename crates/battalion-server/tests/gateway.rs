@@ -172,6 +172,9 @@ fn calls_over_http_and_the_socket_map_every_error_to_its_code() {
     assert_eq!((st, v["ok"].as_bool(), v["value"]["user"].as_str()), (200, Some(true), Some("owner")));
     let (st, v) = post_call(addr, &json!({"cmd": "os_no_such"}));
     assert_eq!((st, v["ok"].as_bool(), v["code"].as_str()), (404, Some(false), Some("unknown_command")));
+    // UNIFY-4: with login off there is no browser session to lock and nothing could unlock one: refused.
+    let (_, v) = post_call(addr, &json!({"cmd": "os_lock"}));
+    assert_eq!((v["ok"].as_bool(), v["code"].as_str()), (Some(false), Some("not_available")), "{v}");
     let (st, v) = post_call(addr, &json!({"cmd": "os_local_repos", "args": [1]}));
     assert_eq!((st, v["code"].as_str()), (400, Some("bad_args")));
     let (st, v) = post_call(addr, &json!({"args": {}}));
@@ -255,6 +258,14 @@ fn the_socket_answers_byte_for_byte_what_the_desktop_adapter_answers() {
         ("os_sync_status", json!({})),
         ("os_keystore_status", json!({})),
         ("os_local_repos", json!({})),
+        // UNIFY-4: the commands that were DESKTOP_ONLY answer the same on both: the window's identity, and with no picker of the
+        // host's own the client picks (`client_picks`); an app without the permission is refused the same way.
+        ("os_window_info", json!({})),
+        ("os_install_from_folder", json!({})),
+        ("os_local_repo_link", json!({"name": "mine"})),
+        ("os_frame_pick_file", json!({"id": APP})),
+        ("os_frame_pick_folder", json!({"id": APP})),
+        ("os_frame_open_external", json!({"id": APP, "url": "https://example.org/"})),
         // Error cases: an unknown command, arguments of the wrong shape, a file outside the root, a missing file, an app that
         // is not installed.
         ("os_no_such", json!({})),

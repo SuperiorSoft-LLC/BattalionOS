@@ -518,16 +518,32 @@ pub(crate) fn socket_ctx(shared: &Shared, who: &Who) -> Result<ShellCtx, NotRun>
 }
 
 /// Run one call through the shell table. A body that panics answers `failed`, never its panic text. WEB-5: `os_app_page` is the
-/// gateway's own (only it knows the host the browser reached it by, `site`): [`crate::apps::page`].
-pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site, cmd: &str, args: Value) -> Result<Value, ShellError> {
+/// gateway's own (only it knows the host the browser reached it by, `site`): [`crate::apps::page`]. UNIFY-4: so is `os_lock`
+/// (`session`: the hash of the calling browser session): a browser session locks itself, the same state as `POST /v1/lock`, and
+/// drops to its sign-in page; the host's own one-session lock is for a screen (doc 2.1 #9).
+pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site, session: Option<&str>, cmd: &str, args: Value) -> Result<Value, ShellError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if cmd == "os_app_page" {
             crate::apps::page(shared, ctx, site, &args)
+        } else if cmd == "os_lock" {
+            lock_session(shared, session)
         } else {
             shared.shell.call(ctx, cmd, args)
         }
     }))
     .unwrap_or_else(|_| Err(ShellError::new("failed", format!("'{cmd}' failed inside the OS"))))
+}
+
+/// UNIFY-4: `os_lock` over the gateway: the calling session is locked (its calls answer `locked` until `POST /v1/unlock`). With
+/// login off there is no session and nothing could unlock it, so it is refused, as the desktop refuses a lock with login off.
+fn lock_session(shared: &Shared, session: Option<&str>) -> Result<Value, ShellError> {
+    match session {
+        Some(hash) => {
+            shared.sessions.set_locked(hash, true);
+            Ok(json!({"locked": true}))
+        }
+        None => Err(ShellError::new("not_available", "login is off on this server: a lock nobody could open is refused")),
+    }
 }
 
 /// A call frame's `{cmd, args}`, or why it is not one.
@@ -545,7 +561,7 @@ pub(crate) fn answer(r: Result<Value, ShellError>) -> Value {
 }
 
 fn call_route(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
-    let ctx = if shared.gate {
+    let (ctx, session) = if shared.gate {
         // Signed in, an allowed origin, the CSRF token; then the lock.
         let s = match signin::signed_post(req, shared) {
             Ok(s) => s,
@@ -554,9 +570,9 @@ fn call_route(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
         if s.row.locked {
             return Reply::error("locked", "the session is locked; unlock it with the password (POST /v1/unlock)");
         }
-        ctx_of(s.who)
+        (ctx_of(s.who), Some(s.row.hash))
     } else {
-        ctx_of(shared.shell.core.principal())
+        (ctx_of(shared.shell.core.principal()), None)
     };
     let v = match read_json(stream, req, shared) {
         Ok(v) => v,
@@ -566,7 +582,7 @@ fn call_route(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
         Ok(c) => c,
         Err(e) => return Reply::error(&e.code, e.message),
     };
-    let out = run_call(shared, &ctx, &crate::apps::Site::of(req), &cmd, args);
+    let out = run_call(shared, &ctx, &crate::apps::Site::of(req), session.as_deref(), &cmd, args);
     let status = match &out {
         Ok(_) => http::OK,
         Err(e) => http::status_of(&e.code),

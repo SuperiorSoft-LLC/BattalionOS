@@ -174,6 +174,40 @@ pub trait ShellHooks: Send + Sync {
     fn win_closed(&self, _w: &windows::Window) {}
     /// An `os_win_list` answer: the host adds what it knows of its own windows (WM-7 `memoryMb`).
     fn win_list_extra(&self, _list: &mut Value) {}
+
+    // ---- UNIFY-4: the native step of a command whose decision is the shell's (`docs/unify.md` 2.1 #9-12, #16-20). ----
+
+    /// The host's own picker, over window `label` (the caller's): the chosen path, `None` when the person cancelled. Default: a
+    /// host with no dialog of its own (a server) refuses `client_picks`: the client picks (the browser's in-app picker, WEB-6). A
+    /// host that has a dialog but not this kind (a phone has no general folder pick) answers `not_available`.
+    fn pick(&self, _label: &str, _what: &Pick) -> Result<Option<String>, ShellError> {
+        Err(ShellError::new(CLIENT_PICKS, "this host has no file dialog of its own: the client picks [client_picks]"))
+    }
+    /// Open `url` (already checked: http, https or mailto) with the host's default handler. `Ok(true)`: opened. `Ok(false)`: the
+    /// host has none (a server): the command answers `{client_opens: url}` and the client opens it. Default: the client opens it.
+    fn open_external(&self, _url: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Show the host's own sign-in screen. `cover`: the session is locked, so it covers the shell until a sign-in. Default: a host
+    /// with no screen of its own refuses (a browser session locks through its gateway, WEB-3).
+    fn show_login(&self, _cover: bool) -> Result<(), String> {
+        Err("this host has no sign-in screen of its own [not_available]".into())
+    }
+    /// A sign-in from the host's sign-in screen finished (the session is already switched and unlocked): the screen closes and the
+    /// shell shows.
+    fn login_done(&self) {}
+}
+
+/// UNIFY-4: the error code of a picker the client runs itself ([`ShellHooks::pick`]'s default).
+pub const CLIENT_PICKS: &str = "client_picks";
+
+/// UNIFY-4: what a picker asks the host for ([`ShellHooks::pick`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// One file. `filter`: the name and the extensions offered (the Armory's package file), or any file.
+    File { title: String, filter: Option<(String, Vec<String>)> },
+    /// One folder.
+    Folder { title: String },
 }
 
 /// The hooks of a host with none of those parts.
@@ -416,6 +450,12 @@ impl ShellApi {
 
     pub(crate) fn hooks(&self) -> &dyn ShellHooks {
         self.hooks.as_ref()
+    }
+
+    /// UNIFY-4: a prompt needs the person: the host brings its shell to the front ([`ShellHooks::bring_to_front`]), so a caller
+    /// carries no platform `cfg` of its own.
+    pub fn bring_to_front(&self) {
+        self.hooks.bring_to_front();
     }
 
     /// Run command `cmd` for `ctx` with the named arguments `args` (an object, the names a client sends: `{"newName": ..}`; `null`
