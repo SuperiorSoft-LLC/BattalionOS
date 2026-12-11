@@ -26,7 +26,10 @@ The window label is the caller's identity. It comes from the Tauri runtime, neve
 ## Windows (OS-WINDOW-1)
 
 The OS's window model (WM-1) and its calls (WM-2). WM-3 adds the taskbar items, WM-6 native windows.
-One `WindowManager` actor (`src/windows.rs`, a tokio task behind an mpsc) owns the window table; nothing else writes it.
+UNIFY-1: the window state and rules are the transport-neutral shell's (`battalion-host/src/shell/windows.rs`, `win_calls.rs`; the
+commands are shell table bodies, `win_cmds.rs`), so the desktop and `bos-server` run one code path; only the native OS window is
+the host's (`ShellHooks::win_native`). A desk (the window table and its saved geometry) is one person's: the desktop has one shared
+desk that follows the signed-in user, a server one desk per person. Nothing else writes the table.
 
 | Field | What |
 |---|---|

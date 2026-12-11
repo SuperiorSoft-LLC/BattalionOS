@@ -634,3 +634,75 @@ fn the_first_run_with_a_password_file_migrates_while_the_server_holds_its_home_l
     assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::PasswordFromFile);
     assert!(p.users_migrated());
 }
+
+/// UNIFY-1: a `windowed` app installed on the home (its main window is a float the browser shell draws).
+fn install_windowed(paths: &Paths, id: &str) {
+    let vdir = paths.version_dir(id, "1.0.0").unwrap();
+    std::fs::create_dir_all(vdir.join("ui")).unwrap();
+    std::fs::write(vdir.join("ui/index.html"), "<!doctype html>").unwrap();
+    let manifest = json!({
+        "manifest": 1, "id": id, "name": "Float Probe", "version": "1.0.0", "contract": {"min": 1, "max": 1},
+        "ui": {"entry": "ui/index.html", "window": {"mode": "windowed", "width": 700, "height": 500}}
+    });
+    std::fs::write(vdir.join("app.json"), manifest.to_string()).unwrap();
+    let cur = battalion_host::Current { version: "1.0.0".into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new(), owner: None };
+    battalion_host::store::write_json(&paths.current_json(id).unwrap(), &cur).unwrap();
+}
+
+fn call_with(addr: SocketAddr, b: &Browser, cmd: &str, args: Value) -> Answer {
+    send(addr, "POST", "/v1/call", &b.headers(addr), Some(&json!({"cmd": cmd, "args": args})))
+}
+
+/// UNIFY-1: a float moved in the browser is persisted for that person only. The owner and sam each open the same app's windowed
+/// main window and drag it somewhere else: each one's geometry lands in their own `windows` row, each sees only their own window,
+/// and a fresh server reopens each person's window where that person left it.
+#[test]
+fn unify_1_a_float_moved_in_the_browser_is_persisted_for_that_person_only() {
+    const APP: &str = "float-probe";
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    install_windowed(&paths, APP);
+    let api = shell_on(&paths);
+    let gw = Gateway::start(api.clone(), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let (owner, sam) = (sign_in(addr, "owner", OWNER_PW), sign_in(addr, "sam", SAM_PW));
+    let surface = json!({"w": 1600, "h": 900});
+    let moved = |b: &Browser, x: f64, y: f64| {
+        let a = call_with(addr, b, "os_shell_win_main", json!({"id": APP, "surface": surface}));
+        assert_eq!(a.status, 200, "{}", a.raw);
+        assert_eq!(a.body["value"]["kind"], "float", "{}", a.raw);
+        let wid = a.body["value"]["wid"].as_str().unwrap().to_string();
+        let a = call_with(addr, b, "os_shell_win_bounds", json!({"id": APP, "wid": wid, "surface": surface, "bounds": {"x": x, "y": y, "w": 700, "h": 500}}));
+        assert_eq!(a.status, 200, "{}", a.raw);
+        wid
+    };
+    moved(&owner, 100.0, 110.0);
+    moved(&sam, 300.0, 310.0);
+    // Each sees only their own window, where they put it.
+    for (b, x) in [(&owner, 100.0), (&sam, 300.0)] {
+        let a = call_with(addr, b, "os_shell_win", json!({"id": APP, "cmd": "os_win_list"}));
+        let list = a.body["value"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{}", a.raw);
+        assert_eq!(list[0]["bounds"]["x"].as_f64(), Some(x), "{}", a.raw);
+    }
+    // Sam may not act on a window by a wid of the owner's desk that sam's desk does not have.
+    let a = call_with(addr, &sam, "os_shell_win", json!({"id": APP, "cmd": "os_win_close", "args": {"wid": "w-float-probe-9"}}));
+    assert_eq!((a.body["ok"].as_bool(), a.body["error"].as_str()), (Some(false), Some("no window w-float-probe-9")), "{}", a.raw);
+    api.core.windows.flush();
+    let read = |p: &Paths| -> Value { serde_json::from_slice(&std::fs::read(p.windows_file(APP)).unwrap()).unwrap() };
+    let sam_paths = paths.as_user(&UserId::new("sam").unwrap());
+    assert_eq!(read(&paths)["bos:main"]["bounds"]["x"].as_f64(), Some(100.0), "the owner's row");
+    assert_eq!(read(&sam_paths)["bos:main"]["bounds"]["x"].as_f64(), Some(300.0), "sam's row");
+    assert_ne!(paths.windows_file(APP), sam_paths.windows_file(APP));
+    drop(gw);
+
+    // A fresh server: each person's window opens where that person left it.
+    let api2 = shell_on(&paths);
+    let gw2 = Gateway::start(api2, loopback(), true).unwrap();
+    let addr2 = gw2.addr();
+    for (user, pw, x) in [("owner", OWNER_PW, 100.0), ("sam", SAM_PW, 300.0)] {
+        let b = sign_in(addr2, user, pw);
+        let a = call_with(addr2, &b, "os_shell_win_main", json!({"id": APP, "surface": surface}));
+        assert_eq!(a.body["value"]["bounds"]["x"].as_f64(), Some(x), "{user}: {}", a.raw);
+    }
+}

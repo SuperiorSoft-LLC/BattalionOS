@@ -453,3 +453,89 @@ fn routes_are_timed_by_class_and_metrics_is_off_by_default() {
     let calls = t.now().unwrap().calls;
     assert_eq!(calls["os_catalog"].n, 1, "the command is timed by name");
 }
+
+/// UNIFY-1: `files-probe` as a `windowed` app with the `window` permission (its manifest is read at every call).
+fn windowed(api: &ShellApi) {
+    let vdir = api.core.paths.version_dir(APP, "1.0.0").unwrap();
+    let manifest = json!({
+        "manifest": 1, "id": APP, "name": "Files Probe", "version": "1.0.0", "contract": {"min": 1, "max": 1},
+        "ui": {"entry": "ui/index.html", "window": {"mode": "windowed", "width": 900, "height": 600}}, "permissions": ["files.read", "files.write", "window"]
+    });
+    std::fs::write(vdir.join("app.json"), manifest.to_string()).unwrap();
+}
+
+/// UNIFY-1 PARITY: the window manager's commands give the same answers (values byte for byte, error codes and texts) and the same
+/// `os://win` events through the ShellApi the desktop's Tauri adapters call and over `/v1/ws`: one sequence on two fresh homes,
+/// one driven directly, one over the socket. On a server (no OS windows) a `native` window opens as a float and pop-out is refused.
+#[test]
+fn unify_1_window_commands_answer_the_same_over_the_socket_and_the_shell_api() {
+    let surface = json!({"w": 1600, "h": 900});
+    let wid = "w-files-probe-2";
+    let steps: Vec<(&str, Value)> = vec![
+        ("os_shell_win_main", json!({"id": APP, "surface": surface})),
+        ("os_frame_win_open", json!({"id": APP, "surface": surface, "args": {"key": "k", "kind": "float", "title": "T", "route": "/x", "bounds": {"x": 10, "y": 20, "w": 300, "h": 200}}})),
+        ("os_shell_win_bounds", json!({"id": APP, "wid": wid, "surface": surface, "bounds": {"x": 50, "y": 60, "w": 320, "h": 240}})),
+        ("os_shell_win", json!({"id": APP, "cmd": "os_win_snap", "surface": surface, "args": {"wid": wid, "zone": "left"}})),
+        ("os_shell_win", json!({"id": APP, "cmd": "os_win_minimize", "args": {"wid": wid}})),
+        ("os_frame_win_focus", json!({"id": APP, "args": {"wid": wid}})),
+        ("os_frame_win_open", json!({"id": APP, "args": {"key": "n", "kind": "native", "route": "/n"}})),
+        ("os_frame_win_list", json!({"id": APP})),
+        ("os_shell_win_main", json!({"id": APP})),
+        // Refusals: no OS windows here, an app call from the shell's label, another app's wid, a bad zone.
+        ("os_shell_win_pop_out", json!({"id": APP, "wid": wid})),
+        ("os_win_open", json!({"key": "x"})),
+        ("os_frame_win_close", json!({"id": APP, "args": {"wid": "w-other-app-1"}})),
+        ("os_shell_win", json!({"id": APP, "cmd": "os_win_snap", "args": {"wid": wid, "zone": "middle"}})),
+        ("os_frame_win_close", json!({"id": APP, "args": {"wid": wid}})),
+    ];
+
+    // Directly, as the desktop adapter calls it; the events its main webview would hear.
+    let d1 = tempfile::tempdir().unwrap();
+    let direct_api = shell(d1.path());
+    windowed(&direct_api);
+    let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let h = heard.clone();
+    direct_api.events().listen(Arc::new(move |e: &Event| {
+        if e.for_shell(access::MAIN) && e.kind == "os://win" {
+            h.lock().unwrap().push(e.data.clone());
+        }
+    }));
+    let mut direct = Vec::new();
+    for (cmd, args) in &steps {
+        let before = heard.lock().unwrap().len();
+        let r = direct_api.call(&desktop_ctx(), cmd, args.clone());
+        let evs: Vec<Value> = heard.lock().unwrap()[before..].to_vec();
+        direct.push((r, evs));
+    }
+
+    // Over the socket, on a fresh home of its own.
+    let d2 = tempfile::tempdir().unwrap();
+    let wire_api = shell(d2.path());
+    windowed(&wire_api);
+    let gw = Gateway::start(wire_api.clone(), loopback(), false).unwrap();
+    let mut ws = connect(gw.addr(), "");
+    wait_subscribed(&wire_api, &mut ws);
+    for (i, ((cmd, args), (r, evs))) in steps.iter().zip(direct).enumerate() {
+        let (wire, events) = call(&mut ws, i as u64, cmd, args.clone());
+        match r {
+            Ok(v) => {
+                assert_eq!(wire["ok"], json!(true), "{cmd} {args}: direct {v}, socket {wire}");
+                assert_eq!(serde_json::to_string(&wire["value"]).unwrap(), serde_json::to_string(&v).unwrap(), "{cmd} {args}: the values differ");
+            }
+            Err(e) => {
+                assert_eq!(wire["ok"], json!(false), "{cmd} {args}: direct {e:?}, socket {wire}");
+                assert_eq!((wire["code"].as_str(), wire["error"].as_str()), (Some(e.code.as_str()), Some(e.message.as_str())), "{cmd} {args}");
+            }
+        }
+        let wire_evs: Vec<Value> = events.iter().filter(|e| e["event"] == "os://win").map(|e| e["payload"].clone()).collect();
+        assert_eq!(wire_evs, evs, "{cmd} {args}: the os://win events differ");
+    }
+
+    // What the sequence did, on the server's rules: the windowed main window is a float, `native` opened as a float, the moved
+    // float was snapped, minimized, focused back and closed; pop-out is refused (no OS windows).
+    let list = wire_api.call(&desktop_ctx(), "os_frame_win_list", json!({"id": APP})).unwrap();
+    let kinds: Vec<(&str, &str)> = list.as_array().unwrap().iter().map(|w| (w["key"].as_str().unwrap(), w["kind"].as_str().unwrap())).collect();
+    assert_eq!(kinds, vec![("n", "float"), ("bos:main", "float")], "{list}");
+    let e = wire_api.call(&desktop_ctx(), "os_shell_win_pop_out", json!({"id": APP, "wid": "w-files-probe-1"})).unwrap_err();
+    assert_eq!(e.message, "this device has no windows of its own");
+}

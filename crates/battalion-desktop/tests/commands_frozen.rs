@@ -26,13 +26,15 @@ fn commands() -> Vec<(bool, String)> {
 
 /// WEB-1: a command's text as the checks below read it. A command moved into the transport-neutral shell table is a one-line
 /// adapter here (`shell_call(&window, &host, "<name>", ..)`); its checks are in its body in `battalion-host/src/shell/cmds.rs`
-/// (named after the command), so that body is read with it. Every other command: the chunk as it is.
+/// (UNIFY-1: or `win_cmds.rs`, the window commands) named after the command, so that body is read with it. Every other command:
+/// the chunk as it is.
 fn with_shell_body(name: &str, chunk: &str) -> String {
     if !chunk.contains(&format!("shell_call(&window, &host, \"{name}\"")) {
         return chunk.to_string();
     }
-    let shell = std::fs::read_to_string(format!("{}/../battalion-host/src/shell/cmds.rs", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\r\n", "\n"); // a CRLF checkout (autocrlf) must not run the body past its closing brace
-    let body = shell.split(&format!("\nfn {name}(")).nth(1).unwrap_or_else(|| panic!("{name} calls the shell table but battalion-host/src/shell/cmds.rs has no fn {name}"));
+    let read = |f: &str| std::fs::read_to_string(format!("{}/../battalion-host/src/shell/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\r\n", "\n"); // a CRLF checkout (autocrlf) must not run the body past its closing brace
+    let shell = format!("{}\n{}", read("cmds.rs"), read("win_cmds.rs"));
+    let body = shell.split(&format!("\nfn {name}(")).nth(1).unwrap_or_else(|| panic!("{name} calls the shell table but battalion-host/src/shell/cmds.rs (or win_cmds.rs) has no fn {name}"));
     format!("{chunk}\n{}", body.split("\n}\n").next().unwrap())
 }
 
@@ -199,6 +201,8 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
     let app = read("capabilities/app.json");
     let main = read("capabilities/main.json");
     let src = read("src/commands.rs");
+    // UNIFY-1: the bodies are the shell table's (battalion-host/src/shell/win_cmds.rs); the Tauri commands are one-line adapters.
+    let bodies = read("../battalion-host/src/shell/win_cmds.rs");
     assert!(app.contains("\"win-*\""), "native windows of an app get the app capability");
     let names: BTreeSet<String> = commands().into_iter().map(|c| c.1).collect();
     for c in WIN_CALLS {
@@ -207,21 +211,21 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
         assert!(app.contains(&format!("allow-os-win-{c}\"")), "app windows are granted {own}");
         assert!(!main.contains(&format!("allow-os-win-{c}\"")), "the shell uses {frame}, not {own}");
         assert!(main.contains(&format!("allow-os-frame-win-{c}\"")) && !app.contains(&format!("os-frame-win-{c}")), "{frame} is main only");
-        let body = |n: &str| src.split(&format!("pub async fn {n}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap().to_string();
-        let own_body = body(&own);
-        assert!(own_body.contains("authorize_win_caller("), "{own} speaks for the app of its label");
-        let sig = own_body.split(')').next().unwrap();
+        let adapter = |n: &str| src.split(&format!("pub async fn {n}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap().to_string();
+        let body = |n: &str| bodies.split(&format!("\nfn {n}(")).nth(1).unwrap().split("\nfn ").next().unwrap().to_string();
+        assert!(body(&own).contains(&format!("authorize_win_caller(&ctx.label, \"{own}\")")), "{own} speaks for the app of its label");
+        let sig = adapter(&own).split(')').next().unwrap().to_string();
         assert!(!sig.contains(" id:"), "{own} must not take an app id");
-        assert!(body(&frame).contains("authorize_shell("), "{frame} is for the shell only");
+        assert!(body(&frame).contains(&format!("authorize_shell(&ctx.label, \"{frame}\")")), "{frame} is for the shell only");
     }
     // Every call checks the `window` permission, and there is no cap on the number of windows.
-    let rules = read("src/win_calls.rs");
+    let rules = read("../battalion-host/src/shell/win_calls.rs");
     assert!(rules.contains("frame_calls::require(app, permissions, cmd)"));
     // REF-PERM-2 (3540ca7) named each permission once in manifest.rs: the rule maps to PERM_WINDOW, which must be "window".
     // WEB-1B: the frame rules moved to battalion-host's shell (src/frame_calls.rs re-exports them).
     assert!(read("../battalion-host/src/shell/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
     assert_eq!(battalion_app_api::manifest::PERM_WINDOW, "window");
-    let settings = read("src/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
+    let settings = read("../battalion-host/src/shell/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
     assert!(!settings.to_lowercase().contains("max"), "bos.windows.max stays unset: no cap");
 }
 

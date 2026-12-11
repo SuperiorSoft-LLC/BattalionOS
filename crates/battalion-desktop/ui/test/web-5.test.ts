@@ -99,9 +99,11 @@ describe("an app's page in a browser", () => {
     expect(await answer(frames, { source: {}, origin: "null", data: { bos: 1, id: "q7", cmd: "os_store_list" } }, backendOn(os))).toBeNull();
   });
 
-  it("a browser host has no pop-out and no native window manager; the desktop keeps both", () => {
+  // UNIFY-1 changed WEB-5's follow-up: the window manager is the server's too (in-page floats); only pop-out stays desktop-only.
+  it("a browser host has the window manager but no pop-out; the desktop keeps both", () => {
     const { os } = setup();
-    expect([os.shellWinPopOut, os.shellWinMain, os.shellWin, os.shellWinBounds]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(os.shellWinPopOut).toBeUndefined();
+    expect([os.shellWinMain, os.shellWin, os.shellWinBounds].every((f) => typeof f === "function")).toBe(true);
     expect(typeof os.appPage).toBe("function");
     expect([hostOs.shellWinPopOut, hostOs.shellWinMain, hostOs.shellWin, hostOs.shellWinBounds].every((f) => typeof f === "function")).toBe(true);
   });

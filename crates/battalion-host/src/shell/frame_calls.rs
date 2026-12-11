@@ -24,7 +24,7 @@ pub const PHONE_CALL: &str = "os_phone_call";
 pub const PHONE_ONLY: &str = "calls are only on the phone [not_available]";
 
 /// OS-WINDOW-1 (WM-2): the page-facing window call names (frozen in docs/commands.md). WEB-1B: named here with the permission rule
-/// that reads them; the desktop's window engine (`battalion-desktop/src/win_calls.rs`) re-exports them.
+/// that reads them; the window rules (`super::win_calls`, UNIFY-1) re-export them.
 pub mod win_calls {
     pub const OPEN: &str = "os_win_open";
     pub const CLOSE: &str = "os_win_close";

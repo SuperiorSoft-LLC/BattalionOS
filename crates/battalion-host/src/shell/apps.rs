@@ -173,6 +173,8 @@ impl ShellApi {
         if self.core.badges.set(id, None) {
             self.paint_badge(uid, id, None);
         }
+        // UNIFY-1: its windows close (the table is the shell's; the host closes its own OS windows, `win_closed`).
+        self.windows_app_stopped(uid, id);
         self.hooks().app_stopped(id);
         // FS-API-2: a stopped app keeps no file watches.
         self.drop_fs_watches(id);
@@ -339,6 +341,7 @@ impl ShellApi {
         if let Err(e) = self.hooks().close_app_surfaces(id) {
             eprintln!("close {id} after its removal: {e}");
         }
+        self.windows_app_removed(uid, id);
         self.hooks().app_removed(id);
         self.announce(uid, id);
     }

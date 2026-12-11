@@ -720,6 +720,8 @@ export interface WebEnv {
   /** WEB-6: the page's picker host (default: the page's own); the in-app sheet answers the pickers of an app's page. */
   picker?: import("./webFiles").PickerHost;
   fetch?: typeof fetch;
+  /** UNIFY-1: the shell's own view (logical px), the area its floats live in; default the page's inner size. */
+  viewport?: () => { w: number; h: number };
 }
 
 /** The page of sign-in, next to the shell. */
@@ -767,6 +769,7 @@ export function createWebOs(env: WebEnv = {}): Os {
     window: { getCurrentWindow: () => tabWindow },
   };
   const zero: Inset = { top: 0, right: 0, bottom: 0, left: 0 };
+  const view = env.viewport ?? (() => ({ w: globalThis.innerWidth || 1200, h: globalThis.innerHeight || 800 }));
   // WEB-6: no native file dialog in a browser: the pickers open the in-app sheet over the person's Files.
   const picker = env.picker ?? pickerHost;
   const webFiles = createFilesApi({ fetch: env.fetch, csrf: async () => auth.csrf() ?? (await auth.session().catch(() => null))?.csrf ?? auth.csrf() });
@@ -786,12 +789,15 @@ export function createWebOs(env: WebEnv = {}): Os {
     },
     currentWindow: () => tabWindow,
     platform: async () => ({ platform: "server", features: SERVER_FEATURES }),
-    // WEB-5: a browser has no native windows: no pop-out, and the window manager's native engine is the desktop's (its calls are
-    // not served), so every app window is drawn inside the page, in the app area (the shell's no-window-manager path).
-    shellWinBounds: undefined,
+    // UNIFY-1: the window manager is the server's too (the same state and rules, battalion_host::shell): a `windowed` app's
+    // window is a draggable float in the page (FloatWindows), moved and resized through the same calls as on the desktop. Each
+    // call carries the page's view, so a snap's halves and a restore's clamp are this browser's. A browser has no OS windows of
+    // its own: no pop-out.
+    frameWin: (id, cmd, args) => t.invoke(cmd.replace(/^os_win_/, "os_frame_win_"), { id, args, surface: view() }),
+    shellWinBounds: (id, wid, bounds) => t.invoke("os_shell_win_bounds", { id, wid, bounds, surface: view() }),
     shellWinPopOut: undefined,
-    shellWinMain: undefined,
-    shellWin: undefined,
+    shellWinMain: (id) => t.invoke("os_shell_win_main", { id, surface: view() }) as Promise<Win>,
+    shellWin: (id, cmd, args) => t.invoke("os_shell_win", { id, cmd, args, surface: view() }),
     openLogin: async () => loc.assign(LOGIN_PAGE),
     exit: async () => {
       await auth.logout().catch(() => {});

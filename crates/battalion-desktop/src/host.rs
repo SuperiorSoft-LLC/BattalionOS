@@ -20,7 +20,8 @@ pub struct Host {
     pub pages: std::sync::Arc<Mutex<HashMap<String, Page>>>,
     /// BOS-30: the newer BattalionOS the last check found, and whether an install runs.
     pub os_update: Mutex<crate::osupdate::OsUpdateState>,
-    /// OS-WINDOW-1 (WM-1): the window manager actor's handle (the window table and its persistence).
+    /// OS-WINDOW-1 (WM-1): the window desk (the window table and its persistence). UNIFY-1: the shell's shared desk
+    /// (`ShellCore::windows`), the one its window commands act on.
     pub windows: crate::windows::Windows,
     /// SVC-APP-2: the OS capabilities an app's process part calls (`osUrl`). `None` when it could not start (apps then run without
     /// it) and on a phone (no process parts there).
@@ -75,13 +76,8 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
     }
 
     fn app_started(&self, id: &str) {
-        let Some((app, host)) = running() else { return };
-        tauri::async_runtime::block_on(crate::commands::restore_native_of(app, &host, id));
-    }
-
-    fn app_stopped(&self, id: &str) {
-        let Some((app, host)) = running() else { return };
-        tauri::async_runtime::block_on(crate::commands::close_native_of(app, &host, id));
+        let Some((_, host)) = running() else { return };
+        crate::commands::restore_native_of(&host, id);
     }
 
     fn close_app_surfaces(&self, id: &str) -> Result<(), String> {
@@ -89,9 +85,9 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
         crate::commands::close_app_surfaces(app, &host, id)
     }
 
-    fn app_removed(&self, id: &str) {
-        let Some((app, host)) = running() else { return };
-        let _ = tauri::async_runtime::block_on(host.windows.app_removed(id));
+    /// The window state of the app is the shell's (UNIFY-1: `ShellApi::on_removed` drops it); the tray's list follows.
+    fn app_removed(&self, _id: &str) {
+        let Some((app, _)) = running() else { return };
         #[cfg(not(target_os = "android"))]
         crate::front::refresh_tray_apps(app);
         #[cfg(target_os = "android")]
@@ -140,6 +136,44 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
         let Some((app, host)) = running() else { return Err("BattalionOS is still starting".into()) };
         tauri::async_runtime::block_on(crate::commands::armory_os_call(app, &host, cmd, args))
     }
+
+    // ---- UNIFY-1: the window manager's native side (the state and rules are the shell's) ----
+
+    /// The desktop's screen is the signed-in person's: one desk, moved to them on a sign-in (UR-FIX-2, `Windows::set_paths`).
+    fn win_shared_screen(&self) -> bool {
+        true
+    }
+
+    fn win_device(&self) -> battalion_host::shell::win_calls::Device {
+        battalion_host::shell::win_calls::Device::of(crate::commands::OS_WINDOWS)
+    }
+
+    /// The main window's own size; what a caller sends is not used (the desktop measures its window).
+    fn win_surface(&self, _asked: Option<battalion_app_api::geometry::Surface>) -> battalion_app_api::geometry::Surface {
+        crate::commands::app_handle().map_or(battalion_host::shell::DEFAULT_SURFACE, crate::commands::win_surface)
+    }
+
+    fn win_place(&self, _app: &str, args: &mut serde_json::Value, saved: Option<&crate::windows::Saved>, surface: &mut battalion_app_api::geometry::Surface) -> Result<Option<String>, String> {
+        let Some(app) = crate::commands::app_handle() else { return Ok(None) };
+        crate::commands::win_place(app, args, saved, surface)
+    }
+
+    fn win_native(&self, wm: &crate::windows::Windows, id: &str, cmd: &str, args: &serde_json::Value, result: &serde_json::Value, before: Option<&crate::windows::Window>, monitor: Option<String>) -> Result<(), String> {
+        let Some((app, host)) = running() else { return Ok(()) };
+        crate::commands::win_native(app, &host, wm, id, cmd, args, result, before, monitor)
+    }
+
+    fn win_closed(&self, w: &crate::windows::Window) {
+        if let Some(app) = crate::commands::app_handle() {
+            crate::commands::close_native(app, w);
+        }
+    }
+
+    fn win_list_extra(&self, list: &mut serde_json::Value) {
+        if let Some(app) = crate::commands::app_handle() {
+            crate::commands::add_memory(app, list);
+        }
+    }
 }
 
 /// The key a module must verify under: the OS update key (a test build's replacement included). Empty when this build has none.
@@ -174,8 +208,6 @@ impl Host {
     pub fn new(paths: Paths, os_version: &str) -> Host {
         use battalion_host::shell::boot::{boot, Boot, Prompts};
         use std::sync::Arc;
-        let (windows, wm) = crate::windows::Windows::start(paths.clone(), crate::windows::WindowSettings::load(&paths));
-        tauri::async_runtime::spawn(wm);
         let prompts = Prompts {
             keystore: Some(Arc::new(|uid: &str, id: &str, reason: Option<String>| crate::commands::keystore_request(uid, id, reason))),
             origin: Some(Arc::new(crate::commands::net_origin_prompt)),
@@ -196,6 +228,8 @@ impl Host {
         );
         // WEB-7: the desktop samples only when os.json `telemetry.enabled` says true (a server passes true here).
         booted.shell.telemetry().start(false);
+        // UNIFY-1: the window desk is the shell's (its table bodies and the desktop's native engine act on the same one).
+        let windows = booted.shell.core.windows.shared();
         Host { shell: booted.shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), os_update: Default::default(), caps: booted.caps }
     }
 

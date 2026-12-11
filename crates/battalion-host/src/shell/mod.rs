@@ -4,9 +4,10 @@
 //! client: the desktop's Tauri commands are one-line adapters over it, and a server's gateway (WEB-2) calls the same table over a
 //! WebSocket. The rights checks ([`access::authorize_os`], USER-ROLES-0 3.2) run inside the bodies, so both adapters get them.
 //!
-//! What lives here is only what needs no window: a command that opens, moves or reads a native window, a native dialog, the tray,
-//! the OS updater or WebView2 stays in `battalion-desktop`, on that crate's explicit desktop-only list (a guard test there fails
-//! when a Tauri command is in neither place). Design: `docs/web-version.md` sections 1.2, 1.3 and 8 (WEB-1).
+//! What lives here is only what needs no native window: a command that opens a native dialog, the tray, the OS updater or
+//! WebView2 stays in `battalion-desktop`, on that crate's explicit desktop-only list (a guard test there fails when a Tauri command
+//! is in neither place). UNIFY-1: the window manager is here (the window state and rules, [`windows`], [`win_calls`], the table's
+//! [`win_cmds`] bodies); only opening and moving the OS window itself is the host's ([`ShellHooks::win_native`]). Design: `docs/web-version.md` sections 1.2, 1.3 and 8 (WEB-1).
 
 pub mod access;
 mod apps;
@@ -18,6 +19,11 @@ pub mod events;
 pub mod frame_calls;
 mod frame_fs;
 pub mod manifest;
+pub mod win_calls;
+mod win_cmds;
+pub mod windows;
+
+pub use win_cmds::DEFAULT_SURFACE;
 
 pub use apps::{bundled_dir, change_of, os_notice, phone_notice, set_bundled_dir, Change, NetOriginRequest};
 
@@ -129,6 +135,38 @@ pub trait ShellHooks: Send + Sync {
     fn os_update_call(&self, cmd: &str, _args: &Value) -> Result<Value, String> {
         Err(format!("'{cmd}': this host has no OS updater of its own [not_available]"))
     }
+
+    // ---- UNIFY-1: the window manager's native side. The window state and rules are the shell's; these are the host's screen. ----
+
+    /// One window desk for every caller (a screen that is one person's at a time: the desktop, which moves it to the signed-in
+    /// user on a sign-in), else a desk per person (a server). Default: per person.
+    fn win_shared_screen(&self) -> bool {
+        false
+    }
+    /// Which windows this host draws. Default: floats in the shell's page and no OS windows (a browser shell).
+    fn win_device(&self) -> win_calls::Device {
+        win_calls::Device::IN_PAGE
+    }
+    /// The area a window lives in (it clamps a restore and gives a snap its halves). `asked`: the view the shell sent with the
+    /// call, if any. Default: that view, else [`DEFAULT_SURFACE`].
+    fn win_surface(&self, asked: Option<battalion_app_api::geometry::Surface>) -> battalion_app_api::geometry::Surface {
+        asked.unwrap_or(DEFAULT_SURFACE)
+    }
+    /// Before app `app` opens a window on a host with OS windows: place a native one (its monitor's work area becomes `surface`,
+    /// a default box goes into `args.bounds`). Answers the monitor's name, kept with the window's geometry.
+    fn win_place(&self, _app: &str, _args: &mut Value, _saved: Option<&windows::Saved>, _surface: &mut battalion_app_api::geometry::Surface) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// After window call `cmd` of app `app` changed the table (`result` its answer, `before` the window as it was): the host's own
+    /// window follows (opens, closes, changes state, shows a badge). An error is the call's.
+    #[allow(clippy::too_many_arguments)]
+    fn win_native(&self, _wm: &windows::Windows, _app: &str, _cmd: &str, _args: &Value, _result: &Value, _before: Option<&windows::Window>, _monitor: Option<String>) -> Result<(), String> {
+        Ok(())
+    }
+    /// Window `w` left the table because its app stopped: the host closes its own window of it (a float is the shell's).
+    fn win_closed(&self, _w: &windows::Window) {}
+    /// An `os_win_list` answer: the host adds what it knows of its own windows (WM-7 `memoryMb`).
+    fn win_list_extra(&self, _list: &mut Value) {}
 }
 
 /// The hooks of a host with none of those parts.
@@ -184,6 +222,8 @@ pub struct ShellCore {
     /// OS-GAP-NET-1: the origin prompts waiting for the person: request id -> where the answer goes (was a desktop static).
     pub(crate) net_prompts: Mutex<Vec<(String, std::sync::mpsc::Sender<bool>)>>,
     pub(crate) net_prompt_seq: std::sync::atomic::AtomicU64,
+    /// UNIFY-1 (OS-WINDOW-1): the window desks of this home (the window table and its persistence, per person or shared).
+    pub windows: windows::WindowManager,
 }
 
 /// The parts of a [`ShellCore`] its host starts (the order and the desktop-only parts around them stay the host's).
@@ -206,6 +246,7 @@ pub struct CoreParts {
 impl ShellCore {
     pub fn new(p: CoreParts) -> ShellCore {
         ShellCore {
+            windows: windows::WindowManager::new(p.paths.clone()),
             paths: p.paths,
             sup: p.sup,
             sups: p.sups,
@@ -373,7 +414,7 @@ impl ShellApi {
     /// Run command `cmd` for `ctx` with the named arguments `args` (an object, the names a client sends: `{"newName": ..}`; `null`
     /// = none). Blocking: an async host runs it on its blocking pool. A name not in the table is `unknown_command`.
     pub fn call(&self, ctx: &ShellCtx, cmd: &str, mut args: Value) -> Result<Value, ShellError> {
-        let body = cmds::TABLE.iter().find(|(n, _)| *n == cmd).map(|(_, b)| *b).ok_or_else(|| ShellError::new("unknown_command", format!("'{cmd}' is not a shell command")))?;
+        let body = cmds::TABLE.iter().chain(win_cmds::TABLE).find(|(n, _)| *n == cmd).map(|(_, b)| *b).ok_or_else(|| ShellError::new("unknown_command", format!("'{cmd}' is not a shell command")))?;
         if args.is_null() {
             args = Value::Object(Default::default());
         }
@@ -389,7 +430,7 @@ impl ShellApi {
 
     /// Every command the table serves (the guard and the gateway list them).
     pub fn commands() -> impl Iterator<Item = &'static str> {
-        cmds::TABLE.iter().map(|(n, _)| *n)
+        cmds::TABLE.iter().chain(win_cmds::TABLE).map(|(n, _)| *n)
     }
 }
 
