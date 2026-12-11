@@ -2224,12 +2224,12 @@ pub fn keystore_request(id: &str, reason: Option<String>) {
 /// Tell every window the vault's state changed (`os://keystore`, the status), and every app's process part (the `keystore`
 /// event). The shell's lock indicator and unlock sheet follow it; the idle lock is seen by [`watch_keystore`].
 pub fn keystore_changed(_app: &AppHandle, host: &Host) {
-    host.shell.keystore_changed();
+    host.shell.keystore_changed(&host.shell.core.principal().uid);
 }
 
 /// Lock the vault now (the tray's "Lock now", the OS session locking) and say so.
 pub fn lock_keystore(_app: &AppHandle, host: &Host) {
-    host.shell.lock_keystore();
+    host.shell.lock_keystore(&host.shell.core.principal().uid);
 }
 
 /// The OS session locked or unlocked (`session_lock::watch`): the keystore locks when `keystore.lockOnOsLock` is on, every app's

@@ -457,9 +457,9 @@ impl ShellApi {
 
     /// Tell every window the vault's state changed (`os://keystore`, the status), and every app's process part (the `keystore`
     /// event). The shell's lock indicator and unlock sheet follow it; the host's own indicators too (the tray's Lock item).
-    pub fn keystore_changed(&self) {
-        // UR-FIX-2: the state of the signed-in user's vault (the owner's with login off, as before).
-        let s = self.core.my_vault().status();
+    pub fn keystore_changed(&self, user: &crate::UserId) {
+        // WEB-FIX-2: the state of `user`'s vault (the caller's; the desktop passes its signed-in person).
+        let s = self.core.vault.for_user(user).status();
         if let Some(d) = self.core.cap_dispatch() {
             d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
         }
@@ -468,9 +468,9 @@ impl ShellApi {
     }
 
     /// Lock the vault now (the tray's "Lock now", the OS session locking, `os_keystore_lock`) and say so.
-    pub fn lock_keystore(&self) {
+    pub fn lock_keystore(&self, user: &crate::UserId) {
         self.core.vault.lock_all(); // UR-4: every user's vault opened in this run
-        self.keystore_changed();
+        self.keystore_changed(user);
     }
 
     // ---- OS-APPROVE-REMOTE-1: the one approval service ---------------------------------------------------------------------

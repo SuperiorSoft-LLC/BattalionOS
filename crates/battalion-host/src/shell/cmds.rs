@@ -1138,7 +1138,7 @@ fn os_keystore_create(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_keystore_create")?;
     let pass = crate::keyvault::Zeroizing::new(take_string(a, "passphrase")?);
     let s = api.core.vault.for_user(&ctx.principal.uid).create(&pass).map_err(|e| e.to_string())?;
-    api.keystore_changed();
+    api.keystore_changed(&ctx.principal.uid);
     Ok(json!(s))
 }
 
@@ -1147,14 +1147,14 @@ fn os_keystore_unlock(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_keystore_unlock")?;
     let pass = crate::keyvault::Zeroizing::new(take_string(a, "passphrase")?);
     let s = api.core.vault.for_user(&ctx.principal.uid).unlock(&pass).map_err(|e| e.to_string())?;
-    api.keystore_changed();
+    api.keystore_changed(&ctx.principal.uid);
     Ok(json!(s))
 }
 
 /// "Lock now": the keys are wiped from memory.
 fn os_keystore_lock(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_keystore_lock")?;
-    api.lock_keystore();
+    api.lock_keystore(&ctx.principal.uid);
     Ok(Value::Null)
 }
 
@@ -1165,7 +1165,7 @@ fn os_keystore_settings(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_keystore_settings")?;
     let mine = api.core.vault.for_user(&ctx.principal.uid);
     let s = api.core.vault.save_settings(&api.core.paths, lock_after_ms, lock_on_os_lock).map(|_| mine.status()).map_err(|e| e.to_string())?;
-    api.keystore_changed();
+    api.keystore_changed(&ctx.principal.uid);
     Ok(json!(s))
 }
 
@@ -1256,11 +1256,11 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
     let touched = if phone_scope_only() { super::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
     let fs = crate::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
-    let out = api.local_fs_call(&fs, &id, cmd, &args)?;
+    let out = api.local_fs_call(&ctx.principal.uid, &paths, &fs, &id, cmd, &args)?;
     // MOD-SYNC-1: marked through the `sync.` module (`sync.local_change`), not the engine. On its own thread: a call that arrives
     // during a swap of the module waits (queued) for it, and the page's answer does not.
     if !touched.is_empty() {
-        let bus = api.core.sync_bus();
+        let bus = api.core.sync_bus_for(&ctx.principal.uid);
         std::thread::spawn(move || {
             for slug in &touched {
                 let _ = bus.call("sync.local_change", json!({"slug": slug}));

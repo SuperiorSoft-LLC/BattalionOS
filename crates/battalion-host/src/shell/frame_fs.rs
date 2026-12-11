@@ -17,7 +17,9 @@ type R<T> = Result<T, String>;
 #[derive(Default)]
 pub(crate) struct FrameState {
     /// FS-API-1: every app's file watches; one poller thread looks at them every `fs.watchPollMs` while any exist.
-    watches: Mutex<Option<crate::fs::Watches>>,
+    /// WEB-FIX-2: kept per person (uid -> that person's scoped home, their watches): a second web user's watches are read from
+    /// THEIR Files root, never the host session's.
+    watches: Mutex<Option<HashMap<String, (Paths, crate::fs::Watches)>>>,
     poller: AtomicBool,
     /// FS-REMOTE-2: every app's open remote watches: app id -> [(watch id, stream)]. Dropping one ends its stream.
     remote: Mutex<Option<HashMap<String, Vec<(String, crate::roots::RemoteWatch)>>>>,
@@ -39,7 +41,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl ShellApi {
     /// FS-API-1: start the one poller (once): every `fs.watchPollMs` it reads the signed-in user's Files root (UR-FIX-2: looked up
-    /// each round, so a switch moves the watches with the person) and tells the shell each change (`os://frame-fs-changed`).
+    /// each round, per person (WEB-FIX-2: each watch is read from its own caller's root)) and tells the shell each change (`os://frame-fs-changed`).
     pub(crate) fn fs_poller(&self) {
         if self.core.frame.poller.swap(true, Ordering::SeqCst) {
             return;
@@ -48,25 +50,30 @@ impl ShellApi {
         let me = Arc::downgrade(&me);
         std::thread::spawn(move || loop {
             let Some(api) = me.upgrade() else { return };
-            let fs = crate::fs::open_for(&api.core.user_paths());
-            let wait = fs.as_ref().map(|f| f.settings.watch_poll_ms).unwrap_or(1000).max(50);
+            let homes: Vec<(String, Paths)> = lock(&api.core.frame.watches).get_or_insert_with(Default::default).iter().map(|(u, (p, _))| (u.clone(), p.clone())).collect();
+            let wait = homes.iter().filter_map(|(_, p)| crate::fs::open_for(p).ok()).map(|f| f.settings.watch_poll_ms).min().unwrap_or(1000).max(50);
             drop(api);
             std::thread::sleep(std::time::Duration::from_millis(wait));
             let Some(api) = me.upgrade() else { return };
-            let Ok(fs) = fs else { continue };
-            let changes = lock(&api.core.frame.watches).get_or_insert_with(Default::default).poll(&fs);
-            for (id, watch, c) in changes {
-                api.emit(events::FRAME_FS_CHANGED, json!({"id": id, "watch": watch, "path": c["path"], "change": c["change"]}));
+            for (uid, home) in homes {
+                let Ok(fs) = crate::fs::open_for(&home) else { continue };
+                let changes = match lock(&api.core.frame.watches).get_or_insert_with(Default::default).get_mut(&uid) {
+                    Some((_, w)) => w.poll(&fs),
+                    None => continue,
+                };
+                for (id, watch, c) in changes {
+                    api.emit(events::FRAME_FS_CHANGED, json!({"id": id, "watch": watch, "path": c["path"], "change": c["change"]}));
+                }
             }
         });
     }
 
     /// `os_fs_watch` / `os_fs_unwatch` on the local root, else the call itself.
-    pub(crate) fn local_fs_call(&self, fs: &crate::fs::Fs, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
+    pub(crate) fn local_fs_call(&self, user: &crate::UserId, home: &Paths, fs: &crate::fs::Fs, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
         use crate::fs::{UNWATCH, WATCH};
         let err = |e: crate::fs::FsError| format!("{e} [{}]", e.code());
         let mut ws = lock(&self.core.frame.watches);
-        let ws = ws.get_or_insert_with(Default::default);
+        let ws = &mut ws.get_or_insert_with(Default::default).entry(user.as_str().to_string()).or_insert_with(|| (home.clone(), Default::default())).1;
         match cmd {
             WATCH => {
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("");
@@ -199,8 +206,8 @@ impl ShellApi {
 
     /// FS-API-2: drop every file watch of app `id` (its frame closed or the app stopped). No-op without watches.
     pub fn drop_fs_watches(&self, id: &str) {
-        if let Some(ws) = lock(&self.core.frame.watches).as_mut() {
-            ws.clear_app(id);
+        if let Some(m) = lock(&self.core.frame.watches).as_mut() {
+            m.values_mut().for_each(|(_, ws)| ws.clear_app(id));
         }
         // FS-REMOTE-2: its remote watch streams end too.
         if let Some(m) = lock(&self.core.frame.remote).as_mut() {
