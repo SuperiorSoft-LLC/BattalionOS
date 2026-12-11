@@ -52,6 +52,8 @@ pub struct Host {
     pub net_grants: std::sync::Arc<battalion_host::net::Grants>,
     /// MOD-OPENWITH-1: the `openwith.` slot, the fallback when the capability server did not start.
     pub openwith: std::sync::Arc<battalion_host::modules::Slot>,
+    /// MOD-CATALOG-2: the `catalog.` slot (module feeds), synced at start and on the auto-update timer.
+    pub catalog: std::sync::Arc<battalion_host::modules::Slot>,
 }
 
 /// OS-GAP-NET-1: the capabilities an app's page reaches (`keystore.*`, `net.*`, `schedule.*`), the same on every device: the keystore
@@ -76,6 +78,11 @@ fn page_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slo
     base.into_iter().chain(module_caps(paths, slots)).collect()
 }
 
+/// The key a module must verify under: the OS update key (a test build's replacement included). Empty when this build has none.
+fn os_module_key(paths: &Paths) -> String {
+    crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default()
+}
+
 /// OS-MODULES-1: the OS notification store (`notices.*`, a swappable module) and the OS's own control of the module host
 /// (`modules.*`). The modules installed under `<home>/modules` are loaded here, off the UI thread's critical path, and a
 /// signature that does not verify under the OS key never loads.
@@ -89,7 +96,7 @@ fn module_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::S
     for s in &slots {
         s.set_host(bus.clone());
     }
-    let key = crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default();
+    let key = os_module_key(paths);
     if !key.is_empty() {
         // OS-MODULES-1 step 5: the signed modules this build carries (`bundled/modules/<id>/<version>`, packaging/build-modules.ps1) are
         // laid down under <home>/modules first, each only if it verifies under the OS key; an installed version is left as it is.
@@ -209,12 +216,22 @@ impl Host {
         // MOD-PCNOTICES-2: the phone's fetch/ack of PC notices (`pcnotices.*`, a swappable module, the one slot of this home).
         let pcnotices = battalion_host::armory::pcnotices::slot(&paths);
         let slots = vec![notices, openwith.clone(), schedule, sync, pcnotices];
+        // MOD-CATALOG-2: the `catalog.` slot with the means to fetch and swap modules from the feeds (`armory.moduleFeeds`, data).
+        let (catalog, slots) = battalion_host::armory::catalogmod::wire(&paths, &slots, &os_module_key(&paths));
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &slots, &sup, &vault, &net_grants);
+        // MOD-CATALOG-2: the bundled modules are laid down by now (`start_caps`); the feeds are synced in the background, once at
+        // start and then on the auto-update timer (`Host::sync_modules`); start-up does not wait for it.
+        battalion_host::armory::catalogmod::sync_in_background(catalog.clone(), "start");
         start_tools(&paths);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith }
+            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
+    }
+
+    /// MOD-CATALOG-2: sync the module feeds in the background (the auto-update timer's pass; `by` is for the log). Returns at once.
+    pub fn sync_modules(&self, by: &str) {
+        battalion_host::armory::catalogmod::sync_in_background(self.catalog.clone(), by);
     }
 
     /// The OS capability dispatch (see `cap_dispatch`): the frame calls and the OS's events go through it on every device.

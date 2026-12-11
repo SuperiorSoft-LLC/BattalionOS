@@ -145,6 +145,55 @@ pub fn slot(paths: &Paths, sync: Option<ModuleSync>) -> Arc<Slot> {
     s
 }
 
+/// MOD-CATALOG-2: what a host does at start. Builds the [`ModuleSync`] (the OS `key`, the armory fetcher: `https:` and `file:`, a
+/// loopback `http:` only under `armory.devAllowLoopbackHttp`; the swap over `others` plus the catalog itself) and registers the
+/// `catalog.` slot. Without a key nothing could verify a module, so the slot only reports the sources. Returns the slot and the full
+/// slot list (`others` + the catalog) for the host's swap capabilities and its boot.
+pub fn wire(paths: &Paths, others: &[Arc<Slot>], key: &str) -> (Arc<Slot>, Vec<Arc<Slot>>) {
+    let cell: Arc<std::sync::OnceLock<Vec<Arc<Slot>>>> = Arc::new(std::sync::OnceLock::new());
+    let sync = (!key.trim().is_empty()).then(|| {
+        let s = read_settings(paths);
+        let (p, k, c) = (paths.clone(), key.trim().to_string(), cell.clone());
+        let swapper: Swapper = Arc::new(move |id, v| crate::modhost::swap_installed(&p, c.get().map(|v| v.as_slice()).unwrap_or(&[]), &k, id, v));
+        ModuleSync { key: key.trim().to_string(), fetcher: Arc::new(crate::armory::DefaultFetcher { timeout_ms: s.http_timeout_ms, allow_loopback_http: s.dev_allow_loopback_http }), swapper }
+    });
+    let has_sync = sync.is_some();
+    let catalog = crate::modules::catalog_slot(paths, sync);
+    let mut all = others.to_vec();
+    all.push(catalog.clone());
+    let _ = cell.set(all.clone());
+    if !has_sync {
+        crate::oslog::line("modules: catalog: no OS key, module feeds are not synced".to_string());
+    }
+    (catalog, all)
+}
+
+/// MOD-CATALOG-2: one `catalog.sync_modules` as the OS, on its own thread (never on start-up's path), the result logged. The caller
+/// chooses when: once at start, then on the auto-update timer.
+pub fn sync_in_background(catalog: Arc<Slot>, by: &str) -> std::thread::JoinHandle<Option<Value>> {
+    let by = by.to_string();
+    std::thread::Builder::new().name("bos-module-sync".into()).spawn(move || match catalog.call(&os_caller(), "catalog.sync_modules", &json!({})) {
+        Ok(v) => {
+            for f in v["feeds"].as_array().into_iter().flatten() {
+                let feed = f["feed"].as_str().unwrap_or("");
+                match f["error"].as_str() {
+                    Some(e) => crate::oslog::line(format!("modules: sync ({by}) {feed}: {e}")),
+                    None => {
+                        for m in f["modules"].as_array().into_iter().flatten() {
+                            crate::oslog::line(format!("modules: sync ({by}) {feed}: {} {} {}{}", m["id"].as_str().unwrap_or("?"), m["version"].as_str().unwrap_or("?"), m["result"].as_str().unwrap_or("?"), m["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default()));
+                        }
+                    }
+                }
+            }
+            Some(v)
+        }
+        Err(e) => {
+            crate::oslog::line(format!("modules: sync ({by}): {}", e.message));
+            None
+        }
+    }).expect("the module sync thread starts")
+}
+
 /// The `armory` section of os.json (the defaults when it is missing or half written).
 fn read_settings(paths: &Paths) -> Settings {
     let root: Value = std::fs::read(paths.os_json()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);

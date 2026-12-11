@@ -354,6 +354,10 @@ fn main() {
                     tauri::async_runtime::block_on(battalion_desktop::commands::check_os_update(&h3, &host));
                     // AUTO-UPDATE-1: install what the person's "Install updates automatically" setting allows, offer the rest to the phones.
                     tauri::async_runtime::block_on(battalion_desktop::auto_update::tick(&h3, &host, "timer"));
+                    // MOD-CATALOG-2: the module feeds on the same cadence, under the same "install automatically" setting.
+                    if host.armory.auto_update().os {
+                        host.sync_modules("timer");
+                    }
                     // BOS-LOCALREPO-1: a test build may poll and install at once (always None in a release build).
                     if let Some(every) = battalion_desktop::osupdate::test_poll_secs() {
                         let offered = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).available.is_some();

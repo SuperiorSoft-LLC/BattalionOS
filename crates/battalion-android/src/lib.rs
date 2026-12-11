@@ -240,6 +240,10 @@ pub fn run() {
                 let every = selfupdate::feed().map(|f| f.every_secs).unwrap_or(4 * 60 * 60);
                 loop {
                     tauri::async_runtime::block_on(selfupdate::check(&h3, &host));
+                    // MOD-CATALOG-2: the module feeds on the same cadence, under the same "install automatically" setting.
+                    if host.armory.auto_update().os {
+                        host.sync_modules("timer");
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(every));
                 }
             });
