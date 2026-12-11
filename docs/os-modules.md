@@ -381,7 +381,7 @@ for the target when the ticket touches it). No E2E, no emulator, no publish per 
    pcqueue tests and `modules_bundle.rs`/`modules_live.rs` green, an old queue file is read once. Tests: `cargo test -p battalion-host modules noticebus pcrepo` + the new guard.
 2. **MOD-OPENWITH-1 (wave 1).** Goal: `openwith.` slot (built-in 1.0.0 + the same code as wasm). Steps: `Module` around
    `candidates`/`decide`/`Defaults`, host passes manifests' `fileTypes`; defaults in `Slot::persist` (one-time import of the old
-   file); callers in desktop/android go through the slot; manifest + `bos.openwith`? no: it stays under `bos.page`, no new API.
+   file); callers in desktop/android go through the slot; no new OS API entry (open-with stays part of the existing page calls).
    Done: existing `tests/openwith.rs` green unchanged, swap test keeps defaults. Tests: `openwith.rs`, `modules` unit tests.
 3. **MOD-SCHEDULE-1 (wave 1).** Goal: `schedule.` slot. Steps: timer thread + waker stay host and call `schedule.due {now}`;
    wakes handed over on swap; settings `schedule` unchanged. Done: `schedule.rs` tests green, a swap keeps every registered wake.
