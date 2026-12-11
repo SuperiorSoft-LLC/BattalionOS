@@ -219,6 +219,10 @@ impl SystemPaths {
     pub fn tray_test_dir(&self) -> PathBuf {
         self.root.join("tray-test")
     }
+    /// WEB-7: the telemetry folder (`<yyyy-mm-dd>.jsonl` minute rollups, `telemetry/mod.rs`).
+    pub fn telemetry_dir(&self) -> PathBuf {
+        self.root.join("telemetry")
+    }
     pub fn state_dir(&self) -> PathBuf {
         self.root.join("state")
     }

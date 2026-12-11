@@ -194,6 +194,8 @@ impl Host {
                 hooks: Box::new(DesktopHooks),
             },
         );
+        // WEB-7: the desktop samples only when os.json `telemetry.enabled` says true (a server passes true here).
+        booted.shell.telemetry().start(false);
         Host { shell: booted.shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), os_update: Default::default(), caps: booted.caps }
     }
 

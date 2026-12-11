@@ -147,3 +147,33 @@ fn no_shell_body_reads_the_host_session_principal() {
     assert!(seen >= 5, "the scan found {seen} files: src/shell moved?");
     assert!(hits.is_empty(), "read ctx.principal, not the host session: {hits:#?}");
 }
+
+/// WEB-7: the System view's commands. Reading needs `os.telemetry.read`; switching and clearing need `os.settings`. The owner holds
+/// both; a plain user holds neither and is refused with the right named.
+#[test]
+fn telemetry_commands_need_their_rights() {
+    let d = common::TestDir::new("bos-web7-rights");
+    let api = shell(&home(&d));
+    let with = |rights: &[&str]| ShellCtx {
+        principal: Principal { uid: UserId::new("pat").unwrap(), role: "custom".into(), rights: rights.iter().map(|r| r.to_string()).collect(), method: "test".into() },
+        label: access::MAIN.into(),
+        transport: Transport::Remote,
+    };
+    let (none, reader, admin) = (with(&[]), with(&["os.telemetry.read"]), with(&["os.telemetry.read", "os.settings"]));
+    for cmd in ["os_telemetry_get", "os_telemetry_range", "os_telemetry_set", "os_telemetry_clear"] {
+        let e = api.call(&none, cmd, json!({"enabled": true})).unwrap_err();
+        assert!(e.message.contains("os.telemetry.read") || e.message.contains("os.settings"), "{cmd}: {e:?}");
+    }
+    assert_eq!(api.call(&reader, "os_telemetry_get", Value::Null).unwrap()["canChange"], false);
+    assert!(api.call(&reader, "os_telemetry_range", json!({"from": 0, "to": 60})).unwrap()["lines"].as_array().unwrap().is_empty());
+    assert!(api.call(&reader, "os_telemetry_set", json!({"enabled": true})).is_err(), "a reader may not switch it");
+    assert!(api.call(&reader, "os_telemetry_clear", Value::Null).is_err());
+    // An admin switches it; a bad key or type is refused; os.json keeps every other key.
+    api.call(&admin, "os_telemetry_set", json!({"enabled": true, "retainDays": 3})).unwrap();
+    assert_eq!(api.call(&admin, "os_telemetry_get", Value::Null).unwrap()["settings"]["retainDays"], 3);
+    assert_eq!(api.call(&admin, "os_telemetry_set", json!({"sampleMs": 1})).unwrap_err().code, "bad_args", "only the editable keys");
+    api.call(&admin, "os_telemetry_set", json!({"enabled": null, "maxMb": 9})).unwrap();
+    assert_eq!(api.call(&admin, "os_telemetry_get", Value::Null).unwrap()["settings"]["maxMb"], 9, "an absent (null) key is left as it was");
+    assert_eq!(api.call(&admin, "os_telemetry_set", json!({"retainDays": "x"})).unwrap_err().code, "bad_args");
+    api.call(&admin, "os_telemetry_clear", Value::Null).unwrap();
+}

@@ -188,6 +188,13 @@ impl Sessions {
         true
     }
 
+    /// WEB-7: (live sessions, those that made a request within `window_ms`): counts only, never who.
+    pub fn counts(&self, now: u64, window_ms: u64) -> (usize, usize) {
+        let rows = self.rows();
+        let live: Vec<&Row> = rows.iter().filter(|r| self.alive(r, now)).collect();
+        (live.len(), live.iter().filter(|r| now.saturating_sub(r.last_ms) < window_ms).count())
+    }
+
     pub fn len(&self) -> usize {
         self.rows().len()
     }

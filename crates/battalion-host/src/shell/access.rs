@@ -141,6 +141,7 @@ const TRUST: &str = "os.trust";
 const SETTINGS: &str = "os.settings";
 const LOGIN_RIGHT: &str = "os.login";
 const USERS: &str = "os.users.manage";
+const TELEMETRY: &str = "os.telemetry.read";
 
 /// Every shell command (`authorize_shell` in this crate) and the rights it takes: the caller must hold ANY of the listed rights.
 /// An empty list = a signed-in user is enough. A guard test lists the source and fails when a command is missing here.
@@ -243,6 +244,11 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_sync_sheet", &[]),
     ("os_sync_status", &[]),
     ("os_take_first_run_notice", &[]),
+    // WEB-7: the System view reads with os.telemetry.read; switching it or clearing it is os.settings.
+    ("os_telemetry_get", &[TELEMETRY]),
+    ("os_telemetry_range", &[TELEMETRY]),
+    ("os_telemetry_set", &[SETTINGS]),
+    ("os_telemetry_clear", &[SETTINGS]),
     ("os_take_open_request", &[]),
     ("os_take_os_notices", &[]),
     ("os_terminal_open", &[]),

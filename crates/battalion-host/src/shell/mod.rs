@@ -308,6 +308,8 @@ pub struct ShellApi {
     hooks: Box<dyn ShellHooks>,
     /// Itself, for the work a body leaves running (the file-watch poller reads the signed-in user each round).
     me: Weak<ShellApi>,
+    /// WEB-7: the sampler of this home; every command is timed into it.
+    telemetry: crate::telemetry::Telemetry,
 }
 
 /// One command of the table: its name and its body. A body checks its caller first (the [`access`] rules), then acts.
@@ -317,7 +319,13 @@ impl ShellApi {
     /// `events`: the OS's one event log (the capability dispatch's, so app process parts, pages and shell clients read one bus);
     /// a host with no dispatch passes a log of its own.
     pub fn new(core: ShellCore, events: Arc<Events>, hooks: Box<dyn ShellHooks>) -> Arc<ShellApi> {
-        Arc::new_cyclic(|me| ShellApi { core, events, hooks, me: me.clone() })
+        let telemetry = crate::telemetry::Telemetry::of(&core.paths);
+        Arc::new_cyclic(|me| ShellApi { core, events, hooks, me: me.clone(), telemetry })
+    }
+
+    /// WEB-7: the telemetry of this home (the host starts its sampler; the gateway records its routes into it).
+    pub fn telemetry(&self) -> &crate::telemetry::Telemetry {
+        &self.telemetry
     }
 
     /// The events a shell client hears, by `seq` (`Events::since`). WEB-1B: the shell's own events (`os://...`, [`ShellApi::emit`])
@@ -372,7 +380,11 @@ impl ShellApi {
         if !args.is_object() {
             return Err(ShellError::new("bad_args", format!("'{cmd}' takes named arguments (an object)")));
         }
-        body(self, ctx, &mut args)
+        let started = std::time::Instant::now();
+        let out = body(self, ctx, &mut args);
+        // WEB-7: the command's name and how long it took (never its arguments); the error's code when it failed.
+        self.telemetry.record_call(cmd, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), out.as_ref().err().map(|e| e.code.as_str()));
+        out
     }
 
     /// Every command the table serves (the guard and the gateway list them).

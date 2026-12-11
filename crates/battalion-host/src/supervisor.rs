@@ -863,6 +863,19 @@ impl Supervisors {
         let sup = self.others.lock().unwrap_or_else(|p| p.into_inner()).get(uid).cloned();
         sup.map(|s| s.stop_all()).unwrap_or_default()
     }
+    /// WEB-7: every app process of every user that is running now: (user, app, pid, restarts since stable). For the sampler.
+    pub fn running(&self) -> Vec<(UserId, String, u32, u32)> {
+        let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
+        users.push((UserId::owner(), self.owner.clone()));
+        users
+            .into_iter()
+            .flat_map(|(u, s)| {
+                let ids: Vec<String> = s.inner.apps.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(_, e)| e.live.lock().unwrap_or_else(|p| p.into_inner()).is_some()).map(|(k, _)| k.clone()).collect();
+                ids.into_iter().filter_map(move |id| s.status(&id).ok().and_then(|st| st.pid.map(|pid| (u.clone(), id, pid, st.restarts))))
+            })
+            .collect()
+    }
+
     /// The OS exits: every user's apps stop.
     pub fn stop_all(&self) -> Vec<(UserId, String, String)> {
         let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();

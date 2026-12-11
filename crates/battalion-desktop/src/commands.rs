@@ -1069,6 +1069,30 @@ pub async fn os_auto_update_set(window: WebviewWindow, host: State<'_, Host>, os
     shell_call(&window, &host, "os_auto_update_set", json!({"os": os, "apps": apps, "quietStart": quiet_start, "quietEnd": quiet_end, "idleOnly": idle_only})).await
 }
 
+/// WEB-7: Settings > System: the settings, the live minute and the histogram bounds (right `os.telemetry.read`).
+#[tauri::command]
+pub async fn os_telemetry_get(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_telemetry_get", json!({})).await
+}
+
+/// WEB-7: the written minutes of `[from, to)` seconds, grouped by `minute`, `hour` or `day`.
+#[tauri::command]
+pub async fn os_telemetry_range(window: WebviewWindow, host: State<'_, Host>, from: Option<u64>, to: Option<u64>, group: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_telemetry_range", json!({"from": from, "to": to, "group": group})).await
+}
+
+/// WEB-7: switch the sampler or change its retention (right `os.settings`).
+#[tauri::command]
+pub async fn os_telemetry_set(window: WebviewWindow, host: State<'_, Host>, enabled: Option<bool>, retain_days: Option<u64>, max_mb: Option<u64>, prometheus: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_telemetry_set", json!({"enabled": enabled, "retainDays": retain_days, "maxMb": max_mb, "prometheus": prometheus})).await
+}
+
+/// WEB-7: "Clear telemetry": delete the telemetry folder (right `os.settings`).
+#[tauri::command]
+pub async fn os_telemetry_clear(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_telemetry_clear", json!({})).await
+}
+
 /// Update BattalionOS: download and verify the signature BEFORE anything stops, then stop every app the normal way, hand over to the
 /// installer and end. A bad signature, a broken download or an app that will not stop is an error and the running version, and its
 /// apps, are as they were. The installer (per user, no admin) starts the OS again; the apps that ran start again at that start.

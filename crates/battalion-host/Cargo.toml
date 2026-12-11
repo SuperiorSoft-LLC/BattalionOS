@@ -77,3 +77,7 @@ portable-pty = "0.9"
 # FS-API-1: the final path (FS-API-2: + the recycle bin, SHFileOperationW) of an open handle (GetFinalPathNameByHandleW), the TOCTOU-safe root check.
 # BOS-P0-1: the program of a pid and the process table (a stale OS tree is ended by its own exe path), stderr to the OS log.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# WEB-7: statvfs for the disk of the home (telemetry/probe.rs).
+libc = "0.2"

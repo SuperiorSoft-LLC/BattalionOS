@@ -234,6 +234,8 @@ export interface Os {
   onNetwork?(cb: () => void): () => void;
   /** OS-GAP-NET-1: the origins the person allows apps (`net.*`): the prompt, its answer, and Settings' list and revoke. */
   net?: NetApi;
+  /** WEB-7: Settings > System: the host, app cost and call latency (`os_telemetry_*`). */
+  telemetry?: TelemetryApi;
   /** OS-BIN-1: Settings > Path: the BattalionOS Path, its tools, the person's folders and the outside-terminals switch. */
   path?: PathApi;
   /** UR-8: Settings > Users (`os_users_*`, `os_guest_set`, `os_login_set`); gated by `os.users.manage` on the host. */
@@ -324,6 +326,29 @@ export interface Os {
 export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
 /** OS-GAP-NET-1: an app asks to connect to `origin` (`os://net-origin-request`). */
 export interface NetOriginRequest { rid: string; id: string; name: string; origin: string; localNet: boolean; insecure: boolean; reason?: string | null }
+/** WEB-7: one timed name of a minute (a command, a capability, a route class): count, errors by code, bytes, a latency histogram. */
+export interface TelemetryTiming { n: number; err: Record<string, number>; bytes: number; sum_ms: number; hist: number[] }
+/** WEB-7: one minute of the system (the shape of a line of `telemetry/<day>.jsonl`). */
+export interface TelemetryRollup {
+  t: number;
+  samples: number;
+  host: { cpu: number | null; cpu_max: number | null; steal: number | null; load: number[] | null; mem_used: number | null; mem_avail: number | null; mem_limit: number | null; cpu_limit: number | null; disk_used: number | null; disk_free: number | null };
+  procs: { user: string; app: string; cpu: number | null; rss: number; threads: number; fds: number; restarts: number }[];
+  calls: Record<string, TelemetryTiming>;
+  routes: Record<string, TelemetryTiming>;
+  sessions: number;
+  active: number;
+  sockets: number;
+}
+/** WEB-7: `os_telemetry_get`. */
+export interface TelemetryState { on: boolean; settings: { enabled: boolean | null; sampleMs: number; retainDays: number; maxMb: number; prometheus: boolean }; bucketMs: number[]; now: TelemetryRollup | null; canChange: boolean }
+/** WEB-7: Settings > System (`os_telemetry_*`): read needs `os.telemetry.read`, set and clear need `os.settings`. */
+export interface TelemetryApi {
+  get(): Promise<TelemetryState>;
+  range(from: number, to: number, group?: "minute" | "hour" | "day"): Promise<{ lines: TelemetryRollup[]; bucketMs: number[] }>;
+  set(patch: { enabled?: boolean; retainDays?: number; maxMb?: number; prometheus?: boolean }): Promise<{ on: boolean }>;
+  clear(): Promise<void>;
+}
 export interface NetApi {
   onRequest(cb: (r: NetOriginRequest) => void): () => void;
   /** A prompt timed out on the host side (`os://net-origin-answered` `{rid}`): close it. */
@@ -508,6 +533,12 @@ export const hostOs: Os = {
     answer: (rid, allow) => call<boolean>("os_net_origin_answer", { rid, allow }),
     grants: () => call<{ id: string; name: string; origins: NetGrant[] }[]>("os_net_grants"),
     revoke: (id, origin) => call<boolean>("os_net_grant_revoke", { id, origin }),
+  },
+  telemetry: {
+    get: () => call<TelemetryState>("os_telemetry_get"),
+    range: (from, to, group) => call("os_telemetry_range", { from, to, group }),
+    set: (patch) => call("os_telemetry_set", patch),
+    clear: () => call<void>("os_telemetry_clear"),
   },
   users: {
     list: () => call<UserRow[]>("os_users_list"),

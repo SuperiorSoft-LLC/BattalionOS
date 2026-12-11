@@ -22,6 +22,8 @@ pub const RIGHTS: &[&str] = &[
     "os.update",
     "os.trust",
     "os.login",
+    // WEB-7: read the System view (host, per-app cost, call latency, people); the owner and an admin hold it.
+    "os.telemetry.read",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +100,7 @@ impl Default for Roles {
         let r = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut roles = BTreeMap::new();
         roles.insert(OWNER_ROLE.to_string(), r(RIGHTS));
-        roles.insert("admin".to_string(), r(&["os.users.manage", "os.apps.install", "os.apps.install.self", "os.apps.use", "os.modules", "os.settings", "os.update"]));
+        roles.insert("admin".to_string(), r(&["os.users.manage", "os.apps.install", "os.apps.install.self", "os.apps.use", "os.modules", "os.settings", "os.update", "os.telemetry.read"]));
         roles.insert("user".to_string(), r(&["os.apps.install.self", "os.apps.use"]));
         roles.insert("guest".to_string(), r(&["os.apps.use"]));
         Roles { version: 1, roles }

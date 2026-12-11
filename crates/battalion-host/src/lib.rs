@@ -46,6 +46,7 @@ pub mod userreg;
 pub mod usermigrate;
 pub mod usermgmt;
 pub mod supervisor;
+pub mod telemetry;
 pub mod uiport;
 pub mod win32;
 pub mod worker;

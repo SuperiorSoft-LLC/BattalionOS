@@ -428,6 +428,8 @@ default, `bos-server load`. Done when: a 10-minute load run in the container sho
 cost and call latency in the view. Tests: rollup and retention unit tests, capability permission tests, a no-PII test (no path,
 argument or IP in a written line).
 
+*Built (WEB-7).* `battalion-host/src/telemetry/` is the one sampler (`Telemetry::of(paths)`, the thread, minute rollups, retention, `range`, `clear`, Prometheus text); `probe.rs` reads `/proc` and the cgroup files on Linux (other systems answer no host numbers; calls, routes and people still count). The shell times every command by name (`ShellApi::call`) and the gateway every request by route class (`gateway.rs`, never a path). Rights: `os.telemetry.read` (owner, admin) reads; `os.settings` switches and clears (`os_telemetry_get/range/set/clear`, capability `telemetry.now/range` for the shell's own caller). Settings > System is `SystemSettings.tsx`. `bos-server load --users N --duration 10m` needs a build with `--features load`. `GET /v1/metrics` answers a signed-in person with `os.telemetry.read`; the keystore bearer is not built yet. A desktop and a server start the same sampler: `start(false)` / `start(true)`.
+
 **WEB-8 The Docker image.**
 Goal: section 4.
 Steps: `packaging/server/Dockerfile`, `.dockerignore`, `check.sh`, health check, non-root user, signature-checked bundled apps,

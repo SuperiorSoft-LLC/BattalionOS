@@ -41,6 +41,10 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_guest_set", os_guest_set),
     ("os_take_first_run_notice", os_take_first_run_notice),
     ("os_auto_update_get", os_auto_update_get),
+    ("os_telemetry_get", os_telemetry_get),
+    ("os_telemetry_range", os_telemetry_range),
+    ("os_telemetry_set", os_telemetry_set),
+    ("os_telemetry_clear", os_telemetry_clear),
     ("os_auto_update_set", os_auto_update_set),
     ("os_local_repos", os_local_repos),
     ("os_local_repo_add", os_local_repo_add),
@@ -1522,4 +1526,47 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
         c::DEVELOPER_INSTALLS => developer_installs(api, flag(args, "on")),
         _ => Err(format!("'{cmd}' is not an Armory call")),
     }
+}
+
+// ---- WEB-7: telemetry (the System view) -------------------------------------------------------------------------------
+
+/// The settings the view shows, the live minute and the histogram bounds.
+fn os_telemetry_get(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_telemetry_get")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_telemetry_get")?;
+    let t = api.telemetry();
+    let s = t.settings();
+    Ok(json!({
+        "on": t.is_on(),
+        "settings": {"enabled": s.enabled, "sampleMs": s.sample_ms, "retainDays": s.retain_days, "maxMb": s.max_mb, "prometheus": s.prometheus},
+        "bucketMs": s.bucket_ms,
+        "now": t.now(),
+        "canChange": ctx.principal.holds("os.settings"),
+    }))
+}
+
+/// The written minutes of `[from, to)` (seconds), grouped by `minute`, `hour` or `day`.
+fn os_telemetry_range(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_telemetry_range")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_telemetry_range")?;
+    let (from, to, group): (Option<u64>, Option<u64>, Option<String>) = (arg(a, "from")?, arg(a, "to")?, arg(a, "group")?);
+    let t = api.telemetry();
+    Ok(json!({"lines": t.range(from.unwrap_or(0), to.unwrap_or(u64::MAX), group.as_deref().unwrap_or("minute")), "bucketMs": t.settings().bucket_ms}))
+}
+
+/// Switch the sampler or change its retention (only the keys of `telemetry::EDITABLE`).
+fn os_telemetry_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_telemetry_set")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_telemetry_set")?;
+    let changes = a.as_object().cloned().unwrap_or_default();
+    api.telemetry().set(&changes).map_err(|e| ShellError::new("bad_args", e))?;
+    Ok(json!({"on": api.telemetry().is_on()}))
+}
+
+/// "Clear telemetry": delete the folder (the sampler keeps its setting).
+fn os_telemetry_clear(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_telemetry_clear")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_telemetry_clear")?;
+    api.telemetry().clear().map_err(|e| ShellError::new("io", e.to_string()))?;
+    Ok(Value::Null)
 }

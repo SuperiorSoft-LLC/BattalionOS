@@ -394,3 +394,43 @@ fn bos_server_starts_the_core_and_serves_it() {
     let e = next(&mut ws);
     assert_eq!((e["event"].as_str(), e["payload"].clone()), (Some("os://network"), json!({"changed": true})));
 }
+
+/// WEB-7: the gateway times each request by route CLASS (never the path) into the telemetry, and `GET /v1/metrics` is a 404 until
+/// `telemetry.prometheus` is on.
+#[test]
+fn routes_are_timed_by_class_and_metrics_is_off_by_default() {
+    let d = tempfile::tempdir().unwrap();
+    let api = shell(d.path());
+    let gw = Gateway::start(api.clone(), loopback(), false).unwrap();
+    let addr = gw.addr();
+    let t = api.telemetry().clone();
+    t.start(true);
+    let get = |p: &str| http(addr, &format!("GET {p} HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+    let (st, _, _) = get("/v1/metrics");
+    assert_eq!(st, 404, "Prometheus is off by default");
+    assert_eq!(get("/v1/health").0, 200);
+    assert_eq!(get("/v1/files/secret/name.txt").0, 404, "a download of a file that is not there");
+    post_call(addr, &json!({"cmd": "os_catalog"}));
+    t.set(json!({"prometheus": true}).as_object().unwrap()).unwrap();
+    let (st, _, text) = get("/v1/metrics");
+    assert_eq!(st, 200, "{text}");
+    assert!(text.contains("text/plain") && text.contains("bos_sessions"), "{text}");
+    // The Drop of a connection records after the answer is sent: wait for the last one before reading the minute.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let mut routes = Vec::new();
+    for _ in 0..50 {
+        t.sample_at(now, &t.settings());
+        routes = t.now().map(|r| r.routes.keys().cloned().collect()).unwrap_or_default();
+        if routes.contains(&"metrics".to_string()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for class in ["health", "download", "call", "metrics"] {
+        assert!(routes.contains(&class.to_string()), "{class} missing from {routes:?}");
+    }
+    let line = serde_json::to_string(&t.now().unwrap()).unwrap();
+    assert!(!line.contains("secret") && !line.contains("name.txt") && !line.contains("127.0.0.1"), "a path or an address reached the minute: {line}");
+    let calls = t.now().unwrap().calls;
+    assert_eq!(calls["os_catalog"].n, 1, "the command is timed by name");
+}

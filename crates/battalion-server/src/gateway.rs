@@ -33,12 +33,13 @@ use crate::signin::{self, RedirectSignIn};
 use battalion_host::shell::{access, ShellApi, ShellCtx, ShellError};
 use battalion_host::Transport;
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What every connection shares.
 pub(crate) struct Shared {
@@ -135,6 +136,10 @@ impl Conns {
     pub fn unregister(&self, id: u64) {
         self.list.lock().unwrap_or_else(|p| p.into_inner()).retain(|o| o.id != id);
     }
+    /// WEB-7: how many sockets are open.
+    pub fn len(&self) -> usize {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
     pub fn close_hash(&self, hash: &str) {
         self.list.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.hash == hash).for_each(|o| o.close.store(true, Ordering::SeqCst));
     }
@@ -210,6 +215,7 @@ impl Gateway {
             redirects: opts.redirects,
             states: Mutex::new(Vec::new()),
         });
+        shared.shell.telemetry().set_source(Arc::new(GatewaySource(Arc::downgrade(&shared))));
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
         let thread = std::thread::Builder::new().name("bos-gateway".into()).spawn(move || accept(listener, shared, st))?;
@@ -278,6 +284,7 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
     if n > s.max_connections {
         return finish(&mut stream, Reply::error("busy", "the server serves as many connections as it may (web.maxConnections)"), false);
     }
+    let _metered = Metered { shared: shared.clone(), class: route_class(&req.method, &req.path), start: Instant::now() };
     let head_only = req.method == "HEAD";
     // WEB-5: an app host (`<app>--<uid>.<host>`) or a sandbox page (`/apps/...`) is answered before the shell's routes: it
     // serves an app's files only, and never reads the session cookie.
@@ -295,6 +302,7 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, false)
         }
         ("GET", "/v1/ws") => ws_route(stream, req, &shared),
+        ("GET", "/v1/metrics") => finish(&mut stream, metrics_route(&req, &shared), false),
         ("POST", "/v1/upload") => {
             let r = crate::files::upload(&mut stream, &req, &shared);
             finish(&mut stream, r, false)
@@ -326,7 +334,7 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, false)
         }
         (_, p) if p == "/v1" || p.starts_with("/v1/") => {
-            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/upload" | "/v1/files" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
+            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/metrics" | "/v1/upload" | "/v1/files" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
             let r = if known { Reply::error("method_not_allowed", format!("{} is not served on {p}", req.method)) } else { Reply::error("not_found", format!("{p} is not a route")) };
             finish(&mut stream, r, head_only)
         }
@@ -338,7 +346,87 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
     }
 }
 
+thread_local! {
+    /// WEB-7: the status and body length of the answer this connection's thread sent last (a connection is one thread).
+    static SENT: Cell<(u16, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// WEB-7: times one connection into the telemetry when it ends, by route CLASS (never the path, the query or the address).
+struct Metered {
+    shared: Arc<Shared>,
+    class: &'static str,
+    start: Instant,
+}
+impl Drop for Metered {
+    fn drop(&mut self) {
+        let (status, bytes) = SENT.with(Cell::get);
+        // A socket lives as long as its person stays: it counts as opened, with no duration.
+        let ms = if self.class == "ws" { 0 } else { u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX) };
+        let code = (status >= http::status_of("bad_request")).then(|| format!("http_{status}"));
+        self.shared.shell.telemetry().record_route(self.class, ms, bytes, code.as_deref());
+    }
+}
+
+/// The class of a request, for the telemetry: a fixed set of names.
+fn route_class(method: &str, path: &str) -> &'static str {
+    match (method, path) {
+        (_, "/v1/call") => "call",
+        (_, "/v1/ws") => "ws",
+        (_, "/v1/upload") => "upload",
+        (_, p) if p == "/v1/files" || p.starts_with("/v1/files/") => "download",
+        (_, "/v1/health") => "health",
+        (_, "/v1/metrics") => "metrics",
+        (_, "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup") => "signin",
+        (_, p) if p.starts_with("/v1/auth/") => "signin",
+        (_, p) if p.starts_with("/apps/") => "app",
+        (_, p) if p == "/v1" || p.starts_with("/v1/") => "other",
+        _ => "static",
+    }
+}
+
+/// WEB-7: what the sampler asks the gateway: the app processes of the core and the counts of people and sockets.
+struct GatewaySource(std::sync::Weak<Shared>);
+impl battalion_host::telemetry::Source for GatewaySource {
+    fn procs(&self) -> Vec<battalion_host::telemetry::ProcRef> {
+        let Some(s) = self.0.upgrade() else { return Vec::new() };
+        s.shell.core.sups.running().into_iter().map(|(u, app, pid, restarts)| battalion_host::telemetry::ProcRef { user: u.as_str().to_string(), app, pid, restarts }).collect()
+    }
+    fn people(&self) -> battalion_host::telemetry::People {
+        let Some(s) = self.0.upgrade() else { return Default::default() };
+        let window = s.shell.telemetry().settings().active_ms;
+        let (live, active) = s.sessions.counts(signin::now_ms(), window);
+        let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+        battalion_host::telemetry::People { sessions: n(live), active: n(active), sockets: n(s.conns.len()) }
+    }
+}
+
+/// `GET /v1/metrics`: the Prometheus text, when `telemetry.prometheus` is on and the caller may read telemetry (a signed-in
+/// person who holds `os.telemetry.read`; with login off, the start's person).
+fn metrics_route(req: &Request, shared: &Shared) -> Reply {
+    let t = shared.shell.telemetry();
+    if !t.settings().prometheus {
+        return Reply::error("not_found", "/v1/metrics is not a route");
+    }
+    let who = if shared.gate {
+        match signin::signed(req, shared) {
+            Ok(s) => s.who,
+            Err(r) => return r,
+        }
+    } else {
+        shared.shell.core.principal()
+    };
+    if !who.holds("os.telemetry.read") {
+        return Reply::error("denied", "reading /v1/metrics needs the right os.telemetry.read");
+    }
+    Reply { status: http::OK, content_type: "text/plain; version=0.0.4", body: Body::Bytes(t.prometheus().into_bytes()), headers: Vec::new() }
+}
+
 fn finish(stream: &mut TcpStream, r: Reply, head_only: bool) {
+    let len = match &r.body {
+        Body::Bytes(b) => b.len() as u64,
+        Body::File(_, n) => *n,
+    };
+    SENT.with(|s| s.set((r.status, len)));
     let _ = r.write(stream, head_only);
 }
 

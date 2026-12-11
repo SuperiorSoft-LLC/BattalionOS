@@ -179,6 +179,8 @@ fn page_caps(paths: &Paths, slots: &[Arc<Slot>], vault: &KeyVault, grants: &Arc<
         Arc::new(NetCap::new(grants.clone(), NetSettings::load(paths), p.origin.clone()).with_files(paths.clone())),
         Arc::new(ScheduleCap::new(schedules)),
         Arc::new(crate::tools::ToolsCap::new(paths.clone())),
+        // WEB-7: `telemetry.now` / `telemetry.range`, for the shell of a person who holds os.telemetry.read.
+        Arc::new(crate::telemetry::cap::TelemetryCap::new(paths.clone())),
     ];
     base.into_iter().chain(module_caps(paths, slots, module_key)).collect()
 }

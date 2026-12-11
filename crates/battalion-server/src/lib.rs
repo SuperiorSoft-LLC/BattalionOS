@@ -8,6 +8,8 @@ mod files;
 pub mod firstrun;
 pub mod gateway;
 pub mod http;
+#[cfg(feature = "load")]
+pub mod load;
 pub mod limiter;
 pub mod sessions;
 pub mod settings;
