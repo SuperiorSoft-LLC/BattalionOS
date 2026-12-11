@@ -31,6 +31,7 @@ pub mod principal;
 pub mod process;
 pub mod roots;
 pub mod schedule;
+pub mod shell;
 pub mod sdk;
 pub mod xfer;
 pub mod state;

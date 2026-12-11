@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MPL-2.0
+//! WEB-1: the shell's commands, transport-neutral. [`ShellApi::call`] runs one `os_*` command for a caller described by a
+//! [`ShellCtx`] (who is signed in, which window or connection speaks, over which transport) and answers JSON, the same on every
+//! client: the desktop's Tauri commands are one-line adapters over it, and a server's gateway (WEB-2) calls the same table over a
+//! WebSocket. The rights checks ([`access::authorize_os`], USER-ROLES-0 3.2) run inside the bodies, so both adapters get them.
+//!
+//! What lives here is only what needs no window: a command that opens, moves or reads a native window, a native dialog, the tray,
+//! the OS updater or WebView2 stays in `battalion-desktop`, on that crate's explicit desktop-only list (a guard test there fails
+//! when a Tauri command is in neither place). Design: `docs/web-version.md` sections 1.2, 1.3 and 8 (WEB-1).
+
+pub mod access;
+mod cmds;
+pub mod manifest;
+
+pub use cmds::{catalog, catalog_json, developer_installs, local_repo_add, local_repo_remove, local_repo_rename, local_repos, pc_pair, pc_pair_check, pc_sources, pc_unpair, repo_json};
+
+use crate::caps::{Dispatch, Events};
+use crate::{Paths, Principal, Supervisor, Transport};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+
+/// Who calls: the signed-in person, the window (or connection) label the access rules read, and the transport they came over.
+/// The desktop builds it from the calling webview's label (from the runtime, never from the arguments) and the session principal.
+#[derive(Clone, Debug)]
+pub struct ShellCtx {
+    pub principal: Principal,
+    /// `main`, `login`, `app-<id>`, `win-<app>-<n>`, `term-<n>`: see [`access`].
+    pub label: String,
+    pub transport: Transport,
+}
+
+/// A refused or failed command: a stable `code` for a client to branch on and the `message` a person reads. The desktop adapter
+/// answers `message` alone, exactly the text the command answered before WEB-1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ShellError {
+    pub fn new(code: &str, message: impl Into<String>) -> ShellError {
+        ShellError { code: code.to_string(), message: message.into() }
+    }
+}
+
+impl std::fmt::Display for ShellError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// A body's error text. The code is the trailing `[code]` the OS's messages already carry (`"... [not_found]"`), else `failed`.
+impl From<String> for ShellError {
+    fn from(message: String) -> ShellError {
+        let code = message
+            .strip_suffix(']')
+            .and_then(|m| m.rsplit_once('['))
+            .map(|(_, c)| c)
+            .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .unwrap_or("failed")
+            .to_string();
+        ShellError { code, message }
+    }
+}
+
+impl From<&str> for ShellError {
+    fn from(message: &str) -> ShellError {
+        ShellError::from(message.to_string())
+    }
+}
+
+/// An access refusal: `locked` while the session is locked, else `denied`.
+impl From<access::Denied> for ShellError {
+    fn from(d: access::Denied) -> ShellError {
+        let code = if matches!(d, access::Denied::Locked(_)) { "locked" } else { "denied" };
+        ShellError { code: code.to_string(), message: d.to_string() }
+    }
+}
+
+/// Why the app sources should be read again now (the desktop's sources watcher; a host without one ignores it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourcesChanged {
+    /// A local repo was added, renamed or removed.
+    Local,
+    /// A switch that changes what the sources list (developer installs).
+    Resume,
+}
+
+/// What a body asks of the host around it that is not OS state: the desktop wires its sources watcher here. Every method has a
+/// default that does nothing, so a host that has no such part (a test, a server before it grows one) implements none.
+pub trait ShellHooks: Send + Sync {
+    fn sources_changed(&self, _why: SourcesChanged) {}
+}
+
+/// The hooks of a host with none of those parts.
+pub struct NoHooks;
+impl ShellHooks for NoHooks {}
+
+/// The OS state the shell commands act on, built once per home by the host that starts the core (the desktop's `Host::new`).
+pub struct ShellCore {
+    pub paths: Paths,
+    /// The signed-in user's supervisor; with login off that is the owner's, as before UR-4.
+    pub sup: Supervisor,
+    /// UR-4: the supervisors of every user (apps keyed `(user, app)`); `sups.owner()` is `sup`.
+    pub sups: crate::supervisor::Supervisors,
+    /// UR-4: the session principal (who is signed in) and the users whose apps run in the background after a switch. Login off
+    /// (the default): `login.defaultUser` (the owner) signed in by `auto` at start.
+    pub session: Mutex<crate::Session>,
+    /// UR-7: the BattalionOS session lock (login on: locked at start until the login window signs someone in, and after a lock).
+    /// Mirrored into `access::set_shell_locked`, which refuses the shell's commands while it is set.
+    pub login: Mutex<crate::auth::SessionLock>,
+    /// UR-7: the sign-in providers (`auto`, `password`).
+    pub auth: crate::auth::Providers,
+    pub armory: Arc<crate::armory::Armory>,
+    /// PCREPO-1/2: "My apps" shared with paired phones (off by default; the desktop starts it, never Android).
+    pub pc_repo: Arc<crate::armory::pcrepo::PcRepo>,
+    /// SVC-APP-2: the OS keystore at `<root>/vault/` (locked at start). The person creates and unlocks it in the shell's own sheet
+    /// (`os_keystore_*`); each app reaches only its own records, through the capabilities (`keystore.*`).
+    pub vault: crate::keyvault::KeyVault,
+    /// PHONE-PICKER-BUG-1 add-on (Android page capabilities): the one capability dispatch the frame calls (`os_frame_cap`) and the OS's
+    /// events use: the server's on the desktop, a page-only one on a phone (no process parts there, so no server and no `ssh.*`).
+    /// `None` when the desktop's server could not start. Read it through [`ShellCore::cap_dispatch`].
+    cap_dispatch: Option<Arc<Dispatch>>,
+    /// OS-GAP-NET-1: the origins the person allowed each app (`net.*`); Settings lists and revokes them.
+    pub net_grants: Arc<crate::net::Grants>,
+    /// MOD-OPENWITH-1: the `openwith.` slot, the fallback when the capability server did not start.
+    pub openwith: Arc<crate::modules::Slot>,
+    /// MOD-CATALOG-2: the `catalog.` slot (module feeds), synced at start and on the auto-update timer.
+    pub catalog: Arc<crate::modules::Slot>,
+    /// The app a start from outside asked for (`--open <id>`), until the shell takes it (BOS-19).
+    pub open_request: Mutex<Option<String>>,
+    /// OS-NOTIFY-2: the OS's own notices (the "recovered" ones), until the shell takes them (`os_take_os_notices`). Held here
+    /// because they exist before the shell does.
+    pub own_notices: Mutex<Vec<String>>,
+    /// BOS-DEFAULT-INF: the apps the first run just installed, until the shell takes them (`os_take_first_run_notice`) to
+    /// name them once. Held here because the run may finish before the shell listens to `os://first-run`.
+    pub first_run_notice: Mutex<Vec<String>>,
+}
+
+/// The parts of a [`ShellCore`] its host starts (the order and the desktop-only parts around them stay the host's).
+pub struct CoreParts {
+    pub paths: Paths,
+    pub sup: Supervisor,
+    pub sups: crate::supervisor::Supervisors,
+    pub session: crate::Session,
+    pub login: crate::auth::SessionLock,
+    pub auth: crate::auth::Providers,
+    pub armory: Arc<crate::armory::Armory>,
+    pub pc_repo: Arc<crate::armory::pcrepo::PcRepo>,
+    pub vault: crate::keyvault::KeyVault,
+    pub cap_dispatch: Option<Arc<Dispatch>>,
+    pub net_grants: Arc<crate::net::Grants>,
+    pub openwith: Arc<crate::modules::Slot>,
+    pub catalog: Arc<crate::modules::Slot>,
+}
+
+impl ShellCore {
+    pub fn new(p: CoreParts) -> ShellCore {
+        ShellCore {
+            paths: p.paths,
+            sup: p.sup,
+            sups: p.sups,
+            session: Mutex::new(p.session),
+            login: Mutex::new(p.login),
+            auth: p.auth,
+            armory: p.armory,
+            pc_repo: p.pc_repo,
+            vault: p.vault,
+            cap_dispatch: p.cap_dispatch,
+            net_grants: p.net_grants,
+            openwith: p.openwith,
+            catalog: p.catalog,
+            open_request: Mutex::new(None),
+            own_notices: Mutex::new(Vec::new()),
+            first_run_notice: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The signed-in principal (a copy).
+    pub fn principal(&self) -> Principal {
+        self.session.lock().unwrap_or_else(|p| p.into_inner()).current().clone()
+    }
+
+    /// UR-FIX-2: the home scoped to the signed-in user: their user rows (data, webview, windows, vault, ssh, Files root), the
+    /// system rows unchanged. Login off (the owner signed in): exactly `paths`, as before.
+    pub fn user_paths(&self) -> Paths {
+        self.principal().scoped(&self.paths)
+    }
+
+    /// UR-FIX-2: the signed-in user's vault (`users/<uid>/vault/`, opened lazily and kept; the owner's is `vault` itself). The
+    /// shell's keystore sheet and status always mean this one.
+    pub fn my_vault(&self) -> crate::keyvault::KeyVault {
+        self.vault.for_user(&self.principal().uid)
+    }
+
+    /// MOD-CATALOG-2: sync the module feeds in the background (the auto-update timer's pass; `by` is for the log). Returns at once.
+    pub fn sync_modules(&self, by: &str) {
+        crate::armory::catalogmod::sync_in_background(self.catalog.clone(), by);
+    }
+
+    /// The OS capability dispatch (see `cap_dispatch`): the frame calls and the OS's events go through it on every device.
+    pub fn cap_dispatch(&self) -> Option<Arc<Dispatch>> {
+        self.cap_dispatch.clone()
+    }
+
+    /// MOD-OPENWITH-1: one `openwith.*` call as the OS shell (the permission `os.openwith`), over the OS bus; the slot itself when
+    /// the bus did not start. A refusal comes back as `"<message> [<code>]"`, the form the page calls use.
+    pub fn openwith(&self, cmd: &str, args: Value) -> Result<Value, String> {
+        let me = crate::caps::Caller { id: "os".into(), permissions: vec![crate::modules::openwith::PERMISSION.into()], user: crate::UserId::owner() };
+        let out = match self.cap_dispatch() {
+            Some(d) => d.call(&me, cmd, &args),
+            None => self.openwith.call(&me, cmd, &args),
+        };
+        out.map_err(|e| format!("{} [{}]", e.message, e.code))
+    }
+
+    /// MOD-SYNC-1: the shell's way to the `sync.` module: over the OS bus as the OS (permission `os.sync`), or the slot itself when
+    /// the bus did not start. Cheap to clone into a blocking task. UR-FIX-3: for the SIGNED-IN user, read at each call, so a
+    /// sign-in switch switches the instance; login off it is the owner's, as before.
+    pub fn sync_bus(&self) -> SyncBus {
+        self.sync_bus_for(&self.principal().uid)
+    }
+
+    /// [`ShellCore::sync_bus`] for the person `user` (a shell call's own principal).
+    pub fn sync_bus_for(&self, user: &crate::UserId) -> SyncBus {
+        SyncBus { dispatch: self.cap_dispatch(), paths: self.paths.clone(), user: user.clone() }
+    }
+}
+
+/// MOD-SYNC-1: see [`ShellCore::sync_bus`].
+#[derive(Clone)]
+pub struct SyncBus {
+    dispatch: Option<Arc<Dispatch>>,
+    /// The home (system paths): the slot is the home's; the user picks the instance.
+    paths: Paths,
+    /// UR-FIX-3: the person the calls are for (the per-user `sync.` slot answers from their instance).
+    user: crate::UserId,
+}
+
+impl SyncBus {
+    pub fn call(&self, cmd: &str, args: Value) -> Result<Value, crate::caps::CapError> {
+        let me = crate::collsync::module::os_caller_for(&self.user);
+        match &self.dispatch {
+            Some(d) => d.call(&me, cmd, &args),
+            None => crate::modules::sync_slot(&self.paths).call(&me, cmd, &args),
+        }
+    }
+}
+
+/// The transport-neutral shell: the OS state, the command table and the events a client hears.
+pub struct ShellApi {
+    pub core: ShellCore,
+    events: Arc<Events>,
+    hooks: Box<dyn ShellHooks>,
+}
+
+/// One command of the table: its name and its body. A body checks its caller first (the [`access`] rules), then acts.
+pub(crate) type Body = fn(&ShellApi, &ShellCtx, &mut Value) -> Result<Value, ShellError>;
+
+impl ShellApi {
+    /// `events`: the OS's one event log (the capability dispatch's, so app process parts, pages and shell clients read one bus);
+    /// a host with no dispatch passes a log of its own.
+    pub fn new(core: ShellCore, events: Arc<Events>, hooks: Box<dyn ShellHooks>) -> ShellApi {
+        ShellApi { core, events, hooks }
+    }
+
+    /// The events a shell client hears, by `seq` (`Events::since`).
+    pub fn events(&self) -> &Arc<Events> {
+        &self.events
+    }
+
+    pub(crate) fn hooks(&self) -> &dyn ShellHooks {
+        self.hooks.as_ref()
+    }
+
+    /// Run command `cmd` for `ctx` with the named arguments `args` (an object, the names a client sends: `{"newName": ..}`; `null`
+    /// = none). Blocking: an async host runs it on its blocking pool. A name not in the table is `unknown_command`.
+    pub fn call(&self, ctx: &ShellCtx, cmd: &str, mut args: Value) -> Result<Value, ShellError> {
+        let body = cmds::TABLE.iter().find(|(n, _)| *n == cmd).map(|(_, b)| *b).ok_or_else(|| ShellError::new("unknown_command", format!("'{cmd}' is not a shell command")))?;
+        if args.is_null() {
+            args = Value::Object(Default::default());
+        }
+        if !args.is_object() {
+            return Err(ShellError::new("bad_args", format!("'{cmd}' takes named arguments (an object)")));
+        }
+        body(self, ctx, &mut args)
+    }
+
+    /// Every command the table serves (the guard and the gateway list them).
+    pub fn commands() -> impl Iterator<Item = &'static str> {
+        cmds::TABLE.iter().map(|(n, _)| *n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UR-FIX-3: the shell's sync bus calls for the user it was made for (the signed-in principal): alice's call writes
+    /// `users/alice/sync`, the owner's bus writes `<home>/sync` as before, and neither touches the other's.
+    #[test]
+    fn the_sync_bus_is_the_signed_in_users() {
+        let d = crate::test_dir::TestDir::new("bos-shell-syncbus");
+        let paths = Paths::new(d.join("os"));
+        paths.ensure().unwrap();
+        let alice = crate::UserId::new("alice").unwrap();
+        let bus = |user: &crate::UserId| SyncBus { dispatch: None, paths: paths.clone(), user: user.clone() };
+        bus(&alice).call("sync.local_change", serde_json::json!({"slug": "notes"})).unwrap();
+        assert!(paths.as_user(&alice).sync_dir().join("client.json").is_file());
+        assert!(!paths.sync_dir().join("client.json").exists(), "alice's call leaves the owner's sync state alone");
+        bus(&crate::UserId::owner()).call("sync.local_change", serde_json::json!({"slug": "notes"})).unwrap();
+        assert_eq!(paths.sync_dir(), paths.root().join("sync"));
+        assert!(paths.sync_dir().join("client.json").is_file());
+    }
+}

@@ -24,6 +24,18 @@ fn commands() -> Vec<(bool, String)> {
     out
 }
 
+/// WEB-1: a command's text as the checks below read it. A command moved into the transport-neutral shell table is a one-line
+/// adapter here (`shell_call(&window, &host, "<name>", ..)`); its checks are in its body in `battalion-host/src/shell/cmds.rs`
+/// (named after the command), so that body is read with it. Every other command: the chunk as it is.
+fn with_shell_body(name: &str, chunk: &str) -> String {
+    if !chunk.contains(&format!("shell_call(&window, &host, \"{name}\"")) {
+        return chunk.to_string();
+    }
+    let shell = std::fs::read_to_string(format!("{}/../battalion-host/src/shell/cmds.rs", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let body = shell.split(&format!("\nfn {name}(")).nth(1).unwrap_or_else(|| panic!("{name} calls the shell table but battalion-host/src/shell/cmds.rs has no fn {name}"));
+    format!("{chunk}\n{}", body.split("\n}\n").next().unwrap())
+}
+
 #[test]
 fn no_synchronous_command() {
     let c = commands();
@@ -69,6 +81,7 @@ fn every_command_checks_the_calling_window() {
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
         assert!(chunk.contains("window: WebviewWindow"), "{name} takes no calling window");
+        let chunk = &with_shell_body(name, chunk);
         let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN") || chunk.contains("authorize_terminal(");
         assert!(body_checked, "{name} does not check who is calling");
     }
@@ -245,7 +258,7 @@ fn every_shell_only_command_is_granted_to_main() {
     let src = read("src/commands.rs");
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
-        if chunk.contains("authorize_shell(") {
+        if with_shell_body(name, chunk).contains("authorize_shell(") {
             assert!(main.contains(&perm(name)), "{name} is a shell command but capabilities/main.json does not grant {}", perm(name));
         }
     }
@@ -351,10 +364,13 @@ fn every_frame_call_of_a_native_window_is_a_shell_frame_call_and_granted_to_win_
     let calls: Vec<&str> = list.split('"').filter(|s| s.starts_with("os_frame_")).collect();
     assert!(calls.contains(&"os_frame_fs") && calls.contains(&"os_frame_store"), "the list names the file and store calls");
     let cmds = read("src/commands.rs");
+    let shell_cmds = read("../battalion-host/src/shell/cmds.rs");
     for c in &calls {
         assert!(shell.contains(*c), "{c} is not a call the shell makes in os.ts (a native window must reuse the same API)");
         assert!(native.contains(&perm(c)), "a native window calls {c} but capabilities/native.json does not grant {}", perm(c));
-        assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")), "{c} must accept a native window of its own app (access::authorize_frame)");
+        // WEB-1: a frame call moved into the shell table checks the same rule there, the label from its `ShellCtx`.
+        let in_shell = shell_cmds.contains(&format!("authorize_frame(&ctx.label, \"{c}\", &id)"));
+        assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")) || in_shell, "{c} must accept a native window of its own app (access::authorize_frame)");
     }
 }
 
@@ -500,7 +516,7 @@ fn no_host_toast_api_anywhere() {
         }
     }
     let src = read("src/commands.rs");
-    let take = src.split("pub async fn os_take_os_notices(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    let take = with_shell_body("os_take_os_notices", src.split("pub async fn os_take_os_notices(").nth(1).unwrap().split("#[tauri::command]").next().unwrap());
     assert!(take.contains("authorize_shell("), "os_take_os_notices is the shell's only");
     assert!(read("capabilities/main.json").contains("\"allow-os-take-os-notices\""));
     assert!(!read("capabilities/app.json").contains("os-take-os-notices") && !read("capabilities/native.json").contains("os-take-os-notices"));

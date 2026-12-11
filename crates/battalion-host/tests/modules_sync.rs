@@ -165,7 +165,7 @@ fn the_pcs_collection_routes_reach_the_engine_only_through_sync_serve() {
 }
 
 /// The call sites that must not reach the engine directly (MOD-SYNC-1). Each must call `sync.*` instead.
-const CALLERS: &[&str] = &["../battalion-desktop/src/sync_cmds.rs", "../battalion-desktop/src/commands.rs", "../battalion-desktop/src/host.rs", "../battalion-android/src/collsync_jni.rs", "src/armory/pcrepo/collections.rs"];
+const CALLERS: &[&str] = &["src/shell/cmds.rs", "../battalion-desktop/src/commands.rs", "../battalion-desktop/src/host.rs", "../battalion-android/src/collsync_jni.rs", "src/armory/pcrepo/collections.rs"];
 
 /// The engine's entry points (rounds, picks, restores, the migration, the PC's served copy, the replica itself).
 const ENGINE: &[&str] = &[

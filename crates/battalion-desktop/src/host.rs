@@ -12,59 +12,43 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WindowEvent};
 
 pub struct Host {
-    pub paths: Paths,
-    /// The signed-in user's supervisor; with login off that is the owner's, as before UR-4.
-    pub sup: Supervisor,
-    /// UR-4: the supervisors of every user (apps keyed `(user, app)`); `sups.owner()` is `sup`.
-    pub sups: battalion_host::supervisor::Supervisors,
-    /// UR-4: the session principal (who is signed in) and the users whose apps run in the background after a switch. Login off
-    /// (the default): `login.defaultUser` (the owner) signed in by `auto` at start.
-    pub session: Mutex<battalion_host::Session>,
-    /// UR-7: the BattalionOS session lock (login on: locked at start until the login window signs someone in, and after a lock).
-    /// Mirrored into `access::set_shell_locked`, which refuses the shell's commands while it is set.
-    pub login: Mutex<battalion_host::auth::SessionLock>,
-    /// UR-7: the sign-in providers (`auto`, `password`).
-    pub auth: battalion_host::auth::Providers,
-    pub armory: std::sync::Arc<Armory>,
+    /// WEB-1: the transport-neutral shell (the OS state the `os_*` commands act on, their table and the OS events). `Host` derefs to
+    /// its [`ShellCore`](battalion_host::shell::ShellCore), so `host.paths`, `host.armory`, `host.principal()` read it.
+    pub shell: std::sync::Arc<battalion_host::shell::ShellApi>,
     /// One loopback origin per open app window.
     pub servers: Mutex<HashMap<String, AppServer>>,
     /// The page server of each app shown inside the OS window: on the app's one kept port, replaced when the app is updated.
     pub pages: std::sync::Arc<Mutex<HashMap<String, Page>>>,
     /// The badge each app has set on itself (`os_badge`).
     pub badges: crate::badge::Badges,
-    /// The app a start from outside asked for (`--open <id>`), until the shell takes it (BOS-19).
-    pub open_request: Mutex<Option<String>>,
-    /// OS-NOTIFY-2: the OS's own notices (the "recovered" ones), until the shell takes them (`os_take_os_notices`). Held here
-    /// because they exist before the shell does.
-    pub own_notices: Mutex<Vec<String>>,
     /// BOS-30: the newer BattalionOS the last check found, and whether an install runs.
     pub os_update: Mutex<crate::osupdate::OsUpdateState>,
     /// The first-run plan carried in the build, for a host with no `first-run.json` beside its executable (Android).
     /// `None` = read the file beside the executable (the Windows installer lays it down when its checkbox is checked).
     pub first_run_plan: Option<&'static str>,
-    /// BOS-DEFAULT-INF: the apps the first run just installed, until the shell takes them (`os_take_first_run_notice`) to
-    /// name them once. Held here because the run may finish before the shell listens to `os://first-run`.
-    pub first_run_notice: Mutex<Vec<String>>,
     /// OS-WINDOW-1 (WM-1): the window manager actor's handle (the window table and its persistence).
     pub windows: crate::windows::Windows,
-    /// PCREPO-1/2: "My apps" shared with paired phones (off by default; the desktop starts it, never Android).
-    pub pc_repo: std::sync::Arc<battalion_host::armory::pcrepo::PcRepo>,
-    /// SVC-APP-2: the OS keystore at `<root>/vault/` (locked at start). The person creates and unlocks it in the shell's own sheet
-    /// (`os_keystore_*`); each app reaches only its own records, through the capabilities (`keystore.*`).
-    pub vault: battalion_host::keyvault::KeyVault,
     /// SVC-APP-2: the OS capabilities an app's process part calls (`osUrl`). `None` when it could not start (apps then run without
     /// it) and on a phone (no process parts there).
     pub caps: Option<battalion_host::caps::CapsServer>,
-    /// PHONE-PICKER-BUG-1 add-on (Android page capabilities): the one capability dispatch the frame calls (`os_frame_cap`) and the OS's
-    /// events use: the server's on the desktop, a page-only one on a phone (no process parts there, so no server and no `ssh.*`).
-    /// `None` when the desktop's server could not start. Read it through [`Host::cap_dispatch`].
-    cap_dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
-    /// OS-GAP-NET-1: the origins the person allowed each app (`net.*`); Settings lists and revokes them.
-    pub net_grants: std::sync::Arc<battalion_host::net::Grants>,
-    /// MOD-OPENWITH-1: the `openwith.` slot, the fallback when the capability server did not start.
-    pub openwith: std::sync::Arc<battalion_host::modules::Slot>,
-    /// MOD-CATALOG-2: the `catalog.` slot (module feeds), synced at start and on the auto-update timer.
-    pub catalog: std::sync::Arc<battalion_host::modules::Slot>,
+}
+
+impl std::ops::Deref for Host {
+    type Target = battalion_host::shell::ShellCore;
+    fn deref(&self) -> &battalion_host::shell::ShellCore {
+        &self.shell.core
+    }
+}
+
+/// WEB-1: what the shell table asks of the desktop around it: the sources watcher reads again after a local repo or switch change.
+struct DesktopHooks;
+impl battalion_host::shell::ShellHooks for DesktopHooks {
+    fn sources_changed(&self, why: battalion_host::shell::SourcesChanged) {
+        crate::sources::nudge(match why {
+            battalion_host::shell::SourcesChanged::Local => crate::sources::Nudge::Local,
+            battalion_host::shell::SourcesChanged::Resume => crate::sources::Nudge::Resume,
+        });
+    }
 }
 
 /// OS-GAP-NET-1: the capabilities an app's page reaches (`keystore.*`, `net.*`, `schedule.*`), the same on every device: the keystore
@@ -209,23 +193,6 @@ fn sign_in_at_start(paths: &Paths) -> (battalion_host::Principal, battalion_host
 }
 
 impl Host {
-    /// The signed-in principal (a copy).
-    pub fn principal(&self) -> battalion_host::Principal {
-        self.session.lock().unwrap_or_else(|p| p.into_inner()).current().clone()
-    }
-
-    /// UR-FIX-2: the home scoped to the signed-in user: their user rows (data, webview, windows, vault, ssh, Files root), the
-    /// system rows unchanged. Login off (the owner signed in): exactly `paths`, as before.
-    pub fn user_paths(&self) -> Paths {
-        self.principal().scoped(&self.paths)
-    }
-
-    /// UR-FIX-2: the signed-in user's vault (`users/<uid>/vault/`, opened lazily and kept; the owner's is `vault` itself). The
-    /// shell's keystore sheet and status always mean this one.
-    pub fn my_vault(&self) -> battalion_host::keyvault::KeyVault {
-        self.vault.for_user(&self.principal().uid)
-    }
-
     /// `os_version`: this build's version (`package_info().version`, the one a release stamps; the crates stay 0.1.0). The
     /// Armory judges each app's `minOs` and APP-COMPAT-1 `engines.battalionos` against it.
     pub fn new(paths: Paths, os_version: &str) -> Host {
@@ -234,8 +201,7 @@ impl Host {
         let sup = Supervisor::new(paths.clone());
         let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
         let (who, login) = sign_in_at_start(&paths);
-        let session = Mutex::new(battalion_host::Session::new(who));
-        let login = Mutex::new(login);
+        let session = battalion_host::Session::new(who);
         let armory = std::sync::Arc::new(Armory::new(paths.clone(), sup.clone(), os_version));
         // BOS-ARMORY-APP-1: the key BattalionOS's own updates are signed with is the only one that may sign an app holding
         // `armory.manage` (the Armory). A test build's BATTALION_OS_UPDATE_PUBKEY replaces it, as it does for the OS update.
@@ -269,36 +235,11 @@ impl Host {
         // start and then on the auto-update timer (`Host::sync_modules`); start-up does not wait for it.
         battalion_host::armory::catalogmod::sync_in_background(catalog.clone(), "start");
         start_tools(&paths);
-        Host {
-            pc_repo, windows, paths, sup, sups, session, login, auth: battalion_host::auth::Providers::shipped(), armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
-    }
-
-    /// MOD-CATALOG-2: sync the module feeds in the background (the auto-update timer's pass; `by` is for the log). Returns at once.
-    pub fn sync_modules(&self, by: &str) {
-        battalion_host::armory::catalogmod::sync_in_background(self.catalog.clone(), by);
-    }
-
-    /// The OS capability dispatch (see `cap_dispatch`): the frame calls and the OS's events go through it on every device.
-    pub fn cap_dispatch(&self) -> Option<std::sync::Arc<battalion_host::caps::Dispatch>> {
-        self.cap_dispatch.clone()
-    }
-
-    /// MOD-OPENWITH-1: one `openwith.*` call as the OS shell (the permission `os.openwith`), over the OS bus; the slot itself when
-    /// the bus did not start. A refusal comes back as `"<message> [<code>]"`, the form the page calls use.
-    pub fn openwith(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
-        let me = battalion_host::caps::Caller { id: "os".into(), permissions: vec![battalion_host::modules::openwith::PERMISSION.into()], user: battalion_host::UserId::owner() };
-        let out = match self.cap_dispatch() {
-            Some(d) => d.call(&me, cmd, &args),
-            None => self.openwith.call(&me, cmd, &args),
-        };
-        out.map_err(|e| format!("{} [{}]", e.message, e.code))
-    }
-
-    /// MOD-SYNC-1: the shell's way to the `sync.` module: over the OS bus as the OS (permission `os.sync`), or the slot itself when
-    /// the bus did not start. Cheap to clone into a blocking task. UR-FIX-3: for the SIGNED-IN user, read at each call, so a
-    /// sign-in switch switches the instance; login off it is the owner's, as before.
-    pub fn sync_bus(&self) -> SyncBus {
-        SyncBus { dispatch: self.cap_dispatch(), paths: self.paths.clone(), user: self.principal().uid }
+        // WEB-1: the shell's events are the OS's one event log (the dispatch's); a host whose dispatch did not start keeps its own.
+        let events = cap_dispatch.as_ref().map(|d| d.events()).unwrap_or_else(|| battalion_host::caps::Events::new(battalion_host::caps::CapsSettings::load(&paths).max_events));
+        let core = battalion_host::shell::ShellCore::new(battalion_host::shell::CoreParts { paths, sup, sups, session, login, auth: battalion_host::auth::Providers::shipped(), armory, pc_repo, vault, cap_dispatch, net_grants, openwith, catalog });
+        let shell = std::sync::Arc::new(battalion_host::shell::ShellApi::new(core, events, Box::new(DesktopHooks)));
+        Host { shell, windows, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), os_update: Default::default(), first_run_plan: None, caps }
     }
 
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
@@ -308,25 +249,8 @@ impl Host {
     }
 }
 
-/// MOD-SYNC-1: see [`Host::sync_bus`].
-#[derive(Clone)]
-pub struct SyncBus {
-    dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
-    /// The home (system paths): the slot is the home's; the user picks the instance.
-    paths: Paths,
-    /// UR-FIX-3: the person the calls are for (the per-user `sync.` slot answers from their instance).
-    user: battalion_host::UserId,
-}
-
-impl SyncBus {
-    pub fn call(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, battalion_host::caps::CapError> {
-        let me = battalion_host::collsync::module::os_caller_for(&self.user);
-        match &self.dispatch {
-            Some(d) => d.call(&me, cmd, &args),
-            None => battalion_host::modules::sync_slot(&self.paths).call(&me, cmd, &args),
-        }
-    }
-}
+/// MOD-SYNC-1: the shell's way to the `sync.` module (WEB-1: in `battalion_host::shell` with the commands that use it).
+pub use battalion_host::shell::SyncBus;
 
 /// What the shell needs to draw an app's page in a frame.
 pub struct Page {
@@ -476,37 +400,9 @@ pub fn page_exists(paths: &Paths, id: &str) -> Result<(), String> {
     m.ui.as_ref().map(|_| ()).ok_or_else(|| format!("app '{id}' has no page"))
 }
 
-/// The permissions the installed manifest of app `id` is granted (BOS-25: the native calls of a frame check them; SVC-APP-2: with the
-/// `optionalPermissions` this OS knows). Read at every call,
-/// so an update that changes them is followed.
-pub fn permissions_of(paths: &Paths, id: &str) -> Result<Vec<String>, String> {
-    Ok(manifest_of(paths, id)?.granted_permissions())
-}
-
-/// OPEN-WITH-1: the installed manifest of app `id` (its `fileTypes`, name and permissions).
-pub fn manifest_of(paths: &Paths, id: &str) -> Result<Manifest, String> {
-    let cur = installed(paths, id)?;
-    manifest_in(&paths.content_dir(id, &cur.version).map_err(|e| e.0)?)
-}
-
-/// REF-MAN-1: the `current.json` of installed app `id` (the one place "is not installed" is said).
-fn installed(paths: &Paths, id: &str) -> Result<battalion_host::Current, String> {
-    battalion_host::Current::load(&paths.current_json(id).map_err(|e| e.0)?)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("app '{id}' is not installed"))
-}
-
-/// REF-MAN-1: the `app.json` in an installed version folder, parsed for this platform.
-fn manifest_in(vdir: &std::path::Path) -> Result<Manifest, String> {
-    let text = std::fs::read_to_string(vdir.join("app.json")).map_err(|e| e.to_string())?;
-    Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("manifest: {e:?}"))
-}
-
-/// BOS-NOTIFY-1: the installed manifest's permissions and name of app `id` (a desktop notice names the app it is for).
-pub fn permissions_and_name(paths: &Paths, id: &str) -> Result<(Vec<String>, String), String> {
-    let m = manifest_of(paths, id)?;
-    Ok((m.granted_permissions(), m.name))
-}
+// WEB-1: the installed-manifest readers (`permissions_of`, `manifest_of`, `permissions_and_name`) moved to
+// `battalion_host::shell::manifest` with the shell commands that use them; the desktop's callers keep these paths.
+pub use battalion_host::shell::manifest::{installed, manifest_in, manifest_of, permissions_and_name, permissions_of};
 
 /// The app's own url while it runs, asked at every request of the page server: an app that restarts listens on a new port, and the
 /// page it serves must be allowed to load from where the app is now (a read of the app's small status record, no probe).
@@ -737,22 +633,5 @@ mod tests {
         assert!(p.origin.starts_with("http://127.0.0.1:"));
         assert!(p.files.is_none());
         assert!(!PAGES_BY_INTERCEPTION, "this test runs on a desktop");
-    }
-
-    /// UR-FIX-3: the shell's sync bus calls for the user it was made for (the signed-in principal): alice's call writes
-    /// `users/alice/sync`, the owner's bus writes `<home>/sync` as before, and neither touches the other's.
-    #[test]
-    fn the_sync_bus_is_the_signed_in_users() {
-        let d = tempfile::tempdir().unwrap();
-        let paths = Paths::new(d.path().join("os"));
-        paths.ensure().unwrap();
-        let alice = battalion_host::UserId::new("alice").unwrap();
-        let bus = |user: &battalion_host::UserId| SyncBus { dispatch: None, paths: paths.clone(), user: user.clone() };
-        bus(&alice).call("sync.local_change", serde_json::json!({"slug": "notes"})).unwrap();
-        assert!(paths.as_user(&alice).sync_dir().join("client.json").is_file());
-        assert!(!paths.sync_dir().join("client.json").exists(), "alice's call leaves the owner's sync state alone");
-        bus(&battalion_host::UserId::owner()).call("sync.local_change", serde_json::json!({"slug": "notes"})).unwrap();
-        assert_eq!(paths.sync_dir(), paths.root().join("sync"));
-        assert!(paths.sync_dir().join("client.json").is_file());
     }
 }

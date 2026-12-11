@@ -253,11 +253,7 @@ pub fn windows_file(paths: &Paths, app: &str) -> Result<PathBuf, WinError> {
 }
 
 /// The app a wid belongs to: `w-<app>-<n>` (app ids are `[a-z0-9-]`, so the number is after the last dash).
-pub fn wid_app(wid: &str) -> Option<&str> {
-    let rest = wid.strip_prefix("w-")?;
-    let (app, n) = rest.rsplit_once('-')?;
-    (!app.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(app)
-}
+pub use battalion_host::shell::access::wid_app;
 
 /// The access rule: an app may only name its own wids (`access::authorize_wid`, here as a `WinError`).
 pub fn authorize_wid(app: &str, wid: &str) -> Result<(), WinError> {

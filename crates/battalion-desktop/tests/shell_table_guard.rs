@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MPL-2.0
+//! WEB-1 guard: every Tauri command's body is in exactly one place: the transport-neutral shell table
+//! (`battalion_host::shell::ShellApi::commands`, its Tauri command then a one-line adapter), `shell_lists::DESKTOP_ONLY` or
+//! `shell_lists::NOT_YET_MOVED`, each list entry with its reason. Reads the sources as text, so it runs without the GUI feature.
+
+use battalion_desktop::shell_lists::{DESKTOP_ONLY, NOT_YET_MOVED};
+use battalion_host::shell::ShellApi;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Every `#[tauri::command]` of the crate's sources: name -> (file, the item's text up to the next command).
+fn tauri_commands() -> BTreeMap<String, (String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_none_or(|x| x != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&p).unwrap();
+        for chunk in text.split("\n#[tauri::command]\n").skip(1) {
+            let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap().trim().to_string();
+            let item = chunk.split("\n}\n").next().unwrap().to_string();
+            let file = p.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(out.insert(name.clone(), (file, item)).is_none(), "{name} is defined twice");
+        }
+    }
+    out
+}
+
+#[test]
+fn every_tauri_command_is_in_the_shell_table_or_on_one_list() {
+    let commands = tauri_commands();
+    assert!(commands.len() > 100, "the scan found only {} commands: did the sources move?", commands.len());
+    let table: BTreeSet<&str> = ShellApi::commands().collect();
+    let desktop: BTreeSet<&str> = DESKTOP_ONLY.iter().map(|(n, _)| *n).collect();
+    let later: BTreeSet<&str> = NOT_YET_MOVED.iter().map(|(n, _)| *n).collect();
+    assert_eq!(desktop.len(), DESKTOP_ONLY.len(), "a name is on DESKTOP_ONLY twice");
+    assert_eq!(later.len(), NOT_YET_MOVED.len(), "a name is on NOT_YET_MOVED twice");
+    let mut wrong = Vec::new();
+    for name in commands.keys() {
+        let places = [table.contains(name.as_str()), desktop.contains(name.as_str()), later.contains(name.as_str())].iter().filter(|x| **x).count();
+        match places {
+            0 => wrong.push(format!("{name}: in neither the shell table (battalion_host::shell) nor shell_lists::DESKTOP_ONLY / NOT_YET_MOVED")),
+            1 => {}
+            _ => wrong.push(format!("{name}: in more than one place (the shell table, DESKTOP_ONLY, NOT_YET_MOVED)")),
+        }
+    }
+    for name in table.iter().chain(&desktop).chain(&later) {
+        if !commands.contains_key(*name) {
+            wrong.push(format!("{name}: listed, but there is no such Tauri command"));
+        }
+    }
+    for (name, why) in DESKTOP_ONLY.iter().chain(NOT_YET_MOVED) {
+        if why.trim().len() < 10 {
+            wrong.push(format!("{name}: give the reason it is not in the shell table"));
+        }
+    }
+    assert!(wrong.is_empty(), "WEB-1: {wrong:#?}");
+}
+
+#[test]
+fn a_shell_table_command_is_a_one_line_adapter_over_its_own_name() {
+    let commands = tauri_commands();
+    for name in ShellApi::commands() {
+        let (file, item) = &commands[name];
+        let body: Vec<&str> = item.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert_eq!(body.len(), 1, "{name} ({file}) is not a one-line adapter: {body:#?}");
+        assert!(body[0].starts_with(&format!("shell_call(&window, &host, \"{name}\", ")), "{name} ({file}) does not call the shell table under its own name: {}", body[0]);
+    }
+}
+
+#[test]
+fn no_command_left_in_the_tauri_crate_reaches_a_moved_body() {
+    // A desktop-only or not-yet-moved command calls the shell only through the shared helpers of the table, never another
+    // command's adapter (`shell_call` with a different name would run that command's checks, not its own).
+    let commands = tauri_commands();
+    for (name, (file, item)) in &commands {
+        if ShellApi::commands().any(|n| n == name) {
+            continue;
+        }
+        assert!(!item.contains("shell_call("), "{name} ({file}) calls a shell table command; move it into the table instead");
+    }
+}

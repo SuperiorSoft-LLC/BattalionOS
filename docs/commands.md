@@ -2,6 +2,13 @@
 
 Crate `battalion-desktop` (Tauri 2.12.6). Names below are frozen: later tickets may add, never rename.
 
+**Where the bodies live (WEB-1).** A command that needs no window has its body in the transport-neutral shell table,
+`battalion_host::shell` (`ShellApi::call(&ShellCtx { principal, label, transport }, cmd, args)`); its Tauri command is a one-line
+adapter (`shell_call`) and the access rules (`battalion_host::shell::access`, the `RIGHTS` table) run inside the body, so a
+server's gateway (WEB-2) gets the same checks. The rest are listed with their reason in `crates/battalion-desktop/src/shell_lists.rs`
+(`DESKTOP_ONLY`, `NOT_YET_MOVED`); `tests/shell_table_guard.rs` fails when a command is in none of the three places. Names,
+arguments and answers are unchanged.
+
 ## Windows
 
 | Label | What | Webview data | Origin |
