@@ -391,3 +391,42 @@ mod openwith_tests {
         assert!(d.call(&os(), "openwith.defaults", &json!({})).is_ok());
     }
 }
+
+// ---- MOD-FIX-1: a rolled-back version stays bad across a restart ----
+#[test]
+fn a_rolled_back_version_stays_bad_after_a_hard_restart() {
+    let f = tmp("badrestart").join("x").join("state.bin");
+    let s = slot(Arc::new(fault("1")), quick());
+    s.persist(f.clone());
+    s.swap(Arc::new(Fault { fail_calls: true, ..fault("2") })).unwrap();
+    for _ in 0..2 {
+        let _ = s.call(&caller(), "x.a", &json!({}));
+    }
+    assert_eq!(s.version(), "1");
+    std::mem::forget(s); // a hard kill: no Drop, no flush
+    let s2 = slot(Arc::new(fault("1")), quick());
+    s2.persist(f);
+    assert_eq!(s2.swap(Arc::new(Fault { fail_calls: true, ..fault("2") })), Err(SwapError::BadVersion("2".into())));
+    assert_eq!(s2.version(), "1");
+    assert_eq!(s2.call(&caller(), "x.a", &json!({})).unwrap(), json!("1"), "zero traps: the bad one never loaded");
+}
+
+#[test]
+fn a_newer_version_than_the_bad_one_is_still_picked() {
+    let f = tmp("badnewer").join("x").join("state.bin");
+    let s = slot(Arc::new(fault("1")), quick());
+    s.persist(f.clone());
+    s.swap(Arc::new(Fault { fail_calls: true, ..fault("2") })).unwrap();
+    s.rollback().unwrap();
+    std::mem::forget(s);
+    let s2 = slot(Arc::new(fault("1")), quick());
+    s2.persist(f);
+    s2.swap(Arc::new(fault("3"))).unwrap();
+    assert_eq!(s2.version(), "3");
+}
+
+#[test]
+fn the_rollback_line_names_module_versions_and_reason() {
+    let l = rollback_note("notices.", "1.3.0", "1.2.0", "2 traps in the window");
+    assert_eq!(l, "modules: notices rolled back 1.3.0 -> 1.2.0: 2 traps in the window");
+}

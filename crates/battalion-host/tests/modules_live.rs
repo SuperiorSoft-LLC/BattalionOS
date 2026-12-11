@@ -126,8 +126,10 @@ fn signed_wasm_loads_at_start_swaps_live_and_rolls_back() {
     assert!(d.call(&os, "modules.swap", &json!({"id": "notices", "version": "1.6.0"})).is_err());
     assert_eq!(slot.version(), "1.2.5");
 
-    // a restart: the newest version that verifies wins (1.6.0, 1.5.0, 1.4.0 are refused; 1.3.0 is fine to a fresh process).
+    // a restart: the newest version that verifies wins (1.6.0, 1.5.0, 1.4.0 are refused; 1.3.0 was rolled back, and MOD-FIX-1 keeps it bad across the restart).
     let fresh = notices_slot(&paths);
     let r = boot::boot(&paths, &[fresh.clone()], &pubkey);
-    assert!(r.iter().any(|x| x.1 == "1.3.0" && x.2.is_ok()), "{r:?}");
+    assert!(r.iter().any(|x| x.1 == "1.3.0" && x.2.is_err()), "{r:?}");
+    assert!(r.iter().any(|x| x.1 == "1.2.5" && x.2.is_ok()), "{r:?}");
+    assert_eq!(fresh.version(), "1.2.5");
 }

@@ -151,6 +151,8 @@ struct Store {
     /// The bytes on disk now (compared to skip a write that changes nothing).
     written: Vec<u8>,
     dirty: bool,
+    /// MOD-FIX-1: where the bad-version marks live (beside the state file), written at the moment of a rollback.
+    bad_path: PathBuf,
 }
 
 /// One prefix and the module serving it.
@@ -161,6 +163,8 @@ pub struct Slot {
     st: Mutex<State>,
     cv: Condvar,
     store: Mutex<Option<Store>>,
+    /// MOD-FIX-1: the reason of the rollback now running (for the os.log line).
+    why: Mutex<String>,
     /// MOD-HOSTCALL-1: the bus a wasm module loaded into this slot calls the host through (`None` = it gets `unavailable`).
     host: Mutex<Option<Arc<crate::hostcall::HostBus>>>,
     /// MOD-SYNC-2: what the owner of this slot wraps around every module version loaded from a file (`None` = served as is).
@@ -181,7 +185,7 @@ impl Slot {
     pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
-        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), host: Mutex::new(None), adapter: Mutex::new(None) }))
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), why: Mutex::new(String::new()), host: Mutex::new(None), adapter: Mutex::new(None) }))
     }
 
     /// OS-MODULES-3: keep this slot's module state in `path`. A state file already there is handed to the serving module now
@@ -194,7 +198,27 @@ impl Slot {
                 crate::oslog::line(format!("modules: {}: saved state not loaded: {e}", self.prefix));
             }
         }
-        *self.store.lock().unwrap_or_else(|p| p.into_inner()) = Some(Store { path, last: None, written: bytes, dirty: false });
+        // MOD-FIX-1: a version rolled back before stays bad across a restart.
+        let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".bad.json");
+        let bad_path = path.with_file_name(name);
+        if let Some(marks) = std::fs::read_to_string(&bad_path).ok().and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()) {
+            self.lock().bad.extend(marks);
+        }
+        *self.store.lock().unwrap_or_else(|p| p.into_inner()) = Some(Store { path, last: None, written: bytes, dirty: false, bad_path });
+    }
+
+    /// Write the bad marks now, atomically (not inside the state-write window).
+    fn save_bad(&self, bad: &BTreeSet<String>) {
+        let g = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(s) = g.as_ref() else { return };
+        if let Some(dir) = s.bad_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let list: Vec<&String> = bad.iter().collect();
+        if let Err(e) = crate::store::write_atomic(&s.bad_path, serde_json::to_string(&list).unwrap_or_default().as_bytes()) {
+            crate::oslog::line(format!("modules: {}: bad version not saved: {e}", self.prefix));
+        }
     }
 
     fn save(&self, state: &[u8], force: bool) {
@@ -304,6 +328,7 @@ impl Slot {
         };
         let out = catch_unwind(AssertUnwindSafe(|| act.module.call(caller, cmd, args))).unwrap_or_else(|_| Err(CapError::new("trap", "the module panicked")));
         let failed = matches!(&out, Err(e) if e.code == "trap" || e.code == "internal");
+        let e_trap = matches!(&out, Err(e) if e.code == "trap");
         if self.settings.log_calls {
             let what = match &out {
                 Ok(v) => format!("ok{}", v.get("id").map(|i| format!(" id={i}")).unwrap_or_default()),
@@ -323,7 +348,7 @@ impl Slot {
             let n = act.errors.fetch_add(1, Ordering::SeqCst) + 1;
             if n >= self.settings.max_errors {
                 drop(g);
-                let _ = self.rollback();
+                let _ = self.rollback_why(&format!("{n} {} in the window", if e_trap { "traps" } else { "errors" }));
             }
         }
         out
@@ -347,6 +372,11 @@ impl Slot {
 
     /// Go back to the previous version (kept for the rollback window) and mark the current one bad.
     pub fn rollback(&self) -> Result<(), SwapError> {
+        self.rollback_why("asked for")
+    }
+
+    fn rollback_why(&self, why: &str) -> Result<(), SwapError> {
+        *self.why.lock().unwrap_or_else(|p| p.into_inner()) = why.to_string();
         let prev = {
             let mut g = self.lock();
             self.expire(&mut g);
@@ -393,6 +423,10 @@ impl Slot {
         }
         if back {
             g.bad.insert(old.version.clone());
+            let bad = g.bad.clone();
+            let why = self.why.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            crate::oslog::line(rollback_note(self.prefix, &old.version, &next.version, &why));
+            self.save_bad(&bad);
             g.prev = None;
             g.cur = Arc::new(Active { module: next.module.clone(), version: next.version.clone(), errors: AtomicUsize::new(0), since: Instant::now() });
         } else {
@@ -405,6 +439,11 @@ impl Slot {
         }
         Ok(())
     }
+}
+
+/// MOD-FIX-1: the os.log line written at a rollback: module, from -> to, and why.
+pub(crate) fn rollback_note(prefix: &str, from: &str, to: &str, why: &str) -> String {
+    format!("modules: {} rolled back {from} -> {to}: {why}", prefix.trim_end_matches('.'))
 }
 
 impl Drop for Slot {
