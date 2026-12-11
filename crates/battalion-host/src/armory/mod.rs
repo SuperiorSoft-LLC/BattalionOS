@@ -24,6 +24,7 @@
 pub mod autoupdate;
 pub mod bundled;
 pub mod catalog;
+pub mod catalogmod;
 pub mod devicekey;
 pub mod exit;
 pub mod folder;
@@ -112,6 +113,9 @@ pub struct Settings {
     /// AND-2, developer setting (off by default, every platform): also fetch `http:` urls whose host is
     /// loopback (`127.0.0.1`, `[::1]`, `localhost`), for a test catalog or feed. Never on by default.
     pub dev_allow_loopback_http: bool,
+    /// MOD-CATALOG-1: module index urls (`file:` or `https:`) the catalog module reads for newer signed modules; each local repo's
+    /// `modules-index.json` is read too. Data only: no host is built in.
+    pub module_feeds: Vec<String>,
     /// LOCAL-REPO-1: extra local repos kept outside `<home>/local-repos/` (`[{"name","path"}]`). Read only.
     pub local_repos: Vec<LocalRepoSetting>,
     /// PERSONAL-APPS-1: how often the OS reads its inbox (`<home>/inbox/`) for an agent's request.
@@ -165,6 +169,7 @@ impl Default for Settings {
             http_timeout_ms: 30_000,
             pages_only: cfg!(target_os = "android"),
             dev_allow_loopback_http: false,
+            module_feeds: Vec::new(),
             local_repos: Vec::new(),
             inbox_poll_ms: 1_000,
             max_request_bytes: 64 << 10,

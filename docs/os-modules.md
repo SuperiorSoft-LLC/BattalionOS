@@ -514,3 +514,8 @@ for the target when the ticket touches it). No E2E, no emulator, no publish per 
 - **Q5 Sync wasm at all?** MOD-SYNC-2 is the riskiest ticket; a built-in `sync.` slot (MOD-SYNC-1) already gives swaps with every
   OS update and the bus boundary. [Do it, last, behind the canary; the owner may stop the series after MOD-SYNC-1.]
 - **Q6 Order of waves 1 and 2.** [As written: pure modules first to prove the pattern cheaply.]
+
+MOD-CATALOG-1 (done): `catalog.` slot (`armory/catalogmod.rs`, built-in 1.0.0, permission `os.catalog`). `catalog.sources`,
+`catalog.sync_modules` (reads `armory.moduleFeeds` and each local repo's `modules-index.json`, calls `install_from_index`, swaps a
+newer verified module in; a feed module gets no grant), `catalog.last_sync`. State (sources, last sync) survives a swap.
+Wasm catalog and the desktop's wiring of `ModuleSync` (key + swapper) come after.

@@ -481,3 +481,10 @@ pub fn schedule_slot(paths: &Paths) -> Arc<Slot> {
 pub fn sync_slot(paths: &Paths) -> Arc<Slot> {
     crate::collsync::module::slot(paths)
 }
+
+/// MOD-CATALOG-1: the `catalog.` slot (permission `os.catalog`, held by the OS only): the compiled-in 1.0.0 (`armory::catalogmod`) until
+/// a signed module file replaces it. `sync` gives it the means to fetch and swap modules from the feeds; without it the module
+/// only reports the sources. Its state (the sources it last saw and the last module sync) is kept across a restart and a swap.
+pub fn catalog_slot(paths: &Paths, sync: Option<crate::armory::catalogmod::ModuleSync>) -> Arc<Slot> {
+    crate::armory::catalogmod::slot(paths, sync)
+}
