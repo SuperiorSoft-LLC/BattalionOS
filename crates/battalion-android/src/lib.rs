@@ -16,8 +16,13 @@ pub mod carried_modules {
     /// Write them under `<dir>/modules/<id>/<version>/` (a file already there with the same bytes is left alone). The host's
     /// `lay_down_bundled` then installs each one that verifies under the OS key. Runs before the host starts, so the first start serves them.
     pub fn stage(dir: &std::path::Path) -> std::io::Result<usize> {
+        stage_files(dir, CARRIED_MODULES)
+    }
+
+    /// [`stage`] over any list (a test passes its own): `(path under modules/, bytes)`.
+    pub fn stage_files(dir: &std::path::Path, files: &[(&str, &[u8])]) -> std::io::Result<usize> {
         let mut n = 0;
-        for (rel, bytes) in CARRIED_MODULES {
+        for (rel, bytes) in files {
             let path = dir.join("modules").join(rel);
             if std::fs::read(&path).is_ok_and(|b| b == *bytes) {
                 continue;
@@ -256,4 +261,35 @@ pub fn run() {
                 battalion_desktop::sources::nudge(battalion_desktop::sources::Nudge::Resume);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carried_modules::stage_files;
+    use battalion_host::armory::devicekey::DeviceKey;
+    use battalion_host::{modhost, Paths};
+
+    /// MOD-BASE-1: the phone's first start. `stage_files` writes the carried modules under `<home>/bundled/modules`, then the same
+    /// `lay_down_bundled` the desktop calls (via `module_caps`, pointed there by `set_bundled_dir`) installs each that verifies.
+    #[test]
+    fn the_phone_stages_its_carried_modules_and_lays_them_down_like_the_desktop() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(home.path().join("home"));
+        paths.ensure().unwrap();
+        let key = DeviceKey::generate().unwrap();
+        let manifest = r#"{"id":"notices","version":"1.1.0","category":"notifications","prefix":"notices.","provides":[{"api":"bos.notices","version":"1.0.0"}],"runtime":"wasm","entry":"module.wasm"}"#;
+        let wasm = b"\0asm\x01\0\0\0".to_vec();
+        let sig = key.sign(&wasm, "t");
+        let files: Vec<(&str, &[u8])> = vec![("notices/1.1.0/module.json", manifest.as_bytes()), ("notices/1.1.0/module.wasm", &wasm), ("notices/1.1.0/module.wasm.minisig", sig.as_bytes())];
+        let carried = paths.root().join(battalion_host::armory::BUNDLED_DIR);
+        assert_eq!(stage_files(&carried, &files).unwrap(), 3);
+        assert_eq!(stage_files(&carried, &files).unwrap(), 0, "a file already there with the same bytes is left alone");
+        let laid = modhost::lay_down_bundled(&paths, &key.public_line(), &carried.join("modules"));
+        assert_eq!(laid.len(), 1, "{laid:?}");
+        assert!(laid[0].1.is_ok(), "{laid:?}");
+        assert!(paths.root().join("modules/notices/1.1.0/module.json").exists(), "installed under <home>/modules");
+        let wrong = Paths::new(home.path().join("other"));
+        wrong.ensure().unwrap();
+        assert!(modhost::lay_down_bundled(&wrong, &DeviceKey::generate().unwrap().public_line(), &carried.join("modules"))[0].1.is_err(), "a module the OS key does not verify is not installed");
+    }
 }

@@ -64,6 +64,8 @@ struct File {
 /// `<dir>/notices.json`, kept in memory and written on every change.
 pub struct Queue {
     path: PathBuf,
+    /// MOD-BASE-1: false once the `pcqueue.` slot keeps the state (`Slot::persist`); the old file is then only read, never written.
+    write_file: bool,
     next: u64,
     devices: BTreeMap<String, Vec<Notice>>,
 }
@@ -77,10 +79,20 @@ impl Queue {
     pub fn load(dir: &Path) -> Queue {
         let path = dir.join(NOTICES_FILE);
         let f: File = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Queue { path, next: f.next, devices: f.devices }
+        Queue { path, write_file: true, next: f.next, devices: f.devices }
+    }
+
+    /// MOD-BASE-1: stop writing `notices.json`; the slot's state file holds the queue from now on. What `load` read from the
+    /// old file is the one-time import (a state file already saved by the slot replaces it at `Slot::persist`).
+    pub fn without_file(mut self) -> Queue {
+        self.write_file = false;
+        self
     }
 
     fn save(&self) -> io::Result<()> {
+        if !self.write_file {
+            return Ok(());
+        }
         if let Some(d) = self.path.parent() {
             std::fs::create_dir_all(d)?;
         }

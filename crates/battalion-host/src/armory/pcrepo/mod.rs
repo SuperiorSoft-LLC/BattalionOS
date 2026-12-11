@@ -321,6 +321,8 @@ impl PcRepo {
         let devices = Devices::load(&dir_of(&paths));
         let codes = PairCodes::new(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
         let queue = notices::Queue::load(&dir_of(&paths));
+        let queue_state = paths.module_state(noticebus::PREFIX.trim_end_matches('.'));
+        let queue_settings = crate::modules::ModuleSettings::load(&paths);
         let approvals = approvals::Approvals::load(&dir_of(&paths));
         let consent = collections::ConsentStore::load(&paths.root().join("sync"));
         let marks = collections::WatchMarks::load(&paths.root().join("sync"));
@@ -335,7 +337,7 @@ impl PcRepo {
                 next_conn: AtomicU64::new(1),
                 active: AtomicUsize::new(0),
                 rate: Mutex::new(HashMap::new()),
-                notices: noticebus::NoticeBus::new(queue),
+                notices: noticebus::NoticeBus::persisted(queue, queue_state, queue_settings),
                 approvals: Mutex::new(approvals),
                 port: AtomicU16::new(0),
                 consent: Mutex::new(consent),
