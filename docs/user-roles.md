@@ -145,7 +145,7 @@ UR-2 as built (`battalion-host/src/usermigrate.rs`): the moving rows are `paths:
 `SystemPaths::user_root()` is `users/owner` once `etc/users.json` exists, so every process on the home agrees. The backup is
 `backup/user-migration-<ts>/{files/, manifest.json}`. `etc/users-migration.json` records `migrated` / `reverted` and the
 backup; after a revert the start stays in legacy mode until `bos-app users migrate` is run again. `user.json` is
-`{"version":1,"filesRoot":..,"sections":{<user sections of os.json>}}` (UR-3 layers it). The running OS holds `os.lock`, so
+`{"version":1,"filesRoot":..,"sections":{<user sections of os.json>}}` (UR-3: `settings::section_for(os_json, Some(user_json), key)` layers it over `os.json`; user sections are `USER_SECTIONS`, `os.json` `"locks":["sec","sec.key"]` pins a value). The running OS holds `os.lock`, so
 the CLI refuses (exit 2, `busy`) while it runs. An error after the backup rolls the rows back; a crash resumes at the next start.
 
 Android: same steps under `app_data_dir/os`; one user, login off, no UI change.
