@@ -2,7 +2,7 @@
 // BOS-ARMORY-APP-1: the Armory as an app. Its page's os_armory_* calls reach the host's os_frame_armory for the frame's own app
 // only (the host checks armory.manage); the Armory events reach only the frames of apps whose Armory call was answered; the
 // names match the host's armory_calls.rs; on the desktop "Open Armory" means the app that holds armory.manage.
-import rs from "../../src/armory_calls.rs?raw";
+import rs from "../../../battalion-host/src/shell/armory_calls.rs?raw";
 import { describe, expect, it } from "vitest";
 import { answer, ARMORY_COMMANDS, ARMORY_HOLDERS, armoryEventsFor, type FrameBackend, type FrameEntry } from "../src/frames";
 import { nativeBackend } from "../src/nativeWindow";

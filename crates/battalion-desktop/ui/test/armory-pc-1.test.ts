@@ -5,7 +5,7 @@
 // panel for these. Fails on a0e06ce / 45a632e: none of the calls, routes or the Connect to PC entry existed there.
 import appSrc from "../src/App.tsx?raw";
 import taskbarSrc from "../src/Taskbar.tsx?raw";
-import armoryCallsRs from "../../src/armory_calls.rs?raw";
+import armoryCallsRs from "../../../battalion-host/src/shell/armory_calls.rs?raw";
 import commandsMd from "../../../../docs/commands.md?raw";
 import { describe, expect, it } from "vitest";
 import { answer, ARMORY_COMMANDS, armoryEventsFor, type FrameBackend, type FrameEntry } from "../src/frames";
