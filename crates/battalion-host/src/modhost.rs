@@ -70,6 +70,13 @@ pub fn swap_installed(paths: &Paths, slots: &[Arc<Slot>], key: &str, id: &str, v
         return Err("module.json does not match its folder".into());
     }
     let slot = slots.iter().find(|s| s.prefix() == v.manifest.prefix).ok_or_else(|| format!("no slot serves '{}'", v.manifest.prefix))?;
+    // MOD-PCNOTICES-2: a module whose host-call permissions are not all granted is refused here; the serving version stays.
+    if !v.manifest.permissions.is_empty() {
+        match slot.host() {
+            Some(bus) => bus.check_declared(&v.manifest.id, &v.manifest.permissions)?,
+            None => return Err("the module declares permissions but this slot has no module bus".into()),
+        }
+    }
     let module = make(&v, slot)?;
     slot.swap(module).map_err(|e| e.to_string())?;
     Ok(slot.version())
@@ -242,6 +249,14 @@ pub fn install_module(paths: &Paths, key: &str, f: &ModuleFiles) -> Result<(Stri
 /// First start: lay down the modules the OS carries (`<bundle>/<id>/<version>/{module.json,module.wasm,module.wasm.minisig}`)
 /// that are not installed yet. A folder that does not verify is skipped with its reason.
 pub fn lay_down_bundled(paths: &Paths, key: &str, bundle: &std::path::Path) -> Vec<(String, Result<(String, String), String>)> {
+    lay_down_bundled_with(paths, key, bundle, &crate::hostcall::HostBus::new(paths))
+}
+
+/// [`lay_down_bundled`] with the OS's own bus. The grant policy (MOD-PCNOTICES-2): a module laid down from the bundle (so it is
+/// carried by this OS) that verified under the OS key is granted the non-privileged permissions its signed `module.json` declares,
+/// at lay-down, recorded with the source `bundled`. Only when it is newly installed: a version already there keeps the grants
+/// as they are now (a revoke stays revoked). A module installed any other way (`install_from_index`, a dropped folder) gets none.
+pub fn lay_down_bundled_with(paths: &Paths, key: &str, bundle: &std::path::Path, bus: &crate::hostcall::HostBus) -> Vec<(String, Result<(String, String), String>)> {
     let mut out = Vec::new();
     let Ok(ids) = std::fs::read_dir(bundle) else { return out };
     for id in ids.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
@@ -258,7 +273,14 @@ pub fn lay_down_bundled(paths: &Paths, key: &str, bundle: &std::path::Path) -> V
                     pq: std::fs::read_to_string(d.join(format!("{}.pq", m.entry))).ok(),
                     manifest_json,
                 })
-                .and_then(|f| install_module(paths, key, &f))
+                .and_then(|f| {
+                    let fresh = !paths.root().join("modules").join(&m.id).join(&m.version).exists();
+                    let done = install_module(paths, key, &f)?;
+                    if fresh && !m.permissions.is_empty() {
+                        bus.grant_bundled(&m.id, &m.permissions).map_err(|e| format!("installed, but the grants were not saved: {}", e.message))?;
+                    }
+                    Ok(done)
+                })
             })();
             out.push((label, r));
         }
@@ -327,7 +349,7 @@ impl Capability for ModulesCap {
             "modules.grants" | "modules.grant" | "modules.revoke" => {
                 let bus = self.bus.as_ref().ok_or_else(|| CapError::new("unavailable", "this OS has no module bus"))?;
                 if cmd == "modules.grants" {
-                    return Ok(json!({ "grants": bus.all_grants() }));
+                    return Ok(json!({ "grants": bus.all_grants(), "sources": bus.all_sources() }));
                 }
                 let id = s("id").ok_or_else(|| CapError::bad_args("id is required"))?;
                 let perms: Vec<String> = match args.get("permissions") {

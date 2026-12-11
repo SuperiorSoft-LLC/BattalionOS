@@ -160,11 +160,11 @@ by default, so no shipped build changes yet.
 | Prefix | Served by | Notes |
 |---|---|---|
 | `pcqueue.` | compiled-in `QueueModule` (`armory/pcrepo/noticebus.rs`) | The PC's per-device notice queue (push, pending, ack, queued, drop_device, clear). Producers and the server's fetch/ack call the slot, so a version swap keeps what is waiting. |
-| `pcnotices.` | built in Rust (`armory/pcnotices.rs`) | The phone's fetch/ack of PC notices. Stays built in: it needs network I/O and a wasm module has no imports (decision 4(b), below). |
+| `pcnotices.` | compiled-in 1.0.0 (`armory/pcnotices.rs`) or a signed wasm from `<home>/modules/pcnotices/<ver>/` (`modules/pcnotices`) | The phone's fetch/ack of PC notices: `pcnotices.fetch {pcs}`, `pcnotices.ack {pc, ids}`, `pcnotices.pending`. Permission `os.pcnotices` (the OS shell only). The wasm reaches the PC only through the granted host call `pclink.call` (14.3); state = what was fetched and not acked, handed over on a swap either way. |
 | `notices.` | compiled-in 1.0.0 or a signed wasm from `<home>/modules/notices/<ver>/` | The OS notification store: `notices.post`, `notices.list`, `notices.ack`. Capped by `limit` (default 500, oldest first). |
 | `modules.` | `ModulesCap` (permission `os.modules`, no app manifest can name it) | `modules.status`, `modules.swap`, `modules.rollback`. |
 
-**Step 4(b), decided.** `pcnotices.` and `pcqueue.` stay built in. Every notice the PC queue takes (`NoticeBus::push`, which every
+**Step 4(b), decided (superseded for `pcnotices.` by MOD-PCNOTICES-2, 14.3: a wasm version now exists on `pclink.call`; the built-in stays the fallback).** `pcnotices.` and `pcqueue.` stay built in. Every notice the PC queue takes (`NoticeBus::push`, which every
 producer goes through) is also posted to `notices.post` (`PcRepo::mirror_notices_to`, `limit` = setting `notices_per_device`), so the
 store holds what the OS shows whichever version serves it, and a swap of either slot loses nothing. No new trust surface: a wasm
 `pcnotices.` would need host imports (`host.http`), which is not built; if it is, it needs a threat note here first.
@@ -264,7 +264,7 @@ update, state handed over, callers on the bus); "wasm" = signed `.wasm` swapped 
 | 18 | **pcqueue** `armory/pcrepo/noticebus.rs`, `pcrepo/notices.rs` | MODULE (built-in, done) | `pcqueue.` | per-device queue | wasm-able as is (pure queue); its disk file moves to `Slot::persist` | 1 |
 | 19 | **openwith** `openwith.rs` (`candidates`, `decide`, `Defaults`) | MODULE | `openwith.` | per-extension defaults (today `openwith` defaults file) | wasm, NO host calls: the host passes the manifests' `fileTypes` in the args. First pure wasm module after notices | 1 |
 | 20 | **schedule** `schedule.rs` (`ScheduleCap`, `Schedules`) | MODULE | `schedule.` | registered wakes (in memory today; handed over on swap, not persisted, so no behaviour change) | built-in first; the timer thread and the waker stay host and call `schedule.due` each tick; then wasm (pure) | 1 |
-| 21 | **pcnotices** `armory/pcnotices.rs` | MODULE (built-in, done) | `pcnotices.` | none | wasm after `pclink.call` (decision 4(b) in section 13 said: needs a threat note first; 14.3 is that note) | 2 |
+| 21 | **pcnotices** `armory/pcnotices.rs` | MODULE (built-in + wasm, done) | `pcnotices.` | fetched-not-acked list (`Slot::persist`) | wasm after `pclink.call` (decision 4(b) in section 13 said: needs a threat note first; 14.3 is that note) | 2 |
 | 22 | **catalog / packages policy** `armory/catalog.rs`, `sources.rs`, `info.rs`, `switch.rs`, `origin.rs`, `localrepo.rs`, `autoupdate.rs` (policy), the "Your PC" source half of `pcsource.rs`, desktop `sources.rs` | MODULE | `catalog.` | offline feed cache, source list, auto-update choice | built-in first (feeds fetched by host); wasm after `net.` via host call. The install engine (#16) stays host and is called with a decided version | 3 |
 | 23 | **sync** `collsync/*` (engine, file, serve, migrate, rev, keep, synclog), `armory/pcsync.rs`, `armory/pcrepo/collections.rs` (the PC routes' logic), desktop `sync_cmds.rs`, android `collsync_jni.rs` | MODULE (hardest, 14.5) | `sync.` | link state + bookkeeping already on disk under `<home>/sync/`; slot state = only the in-round journal (14.5) | built-in first; wasm after the host call gives it `syncfs.` and `pclink.call` | 2 (built-in), 3 (wasm) |
 | 24 | collections registry `collections.rs` | HOST helper | none | none (derived from manifests) | 100 lines, pure, fed to `sync.` as an argument (like `set_collections_source` today) | H |
@@ -317,8 +317,19 @@ any file outside the two roots. Signing (Q2) is therefore the real gate.
   kept by the OS in `<home>/state/module-grants.json` and changed only through `modules.grant {id, permissions}`,
   `modules.revoke {id, permissions?}`, `modules.grants` (on `modules.`, permission `os.modules`, so only the OS shell). A revoke
   applies to the next host call. A missing piece answers `permission` with which one is missing ("does not declare" / "was not
-  granted"). Nothing grants automatically yet: the ticket that ships the first module with host calls (MOD-PCNOTICES-2 /
-  MOD-SYNC-1) decides how its bundled module gets its grant.
+  granted"). Grant policy: see "Grants (MOD-PCNOTICES-2)" below.
+- **Grants (MOD-PCNOTICES-2, a default the owner reviews).** A module that is BUNDLED with the OS and signed with the OS key is
+  granted, at lay-down (`modhost::lay_down_bundled_with`, only when that version is newly installed, so a revoke stays revoked),
+  the non-privileged permissions its signed `module.json` declares; `module-grants.json` records `"sources": {id: "bundled"}`
+  (`modules.grants` shows it). Every other module (the feed's `install_from_index`, a dropped-in folder) gets NO automatic grant and
+  needs `modules.grant`. A privileged or forbidden permission is skipped at lay-down and logged, never granted. A module whose
+  declared permissions are not all granted (or that declares one no module may hold) is REFUSED at the swap
+  (`HostBus::check_declared`): the serving version, the compiled-in one included, stays, and the reason names the missing grant.
+- `pcnotices.` as wasm: `modules/pcnotices` (permission `pclink`, nothing else). The host passes the paired PCs' `id` and `name` in
+  `pcnotices.fetch` (no key, certificate or endpoint leaves the host); the module GETs `v1/notices` and POSTs `v1/notices/ack`
+  through `pclink.call`. A PC that is offline, unpaired or refuses is skipped; a missing permission fails the call (`permission`),
+  which counts toward the slot's rollback. Not bundled by default: the compiled-in version serves until a signed module is
+  installed and granted. The `notices.post` mirroring of the PC queue (`PcRepo::mirror_notices_to`) is on the PC side and unchanged.
 - Never a module's, whatever it declares or is granted (`modules.grant` refuses them too): `keystore`, `ssh`, `terminal`,
   `process.spawn`, every `os.*` and every privileged permission (`PRIVILEGED_PERMISSIONS`). Refused before the dispatch: the
   module's own prefix, `modules.`, `keystore.`, and `net.request_origin` (no person to ask). The plan's "unless the OS key signed

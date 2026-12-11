@@ -87,6 +87,8 @@ pub struct HostBus {
     settings: ModuleSettings,
     dispatch: Mutex<Weak<Dispatch>>,
     grants: Mutex<BTreeMap<String, Vec<String>>>,
+    /// MOD-PCNOTICES-2: how a module id got its grants (`bundled` = laid down from the OS bundle, signed by the OS key).
+    sources: Mutex<BTreeMap<String, String>>,
     running: Arc<Mutex<BTreeMap<String, Running>>>,
 }
 
@@ -101,14 +103,21 @@ impl HostBus {
 
     pub fn with_settings(paths: &Paths, settings: ModuleSettings) -> Arc<HostBus> {
         // A grants file that does not read grants nothing (the safe side) and says so.
-        let grants = match std::fs::read(grants_file(paths)) {
-            Ok(b) => serde_json::from_slice::<Value>(&b).ok().and_then(|v| serde_json::from_value(v.get("modules")?.clone()).ok()).unwrap_or_else(|| {
-                crate::oslog::line("modules: module-grants.json does not read; no module holds a grant until it is fixed".to_string());
-                BTreeMap::new()
-            }),
-            Err(_) => BTreeMap::new(),
+        let (grants, sources) = match std::fs::read(grants_file(paths)) {
+            Ok(b) => {
+                let v = serde_json::from_slice::<Value>(&b).ok();
+                let grants = v.as_ref().and_then(|v| serde_json::from_value(v.get("modules")?.clone()).ok());
+                match grants {
+                    Some(g) => (g, v.and_then(|v| serde_json::from_value(v.get("sources")?.clone()).ok()).unwrap_or_default()),
+                    None => {
+                        crate::oslog::line("modules: module-grants.json does not read; no module holds a grant until it is fixed".to_string());
+                        (BTreeMap::new(), BTreeMap::new())
+                    }
+                }
+            }
+            Err(_) => (BTreeMap::new(), BTreeMap::new()),
         };
-        Arc::new(HostBus { paths: paths.clone(), settings, dispatch: Mutex::new(Weak::new()), grants: Mutex::new(grants), running: Arc::default() })
+        Arc::new(HostBus { paths: paths.clone(), settings, dispatch: Mutex::new(Weak::new()), grants: Mutex::new(grants), sources: Mutex::new(sources), running: Arc::default() })
     }
 
     /// The dispatch host calls go to. Until this runs every host call is answered `unavailable`.
@@ -129,8 +138,21 @@ impl HostBus {
         self.grants.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    pub fn all_sources(&self) -> BTreeMap<String, String> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// How module `id` got its grants: `bundled` (see [`HostBus::grant_bundled`]), or `None` (granted by `modules.grant`).
+    pub fn grant_source(&self, id: &str) -> Option<String> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned()
+    }
+
     fn save(&self, g: &BTreeMap<String, Vec<String>>) -> Result<(), CapError> {
-        let bytes = serde_json::to_vec_pretty(&json!({ "schema": 1, "modules": g })).map_err(|e| CapError::new("failed", e.to_string()))?;
+        self.save_with(g, &self.sources.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
+    fn save_with(&self, g: &BTreeMap<String, Vec<String>>, sources: &BTreeMap<String, String>) -> Result<(), CapError> {
+        let bytes = serde_json::to_vec_pretty(&json!({ "schema": 1, "modules": g, "sources": sources })).map_err(|e| CapError::new("failed", e.to_string()))?;
         crate::store::write_atomic(&grants_file(&self.paths), &bytes).map_err(|e| CapError::new("failed", format!("the grants were not saved: {e}")))
     }
 
@@ -158,6 +180,40 @@ impl HostBus {
         Ok(out)
     }
 
+    /// MOD-PCNOTICES-2, the grant policy: a module that is BUNDLED with the OS and signed with the OS key (the caller has verified
+    /// both) gets the permissions its signed `module.json` declares, as far as a module may hold them; a privileged or forbidden
+    /// one is skipped and logged, never granted. Recorded with the source `bundled`. Every other module (a feed's, a sideloaded one)
+    /// is granted nothing here; it needs `modules.grant`. Returns what the module holds afterwards.
+    pub fn grant_bundled(&self, id: &str, declared: &[String]) -> Result<Vec<String>, CapError> {
+        let (ok, never): (Vec<String>, Vec<String>) = declared.iter().cloned().partition(|p| grantable(p));
+        if !never.is_empty() {
+            crate::oslog::line(format!("modules: {id} declares {}, which is never granted to a module", never.join(", ")));
+        }
+        if ok.is_empty() {
+            return Ok(self.granted(id));
+        }
+        let out = self.grant(id, &ok)?;
+        let mut sources = self.sources.lock().unwrap_or_else(|p| p.into_inner());
+        sources.insert(id.to_string(), "bundled".into());
+        self.save_with(&self.all_grants(), &sources)?;
+        Ok(out)
+    }
+
+    /// Does every permission module `id` declares come with a grant, and none that a module may never hold? A swap of a module that
+    /// fails this is refused (the version serving stays), so a missing grant shows at the swap and not as a failing call later.
+    pub fn check_declared(&self, id: &str, declared: &[String]) -> Result<(), String> {
+        let granted = self.granted(id);
+        for p in declared {
+            if !grantable(p) {
+                return Err(format!("the module declares '{p}', which is never granted to a module"));
+            }
+            if !granted.contains(p) {
+                return Err(format!("the module declares '{p}' but it was not granted (modules.grant {id} {p})"));
+            }
+        }
+        Ok(())
+    }
+
     /// Take `permissions` back from module `id` (all of them when empty). Applies to its next host call.
     pub fn revoke(&self, id: &str, permissions: &[String]) -> Result<Vec<String>, CapError> {
         let mut g = self.grants.lock().unwrap_or_else(|p| p.into_inner());
@@ -171,7 +227,11 @@ impl HostBus {
             }
         }
         let out = next.get(id).cloned().unwrap_or_default();
-        self.save(&next)?;
+        let mut sources = self.sources.lock().unwrap_or_else(|p| p.into_inner());
+        if out.is_empty() {
+            sources.remove(id);
+        }
+        self.save_with(&next, &sources)?;
         *g = next;
         crate::oslog::line(format!("modules: {id} grants now [{}]", out.join(", ")));
         Ok(out)

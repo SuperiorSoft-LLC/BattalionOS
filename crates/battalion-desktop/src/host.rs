@@ -94,7 +94,7 @@ fn module_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::S
         // OS-MODULES-1 step 5: the signed modules this build carries (`bundled/modules/<id>/<version>`, packaging/build-modules.ps1) are
         // laid down under <home>/modules first, each only if it verifies under the OS key; an installed version is left as it is.
         if let Some(b) = bundled_dir().map(|d| d.join("modules")).filter(|d| d.is_dir()) {
-            for (label, r) in boot::lay_down_bundled(paths, &key, &b) {
+            for (label, r) in boot::lay_down_bundled_with(paths, &key, &b, &bus) {
                 battalion_host::oslog::line(format!("modules: bundled {label}: {}", r.map(|(i, v)| format!("installed {i} {v}")).unwrap_or_else(|e| format!("not installed ({e})"))));
             }
         }
@@ -206,7 +206,9 @@ impl Host {
         let schedule = battalion_host::modules::schedule_slot(&paths);
         // MOD-SYNC-1: collection sync (`sync.*`, a swappable module, the one slot of this home); every sync caller goes through it.
         let sync = battalion_host::modules::sync_slot(&paths);
-        let slots = vec![notices, openwith.clone(), schedule, sync];
+        // MOD-PCNOTICES-2: the phone's fetch/ack of PC notices (`pcnotices.*`, a swappable module, the one slot of this home).
+        let pcnotices = battalion_host::armory::pcnotices::slot(&paths);
+        let slots = vec![notices, openwith.clone(), schedule, sync, pcnotices];
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &slots, &sup, &vault, &net_grants);
