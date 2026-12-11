@@ -3,6 +3,9 @@
 //!
 //! The home is `--home`, else `BATTALION_HOME` (the volume, `/data` in the image). One server per home: a second start on the
 //! same home is refused. `--listen` replaces os.json `web.listen` for this start.
+//!
+//! WEB-3, first run (doc 3.5): when the owner has no sign-in method, `BOS_OWNER_PASSWORD_FILE` sets their password, or, with
+//! `--first-run` (or os.json `web.firstRunSetup`), a one-time setup token is written and the server waits for it.
 
 use battalion_server::{login_on, start_core, Gateway, WebSettings};
 
@@ -16,13 +19,15 @@ fn main() {
 fn run() -> Result<(), String> {
     let mut home: Option<String> = None;
     let mut listen: Option<String> = None;
+    let mut first_run = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--home" => home = Some(args.next().ok_or("--home needs a folder")?),
             "--listen" => listen = Some(args.next().ok_or("--listen needs an address")?),
+            "--first-run" => first_run = true,
             "-h" | "--help" => {
-                println!("bos-server [--home <dir>] [--listen <addr>]");
+                println!("bos-server [--home <dir>] [--listen <addr>] [--first-run]");
                 return Ok(());
             }
             other => return Err(format!("unknown argument '{other}' (bos-server --help)")),
@@ -37,7 +42,10 @@ fn run() -> Result<(), String> {
     if let Some(l) = listen {
         settings.listen = l;
     }
-    let login = login_on(&paths);
+    let pw_file = std::env::var(battalion_server::firstrun::OWNER_PASSWORD_FILE).ok();
+    battalion_server::firstrun::prepare(&paths, first_run || settings.first_run_setup, pw_file.as_deref(), settings.token_bytes)?;
+    // A waiting setup token counts as login on: nothing but the setup is served until it is used.
+    let login = login_on(&paths) || battalion_server::firstrun::pending(&paths);
     // Refuse a bad listen address before anything starts.
     battalion_server::check_listen(&settings.listen, login)?;
     let booted = start_core(paths);

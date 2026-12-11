@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: MPL-2.0
+//! WEB-3: web sign-in on a real (temporary) home, port 0. Each refusal (a wrong or missing origin, a missing CSRF header, `auto`
+//! and `guest` over the network), the first-run setup token (single use) and the owner signing in with the password it set, the
+//! rate limit, no user enumeration, the session lock and lifetime, sign-out and a removed person closing their sockets, and the
+//! generic redirect routes (dispatched by provider id).
+
+use battalion_host::auth::{self, Credential, Providers, PASSWORD};
+use battalion_host::shell::{CoreParts, NoHooks, ShellApi, ShellCore};
+use battalion_host::{Paths, UserId};
+use battalion_server::firstrun::{self, FirstRun};
+use battalion_server::{Gateway, Options, RedirectSignIn, WebSettings};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::Message;
+
+type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+const OWNER_PW: &str = "owner-secret-1";
+const SAM_PW: &str = "sam-secret-1";
+
+/// A shell on a temp home (migrated: a users registry), no window, no capability server.
+fn shell_on(paths: &Paths) -> Arc<ShellApi> {
+    let sup = battalion_host::Supervisor::new(paths.clone());
+    let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
+    let (who, login, _) = auth::start(paths);
+    let armory = Arc::new(battalion_host::armory::Armory::new(paths.clone(), sup.clone(), "0.2.0"));
+    let core = ShellCore::new(CoreParts {
+        paths: paths.clone(),
+        sup,
+        sups,
+        session: battalion_host::Session::new(who),
+        login,
+        auth: Providers::shipped(),
+        armory,
+        pc_repo: Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone())),
+        vault: battalion_host::keyvault::KeyVault::open(paths),
+        cap_dispatch: None,
+        net_grants: Arc::new(battalion_host::net::Grants::open(paths)),
+        openwith: battalion_host::modules::openwith_slot(paths),
+        catalog: battalion_host::modules::openwith_slot(paths),
+    });
+    ShellApi::new(core, battalion_host::caps::Events::new(64), Box::new(NoHooks))
+}
+
+fn home(d: &std::path::Path) -> Paths {
+    let paths = Paths::new(d.join("os"));
+    paths.ensure().unwrap();
+    battalion_host::userreg::save_users(&paths, &battalion_host::userreg::Users::default()).unwrap();
+    paths
+}
+
+/// A home with login on: the owner and `sam` (role user) with passwords.
+fn login_on_home(d: &std::path::Path) -> Paths {
+    let paths = home(d);
+    let ps = Providers::shipped();
+    battalion_host::usermgmt::add(&paths, "sam", "Sam", "user", 7).unwrap();
+    auth::enroll(&paths, &ps, &UserId::owner(), PASSWORD, &Credential::secret(OWNER_PW)).unwrap();
+    auth::enroll(&paths, &ps, &UserId::new("sam").unwrap(), PASSWORD, &Credential::secret(SAM_PW)).unwrap();
+    auth::set_login(&paths, &ps, true).unwrap();
+    paths
+}
+
+fn loopback() -> WebSettings {
+    WebSettings { listen: "127.0.0.1:0".into(), ..WebSettings::default() }
+}
+
+/// One answer: status, JSON body, the raw text (headers included).
+struct Answer {
+    status: u16,
+    body: Value,
+    raw: String,
+}
+
+impl Answer {
+    fn code(&self) -> Option<&str> {
+        self.body["code"].as_str()
+    }
+    /// The `bos_sid` the answer sets.
+    fn cookie(&self) -> Option<String> {
+        self.raw.lines().find_map(|l| l.strip_prefix("Set-Cookie: bos_sid=")).map(|v| v.split(';').next().unwrap_or("").to_string()).filter(|v| !v.is_empty())
+    }
+    fn header(&self, name: &str) -> Option<String> {
+        let want = format!("{}: ", name.to_ascii_lowercase());
+        self.raw.lines().take_while(|l| !l.is_empty()).find(|l| l.to_ascii_lowercase().starts_with(&want)).map(|l| l[want.len()..].to_string())
+    }
+}
+
+fn send(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, String)], body: Option<&Value>) -> Answer {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let b = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\n");
+    for (n, v) in headers {
+        head.push_str(&format!("{n}: {v}\r\n"));
+    }
+    if body.is_some() {
+        head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", b.len()));
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(b.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let raw = String::from_utf8_lossy(&out).to_string();
+    let status = raw.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let text = raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    Answer { status, body: serde_json::from_str(&text).unwrap_or(Value::Null), raw }
+}
+
+fn origin(addr: SocketAddr) -> (&'static str, String) {
+    ("Origin", format!("http://{addr}"))
+}
+
+/// A signed-in browser: its cookie and CSRF token.
+struct Browser {
+    sid: String,
+    csrf: String,
+}
+
+impl Browser {
+    fn headers(&self, addr: SocketAddr) -> Vec<(&'static str, String)> {
+        vec![origin(addr), ("Cookie", format!("bos_sid={}", self.sid)), ("X-BOS-CSRF", self.csrf.clone())]
+    }
+}
+
+fn login(addr: SocketAddr, user: &str, pw: &str) -> Answer {
+    send(addr, "POST", "/v1/login", &[origin(addr)], Some(&json!({"user": user, "password": pw})))
+}
+
+fn sign_in(addr: SocketAddr, user: &str, pw: &str) -> Browser {
+    let a = login(addr, user, pw);
+    assert_eq!(a.status, 200, "{}", a.raw);
+    Browser { sid: a.cookie().expect("a session cookie"), csrf: a.body["value"]["csrf"].as_str().unwrap().to_string() }
+}
+
+fn call(addr: SocketAddr, b: &Browser, cmd: &str) -> Answer {
+    send(addr, "POST", "/v1/call", &b.headers(addr), Some(&json!({"cmd": cmd})))
+}
+
+fn ws_connect(addr: SocketAddr, headers: &[(&'static str, String)]) -> Result<Ws, u16> {
+    let mut r = format!("ws://{addr}/v1/ws").into_client_request().unwrap();
+    for (n, v) in headers {
+        r.headers_mut().insert(*n, v.parse().unwrap());
+    }
+    match tungstenite::connect(r) {
+        Ok((ws, _)) => {
+            if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+                s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            }
+            Ok(ws)
+        }
+        Err(tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn ws_call(ws: &mut Ws, id: u64, cmd: &str) -> Value {
+    ws.send(Message::text(json!({"id": id, "cmd": cmd}).to_string())).unwrap();
+    loop {
+        match ws.read().unwrap() {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v.get("id") == Some(&json!(id)) {
+                    return v;
+                }
+            }
+            Message::Close(_) => panic!("closed"),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the server closes `ws` within `wait`.
+fn closes_within(ws: &mut Ws, wait: Duration) -> bool {
+    let end = Instant::now() + wait;
+    while Instant::now() < end {
+        match ws.read() {
+            Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) | Err(tungstenite::Error::AlreadyClosed) => return true,
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(_) => return true,
+            Ok(_) => {}
+        }
+    }
+    false
+}
+
+#[test]
+fn the_first_run_token_sets_the_owners_password_once_and_the_owner_signs_in_with_it() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = home(d.path());
+    assert_eq!(firstrun::prepare(&paths, true, None, 32).unwrap(), FirstRun::TokenWritten);
+    let token = std::fs::read_to_string(firstrun::token_file(&paths)).unwrap();
+    let gw = Gateway::start(shell_on(&paths), loopback(), false).unwrap();
+    let addr = gw.addr();
+
+    // Waiting for the setup: nothing else is served.
+    let s = send(addr, "GET", "/v1/session", &[], None);
+    assert_eq!((s.body["value"]["signedIn"].as_bool(), s.body["value"]["setup"].as_bool()), (Some(false), Some(true)), "{}", s.raw);
+    assert_eq!(send(addr, "POST", "/v1/call", &[origin(addr)], Some(&json!({"cmd": "os_login_status"}))).code(), Some("sign_in"));
+    assert_eq!(login(addr, "owner", OWNER_PW).code(), Some("setup"));
+
+    let setup = |tok: &str, pw: &str, o: (&'static str, String)| send(addr, "POST", "/v1/setup", &[o], Some(&json!({"token": tok, "password": pw})));
+    // Another origin, a wrong token, a password too short: refused, the token kept.
+    assert_eq!(setup(&token, OWNER_PW, ("Origin", "http://evil.example".into())).code(), Some("origin"));
+    assert_eq!(setup("not-the-token", OWNER_PW, origin(addr)).code(), Some("denied"));
+    assert_eq!(setup(&token, "short", origin(addr)).code(), Some("bad_args"));
+    assert!(firstrun::pending(&paths));
+    let a = setup(&token, OWNER_PW, origin(addr));
+    assert_eq!(a.status, 200, "{}", a.raw);
+    assert!(!firstrun::token_file(&paths).exists(), "the token is deleted");
+    let web = &battalion_host::store::read_json::<Value>(&paths.os_json()).unwrap().unwrap()["web"];
+    assert_eq!(web["publicOrigins"], json!([format!("http://{addr}")]), "the setup's origin is the first public origin");
+    // Single use.
+    assert_eq!(setup(&token, "another-password", origin(addr)).code(), Some("not_available"));
+
+    // The owner signs in with the password the token set; login is on now.
+    assert!(battalion_host::userreg::load_users(&paths.system()).unwrap().login.enabled);
+    let a = login(addr, "owner", OWNER_PW);
+    assert_eq!(a.status, 200, "{}", a.raw);
+    let cookie = a.header("Set-Cookie").unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Path=/"), "{cookie}");
+    assert!(!cookie.contains("Domain"), "host-only: {cookie}");
+    assert!(!cookie.contains("Secure"), "a loopback host is a secure context without it: {cookie}");
+    let b = Browser { sid: a.cookie().unwrap(), csrf: a.body["value"]["csrf"].as_str().unwrap().into() };
+    let c = call(addr, &b, "os_login_status");
+    assert_eq!((c.status, c.body["value"]["user"].as_str()), (200, Some("owner")), "{}", c.raw);
+}
+
+#[test]
+fn the_first_run_migrates_a_fresh_home_and_a_password_file_turns_login_on() {
+    let d = tempfile::tempdir().unwrap();
+    let fresh = Paths::new(d.path().join("a"));
+    fresh.ensure().unwrap();
+    assert_eq!(firstrun::prepare(&fresh, false, None, 32).unwrap(), FirstRun::Nothing, "setup off: nothing happens");
+    assert_eq!(firstrun::prepare(&fresh, true, None, 32).unwrap(), FirstRun::TokenWritten);
+    assert!(fresh.users_migrated() && firstrun::pending(&fresh));
+
+    let p = Paths::new(d.path().join("b"));
+    p.ensure().unwrap();
+    let file = d.path().join("owner-secret");
+    std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::PasswordFromFile);
+    assert!(!firstrun::pending(&p), "no token when the password came from the file");
+    assert!(battalion_host::userreg::load_users(&p.system()).unwrap().login.enabled);
+    assert!(auth::sign_in(&p, &Providers::shipped(), &UserId::owner(), PASSWORD, &Credential::secret(OWNER_PW), battalion_host::Transport::Remote).is_ok());
+    let log = std::fs::read_to_string(p.root().join("logs").join("os.log")).unwrap_or_default();
+    assert!(!log.contains(OWNER_PW), "the password is never logged");
+    // Done once: a second start does nothing (and a leftover token is no way in).
+    std::fs::create_dir_all(firstrun::token_file(&p).parent().unwrap()).unwrap();
+    std::fs::write(firstrun::token_file(&p), "stale").unwrap();
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::Nothing);
+    assert!(!firstrun::pending(&p));
+}
+
+#[test]
+fn a_wrong_origin_a_missing_csrf_header_auto_and_guest_are_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    battalion_host::usermgmt::set_guest(&paths, true).unwrap();
+    let guest = battalion_host::usermgmt::ensure_guest(&paths, 9).unwrap();
+    let settings = WebSettings { public_origins: vec!["http://os.example".into()], allowed_hosts: vec!["os.example".into()], ..loopback() };
+    let gw = Gateway::start(shell_on(&paths), settings, true).unwrap();
+    let addr = gw.addr();
+    let body = json!({"user": "owner", "password": OWNER_PW});
+    let post_login = |h: &[(&'static str, String)], b: &Value| send(addr, "POST", "/v1/login", h, Some(b));
+
+    // Origin: missing, another site, this host but not in web.publicOrigins.
+    assert_eq!(post_login(&[], &body).code(), Some("origin"));
+    assert_eq!(post_login(&[("Origin", "http://evil.example".into())], &body).code(), Some("origin"));
+    assert_eq!(post_login(&[origin(addr)], &body).code(), Some("origin"), "once origins are listed, only they may sign in");
+    // A public origin (its Host is an allowed host).
+    let os = |path: &str, h: &[(&'static str, String)], b: Option<&Value>| send_host(addr, "os.example", path, h, b);
+    let po = ("Origin", "http://os.example".to_string());
+    // auto and guest: never over the network, whatever the registry says.
+    let a = os("/v1/login", std::slice::from_ref(&po), Some(&json!({"user": "owner", "provider": "auto"})));
+    assert_eq!((a.status, a.code()), (403, Some("denied")), "{}", a.raw);
+    let a = os("/v1/login", std::slice::from_ref(&po), Some(&json!({"user": guest, "provider": "guest"})));
+    assert_eq!((a.status, a.code()), (403, Some("denied")), "{}", a.raw);
+    let a = os("/v1/login", std::slice::from_ref(&po), Some(&body));
+    assert_eq!(a.status, 200, "{}", a.raw);
+    let (sid, csrf) = (a.cookie().unwrap(), a.body["value"]["csrf"].as_str().unwrap().to_string());
+    let cookie = ("Cookie", format!("bos_sid={sid}"));
+    let c = json!({"cmd": "os_login_status"});
+    // A call with the cookie alone: no CSRF header, a wrong one, another origin.
+    assert_eq!(os("/v1/call", &[po.clone(), cookie.clone()], Some(&c)).code(), Some("csrf"));
+    assert_eq!(os("/v1/call", &[po.clone(), cookie.clone(), ("X-BOS-CSRF", "x".into())], Some(&c)).code(), Some("csrf"));
+    assert_eq!(os("/v1/call", &[cookie.clone(), ("X-BOS-CSRF", csrf.clone())], Some(&c)).code(), Some("origin"));
+    let ok = os("/v1/call", &[po.clone(), cookie.clone(), ("X-BOS-CSRF", csrf.clone())], Some(&c));
+    assert_eq!((ok.status, ok.body["value"]["user"].as_str()), (200, Some("owner")), "{}", ok.raw);
+    // The Secure flag: os.example is not a loopback name.
+    assert!(a.header("Set-Cookie").unwrap().contains("; Secure"));
+}
+
+/// [`send`] naming `host` in the Host header.
+fn send_host(addr: SocketAddr, host: &str, path: &str, headers: &[(&'static str, String)], body: Option<&Value>) -> Answer {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let b = body.map(|b| b.to_string()).unwrap_or_default();
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+    for (n, v) in headers {
+        head.push_str(&format!("{n}: {v}\r\n"));
+    }
+    if body.is_some() {
+        head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", b.len()));
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(b.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let raw = String::from_utf8_lossy(&out).to_string();
+    let status = raw.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let text = raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    Answer { status, body: serde_json::from_str(&text).unwrap_or(Value::Null), raw }
+}
+
+#[test]
+fn the_socket_needs_an_allowed_origin_and_runs_as_the_sessions_person() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let sam = sign_in(addr, "sam", SAM_PW);
+    let cookie = ("Cookie", format!("bos_sid={}", sam.sid));
+    // No cookie: sign_in. The cookie alone (no Origin) or from another origin: refused (CSWSH).
+    assert_eq!(ws_connect(addr, &[origin(addr)]).err(), Some(401));
+    assert_eq!(ws_connect(addr, &[cookie.clone()]).err(), Some(403));
+    assert_eq!(ws_connect(addr, &[cookie.clone(), ("Origin", "http://evil.example".into())]).err(), Some(403));
+    let mut ws = ws_connect(addr, &[cookie, origin(addr)]).unwrap();
+    let a = ws_call(&mut ws, 1, "os_login_status");
+    assert_eq!(a["value"]["user"].as_str(), Some("sam"), "{a}");
+    // sam's role holds no os.users.manage: the rights check runs on the session's person.
+    let a = ws_call(&mut ws, 2, "os_users_list");
+    assert_eq!(a["code"].as_str(), Some("denied"), "{a}");
+}
+
+#[test]
+fn an_unknown_user_and_a_wrong_password_get_the_same_answer_and_tries_are_limited() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let wrong = login(addr, "sam", "not-sams-password");
+    let unknown = login(addr, "nobody", "not-sams-password");
+    assert_eq!((wrong.status, &wrong.body), (unknown.status, &unknown.body), "no user enumeration");
+    assert_eq!(wrong.code(), Some("sign_in_failed"));
+    // Five failures in the minute for (address, sam), counting the one above; then even the right password waits.
+    for _ in 0..4 {
+        assert_eq!(login(addr, "sam", "not-sams-password").code(), Some("sign_in_failed"));
+    }
+    let a = login(addr, "sam", SAM_PW);
+    assert_eq!((a.status, a.code()), (429, Some("rate_limited")), "{}", a.raw);
+    assert!(a.header("Retry-After").is_some());
+    // Another user from the same address is its own key.
+    assert_eq!(login(addr, "owner", OWNER_PW).status, 200);
+}
+
+#[test]
+fn a_locked_session_answers_locked_until_its_person_unlocks_it() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let b = sign_in(addr, "sam", SAM_PW);
+    let mut ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", b.sid)), origin(addr)]).unwrap();
+    assert_eq!(send(addr, "POST", "/v1/lock", &b.headers(addr), Some(&json!({}))).status, 200);
+    assert_eq!(call(addr, &b, "os_login_status").code(), Some("locked"));
+    assert_eq!(ws_call(&mut ws, 1, "os_login_status")["code"].as_str(), Some("locked"));
+    assert_eq!(send(addr, "GET", "/v1/session", &b.headers(addr), None).body["value"]["locked"], json!(true));
+    let unlock = |pw: &str| send(addr, "POST", "/v1/unlock", &b.headers(addr), Some(&json!({"password": pw})));
+    assert_eq!(unlock(OWNER_PW).code(), Some("sign_in_failed"), "another person's password");
+    assert_eq!(call(addr, &b, "os_login_status").code(), Some("locked"));
+    assert_eq!(unlock(SAM_PW).status, 200);
+    assert_eq!(call(addr, &b, "os_login_status").status, 200);
+    assert_eq!(ws_call(&mut ws, 2, "os_login_status")["value"]["user"].as_str(), Some("sam"));
+}
+
+#[test]
+fn sign_out_and_removing_the_person_close_their_sockets() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    // Sign-out: the row goes, the socket closes, the cookie no longer works.
+    let owner = sign_in(addr, "owner", OWNER_PW);
+    let mut ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", owner.sid)), origin(addr)]).unwrap();
+    let out = send(addr, "POST", "/v1/logout", &owner.headers(addr), Some(&json!({})));
+    assert_eq!(out.status, 200);
+    assert!(out.header("Set-Cookie").unwrap().contains("Max-Age=0"));
+    assert!(closes_within(&mut ws, Duration::from_secs(5)), "a signed-out session's socket closes");
+    assert_eq!(call(addr, &owner, "os_login_status").code(), Some("sign_in"));
+
+    // Removal: the owner removes sam; sam's socket closes and the cookie no longer works.
+    let owner = sign_in(addr, "owner", OWNER_PW);
+    let sam = sign_in(addr, "sam", SAM_PW);
+    let mut ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", sam.sid)), origin(addr)]).unwrap();
+    assert_eq!(ws_call(&mut ws, 1, "os_login_status")["value"]["user"].as_str(), Some("sam"));
+    let r = send(addr, "POST", "/v1/call", &owner.headers(addr), Some(&json!({"cmd": "os_users_remove", "args": {"id": "sam"}})));
+    assert_eq!(r.status, 200, "{}", r.raw);
+    assert!(closes_within(&mut ws, Duration::from_secs(5)), "a removed person's socket closes");
+    assert_eq!(call(addr, &sam, "os_login_status").code(), Some("sign_in"));
+    // Added again under the same id: a new person, the old cookie still does not sign them in.
+    battalion_host::usermgmt::add(&paths, "sam", "Sam", "user", 99).unwrap();
+    assert_eq!(call(addr, &sam, "os_login_status").code(), Some("sign_in"));
+}
+
+#[test]
+fn a_session_ends_after_its_idle_time() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), WebSettings { session_idle_ms: 1_500, ..loopback() }, true).unwrap();
+    let addr = gw.addr();
+    let b = sign_in(addr, "sam", SAM_PW);
+    assert_eq!(call(addr, &b, "os_login_status").status, 200);
+    std::thread::sleep(Duration::from_millis(2_000));
+    assert_eq!(call(addr, &b, "os_login_status").code(), Some("sign_in"));
+    let s = send(addr, "GET", "/v1/session", &b.headers(addr), None);
+    assert_eq!(s.body["value"]["signedIn"], json!(false));
+}
+
+/// A redirect provider for the test: `start` sends the browser to an identity page with the state; `finish` reads `user` from
+/// the callback's query.
+struct FakeIdp;
+impl RedirectSignIn for FakeIdp {
+    fn id(&self) -> &str {
+        "test-idp"
+    }
+    fn start(&self, state: &str, callback: &str) -> Result<String, String> {
+        Ok(format!("https://idp.example/auth?state={state}&cb={callback}"))
+    }
+    fn finish(&self, query: &str, _callback: &str) -> Result<String, String> {
+        query.split('&').find_map(|kv| kv.strip_prefix("user=")).map(str::to_string).ok_or_else(|| "no user".into())
+    }
+}
+
+#[test]
+fn redirect_sign_in_routes_dispatch_by_provider_id() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start_with(shell_on(&paths), loopback(), Options { sign_in: true, redirects: vec![Arc::new(FakeIdp)] }).unwrap();
+    let addr = gw.addr();
+    assert_eq!(send(addr, "GET", "/v1/auth/password/start", &[], None).code(), Some("not_available"), "password signs in by /v1/login");
+    assert_eq!(send(addr, "GET", "/v1/auth/nope/start", &[], None).status, 404);
+    let s = send(addr, "GET", "/v1/session", &[], None);
+    assert!(s.body["value"]["providers"].as_array().unwrap().contains(&json!("test-idp")), "{}", s.raw);
+    assert!(!s.body["value"]["providers"].as_array().unwrap().contains(&json!("auto")));
+
+    let start = send(addr, "GET", "/v1/auth/test-idp/start", &[], None);
+    assert_eq!(start.status, 302, "{}", start.raw);
+    let loc = start.header("Location").unwrap();
+    assert!(loc.starts_with("https://idp.example/auth?state=") && loc.contains(&format!("cb=http://{addr}/v1/auth/test-idp/callback")), "{loc}");
+    let state = loc.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
+    // A state never handed out: refused.
+    assert_eq!(send(addr, "GET", "/v1/auth/test-idp/callback?state=forged&user=sam", &[], None).code(), Some("sign_in_failed"));
+    let back = send(addr, "GET", &format!("/v1/auth/test-idp/callback?state={state}&user=sam"), &[], None);
+    assert_eq!((back.status, back.header("Location").as_deref()), (302, Some("/")), "{}", back.raw);
+    let b = Browser { sid: back.cookie().unwrap(), csrf: battalion_server::sessions::csrf_of(&back.cookie().unwrap()) };
+    let c = call(addr, &b, "os_login_status");
+    assert_eq!(c.body["value"]["user"].as_str(), Some("sam"), "{}", c.raw);
+    // The state is used once.
+    assert_eq!(send(addr, "GET", &format!("/v1/auth/test-idp/callback?state={state}&user=sam"), &[], None).code(), Some("sign_in_failed"));
+}

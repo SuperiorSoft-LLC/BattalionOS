@@ -9,11 +9,13 @@
 //!   before that call's answer.
 //! - **Resume.** `GET /v1/ws?since=<seq>` first sends the kept events after `seq` (the log keeps the newest `caps.maxEvents`); with
 //!   no `since` the socket starts at the current `seq`. A `since` past the log's newest (the server restarted) starts at the newest.
+//! - **WEB-3, a signed-in socket.** Each call is checked when it arrives ([`socket_ctx`]: the session alive, not locked, its
+//!   person still in the registry). The socket closes when its session is signed out, ends, or its person is removed: at once
+//!   on a sign-out or a removal seen by any request, else within `web.revalidateMs` (the socket's own check).
 
-use crate::gateway::{answer, parse_call, run_call, Shared};
+use crate::gateway::{answer, parse_call, run_call, socket_ctx, Shared, Who};
 use crate::http::{Reply, Request};
 use battalion_host::shell::{access, ShellError};
-use battalion_host::Transport;
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::net::TcpStream;
@@ -25,7 +27,7 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 /// Answer the upgrade of `req` and serve the socket until it closes.
-pub(crate) fn upgrade(mut stream: TcpStream, req: Request, shared: Arc<Shared>, transport: Transport) {
+pub(crate) fn upgrade(mut stream: TcpStream, req: Request, shared: Arc<Shared>, who: Who) {
     let wants = req.header("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"))
         && req.header("connection").is_some_and(|c| c.split(',').any(|t| t.trim().eq_ignore_ascii_case("upgrade")))
         && req.header("sec-websocket-version") == Some("13");
@@ -52,14 +54,34 @@ pub(crate) fn upgrade(mut stream: TcpStream, req: Request, shared: Arc<Shared>, 
     let _ = stream.set_read_timeout(Some(Duration::from_millis(s.poll_ms.max(1))));
     let cfg = WebSocketConfig::default().max_message_size(Some(s.max_frame_bytes)).max_frame_size(Some(s.max_frame_bytes));
     let ws = WebSocket::from_partially_read(stream, req.rest, Role::Server, Some(cfg));
-    serve(ws, shared, transport, since);
+    serve(ws, shared, who, since);
 }
 
 fn timed_out(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
-fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, transport: Transport, since: Option<u64>) {
+/// Close the socket: a close frame, then the end.
+fn close(ws: &mut WebSocket<TcpStream>) {
+    let _ = ws.close(None);
+    let _ = ws.flush();
+}
+
+/// Does a signed-in socket still speak for a live session of a person in the registry? (Login off: always.)
+fn still_signed_in(shared: &Shared, who: &Who) -> bool {
+    let Who::Session { hash, uid, close } = who else { return true };
+    if close.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(row) = shared.sessions.peek_hash(hash, crate::signin::now_ms()) else { return false };
+    if crate::signin::resolve(shared, &row).is_none() {
+        crate::signin::end_user(shared, uid);
+        return false;
+    }
+    true
+}
+
+fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Option<u64>) {
     let events = shared.shell.events().clone();
     let newest = events.seq();
     let mut seq = since.filter(|s| *s <= newest).unwrap_or(newest);
@@ -67,7 +89,21 @@ fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, transport: Transport
     let inflight = Arc::new(AtomicUsize::new(0));
     let ping = Duration::from_millis(shared.settings.ping_ms);
     let mut last_ping = Instant::now();
+    let revalidate = Duration::from_millis(shared.settings.revalidate_ms);
+    let mut last_check = Instant::now();
     loop {
+        // 0. A signed-out or removed session's socket closes: at once when told, else at the next check.
+        if let Who::Session { close: flag, .. } = &who {
+            if flag.load(Ordering::SeqCst) {
+                return close(&mut ws);
+            }
+            if last_check.elapsed() >= revalidate {
+                last_check = Instant::now();
+                if !still_signed_in(&shared, &who) {
+                    return close(&mut ws);
+                }
+            }
+        }
         // 1. The events published since the last round (before the answers: a call's own events go first).
         let (_, evs) = events.since(seq, Duration::ZERO);
         for e in evs {
@@ -92,9 +128,12 @@ fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, transport: Transport
         // 4. The next frame, waiting at most one poll.
         match ws.read() {
             Ok(Message::Text(t)) => {
-                if let Some(a) = take_call(t.as_str(), &shared, transport, &tx, &inflight) {
+                if let Some((a, end)) = take_call(t.as_str(), &shared, &who, &tx, &inflight) {
                     if send(&mut ws, &a).is_err() {
                         return;
+                    }
+                    if end {
+                        return close(&mut ws);
                     }
                 }
             }
@@ -132,26 +171,30 @@ fn with_id(id: Value, r: Result<Value, ShellError>) -> Value {
     a
 }
 
-/// Start the call in text frame `text` on a thread of its own; `Some(answer)` when it is answered at once (not a call, or too
-/// many running).
-fn take_call(text: &str, shared: &Arc<Shared>, transport: Transport, tx: &mpsc::Sender<Value>, inflight: &Arc<AtomicUsize>) -> Option<Value> {
+/// Start the call in text frame `text` on a thread of its own; `Some((answer, close))` when it is answered at once (not a call,
+/// too many running, the session refused it; `close`: the session ended, the socket closes after the answer).
+fn take_call(text: &str, shared: &Arc<Shared>, who: &Who, tx: &mpsc::Sender<Value>, inflight: &Arc<AtomicUsize>) -> Option<(Value, bool)> {
     let v: Value = match serde_json::from_str(text) {
         Ok(v @ Value::Object(_)) => v,
-        _ => return Some(with_id(Value::Null, Err(ShellError::new("bad_frame", "a call is a JSON object {id, cmd, args}")))),
+        _ => return Some((with_id(Value::Null, Err(ShellError::new("bad_frame", "a call is a JSON object {id, cmd, args}"))), false)),
     };
     let id = v.get("id").cloned().unwrap_or(Value::Null);
     let (cmd, args) = match parse_call(&v) {
         Ok(c) => c,
-        Err(e) => return Some(with_id(id, Err(e))),
+        Err(e) => return Some((with_id(id, Err(e)), false)),
+    };
+    let ctx = match socket_ctx(shared, who) {
+        Ok(c) => c,
+        Err(n) => return Some((with_id(id, Err(n.error)), n.close)),
     };
     if inflight.fetch_add(1, Ordering::SeqCst) >= shared.settings.max_calls_per_connection {
         inflight.fetch_sub(1, Ordering::SeqCst);
-        return Some(with_id(id, Err(ShellError::new("busy", "too many calls at once on this connection (web.maxCallsPerConnection)"))));
+        return Some((with_id(id, Err(ShellError::new("busy", "too many calls at once on this connection (web.maxCallsPerConnection)"))), false));
     }
     let spawned = std::thread::Builder::new().name("bos-gateway-call".into()).spawn({
         let (shared, tx, inflight, id) = (shared.clone(), tx.clone(), inflight.clone(), id.clone());
         move || {
-            let out = run_call(&shared, transport, &cmd, args);
+            let out = run_call(&shared, &ctx, &cmd, args);
             inflight.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(with_id(id, out));
         }
@@ -160,7 +203,7 @@ fn take_call(text: &str, shared: &Arc<Shared>, transport: Transport, tx: &mpsc::
         Ok(_) => None,
         Err(_) => {
             inflight.fetch_sub(1, Ordering::SeqCst);
-            Some(with_id(id, Err(ShellError::new("busy", "the server could not start the call"))))
+            Some((with_id(id, Err(ShellError::new("busy", "the server could not start the call"))), false))
         }
     }
 }

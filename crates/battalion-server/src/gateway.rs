@@ -8,33 +8,155 @@
 //!   error}`, events `{event, seq, payload}`.
 //! - `GET` / `HEAD` anything else -> a static file under `web.root` (the shell bundle, WEB-4).
 //!
-//! Who calls: with login off (the only way a start may listen past loopback is login on, [`crate::settings::check_listen`]) every
-//! call runs as the session principal, `auto`-signed at start like the desktop, on label `main`. With login on, `/v1/call` and
-//! `/v1/ws` answer `sign_in` until web sign-in exists (WEB-3): there is no way yet to tell who a browser is.
+//! - WEB-3: the sign-in routes (`/v1/login`, `/v1/logout`, `/v1/session`, `/v1/lock`, `/v1/unlock`, `/v1/setup`,
+//!   `/v1/auth/<provider>/start|callback`): [`crate::signin`].
+//!
+//! Who calls. Every gateway call is [`Transport::Remote`] (doc 3.1), on label `main`.
+//! - **Sign-in required** (login on, or a first-run setup waiting): a call runs as the person of its session (the cookie),
+//!   resolved from the registry again on every call, so a role change applies at once and a removed person's calls end. A POST
+//!   also needs an allowed `Origin` and the session's CSRF header; the socket upgrade needs an allowed `Origin` (the cookie alone
+//!   is never enough). A locked session's calls answer `locked`. The host's own one-session lock does not apply: a server has no
+//!   screen of its own, each browser session has its lock.
+//! - **Login off** (only on loopback, [`crate::settings::check_listen`]): every call runs as the principal the core signed in at
+//!   start, as the desktop does.
 //!
 //! Every request, static files included, must name an allowed `Host` (the loopback names or `web.allowedHosts`: a DNS-rebinding
 //! page names its own) and, if it carries an `Origin`, the same one (a page of another site is refused; a WebSocket has no CORS).
 
 use crate::http::{self, Body, ReadError, Reply, Request};
+use crate::limiter::{Limiter, Rules};
+use crate::sessions::{Limits, Sessions};
 use crate::settings::{check_listen, WebSettings};
+use crate::signin::{self, RedirectSignIn};
 use battalion_host::shell::{access, ShellApi, ShellCtx, ShellError};
 use battalion_host::Transport;
 use serde_json::{json, Value};
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 /// What every connection shares.
 pub(crate) struct Shared {
     pub shell: Arc<ShellApi>,
     pub settings: WebSettings,
-    pub login_on: bool,
+    /// Sign-in required (login on, or a first-run setup waiting), decided at start; it never turns off while serving.
+    gate: bool,
     /// `web.root` resolved (absolute), when set.
     pub root: Option<PathBuf>,
     active: AtomicUsize,
+    pub sessions: Sessions,
+    pub limiter: Limiter,
+    pub conns: Conns,
+    /// `web.publicOrigins` as it is now (the first-run setup adds the first one).
+    origins: RwLock<Vec<String>>,
+    pub setup_lock: Mutex<()>,
+    pub redirects: Vec<Arc<dyn RedirectSignIn>>,
+    /// The redirect sign-ins under way: (state, provider, started at).
+    states: Mutex<Vec<(String, String, u64)>>,
+}
+
+impl Shared {
+    pub fn gate(&self) -> bool {
+        self.gate
+    }
+
+    pub fn setup_pending(&self) -> bool {
+        crate::firstrun::pending(&self.shell.core.paths)
+    }
+
+    pub fn origins(&self) -> Vec<String> {
+        self.origins.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Record `origin` in `web.publicOrigins` (now and in os.json).
+    pub fn add_origin(&self, origin: &str) -> Result<(), String> {
+        let list = {
+            let mut o = self.origins.write().unwrap_or_else(|p| p.into_inner());
+            if !o.iter().any(|x| x.eq_ignore_ascii_case(origin)) {
+                o.push(origin.to_string());
+            }
+            o.clone()
+        };
+        let file = self.shell.core.paths.os_json();
+        let mut doc: Value = battalion_host::store::read_json(&file).map_err(|e| e.to_string())?.unwrap_or_else(|| json!({}));
+        let root = doc.as_object_mut().ok_or("os.json is not an object")?;
+        let web = root.entry("web").or_insert_with(|| json!({}));
+        let web = web.as_object_mut().ok_or("os.json web is not an object")?;
+        web.insert("publicOrigins".into(), json!(list));
+        battalion_host::store::write_json(&file, &doc).map_err(|e| e.to_string())
+    }
+
+    pub fn add_state(&self, state: &str, provider: &str, now: u64) {
+        let mut st = self.states.lock().unwrap_or_else(|p| p.into_inner());
+        st.retain(|(_, _, at)| now.saturating_sub(*at) < self.settings.auth_state_ms);
+        while st.len() >= self.settings.login_track_max.max(1) {
+            st.remove(0);
+        }
+        st.push((state.to_string(), provider.to_string(), now));
+    }
+
+    /// Use redirect state `state` of `provider` (once, within `web.authStateMs`).
+    pub fn take_state(&self, state: &str, provider: &str, now: u64) -> bool {
+        let mut st = self.states.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(i) = st.iter().position(|(s, p, _)| crate::sessions::same(s.as_bytes(), state.as_bytes()) && p == provider) else { return false };
+        let (_, _, at) = st.remove(i);
+        now.saturating_sub(at) < self.settings.auth_state_ms
+    }
+}
+
+/// The open sockets of signed-in sessions, so a sign-out or a removed person closes them.
+#[derive(Default)]
+pub(crate) struct Conns {
+    next: AtomicU64,
+    list: Mutex<Vec<Open>>,
+}
+
+/// One open socket: its id, its session's hash, its person, the flag that tells it to close.
+struct Open {
+    id: u64,
+    hash: String,
+    uid: String,
+    close: Arc<AtomicBool>,
+}
+
+impl Conns {
+    /// A socket of session `hash` (person `uid`): its id and the flag that tells it to close.
+    pub fn register(&self, hash: &str, uid: &str) -> (u64, Arc<AtomicBool>) {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let flag = Arc::new(AtomicBool::new(false));
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).push(Open { id, hash: hash.to_string(), uid: uid.to_string(), close: flag.clone() });
+        (id, flag)
+    }
+    pub fn unregister(&self, id: u64) {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).retain(|o| o.id != id);
+    }
+    pub fn close_hash(&self, hash: &str) {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.hash == hash).for_each(|o| o.close.store(true, Ordering::SeqCst));
+    }
+    pub fn close_user(&self, uid: &str) {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.uid == uid).for_each(|o| o.close.store(true, Ordering::SeqCst));
+    }
+}
+
+/// Who a socket speaks for.
+#[derive(Clone)]
+pub(crate) enum Who {
+    /// Login off: the principal the core signed in at start.
+    Start,
+    /// A signed-in session (its hash; the socket never holds the id).
+    Session { hash: String, uid: String, close: Arc<AtomicBool> },
+}
+
+/// What a gateway is started with besides the shell and the settings.
+#[derive(Default)]
+pub struct Options {
+    /// Sign-in required. [`Gateway::start`] sets it from login and a waiting first-run setup.
+    pub sign_in: bool,
+    /// Redirect sign-ins, by id (none ship: the password provider signs in with `/v1/login`).
+    pub redirects: Vec<Arc<dyn RedirectSignIn>>,
 }
 
 /// A running gateway. Dropping it stops accepting (open WebSockets end with their peer).
@@ -47,8 +169,16 @@ pub struct Gateway {
 impl Gateway {
     /// Listen on `settings.listen` and serve `shell`. Refused (`InvalidInput`) when the address is not loopback and login is off.
     /// `home`: what a relative `web.root` is under.
+    /// WEB-3: a first-run setup waiting ([`crate::firstrun`]) requires sign-in as login on does.
     pub fn start(shell: Arc<ShellApi>, settings: WebSettings, login_on: bool) -> io::Result<Gateway> {
-        let want = check_listen(&settings.listen, login_on).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let sign_in = login_on || crate::firstrun::pending(&shell.core.paths);
+        Gateway::start_with(shell, settings, Options { sign_in, ..Options::default() })
+    }
+
+    /// [`Gateway::start`] with the options given.
+    pub fn start_with(shell: Arc<ShellApi>, settings: WebSettings, opts: Options) -> io::Result<Gateway> {
+        let gate = opts.sign_in;
+        let want = check_listen(&settings.listen, gate).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let listener = TcpListener::bind(want)?;
         let addr = listener.local_addr()?;
         let root = (!settings.root.trim().is_empty()).then(|| {
@@ -56,7 +186,28 @@ impl Gateway {
             let r = if r.is_absolute() { r } else { shell.core.paths.root().join(r) };
             r.canonicalize().unwrap_or(r)
         });
-        let shared = Arc::new(Shared { shell, settings, login_on, root, active: AtomicUsize::new(0) });
+        if gate {
+            // Each browser session has its own lock; the host's one-session lock (set at a login-on start) is for a screen.
+            access::set_shell_locked(false);
+            battalion_host::auth::warm_uniform();
+        }
+        let sessions = Sessions::open(Some(shell.core.paths.state_dir().join("web-sessions.json")), Limits::of(&settings));
+        let limiter = Limiter::new(Rules::of(&settings));
+        let origins = RwLock::new(settings.public_origins.clone());
+        let shared = Arc::new(Shared {
+            shell,
+            settings,
+            gate,
+            root,
+            active: AtomicUsize::new(0),
+            sessions,
+            limiter,
+            conns: Conns::default(),
+            origins,
+            setup_lock: Mutex::new(()),
+            redirects: opts.redirects,
+            states: Mutex::new(Vec::new()),
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
         let thread = std::thread::Builder::new().name("bos-gateway".into()).spawn(move || accept(listener, shared, st))?;
@@ -129,22 +280,38 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
     if let Err(r) = check_caller(&req, s) {
         return finish(&mut stream, r, head_only);
     }
-    let peer_local = stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    let transport = if peer_local { Transport::Local } else { Transport::Remote };
+    let ip = signin::client_ip(&req, stream.peer_addr().ok().map(|a| a.ip()), &shared);
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/health") => finish(&mut stream, Reply::json(http::OK, &json!({"ok": true, "value": {"status": "ok", "seq": shared.shell.events().seq()}})), false),
         ("POST", "/v1/call") => {
-            let r = call_route(&mut stream, &req, &shared, transport);
+            let r = call_route(&mut stream, &req, &shared);
             finish(&mut stream, r, false)
         }
-        ("GET", "/v1/ws") => {
-            if shared.login_on {
-                return finish(&mut stream, sign_in_needed(), false);
-            }
-            crate::ws::upgrade(stream, req, shared.clone(), transport)
+        ("GET", "/v1/ws") => ws_route(stream, req, &shared),
+        ("GET", "/v1/session") => finish(&mut stream, signin::session(&req, &shared), false),
+        ("POST", "/v1/logout") => finish(&mut stream, signin::logout(&req, &shared), false),
+        ("POST", "/v1/lock") => finish(&mut stream, signin::lock(&req, &shared), false),
+        ("POST", route @ ("/v1/login" | "/v1/unlock" | "/v1/setup")) => {
+            let r = match read_json(&mut stream, &req, &shared) {
+                Ok(body) => match route {
+                    "/v1/login" => signin::login(&req, &body, &ip, &shared),
+                    "/v1/unlock" => signin::unlock(&req, &body, &ip, &shared),
+                    _ => signin::setup(&req, &body, &ip, &shared),
+                },
+                Err(r) => r,
+            };
+            finish(&mut stream, r, false)
+        }
+        ("GET", p) if p.starts_with("/v1/auth/") => {
+            let mut parts = p["/v1/auth/".len()..].split('/');
+            let r = match (parts.next(), parts.next(), parts.next()) {
+                (Some(id), Some(step), None) if !id.is_empty() => signin::redirect_route(&req, id, step, &shared),
+                _ => Reply::error("not_found", format!("{p} is not a route")),
+            };
+            finish(&mut stream, r, false)
         }
         (_, p) if p == "/v1" || p.starts_with("/v1/") => {
-            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws");
+            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
             let r = if known { Reply::error("method_not_allowed", format!("{} is not served on {p}", req.method)) } else { Reply::error("not_found", format!("{p} is not a route")) };
             finish(&mut stream, r, head_only)
         }
@@ -160,8 +327,34 @@ fn finish(stream: &mut TcpStream, r: Reply, head_only: bool) {
     let _ = r.write(stream, head_only);
 }
 
-fn sign_in_needed() -> Reply {
-    Reply::error("sign_in", "login is on, and web sign-in is not available on this server yet")
+/// `GET /v1/ws`: login off, the start's principal; sign-in required, a session (the cookie) from an allowed origin.
+fn ws_route(mut stream: TcpStream, req: Request, shared: &Arc<Shared>) {
+    if !shared.gate {
+        return crate::ws::upgrade(stream, req, shared.clone(), Who::Start);
+    }
+    let s = match signin::signed(&req, shared) {
+        Ok(s) => s,
+        Err(r) => return finish(&mut stream, r, false),
+    };
+    if let Err(r) = signin::origin_allowed(&req, shared) {
+        return finish(&mut stream, r, false);
+    }
+    let (id, close) = shared.conns.register(&s.row.hash, &s.row.uid);
+    crate::ws::upgrade(stream, req, shared.clone(), Who::Session { hash: s.row.hash.clone(), uid: s.row.uid.clone(), close });
+    shared.conns.unregister(id);
+}
+
+/// A JSON body (`application/json`: a cross-site form cannot send one without a CORS preflight).
+fn read_json(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Result<Value, Reply> {
+    if !req.header("content-type").is_some_and(|c| c.to_ascii_lowercase().starts_with("application/json")) {
+        return Err(Reply::error("unsupported_media_type", "send the body as application/json"));
+    }
+    let body = match http::read_body(stream, req, &shared.settings) {
+        Ok(b) => b,
+        Err(ReadError::Answer(r)) => return Err(r),
+        Err(ReadError::Gone) => return Err(Reply::error("bad_request", "the body ended early")),
+    };
+    serde_json::from_slice(&body).map_err(|_| Reply::error("bad_request", "the body is not JSON"))
 }
 
 /// The `Host` must be one this server answers to (a DNS-rebinding page names its own); an `Origin`, if sent, must be this same
@@ -187,15 +380,36 @@ pub(crate) fn host_allowed(host: &str, s: &WebSettings) -> bool {
     matches!(name.as_str(), "localhost" | "127.0.0.1" | "[::1]") || s.allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(&name))
 }
 
-/// The caller of a gateway call: the session principal on label `main` (see the module doc), over `transport`.
-pub(crate) fn ctx(shared: &Shared, transport: Transport) -> ShellCtx {
-    ShellCtx { principal: shared.shell.core.principal(), label: access::MAIN.to_string(), transport }
+/// A call's context on label `main`, over [`Transport::Remote`], for `principal`.
+fn ctx_of(principal: battalion_host::Principal) -> ShellCtx {
+    ShellCtx { principal, label: access::MAIN.to_string(), transport: Transport::Remote }
+}
+
+/// Why a socket's call is not run: the answer, and whether the socket then closes (the session ended).
+pub(crate) struct NotRun {
+    pub error: ShellError,
+    pub close: bool,
+}
+
+/// The context of a call on a socket that speaks for `who`, checked now: the session still alive (counted as a request), not
+/// locked, its person still in the registry (else their sessions end).
+pub(crate) fn socket_ctx(shared: &Shared, who: &Who) -> Result<ShellCtx, NotRun> {
+    let Who::Session { hash, .. } = who else { return Ok(ctx_of(shared.shell.core.principal())) };
+    let ended = || NotRun { error: ShellError::new("sign_in", "the session ended; sign in again"), close: true };
+    let row = shared.sessions.touch_hash(hash, signin::now_ms()).ok_or_else(ended)?;
+    let Some(p) = signin::resolve(shared, &row) else {
+        signin::end_user(shared, &row.uid);
+        return Err(ended());
+    };
+    if row.locked {
+        return Err(NotRun { error: ShellError::new("locked", "the session is locked; unlock it with the password (POST /v1/unlock)"), close: false });
+    }
+    Ok(ctx_of(p))
 }
 
 /// Run one call through the shell table. A body that panics answers `failed`, never its panic text.
-pub(crate) fn run_call(shared: &Shared, transport: Transport, cmd: &str, args: Value) -> Result<Value, ShellError> {
-    let c = ctx(shared, transport);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.shell.call(&c, cmd, args))).unwrap_or_else(|_| Err(ShellError::new("failed", format!("'{cmd}' failed inside the OS"))))
+pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, cmd: &str, args: Value) -> Result<Value, ShellError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.shell.call(ctx, cmd, args))).unwrap_or_else(|_| Err(ShellError::new("failed", format!("'{cmd}' failed inside the OS"))))
 }
 
 /// A call frame's `{cmd, args}`, or why it is not one.
@@ -212,28 +426,29 @@ pub(crate) fn answer(r: Result<Value, ShellError>) -> Value {
     }
 }
 
-fn call_route(stream: &mut TcpStream, req: &Request, shared: &Shared, transport: Transport) -> Reply {
-    if shared.login_on {
-        return sign_in_needed();
-    }
-    // A JSON content type: a cross-site form post cannot send one without a CORS preflight (the Origin check stops it anyway).
-    if !req.header("content-type").is_some_and(|c| c.to_ascii_lowercase().starts_with("application/json")) {
-        return Reply::error("unsupported_media_type", "send the call as application/json");
-    }
-    let body = match http::read_body(stream, req, &shared.settings) {
-        Ok(b) => b,
-        Err(ReadError::Answer(r)) => return r,
-        Err(ReadError::Gone) => return Reply::error("bad_request", "the body ended early"),
+fn call_route(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
+    let ctx = if shared.gate {
+        // Signed in, an allowed origin, the CSRF token; then the lock.
+        let s = match signin::signed_post(req, shared) {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        if s.row.locked {
+            return Reply::error("locked", "the session is locked; unlock it with the password (POST /v1/unlock)");
+        }
+        ctx_of(s.who)
+    } else {
+        ctx_of(shared.shell.core.principal())
     };
-    let v: Value = match serde_json::from_slice(&body) {
+    let v = match read_json(stream, req, shared) {
         Ok(v) => v,
-        Err(_) => return Reply::error("bad_request", "the body is not JSON"),
+        Err(r) => return r,
     };
     let (cmd, args) = match parse_call(&v) {
         Ok(c) => c,
         Err(e) => return Reply::error(&e.code, e.message),
     };
-    let out = run_call(shared, transport, &cmd, args);
+    let out = run_call(shared, &ctx, &cmd, args);
     let status = match &out {
         Ok(_) => http::OK,
         Err(e) => http::status_of(&e.code),
@@ -257,7 +472,7 @@ fn static_file(shared: &Shared, path: &str) -> Reply {
         return not_found();
     }
     match std::fs::File::open(&file).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
-        Ok((f, len)) => Reply { status: http::OK, content_type: http::content_type(&file), body: Body::File(f, len) },
+        Ok((f, len)) => Reply { status: http::OK, content_type: http::content_type(&file), body: Body::File(f, len), headers: Vec::new() },
         Err(_) => not_found(),
     }
 }

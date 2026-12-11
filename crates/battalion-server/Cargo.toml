@@ -18,6 +18,11 @@ serde_json.workspace = true
 httparse = "1"
 # WEB-2: the /v1/ws frames on a std TcpStream (sync, one thread per connection, the gateway does the HTTP upgrade itself).
 tungstenite = "0.29"
+# WEB-3: session ids and CSRF tokens (the same crates battalion-host already uses).
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

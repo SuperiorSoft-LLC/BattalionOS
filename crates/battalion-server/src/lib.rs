@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! WEB-2: `bos-server`, the OS core with no window. It starts the core through the same sequence the desktop uses
 //! (`battalion_host::shell::boot`) and serves the shell's command table and events over HTTP and one WebSocket ([`gateway`]).
-//! Design: `docs/web-version.md` sections 2 and 8 (WEB-2), the `/v1` wire contract in 9.1.
+//! Design: `docs/web-version.md` sections 2 and 8 (WEB-2), the `/v1` wire contract in 9.1, web sign-in in 3 (WEB-3).
 
+pub mod firstrun;
 pub mod gateway;
 pub mod http;
+pub mod limiter;
+pub mod sessions;
 pub mod settings;
+pub mod signin;
 mod ws;
 
-pub use gateway::Gateway;
+pub use gateway::{Gateway, Options};
+pub use signin::RedirectSignIn;
 pub use settings::{check_listen, login_on, WebSettings};
 
 /// This build's version: `BOS_VERSION` when the build stamps one, else the crate's.

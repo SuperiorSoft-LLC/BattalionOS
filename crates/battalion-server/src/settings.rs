@@ -35,6 +35,37 @@ pub struct WebSettings {
     pub poll_ms: u64,
     /// How often a WebSocket pings its peer (a dead peer is found by the failed write).
     pub ping_ms: u64,
+    // ---- WEB-3: web sign-in (doc 3.3, 3.5) ----
+    /// The origins (`https://os.example`) a browser page may sign in, post and open the socket from. Empty: the origin must be
+    /// this server's own host (before the first-run setup records the first entry).
+    pub public_origins: Vec<String>,
+    /// `Secure` on the session cookie: `auto` (unless the host is a loopback name), `always` or `never`.
+    pub cookie_secure: String,
+    /// A session ends after this long without a request.
+    pub session_idle_ms: u64,
+    /// A session ends this long after its sign-in, however busy.
+    pub session_max_ms: u64,
+    /// The most sessions kept; a sign-in past it ends the least recently used one.
+    pub max_sessions: usize,
+    /// Random bytes in a session id (and in a first-run setup token).
+    pub token_bytes: usize,
+    /// Failed sign-ins one (client address, user) may make per `loginWindowMs` before it waits.
+    pub login_max_per_min: u32,
+    /// The window `loginMaxPerMin` counts in.
+    pub login_window_ms: u64,
+    /// The first wait after the limit; it doubles with each further failure, up to `loginBackoffMaxMs`.
+    pub login_backoff_ms: u64,
+    pub login_backoff_max_ms: u64,
+    /// The most (client address, user) pairs the limiter tracks; the oldest is forgotten past it.
+    pub login_track_max: usize,
+    /// How often an open socket checks its person is still in the registry with the same rights (removed: the socket closes).
+    pub revalidate_ms: u64,
+    /// How long a redirect sign-in (`/v1/auth/<provider>/start` to `.../callback`) may take.
+    pub auth_state_ms: u64,
+    /// Addresses of proxies whose `X-Forwarded-For` names the client (doc 3.4). Empty: the socket's address is the client's.
+    pub trusted_proxies: Vec<String>,
+    /// First run (doc 3.5): on a home whose owner has no sign-in method, write a one-time setup token and wait for it.
+    pub first_run_setup: bool,
 }
 
 impl Default for WebSettings {
@@ -54,6 +85,21 @@ impl Default for WebSettings {
             write_timeout_ms: 10_000,
             poll_ms: 50,
             ping_ms: 30_000,
+            public_origins: Vec::new(),
+            cookie_secure: "auto".into(),
+            session_idle_ms: 12 * 60 * 60 * 1000,
+            session_max_ms: 7 * 24 * 60 * 60 * 1000,
+            max_sessions: 1024,
+            token_bytes: 32,
+            login_max_per_min: 5,
+            login_window_ms: 60_000,
+            login_backoff_ms: 1_000,
+            login_backoff_max_ms: 15 * 60 * 1000,
+            login_track_max: 4096,
+            revalidate_ms: 1_000,
+            auth_state_ms: 10 * 60 * 1000,
+            trusted_proxies: Vec::new(),
+            first_run_setup: false,
         }
         // limits:end
     }

@@ -325,6 +325,64 @@ pub fn sign_in(paths: &SystemPaths, providers: &Providers, uid: &UserId, provide
     Principal::of(&users, &roles, uid, provider).map_err(AuthError::SignIn)
 }
 
+/// WEB-3: a password hash nobody can match, made once with the same argon2 cost as a real one. [`sign_in_uniform`] verifies
+/// against it when there is no real hash to check (an unknown user, a person with no password), so every refusal costs the same.
+fn dummy_hash() -> &'static str {
+    static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DUMMY.get_or_init(|| {
+        use argon2::password_hash::{PasswordHasher, SaltString};
+        let mut bytes = [0u8; 32];
+        let _ = getrandom::getrandom(&mut bytes);
+        let salt = SaltString::encode_b64(&bytes[..16]).ok();
+        salt.and_then(|s| argon2::Argon2::default().hash_password(&bytes[16..], &s).ok().map(|h| h.to_string())).unwrap_or_default()
+    })
+}
+
+/// WEB-3: make the dummy hash now (a server's start), so the first refusal costs no more than the next.
+pub fn warm_uniform() {
+    let _ = dummy_hash();
+}
+
+fn burn_dummy(credential: &Credential) {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    let pw = match credential {
+        Credential::Secret(s) => s.as_bytes(),
+        _ => b"".as_slice(),
+    };
+    if let Ok(h) = PasswordHash::new(dummy_hash()) {
+        let _ = argon2::Argon2::default().verify_password(pw, &h);
+    }
+}
+
+/// WEB-3: sign-in for a client that may learn nothing about who exists (a browser over the network). `user` is the id as typed.
+/// An id that is not valid, an unknown user, a person without a `provider` method, a wrong credential and a person who may not
+/// sign in (a guest while guests are off) all answer the same [`AuthError::Wrong`], and each costs one password verification
+/// (against [`dummy_hash`] when there is nothing real to check). `auto` keeps its own rules (local only, login off). A registry
+/// that cannot be read is the OS's fault and says so.
+pub fn sign_in_uniform(paths: &SystemPaths, providers: &Providers, user: &str, provider: &str, credential: &Credential, transport: Transport) -> Result<Principal, AuthError> {
+    let p = providers.get(provider)?;
+    if provider == AUTO {
+        let uid = UserId::new(user).map_err(|_| AuthError::Wrong)?;
+        return sign_in(paths, providers, &uid, AUTO, credential, transport);
+    }
+    let (users, roles) = load(paths)?;
+    let enrolled = UserId::new(user).ok().filter(|uid| users.users.iter().any(|r| r.id == uid.as_str() && r.auth.iter().any(|m| m.provider == provider)) && p.enrolled(paths, uid));
+    let Some(uid) = enrolled else {
+        burn_dummy(credential);
+        return Err(AuthError::Wrong);
+    };
+    match p.verify(&Ctx { paths, users: &users, transport }, &uid, credential) {
+        Ok(()) => Principal::of(&users, &roles, &uid, provider).map_err(|_| AuthError::Wrong),
+        Err(AuthError::Store(e)) => {
+            // A damaged hash file: the log says which, the client hears only "did not match".
+            crate::oslog::line(format!("sign-in: {e}"));
+            Err(AuthError::Wrong)
+        }
+        // Another kind of credential, a wrong one: the same answer as an unknown user.
+        Err(_) => Err(AuthError::Wrong),
+    }
+}
+
 /// UR-FIX-1: sign a guest in with no password. Only on a local transport and only while `login.guestEnabled` is on (doc 8.3, the
 /// same rule as `auto`); the record's role must be `guest`. Anyone else must use a real method.
 pub fn sign_in_guest(paths: &SystemPaths, uid: &UserId, transport: Transport) -> Result<Principal, AuthError> {
@@ -641,6 +699,45 @@ mod tests {
         assert!(!p.auth_password_file(&owner()).exists());
         assert!(users(&p).users[0].auth.is_empty());
         assert_eq!(methods(&p, &ps, &users(&p), &owner()), Vec::<String>::new());
+    }
+
+    /// WEB-3: one answer for every refusal, so a client cannot tell who exists.
+    #[test]
+    fn uniform_sign_in_says_nothing_about_who_exists() {
+        let (_d, p) = home("uniform");
+        let ps = Providers::shipped();
+        migrated(&p);
+        enroll(&p, &ps, &sam(), PASSWORD, &pw("sam-secret-1")).unwrap();
+        let r = Transport::Remote;
+        assert_eq!(sign_in_uniform(&p, &ps, "sam", PASSWORD, &pw("sam-secret-1"), r).unwrap().uid, sam());
+        for (user, cred) in [("sam", pw("wrong-one-1")), ("nobody", pw("sam-secret-1")), ("owner", pw("sam-secret-1")), ("Not An Id!", pw("x")), ("sam", Credential::None)] {
+            assert_eq!(sign_in_uniform(&p, &ps, user, PASSWORD, &cred, r).unwrap_err(), AuthError::Wrong, "{user}");
+        }
+        // auto keeps its own rule: never over the network.
+        assert_eq!(sign_in_uniform(&p, &ps, "owner", AUTO, &Credential::None, r).unwrap_err(), AuthError::SignIn(SignInError::NotLocal));
+    }
+
+    /// WEB-3: an unknown user costs a password verification too (the dummy hash), so it is not answered faster than a wrong
+    /// password. The bound is loose (a third), enough to catch a skipped verification, which is hundreds of times faster.
+    #[test]
+    fn an_unknown_user_takes_as_long_as_a_wrong_password() {
+        let (_d, p) = home("timing");
+        let ps = Providers::shipped();
+        migrated(&p);
+        enroll(&p, &ps, &sam(), PASSWORD, &pw("sam-secret-1")).unwrap();
+        warm_uniform();
+        let time = |user: &str| {
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                let _ = sign_in_uniform(&p, &ps, user, PASSWORD, &pw("wrong-one-1"), Transport::Remote);
+                best = best.min(t.elapsed());
+            }
+            best
+        };
+        let (wrong, unknown) = (time("sam"), time("nobody"));
+        assert!(unknown * 3 >= wrong, "unknown {unknown:?} vs wrong {wrong:?}");
+        assert!(wrong * 3 >= unknown, "unknown {unknown:?} vs wrong {wrong:?}");
     }
 
     #[test]

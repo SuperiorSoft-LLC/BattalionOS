@@ -99,6 +99,8 @@ pub struct Reply {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Body,
+    /// More headers (WEB-3: `Set-Cookie`, `Location`, `Retry-After`).
+    pub headers: Vec<(&'static str, String)>,
 }
 
 pub enum Body {
@@ -108,7 +110,20 @@ pub enum Body {
 
 impl Reply {
     pub fn json(status: u16, v: &Value) -> Reply {
-        Reply { status, content_type: "application/json", body: Body::Bytes(v.to_string().into_bytes()) }
+        Reply { status, content_type: "application/json", body: Body::Bytes(v.to_string().into_bytes()), headers: Vec::new() }
+    }
+
+    /// WEB-3: send the browser to `location` (a redirect sign-in).
+    pub fn redirect(location: &str) -> Reply {
+        Reply { status: FOUND, content_type: "text/plain; charset=utf-8", body: Body::Bytes(Vec::new()), headers: vec![("Location", location.to_string())] }
+    }
+
+    /// The same answer with one more header. A value holding a line break is dropped (no header injection).
+    pub fn with_header(mut self, name: &'static str, value: String) -> Reply {
+        if !value.contains(['\r', '\n']) {
+            self.headers.push((name, value));
+        }
+        self
     }
 
     /// The `/v1` error shape `{ok: false, code, error}`, with the status [`status_of`] gives the code.
@@ -122,8 +137,9 @@ impl Reply {
             Body::Bytes(b) => b.len() as u64,
             Body::File(_, n) => *n,
         };
+        let extra: String = self.headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
         let head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n{extra}Connection: close\r\n\r\n",
             self.status,
             reason(self.status),
             self.content_type
@@ -144,6 +160,8 @@ impl Reply {
 // status:begin
 /// The status of an answer that is not an error.
 pub const OK: u16 = 200;
+/// A redirect (WEB-3's redirect sign-in).
+pub const FOUND: u16 = 302;
 // status:end
 
 /// The HTTP status of a `/v1` error code: the request's fault (4xx), the state of things (409), or the OS's (500). The shell's
@@ -152,13 +170,14 @@ pub fn status_of(code: &str) -> u16 {
     // status:begin
     match code {
         "bad_args" | "bad_request" | "bad_frame" => 400,
-        "sign_in" => 401,
-        "denied" | "origin" | "host" => 403,
+        "sign_in" | "sign_in_failed" => 401,
+        "denied" | "origin" | "host" | "csrf" => 403,
         "unknown_command" | "not_found" => 404,
         "method_not_allowed" => 405,
         "length_required" => 411,
         "too_large" => 413,
         "unsupported_media_type" => 415,
+        "rate_limited" => 429,
         "failed" => 500,
         "busy" => 503,
         _ => 409, // locked, not_available, ...: the state of things, not the request
@@ -171,6 +190,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         101 => "Switching Protocols",
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -180,6 +200,7 @@ fn reason(status: u16) -> &'static str {
         411 => "Length Required",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
