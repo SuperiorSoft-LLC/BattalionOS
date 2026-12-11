@@ -262,3 +262,132 @@ fn a_state_over_the_cap_is_not_written() {
     drop(s);
     assert!(!f.exists());
 }
+
+// ---- MOD-OPENWITH-1 ----
+mod openwith_tests {
+    use super::super::openwith::OpenWith;
+    use super::super::{openwith_slot, Module, ModuleSettings, Slot, SwapError};
+    use crate::caps::{Caller, CapError};
+    use crate::Paths;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    fn apps() -> Value {
+        json!([
+            {"id": "notes", "name": "Notes", "ui": true, "fileTypes": [{"label": "Markdown", "extensions": ["md"]}]},
+            {"id": "viewer", "name": "Viewer", "ui": true, "fileTypes": [{"label": "Text", "mime": ["text/*"]}]},
+            {"id": "nopage", "name": "No page", "ui": false, "fileTypes": [{"label": "Markdown", "extensions": ["md"]}]},
+        ])
+    }
+    fn os() -> Caller {
+        Caller { id: "os".into(), permissions: vec!["os.openwith".into()] }
+    }
+    fn home() -> (tempfile::TempDir, Paths) {
+        let d = tempfile::tempdir().unwrap();
+        let p = Paths::new(d.path().join("home"));
+        p.ensure().unwrap();
+        (d, p)
+    }
+    fn quick() -> ModuleSettings {
+        ModuleSettings { state_write_ms: 0, max_errors: 2, ..ModuleSettings::default() }
+    }
+
+    #[test]
+    fn the_module_serves_decide_defaults_and_set() {
+        let (_d, p) = home();
+        let s = openwith_slot(&p);
+        let c = os();
+        // two candidates (the app without a page is left out): the chooser, even for a known type
+        let r = s.call(&c, "openwith.decide", &json!({"ext": "md", "apps": apps()})).unwrap();
+        assert_eq!(r["choose"].as_array().unwrap().len(), 2);
+        assert_eq!(r["choose"][0], json!({"id": "notes", "name": "Notes", "label": "Markdown"}));
+        // a named app that opens the type; one that does not
+        assert_eq!(s.call(&c, "openwith.decide", &json!({"ext": "md", "appId": "viewer", "apps": apps()})).unwrap(), json!({"open": "viewer"}));
+        assert_eq!(s.call(&c, "openwith.decide", &json!({"ext": "png", "appId": "viewer", "apps": apps()})).unwrap_err().code, "no_such_app");
+        assert_eq!(s.call(&c, "openwith.decide", &json!({"ext": "png", "apps": apps()})).unwrap_err().code, "no_app");
+        // a remembered default is used while it is still a candidate
+        s.call(&c, "openwith.set", &json!({"ext": "md", "app": "notes"})).unwrap();
+        assert_eq!(s.call(&c, "openwith.defaults", &json!({})).unwrap(), json!({"md": "notes"}));
+        assert_eq!(s.call(&c, "openwith.decide", &json!({"ext": "md", "apps": apps()})).unwrap(), json!({"open": "notes"}));
+        let gone = json!([{"id": "viewer", "name": "Viewer", "ui": true, "fileTypes": [{"label": "Text", "mime": ["text/*"]}]}]);
+        assert!(s.call(&c, "openwith.decide", &json!({"ext": "md", "apps": gone})).unwrap()["choose"].is_array(), "a default that no longer opens the type is ignored");
+        // bad input
+        assert_eq!(s.call(&c, "openwith.set", &json!({"ext": "../x", "app": "notes"})).unwrap_err().code, "bad_args");
+        assert_eq!(s.call(&c, "openwith.set", &json!({"ext": "md", "app": "Bad Id"})).unwrap_err().code, "bad_args");
+        s.call(&c, "openwith.set", &json!({"ext": "md"})).unwrap();
+        assert_eq!(s.call(&c, "openwith.defaults", &json!({})).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_swap_keeps_the_defaults() {
+        let s = Slot::new("openwith.", None, Arc::new(OpenWith::new("1.0.0")), quick()).unwrap();
+        s.call(&os(), "openwith.set", &json!({"ext": "md", "app": "notes"})).unwrap();
+        s.swap(Arc::new(OpenWith::new("1.1.0"))).unwrap();
+        assert_eq!(s.version(), "1.1.0");
+        assert_eq!(s.call(&os(), "openwith.defaults", &json!({})).unwrap(), json!({"md": "notes"}));
+        assert_eq!(s.call(&os(), "openwith.decide", &json!({"ext": "md", "apps": apps()})).unwrap(), json!({"open": "notes"}));
+    }
+
+    #[test]
+    fn a_restart_keeps_the_defaults() {
+        let (_d, p) = home();
+        {
+            let s = openwith_slot(&p);
+            s.call(&os(), "openwith.set", &json!({"ext": "md", "app": "notes"})).unwrap();
+            s.call(&os(), "openwith.set", &json!({"ext": "png", "app": "viewer"})).unwrap();
+            s.flush();
+        }
+        let again = openwith_slot(&p);
+        assert_eq!(again.call(&os(), "openwith.defaults", &json!({})).unwrap(), json!({"md": "notes", "png": "viewer"}));
+    }
+
+    #[test]
+    fn the_old_defaults_file_is_read_once_then_not_written() {
+        let (_d, p) = home();
+        let old = p.root().join("state/open-with.json");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, r#"{"schema": 1, "defaults": {"md": "notes"}}"#).unwrap();
+        let s = openwith_slot(&p);
+        assert_eq!(s.call(&os(), "openwith.defaults", &json!({})).unwrap(), json!({"md": "notes"}));
+        s.call(&os(), "openwith.set", &json!({"ext": "txt", "app": "viewer"})).unwrap();
+        s.flush();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), r#"{"schema": 1, "defaults": {"md": "notes"}}"#, "the old file is not written any more");
+        drop(s);
+        // a later start reads the new state, not the old file (it is stale now)
+        let again = openwith_slot(&p);
+        assert_eq!(again.call(&os(), "openwith.defaults", &json!({})).unwrap(), json!({"md": "notes", "txt": "viewer"}));
+    }
+
+    /// A version that is healthy at the swap and then fails every call.
+    struct Bad;
+    impl Module for Bad {
+        fn version(&self) -> String { "1.3.0".into() }
+        fn call(&self, _: &Caller, _: &str, _: &Value) -> Result<Value, CapError> { Err(CapError::new("internal", "bad")) }
+        fn import_state(&self, _: &[u8]) -> Result<(), String> { Ok(()) }
+    }
+
+    #[test]
+    fn a_bad_version_rolls_back_with_the_defaults_and_is_not_retried() {
+        let s = Slot::new("openwith.", None, Arc::new(OpenWith::new("1.0.0")), quick()).unwrap();
+        s.call(&os(), "openwith.set", &json!({"ext": "md", "app": "notes"})).unwrap();
+        s.swap(Arc::new(Bad)).unwrap();
+        assert_eq!(s.version(), "1.3.0");
+        for _ in 0..2 {
+            assert!(s.call(&os(), "openwith.defaults", &json!({})).is_err());
+        }
+        assert_eq!(s.version(), "1.0.0", "two errors in the window switch back");
+        assert_eq!(s.call(&os(), "openwith.defaults", &json!({})).unwrap(), json!({"md": "notes"}), "the old version still has the defaults");
+        assert!(matches!(s.swap(Arc::new(Bad)), Err(SwapError::BadVersion(_))));
+    }
+
+    #[test]
+    fn only_the_os_shell_can_reach_it() {
+        let (_d, p) = home();
+        let s = openwith_slot(&p);
+        let cap = super::super::SwapCap(s);
+        let d = crate::caps::Dispatch::new(vec![Arc::new(cap)], crate::caps::Events::new(4));
+        let app = Caller { id: "evil".into(), permissions: vec![] };
+        assert_eq!(d.call(&app, "openwith.set", &json!({"ext": "md", "app": "evil"})).unwrap_err().code, "permission");
+        assert!(d.call(&os(), "openwith.defaults", &json!({})).is_ok());
+    }
+}

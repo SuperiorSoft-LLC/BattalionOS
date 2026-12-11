@@ -6,6 +6,7 @@ use std::path::Path;
 /// (file under `src/`, the Rust path tokens that name THIS module in code).
 const MODULES: &[(&str, &[&str])] = &[
     ("modules/notices.rs", &["modules::notices", "notices::Notices"]),
+    ("modules/openwith.rs", &["modules::openwith", "openwith::OpenWith", "openwith_logic::"]),
     ("armory/pcrepo/noticebus.rs", &["pcrepo::noticebus", "noticebus::"]),
     ("armory/pcnotices.rs", &["pcnotices::"]),
 ];

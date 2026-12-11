@@ -36,33 +36,7 @@ pub fn extension_of(rel: &str) -> Option<String> {
 
 /// The MIME type of an extension, for the common kinds; `None` for the rest (then only `extensions` can match).
 pub fn mime_of(ext: &str) -> Option<&'static str> {
-    Some(match ext {
-        "txt" | "log" => "text/plain",
-        "md" | "markdown" => "text/markdown",
-        "csv" => "text/csv",
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "js" | "mjs" => "text/javascript",
-        "json" => "application/json",
-        "xml" => "application/xml",
-        "yaml" | "yml" => "application/yaml",
-        "toml" => "application/toml",
-        "pdf" => "application/pdf",
-        "zip" => "application/zip",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        _ => return None,
-    })
+    crate::modules::openwith_logic::mime_of(ext)
 }
 
 /// Does `t` cover a file with extension `ext`? By extension, or by its MIME type (`text/plain`, or `text/*`).

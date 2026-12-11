@@ -10,6 +10,8 @@
 
 pub mod manifest;
 pub mod notices;
+pub mod openwith;
+pub mod openwith_logic;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
@@ -392,5 +394,30 @@ mod tests;
 pub fn notices_slot(paths: &Paths) -> Arc<Slot> {
     let slot = Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts");
     slot.persist(paths.module_state(notices::PREFIX.trim_end_matches('.')));
+    slot
+}
+
+/// MOD-OPENWITH-1: the "open with" slot (`openwith.`, permission `os.openwith`, held by the OS shell only): the compiled-in version
+/// until a signed module file replaces it. The remembered defaults live in `module-state/openwith/state.bin`; the old
+/// `state/open-with.json` is read ONCE (when no state file exists yet) and no longer written.
+pub fn openwith_slot(paths: &Paths) -> Arc<Slot> {
+    let module = Arc::new(openwith::OpenWith::new("1.0.0"));
+    let state = paths.module_state(openwith::PREFIX.trim_end_matches('.'));
+    let legacy = (!state.exists()).then(|| std::fs::read(paths.root().join("state").join("open-with.json")).ok()).flatten();
+    let imported = match legacy {
+        Some(bytes) => match module.import_state(&bytes) {
+            Ok(()) => !bytes.is_empty(),
+            Err(e) => {
+                crate::oslog::line(format!("modules: openwith: the old defaults file was not read: {e}"));
+                false
+            }
+        },
+        None => false,
+    };
+    let slot = Slot::new(openwith::PREFIX, Some(openwith::PERMISSION), module, ModuleSettings::load(paths)).expect("the openwith module starts");
+    slot.persist(state);
+    if imported {
+        slot.flush();
+    }
     slot
 }
