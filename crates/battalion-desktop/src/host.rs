@@ -63,7 +63,7 @@ fn page_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slo
     use std::sync::Arc;
     let prompter: Arc<UnlockPrompter> = Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason));
     let origin_prompter: Arc<OriginPrompter> = Arc::new(crate::commands::net_origin_prompt);
-    let schedules = Schedules::new(ScheduleSettings::load(paths));
+    let schedules = Schedules::new(slots.iter().find(|s| s.prefix() == battalion_host::modules::schedule::PREFIX).cloned().expect("the schedule slot is registered"), ScheduleSettings::load(paths));
     let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
     schedules.start(waker);
     let base: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
@@ -182,7 +182,9 @@ impl Host {
         pc_repo.mirror_notices_to(notices.clone());
         // MOD-OPENWITH-1: "open with" (`openwith.*`, a swappable module); the shell reaches it through `Host::openwith`.
         let openwith = battalion_host::modules::openwith_slot(&paths);
-        let slots = vec![notices, openwith.clone()];
+        // MOD-SCHEDULE-1: `schedule.*` (a swappable module); the OS's one timer stays in `page_caps` and calls `schedule.due`.
+        let schedule = battalion_host::modules::schedule_slot(&paths);
+        let slots = vec![notices, openwith.clone(), schedule];
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
         let (caps, cap_dispatch) = start_caps(&paths, &slots, &sup, &vault, &net_grants);

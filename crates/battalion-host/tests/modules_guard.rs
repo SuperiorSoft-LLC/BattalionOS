@@ -7,6 +7,7 @@ use std::path::Path;
 const MODULES: &[(&str, &[&str])] = &[
     ("modules/notices.rs", &["modules::notices", "notices::Notices"]),
     ("modules/openwith.rs", &["modules::openwith", "openwith::OpenWith", "openwith_logic::"]),
+    ("modules/schedule.rs", &["modules::schedule", "schedule::Schedule", "schedule_logic::"]),
     ("armory/pcrepo/noticebus.rs", &["pcrepo::noticebus", "noticebus::"]),
     ("armory/pcnotices.rs", &["pcnotices::"]),
 ];

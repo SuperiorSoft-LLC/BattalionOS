@@ -12,6 +12,8 @@ pub mod manifest;
 pub mod notices;
 pub mod openwith;
 pub mod openwith_logic;
+pub mod schedule;
+pub mod schedule_logic;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
@@ -419,5 +421,14 @@ pub fn openwith_slot(paths: &Paths) -> Arc<Slot> {
     if imported {
         slot.flush();
     }
+    slot
+}
+
+/// MOD-SCHEDULE-1: the `schedule.` slot (permission `schedule`, the one an app's manifest asks for): the compiled-in version until a
+/// signed module file replaces it. Every registered wake lives in `module-state/schedule/state.bin`, so a swap and an OS restart
+/// keep them. The host fronts it (`crate::schedule::ScheduleCap`): the real timer calls `schedule.due`, an app never does.
+pub fn schedule_slot(paths: &Paths) -> Arc<Slot> {
+    let slot = Slot::new(schedule::PREFIX, Some(battalion_app_api::manifest::PERM_SCHEDULE), Arc::new(schedule::Schedule::new("1.0.0")), ModuleSettings::load(paths)).expect("the schedule module starts");
+    slot.persist(paths.module_state(schedule::PREFIX.trim_end_matches('.')));
     slot
 }
