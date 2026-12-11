@@ -6,6 +6,9 @@
 //! back; and the grant policy (bundled + OS-signed is granted, a feed module is not, a privileged permission never is).
 #![cfg(feature = "wasm")]
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
+
 use battalion_host::armory::devicekey::DeviceKey;
 use battalion_host::armory::pcnotices::{os_caller, PcNoticesModule, PERMISSION, PREFIX};
 use battalion_host::caps::{Caller, CapError, Capability, Dispatch, Events};
@@ -23,7 +26,7 @@ fn wasm() -> &'static (Vec<u8>, Vec<u8>, Vec<u8>) {
     static BUILT: OnceLock<(Vec<u8>, Vec<u8>, Vec<u8>)> = OnceLock::new();
     BUILT.get_or_init(|| {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/pcnotices");
-        let out = std::env::temp_dir().join("bos-pcnotices-wasm-build");
+        let out = crate::test_dir::TestDir::new("bos-pcnotices-wasm-build");
         let build = |feature: &str| {
             let dir = out.join(if feature.is_empty() { "v1" } else { feature });
             let mut cmd = std::process::Command::new("cargo");

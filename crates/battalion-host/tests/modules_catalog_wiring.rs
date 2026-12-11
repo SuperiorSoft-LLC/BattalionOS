@@ -5,6 +5,9 @@
 //! fetched over HTTP and swapped in, a tampered one is refused, and a server that is down leaves the serving module alone.
 #![cfg(feature = "wasm")]
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
+
 use battalion_host::armory::catalogmod::{os_caller, sync_in_background};
 use battalion_host::armory::devicekey::DeviceKey;
 use battalion_host::armory::pcnotices::PcNoticesModule;
@@ -26,7 +29,7 @@ fn wasm() -> &'static Vec<u8> {
     static BUILT: OnceLock<Vec<u8>> = OnceLock::new();
     BUILT.get_or_init(|| {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/pcnotices");
-        let dir = std::env::temp_dir().join("bos-catalog2-wasm-build");
+        let dir = crate::test_dir::TestDir::new("bos-catalog2-wasm-build");
         let mut cmd = std::process::Command::new("cargo");
         cmd.current_dir(&src).env("CARGO_TARGET_DIR", &dir).args(["build", "--release", "--target", "wasm32-unknown-unknown", "--quiet"]);
         assert!(cmd.status().expect("cargo runs").success());

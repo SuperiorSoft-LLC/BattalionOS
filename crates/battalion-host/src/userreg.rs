@@ -115,14 +115,14 @@ pub fn save_roles(paths: &SystemPaths, roles: &Roles) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn home(tag: &str) -> SystemPaths {
-        let d = std::env::temp_dir().join(format!("bos-userreg-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        SystemPaths::new(d)
+    fn home(tag: &str) -> (crate::test_dir::TestDir, SystemPaths) {
+        let d = crate::test_dir::TestDir::new(&format!("bos-userreg-{tag}"));
+        let p = SystemPaths::new(d.to_path_buf());
+        (d, p)
     }
     #[test]
     fn missing_files_give_one_owner_and_no_write() {
-        let p = home("missing");
+        let (_d, p) = home("missing");
         let u = load_users(&p).unwrap();
         assert_eq!(u.users.len(), 1);
         assert_eq!(u.users[0].id, "owner");
@@ -131,7 +131,7 @@ mod tests {
     }
     #[test]
     fn users_round_trip_and_leave_no_temp() {
-        let p = home("rt");
+        let (_d, p) = home("rt");
         let mut u = Users::default();
         u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 5, auth: vec![AuthMethod { provider: "password".into(), reference: "k".into() }] });
         save_users(&p, &u).unwrap();
@@ -152,7 +152,7 @@ mod tests {
     }
     #[test]
     fn damaged_file_is_an_error_not_a_reset() {
-        let p = home("bad");
+        let (_d, p) = home("bad");
         std::fs::create_dir_all(p.etc()).unwrap();
         std::fs::write(p.users_json(), "{nope").unwrap();
         assert!(load_users(&p).is_err());
@@ -173,7 +173,7 @@ mod tests {
     }
     #[test]
     fn roles_round_trip() {
-        let p = home("roles");
+        let (_d, p) = home("roles");
         let mut r = Roles::default();
         r.roles.get_mut("user").unwrap().push("os.update".into());
         save_roles(&p, &r).unwrap();

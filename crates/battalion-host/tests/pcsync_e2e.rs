@@ -5,6 +5,9 @@
 //! both ways, an unreachable PC then the catch-up through the second endpoint (home Wi-Fi first, overlay after), an old PC
 //! that does not speak collections, and consent declined / not now moving no data.
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
+
 use battalion_app_api::manifest::CollectionAccess;
 use battalion_host::armory::pcrepo::{tls, PcRepo, Settings};
 use battalion_host::armory::pcsource;
@@ -466,7 +469,8 @@ mod wasm_engine {
 
     fn sync_wasm() -> Vec<u8> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/sync");
-        let dir = std::env::temp_dir().join("bos-sync-wasm-build").join("v1");
+        let root = crate::test_dir::TestDir::new("bos-sync-wasm-build");
+        let dir = root.join("v1");
         let ok = std::process::Command::new("cargo").current_dir(&src).env("CARGO_TARGET_DIR", &dir).args(["build", "--release", "--target", "wasm32-unknown-unknown", "--quiet"]).status().unwrap().success();
         assert!(ok, "the sync module builds");
         std::fs::read(dir.join("wasm32-unknown-unknown/release/bos_module_sync.wasm")).unwrap()

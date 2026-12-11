@@ -8,6 +8,9 @@
 //! bad version cannot write outside the syncfs roots. Temp homes only, no port.
 #![cfg(feature = "wasm")]
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
+
 use battalion_host::armory::devicekey::DeviceKey;
 use battalion_host::caps::{Caller, CapError, Capability, Dispatch, Events};
 use battalion_host::collsync::module::{self as sync, os_caller, Sync};
@@ -32,7 +35,8 @@ fn wasm(feature: &str) -> Vec<u8> {
         return b.clone();
     }
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/sync");
-    let dir = std::env::temp_dir().join("bos-sync-wasm-build").join(if feature.is_empty() { "v1" } else { feature });
+    let root = crate::test_dir::TestDir::new("bos-sync-wasm-build");
+    let dir = root.join(if feature.is_empty() { "v1" } else { feature });
     let mut cmd = std::process::Command::new("cargo");
     cmd.current_dir(&src).env("CARGO_TARGET_DIR", &dir).args(["build", "--release", "--target", "wasm32-unknown-unknown", "--quiet"]);
     if !feature.is_empty() {

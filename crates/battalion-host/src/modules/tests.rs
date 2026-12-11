@@ -198,10 +198,8 @@ fn modules_import_no_other_module_of_the_host() {
     }
 }
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("bos-modstate-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+fn tmp(name: &str) -> crate::test_dir::TestDir {
+    crate::test_dir::TestDir::new(&format!("bos-modstate-{name}"))
 }
 fn persisted(path: &std::path::Path) -> Arc<Slot> {
     let s = slot(Arc::new(Notices::new("1.0.0")), ModuleSettings { state_write_ms: 0, ..quick() });
@@ -212,7 +210,8 @@ fn persisted(path: &std::path::Path) -> Arc<Slot> {
 /// OS-MODULES-3: a restart (the slot is dropped, a fresh one made on the same file) finds the notices again.
 #[test]
 fn state_is_reloaded_after_a_restart() {
-    let f = tmp("restart").join("notices").join("state.bin");
+    let dir = tmp("restart");
+    let f = dir.join("notices").join("state.bin");
     let s = persisted(&f);
     s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
     s.call(&caller(), "notices.post", &json!({"title": "b"})).unwrap();
@@ -226,7 +225,8 @@ fn state_is_reloaded_after_a_restart() {
 /// A swap, then a restart: the state written at the swap (a different version) is what the restart finds.
 #[test]
 fn state_survives_a_swap_then_a_restart() {
-    let f = tmp("swap").join("notices").join("state.bin");
+    let dir = tmp("swap");
+    let f = dir.join("notices").join("state.bin");
     let s = persisted(&f);
     s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
     s.swap(Arc::new(Notices::new("1.1.0"))).unwrap();
@@ -242,7 +242,8 @@ fn state_survives_a_swap_then_a_restart() {
 /// With a write window, a change inside it is still saved by the slot's shutdown (drop).
 #[test]
 fn a_change_inside_the_write_window_is_flushed_at_shutdown() {
-    let f = tmp("debounce").join("notices").join("state.bin");
+    let dir = tmp("debounce");
+    let f = dir.join("notices").join("state.bin");
     let s = slot(Arc::new(Notices::new("1.0.0")), ModuleSettings { state_write_ms: 600_000, ..quick() });
     s.persist(f.clone());
     s.call(&caller(), "notices.post", &json!({"title": "a"})).unwrap();
@@ -255,7 +256,8 @@ fn a_change_inside_the_write_window_is_flushed_at_shutdown() {
 /// The size cap is a setting: a state over it is not written.
 #[test]
 fn a_state_over_the_cap_is_not_written() {
-    let f = tmp("cap").join("notices").join("state.bin");
+    let dir = tmp("cap");
+    let f = dir.join("notices").join("state.bin");
     let s = slot(Arc::new(Notices::new("1.0.0")), ModuleSettings { state_write_ms: 0, state_max_bytes: 10, ..quick() });
     s.persist(f.clone());
     s.call(&caller(), "notices.post", &json!({"title": "far too long for ten bytes"})).unwrap();
@@ -395,7 +397,8 @@ mod openwith_tests {
 // ---- MOD-FIX-1: a rolled-back version stays bad across a restart ----
 #[test]
 fn a_rolled_back_version_stays_bad_after_a_hard_restart() {
-    let f = tmp("badrestart").join("x").join("state.bin");
+    let dir = tmp("badrestart");
+    let f = dir.join("x").join("state.bin");
     let s = slot(Arc::new(fault("1")), quick());
     s.persist(f.clone());
     s.swap(Arc::new(Fault { fail_calls: true, ..fault("2") })).unwrap();
@@ -413,7 +416,8 @@ fn a_rolled_back_version_stays_bad_after_a_hard_restart() {
 
 #[test]
 fn a_newer_version_than_the_bad_one_is_still_picked() {
-    let f = tmp("badnewer").join("x").join("state.bin");
+    let dir = tmp("badnewer");
+    let f = dir.join("x").join("state.bin");
     let s = slot(Arc::new(fault("1")), quick());
     s.persist(f.clone());
     s.swap(Arc::new(Fault { fail_calls: true, ..fault("2") })).unwrap();
