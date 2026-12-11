@@ -7,6 +7,7 @@
 //! - `GET /v1/ws[?since=<seq>]` -> a WebSocket ([`crate::ws`]): calls `{id, cmd, args}` -> `{id, ok, value}` / `{id, ok: false, code,
 //!   error}`, events `{event, seq, payload}`.
 //! - `GET` / `HEAD` anything else -> a static file under `web.root` (the shell bundle, WEB-4).
+//! - WEB-5: app pages, on an app host `<app>--<uid>.<host>` or under `/apps/<uid>/<app>/` ([`crate::apps`]).
 //!
 //! - WEB-3: the sign-in routes (`/v1/login`, `/v1/logout`, `/v1/session`, `/v1/lock`, `/v1/unlock`, `/v1/setup`,
 //!   `/v1/auth/<provider>/start|callback`): [`crate::signin`].
@@ -277,6 +278,11 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
         return finish(&mut stream, Reply::error("busy", "the server serves as many connections as it may (web.maxConnections)"), false);
     }
     let head_only = req.method == "HEAD";
+    // WEB-5: an app host (`<app>--<uid>.<host>`) or a sandbox page (`/apps/...`) is answered before the shell's routes: it
+    // serves an app's files only, and never reads the session cookie.
+    if let Some(r) = crate::apps::app_host_route(&req, &shared).or_else(|| crate::apps::sandbox_route(&req, &shared)) {
+        return finish(&mut stream, r, head_only);
+    }
     if let Err(r) = check_caller(&req, s) {
         return finish(&mut stream, r, head_only);
     }
@@ -407,9 +413,17 @@ pub(crate) fn socket_ctx(shared: &Shared, who: &Who) -> Result<ShellCtx, NotRun>
     Ok(ctx_of(p))
 }
 
-/// Run one call through the shell table. A body that panics answers `failed`, never its panic text.
-pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, cmd: &str, args: Value) -> Result<Value, ShellError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.shell.call(ctx, cmd, args))).unwrap_or_else(|_| Err(ShellError::new("failed", format!("'{cmd}' failed inside the OS"))))
+/// Run one call through the shell table. A body that panics answers `failed`, never its panic text. WEB-5: `os_app_page` is the
+/// gateway's own (only it knows the host the browser reached it by, `site`): [`crate::apps::page`].
+pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site, cmd: &str, args: Value) -> Result<Value, ShellError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if cmd == "os_app_page" {
+            crate::apps::page(shared, ctx, site, &args)
+        } else {
+            shared.shell.call(ctx, cmd, args)
+        }
+    }))
+    .unwrap_or_else(|_| Err(ShellError::new("failed", format!("'{cmd}' failed inside the OS"))))
 }
 
 /// A call frame's `{cmd, args}`, or why it is not one.
@@ -448,7 +462,7 @@ fn call_route(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
         Ok(c) => c,
         Err(e) => return Reply::error(&e.code, e.message),
     };
-    let out = run_call(shared, &ctx, &cmd, args);
+    let out = run_call(shared, &ctx, &crate::apps::Site::of(req), &cmd, args);
     let status = match &out {
         Ok(_) => http::OK,
         Err(e) => http::status_of(&e.code),

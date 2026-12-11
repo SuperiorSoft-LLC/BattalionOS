@@ -406,6 +406,13 @@ in-page floats on `server`; the gateway serves app pages on `<app>--<uid>.<host>
 `frameTransport`; the shell's `frames.ts` `answer()` relays to `webOs` and attaches the app id. Done when: Calendar opens, creates an
 event, and the event pushed from the core appears; two users' Calendar storage is separate. Tests: gateway origin routing
 tests (wrong user/app host refused, cookie never sent to app hosts), frame relay vitest, existing `frames.ts` tests.
+As built: `crates/battalion-server/src/apps.rs` answers `os_app_page` (only the gateway knows the host the browser used) and
+serves app hosts and `/apps/<uid>/<app>/` with the desktop's page-file rules, now shared in `battalion_host::pagefiles`. The
+setting is `web.appOrigins` (`auto`: subdomain on a loopback name, else sandbox). A page that keeps browser data says so with
+the manifest's `ui.storage`. A person who may not see an app (UR-5B private install) gets no host for it. On `server`, `webOs`
+has no pop-out and no `shellWin*` calls (the window manager is still in `battalion-desktop`), so every app view is drawn in the
+page's app area. Draggable floats for `windowed` apps on the server need the window manager moved to `battalion-host` (a later
+ticket).
 
 **WEB-6 Files in a browser.**
 Goal: open, save, upload and download without native dialogs.

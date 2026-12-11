@@ -253,36 +253,8 @@ pub struct PageInfo {
     pub migrated: Vec<(String, String)>,
 }
 
-/// COLL-SYNC-8 / AUDIT-FIX-1: the one-time migration of app `id`'s own store into the collections its manifest `m` declares, run
-/// on the ONE open path every app open goes through, before the page is handed to a frame: the desktop shell's frame
-/// (`os_open_app_window` -> `os://app-open` -> `os_app_page`), the phone's slot (`os_app_page`, served by interception) and an
-/// app's own window ([`open_app_window`]). Returns the notices (`(title, text)`) of the collections that moved something. A
-/// failure is logged and never stops the page; the migration runs again on the next open (it records nothing when it fails).
-pub fn migrate_collections(paths: &Paths, id: &str, m: &Manifest) -> Vec<(String, String)> {
-    let declared: Vec<(String, String)> = m.collections.iter().map(|(slug, spec)| (slug.clone(), spec.title.clone())).collect();
-    if declared.is_empty() {
-        return Vec::new();
-    }
-    // MOD-SYNC-1: through the `sync.` module (`sync.migrate`), like every other sync step.
-    let run = match battalion_host::collsync::module::call(paths, "sync.migrate", serde_json::json!({"app": id, "declared": declared})) {
-        Ok(v) => v,
-        Err(e) => {
-            battalion_host::oslog::line(format!("collections: migration skipped: {}", e.message));
-            return Vec::new();
-        }
-    };
-    for e in run["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
-        battalion_host::oslog::line(format!("collections: migration {e}"));
-    }
-    let mut notices = Vec::new();
-    for o in run["outcomes"].as_array().into_iter().flatten() {
-        if let Some(text) = o["notice"].as_str() {
-            battalion_host::oslog::line(text);
-            notices.push((format!("{} moved", o["title"].as_str().unwrap_or("")), text.to_string()));
-        }
-    }
-    notices
-}
+// WEB-5: `migrate_collections` moved to `battalion_host::shell::manifest` (bos-server's app open runs it too).
+pub use battalion_host::shell::manifest::migrate_collections;
 
 /// AUDIT-FIX-1: show the migration notices inside BattalionOS (COLL-SYNC-9: a click opens Settings > Sync, route "sync").
 pub fn emit_migration_notices(app: &AppHandle, notices: &[(String, String)]) {

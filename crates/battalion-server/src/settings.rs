@@ -66,6 +66,12 @@ pub struct WebSettings {
     pub trusted_proxies: Vec<String>,
     /// First run (doc 3.5): on a home whose owner has no sign-in method, write a one-time setup token and wait for it.
     pub first_run_setup: bool,
+    // ---- WEB-5: app pages (doc 1.4, 9.2) ----
+    /// Where app pages are served: `subdomain` (each (user, app) its own origin `<app>--<uid>.<host>`: browser storage kept apart,
+    /// the session cookie never sent there; needs a wildcard DNS name, or `*.localhost` on this PC), `sandbox` (under
+    /// `<host>/apps/<uid>/<app>/` in an opaque-origin iframe: no browser storage, an app that declares `ui.storage` is refused with
+    /// a message), or `auto` (subdomain when the shell's host is a loopback name, else sandbox until the wildcard DNS exists).
+    pub app_origins: String,
 }
 
 impl Default for WebSettings {
@@ -100,6 +106,7 @@ impl Default for WebSettings {
             auth_state_ms: 10 * 60 * 1000,
             trusted_proxies: Vec::new(),
             first_run_setup: false,
+            app_origins: "auto".into(),
         }
         // limits:end
     }

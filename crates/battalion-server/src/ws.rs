@@ -53,8 +53,9 @@ pub(crate) fn upgrade(mut stream: TcpStream, req: Request, shared: Arc<Shared>, 
     // Reads wait at most one poll, so the loop can send events and answers between them.
     let _ = stream.set_read_timeout(Some(Duration::from_millis(s.poll_ms.max(1))));
     let cfg = WebSocketConfig::default().max_message_size(Some(s.max_frame_bytes)).max_frame_size(Some(s.max_frame_bytes));
+    let site = crate::apps::Site::of(&req);
     let ws = WebSocket::from_partially_read(stream, req.rest, Role::Server, Some(cfg));
-    serve(ws, shared, who, since);
+    serve(ws, shared, who, since, site);
 }
 
 fn timed_out(e: &io::Error) -> bool {
@@ -81,7 +82,7 @@ fn still_signed_in(shared: &Shared, who: &Who) -> bool {
     true
 }
 
-fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Option<u64>) {
+fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Option<u64>, site: crate::apps::Site) {
     let events = shared.shell.events().clone();
     // WEB-FIX-3: a signed-in socket hears its own person's events and the machine-wide ones (live and on resume).
     let who_uid: Option<String> = match &who {
@@ -133,7 +134,7 @@ fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Opt
         // 4. The next frame, waiting at most one poll.
         match ws.read() {
             Ok(Message::Text(t)) => {
-                if let Some((a, end)) = take_call(t.as_str(), &shared, &who, &tx, &inflight) {
+                if let Some((a, end)) = take_call(t.as_str(), &shared, &who, &site, &tx, &inflight) {
                     if send(&mut ws, &a).is_err() {
                         return;
                     }
@@ -178,7 +179,7 @@ fn with_id(id: Value, r: Result<Value, ShellError>) -> Value {
 
 /// Start the call in text frame `text` on a thread of its own; `Some((answer, close))` when it is answered at once (not a call,
 /// too many running, the session refused it; `close`: the session ended, the socket closes after the answer).
-fn take_call(text: &str, shared: &Arc<Shared>, who: &Who, tx: &mpsc::Sender<Value>, inflight: &Arc<AtomicUsize>) -> Option<(Value, bool)> {
+fn take_call(text: &str, shared: &Arc<Shared>, who: &Who, site: &crate::apps::Site, tx: &mpsc::Sender<Value>, inflight: &Arc<AtomicUsize>) -> Option<(Value, bool)> {
     let v: Value = match serde_json::from_str(text) {
         Ok(v @ Value::Object(_)) => v,
         _ => return Some((with_id(Value::Null, Err(ShellError::new("bad_frame", "a call is a JSON object {id, cmd, args}"))), false)),
@@ -197,9 +198,9 @@ fn take_call(text: &str, shared: &Arc<Shared>, who: &Who, tx: &mpsc::Sender<Valu
         return Some((with_id(id, Err(ShellError::new("busy", "too many calls at once on this connection (web.maxCallsPerConnection)"))), false));
     }
     let spawned = std::thread::Builder::new().name("bos-gateway-call".into()).spawn({
-        let (shared, tx, inflight, id) = (shared.clone(), tx.clone(), inflight.clone(), id.clone());
+        let (shared, tx, inflight, id, site) = (shared.clone(), tx.clone(), inflight.clone(), id.clone(), site.clone());
         move || {
-            let out = run_call(&shared, &ctx, &cmd, args);
+            let out = run_call(&shared, &ctx, &site, &cmd, args);
             inflight.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(with_id(id, out));
         }

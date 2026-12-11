@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouse
 import { ChromeButton, WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
 import { clampBox, dragBox, resizeBox, snapBox, snapZoneAt, type Box } from "../kit/lib/geometry";
 import { winTokens } from "../kit/lib/win-tokens";
-import { themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { postTarget, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
 import { answerFloat, floatBox, floatShown, floatsOf, floatUrl } from "./floats";
 import { errText, type AppPage, type Os } from "./os";
 import { PresentationMenu, PresentedWindow } from "./PresentedWindow";
@@ -112,7 +112,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
       const fs = entries();
       if (!fs.some((f) => f.window != null && f.window === ev.source)) return;
       void answerFloat(fs, { source: ev.source, origin: ev.origin, data: ev.data }, beRef.current).then((r) => {
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       });
     };
     window.addEventListener("message", on);
@@ -125,7 +125,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
         const p = payload as { id?: string };
         for (const f of entries().filter((e) => e.id === p.id)) {
           const r = winEventFor([f], payload);
-          if (r) (r.to as Window).postMessage(r.message, r.origin);
+          if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
         }
       }),
     [os, entries],
@@ -137,7 +137,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
     frames.current[w.wid] = win;
     const page = pages[w.app];
     const dark = typeof document === "undefined" || document.documentElement.classList.contains("dark");
-    if (win && page) for (const r of themeEvents([{ id: w.app, origin: page.origin, window: win }], winTokens(dark))) win.postMessage(r.message, r.origin);
+    if (win && page) for (const r of themeEvents([{ id: w.app, origin: page.origin, window: win }], winTokens(dark))) win.postMessage(r.message, postTarget(r.origin));
   };
 
   // The box a float shows now: its live drag box, its held box (released, the WM list still on its way), or its model box.

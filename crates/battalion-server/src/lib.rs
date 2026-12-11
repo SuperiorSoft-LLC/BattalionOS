@@ -3,6 +3,7 @@
 //! (`battalion_host::shell::boot`) and serves the shell's command table and events over HTTP and one WebSocket ([`gateway`]).
 //! Design: `docs/web-version.md` sections 2 and 8 (WEB-2), the `/v1` wire contract in 9.1, web sign-in in 3 (WEB-3).
 
+pub mod apps;
 pub mod firstrun;
 pub mod gateway;
 pub mod http;

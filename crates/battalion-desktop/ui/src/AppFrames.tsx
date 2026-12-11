@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, appActionEventFor, armoryBackend, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, slotReplies, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, postTarget, appActionEventFor, armoryBackend, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, slotReplies, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
 import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
@@ -33,6 +33,8 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
       data-app={id}
       className={`absolute inset-0 size-full border-0 bg-background ${active ? "" : "hidden"}`}
       allow="clipboard-read; clipboard-write"
+      // WEB-5: a sandbox page (bos-server without per-app origins) runs with an opaque origin: scripts and forms, nothing else.
+      sandbox={page.sandbox}
       onLoad={() => onWindow(id, ref.current?.contentWindow ?? null)}
     />
   );
@@ -57,7 +59,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
   const onWindow = useCallback((id: string, w: Window | null) => {
     windows.current[id] = w;
     const origin = pagesRef.current[id]?.origin;
-    if (w && origin) for (const r of themeEvents([{ id, origin, window: w }], winTokens(osDark()))) (r.to as Window).postMessage(r.message, r.origin);
+    if (w && origin) for (const r of themeEvents([{ id, origin, window: w }], winTokens(osDark()))) (r.to as Window).postMessage(r.message, postTarget(r.origin));
   }, []);
 
   // The page of every view: fetched when the view opens, and again when the app's version changes (an update).
@@ -286,7 +288,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
     const on = (ev: MessageEvent) => {
       const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
       void answer(frames, { source: ev.source, origin: ev.origin, data: ev.data }, backendRef.current).then((r) => {
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       });
     };
     window.addEventListener("message", on);
@@ -302,7 +304,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
       const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
       for (const r of themeEvents(frames, winTokens(dark))) {
         if (slots) send(slots, { op: "reply", id: r.id, message: r.message });
-        else (r.to as Window).postMessage(r.message, r.origin);
+        else (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }
     });
     ob.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
@@ -317,7 +319,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
           if (slots) {
             const owner = frames.find((f) => f.window === r.to);
             if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
-          } else (r.to as Window).postMessage(r.message, r.origin);
+          } else (r.to as Window).postMessage(r.message, postTarget(r.origin));
         }
       }),
     [os, slots],
@@ -333,7 +335,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
           if (slots) {
             const owner = frames.find((f) => f.window === r.to);
             if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
-          } else (r.to as Window).postMessage(r.message, r.origin);
+          } else (r.to as Window).postMessage(r.message, postTarget(r.origin));
         }
       }),
     [os, slots],
@@ -346,7 +348,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
         if (slots) {
           const owner = frames.find((f) => f.window === r.to);
           if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
-        } else (r.to as Window).postMessage(r.message, r.origin);
+        } else (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }
     };
     const entries = (): FrameEntry[] => Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
@@ -376,7 +378,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
         const r = e.closed ? eventFor(frames, e.id, "os_login_closed") : e.url ? eventFor(frames, e.id, "os_login_url", { url: e.url }) : null;
         if (r && slots) send(slots, { op: "reply", id: e.id, message: r.message });
-        else if (r) (r.to as Window).postMessage(r.message, r.origin);
+        else if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os, slots],
   );
@@ -387,7 +389,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
       os.onFrameNotifyClick((e) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = eventFor(frames, e.id, "os_notify_click", { tag: e.tag ?? null, route: e.route ?? null });
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os],
   );
@@ -401,7 +403,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
         const rs = armoryEventsFor(frames, ARMORY_HOLDERS, event, payload);
         if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
-        else for (const r of rs) (r.to as Window).postMessage(r.message, r.origin);
+        else for (const r of rs) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os, slots],
   );
@@ -413,14 +415,14 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
     const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
     const rs = armoryEventsFor(frames, ARMORY_HOLDERS, "os_armory_route", { n: armoryRouteN });
     if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
-    else for (const r of rs) (r.to as Window).postMessage(r.message, r.origin);
+    else for (const r of rs) (r.to as Window).postMessage(r.message, postTarget(r.origin));
   }, [armoryRouteN, slots]);
   useEffect(() => {
     if (armoryNotices == null) return;
     const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
     const rs = armoryEventsFor(frames, ARMORY_HOLDERS, "os_armory_pc_notices", { state: armoryNotices });
     if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
-    else for (const r of rs) (r.to as Window).postMessage(r.message, r.origin);
+    else for (const r of rs) (r.to as Window).postMessage(r.message, postTarget(r.origin));
   }, [armoryNotices, slots]);
 
   // FS-API-1: a watched path under the OS root changed: told to THAT app's frame only.
@@ -433,7 +435,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
         const r = fsEventFor(frames, payload);
         if (!r) return;
         if (slots) for (const x of slotReplies(frames, [r])) send(slots, { op: "reply", id: x.id, message: x.message });
-        else (r.to as Window).postMessage(r.message, r.origin);
+        else (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os, slots],
   );
@@ -444,7 +446,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
       os.onOpenFile?.((payload) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = openFileEventFor(frames, payload);
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os],
   );
@@ -455,7 +457,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
       os.onAppAction?.((payload) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = appActionEventFor(frames, payload);
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os],
   );
@@ -468,7 +470,7 @@ export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os,
         const r = winEventFor(frames, payload);
         const id = (payload as { id?: string }).id;
         if (r && slots && id) send(slots, { op: "reply", id, message: r.message });
-        else if (r) (r.to as Window).postMessage(r.message, r.origin);
+        else if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os, slots],
   );

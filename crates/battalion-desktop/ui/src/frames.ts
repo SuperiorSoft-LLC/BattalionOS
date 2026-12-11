@@ -108,6 +108,11 @@ export type FrameReply = { to: unknown; origin: string; message: { bos: 1; id: s
 /** PHONE-1: the plain answer to `os_phone_call` where there is no phone (the same words as frame_calls.rs PHONE_ONLY). */
 export const PHONE_ONLY = "calls are only on the phone [not_available]";
 
+/** WEB-5: the `targetOrigin` to post to a frame at `origin`. A sandbox page (bos-server, `web.appOrigins: sandbox`) has an
+ *  opaque origin, `"null"`, which postMessage cannot name: it is posted to `"*"`, and only ever to that frame's own window (every
+ *  message here goes to `frame.window`, the window the shell made, never to a window a message names). */
+export const postTarget = (origin: string): string => (origin === "null" ? "*" : origin);
+
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const text = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
 

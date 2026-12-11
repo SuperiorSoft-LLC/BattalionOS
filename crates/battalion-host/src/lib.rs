@@ -26,6 +26,7 @@ pub mod modules;
 pub mod net;
 pub mod openwith;
 pub mod oslog;
+pub mod pagefiles;
 pub mod paths;
 pub mod principal;
 pub mod process;

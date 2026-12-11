@@ -86,7 +86,9 @@ export interface SourceSwitch { source: string; fromLocalRepo: boolean; channel:
 export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErrors: string[]; fromCache: boolean; /** PCREPO-4: each paired PC as last seen. */ pc?: PcListing[]; /** KEY-MISMATCH-UPDATE-1: per installed app id. */ switches?: Record<string, SourceSwitch[]> }
 /** AND-3b: where the page's files are, when the host serves them itself by request interception (Android; absent on the desktop). */
 export interface PageFiles { root: string; pageDir: string; csp: string }
-export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
+/** WEB-5: `sandbox` (bos-server with `web.appOrigins: sandbox`) is the frame's `sandbox` attribute; its `origin` is then `"null"`
+ *  (an opaque origin: no browser storage, never the shell's). */
+export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles; sandbox?: string }
 import type { PathApi, PathView } from "./path";
 import type { BackupRow, UserRow, UsersApi } from "./users";
 import type { FirstRunEvent } from "./firstRunNotice";
@@ -741,6 +743,12 @@ export function createWebOs(env: WebEnv = {}): Os {
     },
     currentWindow: () => tabWindow,
     platform: async () => ({ platform: "server", features: SERVER_FEATURES }),
+    // WEB-5: a browser has no native windows: no pop-out, and the window manager's native engine is the desktop's (its calls are
+    // not served), so every app window is drawn inside the page, in the app area (the shell's no-window-manager path).
+    shellWinBounds: undefined,
+    shellWinPopOut: undefined,
+    shellWinMain: undefined,
+    shellWin: undefined,
     openLogin: async () => loc.assign(LOGIN_PAGE),
     exit: async () => {
       await auth.logout().catch(() => {});

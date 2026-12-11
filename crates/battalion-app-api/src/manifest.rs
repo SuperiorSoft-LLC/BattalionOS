@@ -233,6 +233,11 @@ pub struct UiSpec {
     pub window: Option<WindowSpec>,
     #[serde(default)]
     pub connect: Vec<String>,
+    /// WEB-5: the page keeps data in the browser (localStorage, IndexedDB, cookies). A browser OS that can only give pages an
+    /// opaque origin (`web.appOrigins: sandbox`, no storage) refuses to open such an app, with a message, rather than run it
+    /// with its data silently lost. Default false: the app keeps its data through the OS (`os_store_*`, collections).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub storage: bool,
 }
 
 /// `ui.window`: how the app's main window opens (WINDOW-MODEL-1). Every field is optional; an app that sets nothing opens `fill`

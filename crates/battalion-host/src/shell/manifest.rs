@@ -38,3 +38,33 @@ pub fn permissions_and_name(paths: &Paths, id: &str) -> Result<(Vec<String>, Str
     Ok((m.granted_permissions(), m.name))
 }
 
+/// COLL-SYNC-8 / AUDIT-FIX-1: the one-time migration of app `id`'s own store into the collections its manifest `m` declares, run
+/// on the ONE open path every app open goes through, before the page is handed to a frame: the desktop shell's frame
+/// (`os_open_app_window` -> `os://app-open` -> `os_app_page`), the phone's slot (`os_app_page`, served by interception) and an
+/// app's own window (the desktop's `open_app_window`) and bos-server's `os_app_page` (WEB-5). Returns the notices (`(title, text)`) of the collections that moved something. A
+/// failure is logged and never stops the page; the migration runs again on the next open (it records nothing when it fails).
+pub fn migrate_collections(paths: &crate::Paths, id: &str, m: &battalion_app_api::manifest::Manifest) -> Vec<(String, String)> {
+    let declared: Vec<(String, String)> = m.collections.iter().map(|(slug, spec)| (slug.clone(), spec.title.clone())).collect();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    // MOD-SYNC-1: through the `sync.` module (`sync.migrate`), like every other sync step.
+    let run = match crate::collsync::module::call(paths, "sync.migrate", serde_json::json!({"app": id, "declared": declared})) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::oslog::line(format!("collections: migration skipped: {}", e.message));
+            return Vec::new();
+        }
+    };
+    for e in run["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
+        crate::oslog::line(format!("collections: migration {e}"));
+    }
+    let mut notices = Vec::new();
+    for o in run["outcomes"].as_array().into_iter().flatten() {
+        if let Some(text) = o["notice"].as_str() {
+            crate::oslog::line(text);
+            notices.push((format!("{} moved", o["title"].as_str().unwrap_or("")), text.to_string()));
+        }
+    }
+    notices
+}
