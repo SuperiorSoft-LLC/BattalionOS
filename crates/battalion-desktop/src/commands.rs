@@ -464,7 +464,7 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
                 }
             }
         }
-        // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (pcsync::run_due).
+        // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
         let touched = if phone_scope_only() { crate::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
         let out = blocking(move || -> R<Value> {
             use battalion_host::fs::{Fs, UNWATCH, WATCH};
@@ -487,8 +487,15 @@ pub async fn os_frame_fs(window: WebviewWindow, app: AppHandle, host: State<'_, 
             }
         })
         .await??;
-        for slug in &touched {
-            battalion_host::armory::pcsync::local_change(&host.paths, slug, battalion_host::collsync::now_ms());
+        // MOD-SYNC-1: marked through the `sync.` module (`sync.local_change`), not the engine.
+        // Off the async thread: a call that arrives during a swap of the module waits (queued) for it.
+        if !touched.is_empty() {
+            let bus = host.sync_bus();
+            tauri::async_runtime::spawn_blocking(move || {
+                for slug in &touched {
+                    let _ = bus.call("sync.local_change", json!({"slug": slug}));
+                }
+            });
         }
         if cmd == battalion_host::fs::WATCH {
             fs_poller(app, host.paths.clone());
@@ -667,6 +674,14 @@ fn installed_manifests(host: &Host) -> Vec<battalion_app_api::Manifest> {
     out
 }
 
+/// MOD-OPENWITH-1: the apps the `openwith.decide` call weighs: id, name, whether it has a page, the file types it declares.
+fn open_apps(host: &Host) -> Value {
+    json!(installed_manifests(host)
+        .iter()
+        .map(|m| json!({"id": m.id, "name": m.name, "ui": m.ui.is_some(), "fileTypes": m.file_types.iter().map(|t| json!({"label": t.label, "extensions": t.extensions, "mime": t.mime})).collect::<Vec<_>>()}))
+        .collect::<Vec<_>>())
+}
+
 /// OPEN-WITH-1: hand file `rel` to app `target`: queue it, grant that one file when the app lacks files.read, open the app's
 /// view (`os://app-open`) and tell its frame (`os://open-file` `{id, path}`).
 fn deliver_open(app: &AppHandle, host: &Host, target: &str, rel: &str) -> R<Value> {
@@ -693,7 +708,7 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
         Some(_) => return Err("appId must be an app id [bad_args]".into()),
     };
     {
-        use battalion_host::openwith::{candidates, decide, file_to_open, Decision, Defaults};
+        use battalion_host::openwith::file_to_open;
         let paths = host.paths.clone();
         let caller = id.clone();
         let (rel, ext) = blocking(move || -> R<(String, String)> {
@@ -703,11 +718,11 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
             file_to_open(&fs, &args).map_err(|e| format!("{e} [{}]", e.code()))
         })
         .await??;
-        let cands = candidates(&installed_manifests(&host), &ext);
-        let default = Defaults::load(&host.paths);
-        match decide(&cands, &ext, app_id.as_deref(), default.get(&ext)).map_err(|e| format!("{e} [{}]", e.code()))? {
-            Decision::Open(target) => deliver_open(&app, &host, &target, &rel),
-            Decision::Choose(c) => Ok(json!({"choose": c, "path": rel, "ext": ext})),
+        let apps = open_apps(&host);
+        let decision = host.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": apps}))?;
+        match decision.get("open").and_then(Value::as_str) {
+            Some(target) => deliver_open(&app, &host, target, &rel),
+            None => Ok(json!({"choose": decision["choose"], "path": rel, "ext": ext})),
         }
     }
 }
@@ -718,16 +733,16 @@ pub async fn os_frame_open_with(window: WebviewWindow, app: AppHandle, host: Sta
 pub async fn os_open_with_pick(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, path: String, app_id: String, always: Option<bool>) -> R<Value> {
     authorize_shell(window.label(), "os_open_with_pick").map_err(|e| e.to_string())?;
     {
-        use battalion_host::openwith::{candidates, decide, file_to_open, Defaults};
+        use battalion_host::openwith::file_to_open;
         let paths = host.paths.clone();
         let (rel, ext) = blocking(move || -> R<(String, String)> {
             let fs = battalion_host::fs::Fs::open(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
             file_to_open(&fs, &json!({ "path": path })).map_err(|e| format!("{e} [{}]", e.code()))
         })
         .await??;
-        decide(&candidates(&installed_manifests(&host), &ext), &ext, Some(&app_id), None).map_err(|e| format!("{e} [{}]", e.code()))?;
+        host.openwith("openwith.decide", json!({"ext": ext, "appId": app_id, "apps": open_apps(&host)}))?;
         if always == Some(true) {
-            Defaults::set(&host.paths, &ext, Some(&app_id)).map_err(|e| format!("{e} [{}]", e.code()))?;
+            host.openwith("openwith.set", json!({"ext": ext, "app": app_id}))?;
         }
         deliver_open(&app, &host, &app_id, &rel)
     }
@@ -738,15 +753,10 @@ pub async fn os_open_with_pick(window: WebviewWindow, app: AppHandle, host: Stat
 #[tauri::command]
 pub async fn os_open_with_defaults(window: WebviewWindow, host: State<'_, Host>, clear: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_open_with_defaults").map_err(|e| e.to_string())?;
-    use battalion_host::openwith::Defaults;
-    let paths = host.paths.clone();
-    blocking(move || -> R<Value> {
-        if let Some(ext) = clear {
-            Defaults::set(&paths, &ext, None).map_err(|e| format!("{e} [{}]", e.code()))?;
-        }
-        Ok(Defaults::load(&paths).to_json())
-    })
-    .await?
+    if let Some(ext) = clear {
+        host.openwith("openwith.set", json!({"ext": ext, "app": Value::Null}))?;
+    }
+    host.openwith("openwith.defaults", json!({}))
 }
 
 /// OPEN-WITH-1: the files handed to app `id` by "open with" since it last asked (`os_open_file_take`): paths under the OS root,

@@ -10,6 +10,10 @@
 
 pub mod manifest;
 pub mod notices;
+pub mod openwith;
+pub mod openwith_logic;
+pub mod schedule;
+pub mod schedule_logic;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
@@ -18,6 +22,7 @@ use crate::Paths;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -46,11 +51,26 @@ pub struct ModuleSettings {
     /// TEST HOMES ONLY (never the default home): how often the OS answers a request file in `<home>/test-probe/` (0 = off, the
     /// default). It lets a headless test call `modules.*` / `notices.*` and read the answer without the GUI (see `modhost::probe`).
     pub probe_ms: u64,
+    /// OS-MODULES-3: the fewest ms between two writes of a module's state to disk (0 = after every change). A change inside
+    /// the window is written by the next change, a swap, or the slot's shutdown (`Slot::flush`, also on drop).
+    pub state_write_ms: u64,
+    /// OS-MODULES-3: the largest state file a module may persist (bytes). A bigger state is not written and is logged.
+    pub state_max_bytes: usize,
+    /// MOD-HOSTCALL-1: the longest one host call of a module may take before it is answered `timeout` (ms). A timed-out call
+    /// that is still running makes that module's next host calls answer `busy` until it returns.
+    pub host_call_ms: u64,
+    /// MOD-HOSTCALL-1: the most host calls one call into a module may make; more are answered `too-many`.
+    pub host_calls_per_call: u32,
+    /// MOD-HOSTCALL-1: the fuel one host call costs the module (counted against `wasmFuel`, refused or not), so a module that spams
+    /// host calls runs out of fuel like one that loops.
+    pub host_call_fuel: u64,
+    /// MOD-HOSTCALL-1: the largest file a module reads or writes through `syncfs.*` (bytes).
+    pub syncfs_max_bytes: usize,
 }
 
 impl Default for ModuleSettings {
     fn default() -> Self {
-        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0 }
+        ModuleSettings { drain_ms: 5_000, swap_wait_ms: 2_000, rollback_ms: 60_000, max_errors: 3, watch_ms: 2_000, wasm_fuel: 200_000_000, wasm_memory_mb: 64, log_calls: false, probe_ms: 0, state_write_ms: 500, state_max_bytes: 1_048_576, host_call_ms: 15_000, host_calls_per_call: 256, host_call_fuel: 1_000_000, syncfs_max_bytes: 16 * 1024 * 1024 }
     }
 }
 
@@ -124,6 +144,17 @@ struct State {
     bad: BTreeSet<String>,
 }
 
+/// OS-MODULES-3: a slot's state file. Keyed by the slot, so a swap and a restart both find it.
+struct Store {
+    path: PathBuf,
+    last: Option<Instant>,
+    /// The bytes on disk now (compared to skip a write that changes nothing).
+    written: Vec<u8>,
+    dirty: bool,
+    /// MOD-FIX-1: where the bad-version marks live (beside the state file), written at the moment of a rollback.
+    bad_path: PathBuf,
+}
+
 /// One prefix and the module serving it.
 pub struct Slot {
     prefix: &'static str,
@@ -131,7 +162,19 @@ pub struct Slot {
     settings: ModuleSettings,
     st: Mutex<State>,
     cv: Condvar,
+    store: Mutex<Option<Store>>,
+    /// MOD-FIX-1: the reason of the rollback now running (for the os.log line).
+    why: Mutex<String>,
+    /// MOD-HOSTCALL-1: the bus a wasm module loaded into this slot calls the host through (`None` = it gets `unavailable`).
+    host: Mutex<Option<Arc<crate::hostcall::HostBus>>>,
+    /// MOD-SYNC-2: what the owner of this slot wraps around every module version loaded from a file (`None` = served as is).
+    adapter: Mutex<Option<Adapter>>,
 }
+
+/// MOD-SYNC-2: wraps a module version loaded from a file before it is swapped in (with the access its host calls run as), so the
+/// owner of a slot can add what every version of its feature needs: the settings passed in, a fallback for calls a version does
+/// not serve, a stricter canary in `health`. A generic seam: the core names no feature.
+pub type Adapter = Arc<dyn Fn(Arc<dyn Module>, Option<&crate::hostcall::HostAccess>) -> Arc<dyn Module> + Send + Sync>;
 
 fn active(module: Arc<dyn Module>) -> Arc<Active> {
     Arc::new(Active { version: module.version(), module, errors: AtomicUsize::new(0), since: Instant::now() })
@@ -142,11 +185,103 @@ impl Slot {
     pub fn new(prefix: &'static str, permission: Option<&'static str>, module: Arc<dyn Module>, settings: ModuleSettings) -> Result<Arc<Slot>, String> {
         module.init()?;
         let st = State { cur: active(module), prev: None, swapping: false, inflight: 0, bad: BTreeSet::new() };
-        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new() }))
+        Ok(Arc::new(Slot { prefix, permission, settings, st: Mutex::new(st), cv: Condvar::new(), store: Mutex::new(None), why: Mutex::new(String::new()), host: Mutex::new(None), adapter: Mutex::new(None) }))
+    }
+
+    /// OS-MODULES-3: keep this slot's module state in `path`. A state file already there is handed to the serving module now
+    /// (a restart); later changes, swaps and `flush` write it back. A file the module does not understand is logged and left alone.
+    pub fn persist(&self, path: PathBuf) {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        if !bytes.is_empty() {
+            let cur = self.lock().cur.clone();
+            if let Err(e) = cur.module.import_state(&bytes) {
+                crate::oslog::line(format!("modules: {}: saved state not loaded: {e}", self.prefix));
+            }
+        }
+        // MOD-FIX-1: a version rolled back before stays bad across a restart.
+        let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".bad.json");
+        let bad_path = path.with_file_name(name);
+        if let Some(marks) = std::fs::read_to_string(&bad_path).ok().and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()) {
+            self.lock().bad.extend(marks);
+        }
+        *self.store.lock().unwrap_or_else(|p| p.into_inner()) = Some(Store { path, last: None, written: bytes, dirty: false, bad_path });
+    }
+
+    /// Write the bad marks now, atomically (not inside the state-write window).
+    fn save_bad(&self, bad: &BTreeSet<String>) {
+        let g = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(s) = g.as_ref() else { return };
+        if let Some(dir) = s.bad_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let list: Vec<&String> = bad.iter().collect();
+        if let Err(e) = crate::store::write_atomic(&s.bad_path, serde_json::to_string(&list).unwrap_or_default().as_bytes()) {
+            crate::oslog::line(format!("modules: {}: bad version not saved: {e}", self.prefix));
+        }
+    }
+
+    fn save(&self, state: &[u8], force: bool) {
+        let mut g = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(s) = g.as_mut() else { return };
+        if state == s.written.as_slice() {
+            s.dirty = false;
+            return;
+        }
+        if !force && s.last.is_some_and(|t| t.elapsed() < Duration::from_millis(self.settings.state_write_ms)) {
+            s.dirty = true;
+            return;
+        }
+        if state.len() > self.settings.state_max_bytes {
+            crate::oslog::line(format!("modules: {}: state is {} bytes, over modules.stateMaxBytes; not saved", self.prefix, state.len()));
+            return;
+        }
+        if let Some(dir) = s.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match crate::store::write_atomic(&s.path, state) {
+            Ok(()) => {
+                s.written = state.to_vec();
+                s.last = Some(Instant::now());
+                s.dirty = false;
+            }
+            Err(e) => crate::oslog::line(format!("modules: {}: state not saved: {e}", self.prefix)),
+        }
+    }
+
+    /// Write the serving module's state now (shutdown). Also runs when the slot is dropped.
+    pub fn flush(&self) {
+        let cur = self.lock().cur.clone();
+        if let Ok(state) = cur.module.export_state() {
+            self.save(&state, true);
+        }
     }
 
     pub fn prefix(&self) -> &'static str {
         self.prefix
+    }
+
+    /// MOD-HOSTCALL-1: the bus the module versions loaded into this slot from now on call the host through.
+    pub fn set_host(&self, bus: Arc<crate::hostcall::HostBus>) {
+        *self.host.lock().unwrap_or_else(|p| p.into_inner()) = Some(bus);
+    }
+
+    pub fn host(&self) -> Option<Arc<crate::hostcall::HostBus>> {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// MOD-SYNC-2: wrap every module version loaded from a file into this slot from now on (see [`Adapter`]).
+    pub fn set_adapter(&self, adapter: Adapter) {
+        *self.adapter.lock().unwrap_or_else(|p| p.into_inner()) = Some(adapter);
+    }
+
+    /// A module version loaded from a file, as this slot serves it (wrapped by the slot's adapter, when it has one).
+    pub fn adapt(&self, module: Arc<dyn Module>, who: Option<&crate::hostcall::HostAccess>) -> Arc<dyn Module> {
+        let adapter = self.adapter.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        match adapter {
+            Some(a) => a(module, who),
+            None => module,
+        }
     }
 
     pub fn settings(&self) -> &ModuleSettings {
@@ -193,12 +328,18 @@ impl Slot {
         };
         let out = catch_unwind(AssertUnwindSafe(|| act.module.call(caller, cmd, args))).unwrap_or_else(|_| Err(CapError::new("trap", "the module panicked")));
         let failed = matches!(&out, Err(e) if e.code == "trap" || e.code == "internal");
+        let e_trap = matches!(&out, Err(e) if e.code == "trap");
         if self.settings.log_calls {
             let what = match &out {
                 Ok(v) => format!("ok{}", v.get("id").map(|i| format!(" id={i}")).unwrap_or_default()),
                 Err(e) => format!("err {}", e.code),
             };
             crate::oslog::line(format!("modules: {cmd} by {}: {what}", act.module.version()));
+        }
+        if out.is_ok() && self.store.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            if let Ok(state) = act.module.export_state() {
+                self.save(&state, false);
+            }
         }
         let mut g = self.lock();
         g.inflight -= 1;
@@ -207,7 +348,7 @@ impl Slot {
             let n = act.errors.fetch_add(1, Ordering::SeqCst) + 1;
             if n >= self.settings.max_errors {
                 drop(g);
-                let _ = self.rollback();
+                let _ = self.rollback_why(&format!("{n} {} in the window", if e_trap { "traps" } else { "errors" }));
             }
         }
         out
@@ -231,6 +372,11 @@ impl Slot {
 
     /// Go back to the previous version (kept for the rollback window) and mark the current one bad.
     pub fn rollback(&self) -> Result<(), SwapError> {
+        self.rollback_why("asked for")
+    }
+
+    fn rollback_why(&self, why: &str) -> Result<(), SwapError> {
+        *self.why.lock().unwrap_or_else(|p| p.into_inner()) = why.to_string();
         let prev = {
             let mut g = self.lock();
             self.expire(&mut g);
@@ -261,11 +407,13 @@ impl Slot {
         }
         // The gate is closed and nothing is in flight: nobody changes the state under us. The module calls run unlocked.
         drop(g);
+        let mut handed = Vec::new();
         let moved = (|| {
             let state = old.module.export_state().map_err(SwapError::State)?;
             if !state.is_empty() || !back {
                 next.module.import_state(&state).map_err(SwapError::State)?;
             }
+            handed = state;
             next.module.health().map_err(SwapError::Health)
         })();
         let mut g = self.lock();
@@ -275,6 +423,10 @@ impl Slot {
         }
         if back {
             g.bad.insert(old.version.clone());
+            let bad = g.bad.clone();
+            let why = self.why.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            crate::oslog::line(rollback_note(self.prefix, &old.version, &next.version, &why));
+            self.save_bad(&bad);
             g.prev = None;
             g.cur = Arc::new(Active { module: next.module.clone(), version: next.version.clone(), errors: AtomicUsize::new(0), since: Instant::now() });
         } else {
@@ -282,7 +434,24 @@ impl Slot {
             g.cur = next;
         }
         open(g, self);
+        if !handed.is_empty() {
+            self.save(&handed, true);
+        }
         Ok(())
+    }
+}
+
+/// MOD-FIX-1: the os.log line written at a rollback: module, from -> to, and why.
+pub(crate) fn rollback_note(prefix: &str, from: &str, to: &str, why: &str) -> String {
+    format!("modules: {} rolled back {from} -> {to}: {why}", prefix.trim_end_matches('.'))
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let dirty = self.store.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|s| s.dirty);
+        if dirty {
+            self.flush();
+        }
     }
 }
 
@@ -306,5 +475,55 @@ mod tests;
 
 /// The OS notification store's slot (`notices.`): the compiled-in version until a signed module file replaces it.
 pub fn notices_slot(paths: &Paths) -> Arc<Slot> {
-    Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts")
+    let slot = Slot::new(notices::PREFIX, None, Arc::new(notices::Notices::new("1.0.0")), ModuleSettings::load(paths)).expect("the notices module starts");
+    slot.persist(paths.module_state(notices::PREFIX.trim_end_matches('.')));
+    slot
+}
+
+/// MOD-OPENWITH-1: the "open with" slot (`openwith.`, permission `os.openwith`, held by the OS shell only): the compiled-in version
+/// until a signed module file replaces it. The remembered defaults live in `module-state/openwith/state.bin`; the old
+/// `state/open-with.json` is read ONCE (when no state file exists yet) and no longer written.
+pub fn openwith_slot(paths: &Paths) -> Arc<Slot> {
+    let module = Arc::new(openwith::OpenWith::new("1.0.0"));
+    let state = paths.module_state(openwith::PREFIX.trim_end_matches('.'));
+    let legacy = (!state.exists()).then(|| std::fs::read(paths.root().join("state").join("open-with.json")).ok()).flatten();
+    let imported = match legacy {
+        Some(bytes) => match module.import_state(&bytes) {
+            Ok(()) => !bytes.is_empty(),
+            Err(e) => {
+                crate::oslog::line(format!("modules: openwith: the old defaults file was not read: {e}"));
+                false
+            }
+        },
+        None => false,
+    };
+    let slot = Slot::new(openwith::PREFIX, Some(openwith::PERMISSION), module, ModuleSettings::load(paths)).expect("the openwith module starts");
+    slot.persist(state);
+    if imported {
+        slot.flush();
+    }
+    slot
+}
+
+/// MOD-SCHEDULE-1: the `schedule.` slot (permission `schedule`, the one an app's manifest asks for): the compiled-in version until a
+/// signed module file replaces it. Every registered wake lives in `module-state/schedule/state.bin`, so a swap and an OS restart
+/// keep them. The host fronts it (`crate::schedule::ScheduleCap`): the real timer calls `schedule.due`, an app never does.
+pub fn schedule_slot(paths: &Paths) -> Arc<Slot> {
+    let slot = Slot::new(schedule::PREFIX, Some(battalion_app_api::manifest::PERM_SCHEDULE), Arc::new(schedule::Schedule::new("1.0.0")), ModuleSettings::load(paths)).expect("the schedule module starts");
+    slot.persist(paths.module_state(schedule::PREFIX.trim_end_matches('.')));
+    slot
+}
+
+/// MOD-SYNC-1: the `sync.` slot of this home (permission `os.sync`, held by the OS only): the compiled-in 1.0.0 over today's
+/// engine (`collsync::module`, beside the engine it wraps), one per home per process, so every caller reaches the same version. No state file: the bookkeeping
+/// stays on disk in the host's format and is never handed to a module.
+pub fn sync_slot(paths: &Paths) -> Arc<Slot> {
+    crate::collsync::module::slot(paths)
+}
+
+/// MOD-CATALOG-1: the `catalog.` slot (permission `os.catalog`, held by the OS only): the compiled-in 1.0.0 (`armory::catalogmod`) until
+/// a signed module file replaces it. `sync` gives it the means to fetch and swap modules from the feeds; without it the module
+/// only reports the sources. Its state (the sources it last saw and the last module sync) is kept across a restart and a swap.
+pub fn catalog_slot(paths: &Paths, sync: Option<crate::armory::catalogmod::ModuleSync>) -> Arc<Slot> {
+    crate::armory::catalogmod::slot(paths, sync)
 }

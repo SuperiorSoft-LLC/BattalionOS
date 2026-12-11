@@ -49,7 +49,11 @@ pub fn installed(paths: &Paths) -> Vec<(String, String, PathBuf)> {
 
 #[cfg(feature = "wasm")]
 fn make(v: &Verified, slot: &Slot) -> Result<Arc<dyn Module>, String> {
-    Ok(Arc::new(crate::modules::wasm::WasmModuleImpl::new(&v.manifest.version, &v.bytes, &slot.settings())?))
+    // MOD-HOSTCALL-1: its host calls run as `module:<id>` with the permissions its signed manifest declares (and the OS granted).
+    let who = slot.host().map(|bus| crate::hostcall::HostAccess { bus, id: v.manifest.id.clone(), prefix: v.manifest.prefix.clone(), declared: v.manifest.permissions.clone() });
+    let module: Arc<dyn Module> = Arc::new(crate::modules::wasm::WasmModuleImpl::with_host(&v.manifest.version, &v.bytes, slot.settings(), who.clone())?);
+    // MOD-SYNC-2: the slot's owner may wrap every version it serves (settings passed in, fallback, canary).
+    Ok(slot.adapt(module, who.as_ref()))
 }
 
 #[cfg(not(feature = "wasm"))]
@@ -68,6 +72,13 @@ pub fn swap_installed(paths: &Paths, slots: &[Arc<Slot>], key: &str, id: &str, v
         return Err("module.json does not match its folder".into());
     }
     let slot = slots.iter().find(|s| s.prefix() == v.manifest.prefix).ok_or_else(|| format!("no slot serves '{}'", v.manifest.prefix))?;
+    // MOD-PCNOTICES-2: a module whose host-call permissions are not all granted is refused here; the serving version stays.
+    if !v.manifest.permissions.is_empty() {
+        match slot.host() {
+            Some(bus) => bus.check_declared(&v.manifest.id, &v.manifest.permissions)?,
+            None => return Err("the module declares permissions but this slot has no module bus".into()),
+        }
+    }
     let module = make(&v, slot)?;
     slot.swap(module).map_err(|e| e.to_string())?;
     Ok(slot.version())
@@ -240,6 +251,14 @@ pub fn install_module(paths: &Paths, key: &str, f: &ModuleFiles) -> Result<(Stri
 /// First start: lay down the modules the OS carries (`<bundle>/<id>/<version>/{module.json,module.wasm,module.wasm.minisig}`)
 /// that are not installed yet. A folder that does not verify is skipped with its reason.
 pub fn lay_down_bundled(paths: &Paths, key: &str, bundle: &std::path::Path) -> Vec<(String, Result<(String, String), String>)> {
+    lay_down_bundled_with(paths, key, bundle, &crate::hostcall::HostBus::new(paths))
+}
+
+/// [`lay_down_bundled`] with the OS's own bus. The grant policy (MOD-PCNOTICES-2): a module laid down from the bundle (so it is
+/// carried by this OS) that verified under the OS key is granted the non-privileged permissions its signed `module.json` declares,
+/// at lay-down, recorded with the source `bundled`. Only when it is newly installed: a version already there keeps the grants
+/// as they are now (a revoke stays revoked). A module installed any other way (`install_from_index`, a dropped folder) gets none.
+pub fn lay_down_bundled_with(paths: &Paths, key: &str, bundle: &std::path::Path, bus: &crate::hostcall::HostBus) -> Vec<(String, Result<(String, String), String>)> {
     let mut out = Vec::new();
     let Ok(ids) = std::fs::read_dir(bundle) else { return out };
     for id in ids.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')) {
@@ -256,7 +275,14 @@ pub fn lay_down_bundled(paths: &Paths, key: &str, bundle: &std::path::Path) -> V
                     pq: std::fs::read_to_string(d.join(format!("{}.pq", m.entry))).ok(),
                     manifest_json,
                 })
-                .and_then(|f| install_module(paths, key, &f))
+                .and_then(|f| {
+                    let fresh = !paths.root().join("modules").join(&m.id).join(&m.version).exists();
+                    let done = install_module(paths, key, &f)?;
+                    if fresh && !m.permissions.is_empty() {
+                        bus.grant_bundled(&m.id, &m.permissions).map_err(|e| format!("installed, but the grants were not saved: {}", e.message))?;
+                    }
+                    Ok(done)
+                })
             })();
             out.push((label, r));
         }
@@ -281,16 +307,24 @@ pub fn install_from_index(paths: &Paths, key: &str, index_json: &str, fetch: &dy
     }).collect()
 }
 
-/// The OS's own control of the module host: `modules.status`, `modules.swap {id, version}`, `modules.rollback {prefix}`.
+/// The OS's own control of the module host: `modules.status`, `modules.swap {id, version}`, `modules.rollback {prefix}`, and with
+/// the bus (MOD-HOSTCALL-1) `modules.grants`, `modules.grant {id, permissions}`, `modules.revoke {id, permissions?}`.
 pub struct ModulesCap {
     paths: Paths,
     slots: Vec<Arc<Slot>>,
     key: String,
+    bus: Option<Arc<crate::hostcall::HostBus>>,
 }
 
 impl ModulesCap {
     pub fn new(paths: Paths, slots: Vec<Arc<Slot>>, key: String) -> ModulesCap {
-        ModulesCap { paths, slots, key }
+        ModulesCap { paths, slots, key, bus: None }
+    }
+
+    /// MOD-HOSTCALL-1: also grant and revoke the modules' host-call permissions on `bus`.
+    pub fn with_bus(mut self, bus: Arc<crate::hostcall::HostBus>) -> ModulesCap {
+        self.bus = Some(bus);
+        self
     }
 }
 
@@ -313,6 +347,27 @@ impl Capability for ModulesCap {
                 let prefix = s("prefix").ok_or_else(|| CapError::bad_args("prefix is required"))?;
                 let slot = self.slots.iter().find(|x| x.prefix() == prefix).ok_or_else(|| CapError::new("unknown", "no such slot"))?;
                 slot.rollback().map(|_| json!({ "version": slot.version() })).map_err(|e| CapError::new("refused", e.to_string()))
+            }
+            "modules.grants" | "modules.grant" | "modules.revoke" => {
+                let bus = self.bus.as_ref().ok_or_else(|| CapError::new("unavailable", "this OS has no module bus"))?;
+                if cmd == "modules.grants" {
+                    return Ok(json!({ "grants": bus.all_grants(), "sources": bus.all_sources() }));
+                }
+                let id = s("id").ok_or_else(|| CapError::bad_args("id is required"))?;
+                let perms: Vec<String> = match args.get("permissions") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(a)) => a.iter().map(|p| p.as_str().map(String::from).ok_or_else(|| CapError::bad_args("permissions are strings"))).collect::<Result<_, _>>()?,
+                    Some(_) => return Err(CapError::bad_args("permissions is a list")),
+                };
+                if cmd == "modules.grant" {
+                    if perms.is_empty() {
+                        return Err(CapError::bad_args("permissions is required"));
+                    }
+                    bus.grant(&id, &perms)
+                } else {
+                    bus.revoke(&id, &perms)
+                }
+                .map(|now| json!({ "id": id, "granted": now }))
             }
             _ => Err(CapError::new("unknown", format!("'{cmd}' is not a modules call"))),
         }

@@ -3,9 +3,12 @@
 //! PC's notices (`nativeFetch`); this runs `pcsync::on_notices` over them (one round per granted `pc.collection` notice) and
 //! tells the job which of those notices it may ack. No Tauri app, window or shell is needed, so it is plain Rust here and
 //! the JNI wrapper (`notices_jni.rs`, Android only) is a few lines. Nothing here starts a service or a thread.
+//! MOD-SYNC-1: the rounds run through the `sync.` module (`sync.on_notices`, `sync.run_due`) of this home's one slot, the same
+//! version the shell reaches, never the engine's functions.
 
 use battalion_host::armory::pcsource::PcNotice;
 use battalion_host::armory::pcsync::{self, state};
+use battalion_host::collsync::module as sync;
 use battalion_host::Paths;
 use serde_json::{json, Value};
 
@@ -14,8 +17,17 @@ use serde_json::{json, Value};
 /// ours to run); one whose round found the PC unreachable, or failed, is left on the PC so the next run tries again.
 pub fn sync_notices(paths: &Paths, notices_json: &str, now: u64) -> Value {
     let notices: Vec<PcNotice> = serde_json::from_str::<Vec<Value>>(notices_json).unwrap_or_default().into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
-    let outcomes = pcsync::on_notices(paths, &notices, now);
-    let retry = |slug: &str, pc: &str| outcomes.iter().any(|o| o.slug == slug && o.pc == pc && (o.state == state::OFFLINE || o.state == state::ERROR));
+    let ours: Vec<&PcNotice> = notices.iter().filter(|n| pcsync::notice_slug(n).is_some()).collect();
+    let outcomes: Vec<Value> = if ours.is_empty() {
+        Vec::new()
+    } else {
+        // A call the module refused (a swap that did not finish in time) acks nothing: the next run tries again.
+        match sync::call(paths, "sync.on_notices", json!({"notices": ours, "now": now})) {
+            Ok(v) => v.as_array().cloned().unwrap_or_default(),
+            Err(_) => return json!({"outcomes": [], "ack": []}),
+        }
+    };
+    let retry = |slug: &str, pc: &str| outcomes.iter().any(|o| o["slug"] == slug && o["pc"] == pc && (o["state"] == state::OFFLINE || o["state"] == state::ERROR));
     let ack: Vec<Value> = notices
         .iter()
         .filter_map(|n| pcsync::notice_slug(n).map(|slug| (n, slug)))
@@ -27,8 +39,8 @@ pub fn sync_notices(paths: &Paths, notices_json: &str, now: u64) -> Value {
 
 /// COLL-SYNC-12: one pass of the phone's scheduler at `now` (ms): the debounced local changes that are due, one round per
 /// linked PC each (back-off kept). Cheap when nothing is due (one read of `sync/client.json`).
-pub fn scheduler_tick(paths: &Paths, now: u64) -> Vec<pcsync::Outcome> {
-    pcsync::run_due(paths, now)
+pub fn scheduler_tick(paths: &Paths, now: u64) -> Vec<Value> {
+    sync::call(paths, "sync.run_due", json!({"now": now})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
 }
 
 /// COLL-SYNC-12: the scheduler thread of the running OS: a pass every `sync.scanDebounceMs` (read each time, so a changed
@@ -69,7 +81,7 @@ mod tests {
         assert_eq!(v["ack"], json!([]));
         assert_eq!(v["outcomes"], json!([]));
         // COLL-SYNC-12: a scheduler pass with a change marked and no PC linked runs no round and does not fail.
-        pcsync::local_change(&paths, "events", 1);
+        sync::call(&paths, "sync.local_change", json!({"slug": "events", "now": 1})).unwrap();
         assert!(scheduler_tick(&paths, 1).is_empty(), "not quiet long enough yet, and no PC");
         assert!(scheduler_tick(&paths, 1 + battalion_host::collsync::Settings::default().scan_debounce_ms).is_empty());
         let text = sync_notices_text(&dir.to_string_lossy(), "nope");

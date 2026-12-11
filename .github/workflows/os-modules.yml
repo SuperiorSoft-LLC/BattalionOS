@@ -14,6 +14,7 @@ on:
       - .github/workflows/os-modules.yml
       - packaging/build-modules.ps1
       - packaging/modules/**
+      - modules/**
 
 permissions:
   contents: read

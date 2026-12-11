@@ -135,8 +135,8 @@ fn set_link(paths: &Paths, pc: &str, slug: &str, f: impl FnOnce(&mut Link)) -> L
     })
 }
 
-/// The replica's lock: one round at a time per collection on this device.
-fn replica_lock(paths: &Paths, slug: &str) -> Arc<Mutex<()>> {
+/// The replica's lock: one round at a time per collection on this device (MOD-SYNC-2: a module's stepped round holds it too).
+pub fn replica_lock(paths: &Paths, slug: &str) -> Arc<Mutex<()>> {
     static L: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     let key = paths.root().join("sync").join("collections").join(slug);
     L.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone()
@@ -326,7 +326,44 @@ pub fn not_now(paths: &Paths, pc: &str, slug: &str) {
 /// One round of `slug` with PC `pc`. `force` ("Sync now") ignores the back-off. Only a granted collection moves data; a
 /// pending one is asked again first (the PC may have answered since).
 pub fn round(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Outcome {
-    let o = round_inner(paths, pc, slug, force, now);
+    round_with(paths, pc, slug, force, now, &Builtin)
+}
+
+/// MOD-SYNC-2: the data part of a round (after the PC check and the consent): which records move. The compiled-in engine is
+/// [`Builtin`]; the `sync.` module's stepped engine is another. A failure carries the transport error of the PC call that failed,
+/// when there was one, so the round can tell "offline" from "turned off on the PC".
+pub trait RoundEngine {
+    /// One engine round of `slug` with PC `pc`: what it did and the records that need a pick on this link now.
+    fn run(&self, paths: &Paths, pc: &str, slug: &str, settings: &collsync::Settings) -> Result<(Report, Vec<String>), (String, Option<PcCallError>)>;
+}
+
+/// The compiled-in engine over this device's files and the HTTPS link to the PC.
+pub struct Builtin;
+
+impl RoundEngine for Builtin {
+    fn run(&self, paths: &Paths, pc: &str, slug: &str, settings: &collsync::Settings) -> Result<(Report, Vec<String>), (String, Option<PcCallError>)> {
+        let Some(root) = files_root(paths) else { return Err(("the Files folder of this phone cannot be opened".into(), None)) };
+        let lock = replica_lock(paths, slug);
+        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut replica = FileReplica::for_collection(paths, &root, slug, settings.clone(), false).map_err(|e| (e.to_string(), None))?;
+        let remote = HttpRemote::new(paths, pc, slug);
+        let picked_before = collsync::Replica::link(&mut replica, pc).picked.clone();
+        let report = collsync::sync(&mut replica, &remote, pc, settings).map_err(|e| (e.to_string(), remote.last_error()))?;
+        // Picks made here that the PC took this round: its link closes the conflict too (a failure is retried next round by the
+        // PC's own push check, nothing is lost).
+        let link_now = collsync::Replica::link(&mut replica, pc).clone();
+        for (id, rev) in &picked_before {
+            if !link_now.picked.contains_key(id) && link_now.bases.get(id) == Some(rev) {
+                let _ = remote.resolve(id, rev);
+            }
+        }
+        Ok((report, link_now.conflicts.keys().cloned().collect()))
+    }
+}
+
+/// [`round`] with the data part run by `engine`.
+pub fn round_with(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64, engine: &dyn RoundEngine) -> Outcome {
+    let o = round_inner(paths, pc, slug, force, now, engine);
     // SYNC-LIVE-1: the round's result in `logs/sync.log` (nothing for a skipped round).
     use collsync::synclog as log;
     let keep = collsync::Settings::load(paths).log_lines;
@@ -345,7 +382,7 @@ pub fn round(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Outc
     o
 }
 
-fn round_inner(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Outcome {
+fn round_inner(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64, engine: &dyn RoundEngine) -> Outcome {
     let settings = collsync::Settings::load(paths);
     let link = link_of(paths, pc, slug);
     if !force && link.next_try > now {
@@ -401,28 +438,8 @@ fn round_inner(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Ou
         });
         return Outcome::of(pc, slug, &l);
     }
-    let Some(root) = files_root(paths) else {
-        let l = failed(paths, pc, slug, state::ERROR, "the Files folder of this phone cannot be opened".into(), &settings, now);
-        return Outcome::of(pc, slug, &l);
-    };
-    let lock = replica_lock(paths, slug);
-    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let mut replica = match FileReplica::for_collection(paths, &root, slug, settings.clone(), false) {
-        Ok(r) => r,
-        Err(e) => return Outcome::of(pc, slug, &failed(paths, pc, slug, state::ERROR, e.to_string(), &settings, now)),
-    };
-    let remote = HttpRemote::new(paths, pc, slug);
-    let picked_before = collsync::Replica::link(&mut replica, pc).picked.clone();
-    match collsync::sync(&mut replica, &remote, pc, &settings) {
-        Ok(report) => {
-            // Picks made here that the PC took this round: its link closes the conflict too (a failure is retried next round
-            // by the PC's own push check, nothing is lost).
-            let link_now = collsync::Replica::link(&mut replica, pc).clone();
-            for (id, rev) in &picked_before {
-                if !link_now.picked.contains_key(id) && link_now.bases.get(id) == Some(rev) {
-                    let _ = remote.resolve(id, rev);
-                }
-            }
+    match engine.run(paths, pc, slug, &settings) {
+        Ok((report, conflicts)) => {
             let l = set_link(paths, pc, slug, |l| {
                 l.state = state::SYNCED.into();
                 l.message = None;
@@ -432,10 +449,10 @@ fn round_inner(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Ou
                 l.next_try = 0;
             });
             let mut o = Outcome::of(pc, slug, &l);
-            fill(&mut o, &report, link_now.conflicts.keys().cloned().collect());
+            fill(&mut o, &report, conflicts);
             o
         }
-        Err(e) => match remote.last_error() {
+        Err((message, transport)) => match transport {
             // Granted once, now 404: turned off on the PC (or its share switch). Nothing here is touched; asking again is the way back.
             Some(PcCallError::Status(404, _)) => {
                 let l = set_link(paths, pc, slug, |l| {
@@ -450,7 +467,7 @@ fn round_inner(paths: &Paths, pc: &str, slug: &str, force: bool, now: u64) -> Ou
                 let (st, m) = classify(&t);
                 Outcome::of(pc, slug, &failed(paths, pc, slug, st, m, &settings, now))
             }
-            None => Outcome::of(pc, slug, &failed(paths, pc, slug, state::ERROR, e.to_string(), &settings, now)),
+            None => Outcome::of(pc, slug, &failed(paths, pc, slug, state::ERROR, message, &settings, now)),
         },
     }
 }
@@ -506,6 +523,11 @@ fn synced_of<'r>(registry: &'r BTreeMap<String, Collection>, app_id: &str) -> Ve
 /// An app with a synced collection opens: each of its granted collections syncs with each paired PC (back-off kept), and
 /// the consent sheet lists what was never asked on a PC that speaks collections. An old PC never gets a sheet entry.
 pub fn on_app_open(paths: &Paths, registry: &BTreeMap<String, Collection>, app_id: &str, app_name: &str, now: u64) -> AppOpen {
+    on_app_open_with(paths, registry, app_id, app_name, now, &Builtin)
+}
+
+/// [`on_app_open`] with the data part of each round run by `engine`.
+pub fn on_app_open_with(paths: &Paths, registry: &BTreeMap<String, Collection>, app_id: &str, app_name: &str, now: u64, engine: &dyn RoundEngine) -> AppOpen {
     let mut out = AppOpen { sheet: Vec::new(), rounds: Vec::new() };
     let synced = synced_of(registry, app_id);
     if synced.is_empty() || !collsync::Settings::load(paths).enabled {
@@ -516,7 +538,7 @@ pub fn on_app_open(paths: &Paths, registry: &BTreeMap<String, Collection>, app_i
         for (slug, c) in &synced {
             let link = link_of(paths, &src.id, slug);
             match link.consent.as_str() {
-                GRANTED | PENDING => out.rounds.push(round(paths, &src.id, slug, false, now)),
+                GRANTED | PENDING => out.rounds.push(round_with(paths, &src.id, slug, false, now, engine)),
                 NOT_ASKED => {
                     // Asked once per open while the PC is not known to speak collections (never checked, offline, or an older
                     // PC then). PHONE-SYNC-LIVE-1: a remembered "no" is asked again, so a PC updated since is noticed.
@@ -548,13 +570,18 @@ pub fn local_change(paths: &Paths, slug: &str, now: u64) {
 /// The debounced local changes that are due: one round per linked PC each (back-off kept). A collection whose rounds could
 /// not reach a PC stays due, so the change goes out on the next reach.
 pub fn run_due(paths: &Paths, now: u64) -> Vec<Outcome> {
+    run_due_with(paths, now, &Builtin)
+}
+
+/// [`run_due`] with the data part of each round run by `engine`.
+pub fn run_due_with(paths: &Paths, now: u64, engine: &dyn RoundEngine) -> Vec<Outcome> {
     let debounce = collsync::Settings::load(paths).scan_debounce_ms;
     let due: Vec<String> = load(paths).dirty.into_iter().filter(|(_, at)| now.saturating_sub(*at) >= debounce).map(|(s, _)| s).collect();
     let mut out = Vec::new();
     for slug in due {
         let mut all_synced = true;
         for pc in linked_pcs(paths, &slug) {
-            let o = round(paths, &pc, &slug, false, now);
+            let o = round_with(paths, &pc, &slug, false, now, engine);
             all_synced &= o.state == state::SYNCED || o.state == state::NO_CONSENT;
             out.push(o);
         }
@@ -582,6 +609,11 @@ pub fn notice_slug(n: &PcNotice) -> Option<String> {
 /// `pc.collection` notice runs one round of that collection with the PC that sent it, when this phone granted it. One round
 /// per (PC, collection) however many notices name it. Other notices are left alone.
 pub fn on_notices(paths: &Paths, notices: &[PcNotice], now: u64) -> Vec<Outcome> {
+    on_notices_with(paths, notices, now, &Builtin)
+}
+
+/// [`on_notices`] with the data part of each round run by `engine`.
+pub fn on_notices_with(paths: &Paths, notices: &[PcNotice], now: u64, engine: &dyn RoundEngine) -> Vec<Outcome> {
     let mut seen: Vec<(String, String)> = Vec::new();
     for n in notices {
         if let Some(slug) = notice_slug(n) {
@@ -591,11 +623,16 @@ pub fn on_notices(paths: &Paths, notices: &[PcNotice], now: u64) -> Vec<Outcome>
             }
         }
     }
-    seen.into_iter().filter(|(pc, slug)| link_of(paths, pc, slug).consent == GRANTED).map(|(pc, slug)| round(paths, &pc, &slug, false, now)).collect()
+    seen.into_iter().filter(|(pc, slug)| link_of(paths, pc, slug).consent == GRANTED).map(|(pc, slug)| round_with(paths, &pc, &slug, false, now, engine)).collect()
 }
 
 /// "Sync now": every linked collection (or only `slug`) with every PC, ignoring the back-off.
 pub fn sync_now(paths: &Paths, slug: Option<&str>, now: u64) -> Vec<Outcome> {
+    sync_now_with(paths, slug, now, &Builtin)
+}
+
+/// [`sync_now`] with the data part of each round run by `engine`.
+pub fn sync_now_with(paths: &Paths, slug: Option<&str>, now: u64, engine: &dyn RoundEngine) -> Vec<Outcome> {
     let c = load(paths);
     let mut out = Vec::new();
     for src in pcs(paths) {
@@ -604,7 +641,7 @@ pub fn sync_now(paths: &Paths, slug: Option<&str>, now: u64) -> Vec<Outcome> {
             if slug.is_some_and(|x| x != s) || !(l.consent == GRANTED || l.consent == PENDING) {
                 continue;
             }
-            out.push(round(paths, &src.id, s, true, now));
+            out.push(round_with(paths, &src.id, s, true, now, engine));
         }
     }
     out

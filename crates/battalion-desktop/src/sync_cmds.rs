@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! COLL-SYNC-7: the shell's Settings > Sync calls (`os_sync_*`), generic over every collection. Thin: each runs the host's own
-//! function (`pcsync`, `collsync::{resolve, restore, deleted}`, the PC's `PcRepo`) and answers plain JSON. Shell window only.
+//! COLL-SYNC-7: the shell's Settings > Sync calls (`os_sync_*`), generic over every collection. Thin. MOD-SYNC-1: every sync
+//! step goes over the OS bus to the `sync.` module (`Host::sync`), never to the engine's functions; the PC's consent switches
+//! stay `PcRepo`'s. Answers plain JSON. Shell window only.
 
 use crate::access::authorize_shell;
 use crate::host::Host;
 use battalion_host::paths::Paths;
-use battalion_host::armory::pcsync;
-use battalion_host::collsync::{self, FileReplica, Pick, Replica, Side};
+use battalion_host::collsync;
+use battalion_host::collsync::module::registry_arg;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tauri::{State, WebviewWindow};
@@ -17,12 +18,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
-fn replica(paths: &Paths, slug: &str) -> R<FileReplica> {
-    if !collsync::safe_slug(slug) {
-        return Err(format!("'{slug}' is not a collection name"));
-    }
-    let root = battalion_host::fs::Fs::open(paths).map_err(|e| e.to_string())?.root().to_path_buf();
-    FileReplica::for_collection(paths, &root, slug, collsync::Settings::load(paths), false).map_err(|e| e.to_string())
+/// A `sync.*` refusal as the shell's error text: the message alone (a `pc` refusal carries the transport error as before).
+fn text(e: battalion_host::caps::CapError) -> String {
+    e.message
 }
 
 /// field key -> label, from the collection's `collection.json` (`fields` as a list of `{key|name, label}` or a map key -> `{label}`).
@@ -57,10 +55,10 @@ fn labels(paths: &Paths, slug: &str) -> BTreeMap<String, String> {
 #[tauri::command]
 pub async fn os_sync_status(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
     authorize_shell(window.label(), "os_sync_status").map_err(|e| e.to_string())?;
-    let (paths, armory, pc) = (host.paths.clone(), host.armory.clone(), host.pc_repo.clone());
+    let (paths, armory, pc, bus) = (host.paths.clone(), host.armory.clone(), host.pc_repo.clone(), host.sync_bus());
     blocking(move || {
         let registry = armory.collections().unwrap_or_default();
-        let phone = pcsync::status(&paths, &registry);
+        let phone = bus.call("sync.status", json!({"registry": registry_arg(&registry)})).unwrap_or_else(|_| json!([]));
         let names: BTreeMap<String, String> = pc.devices().into_iter().map(|d| (d.id.clone(), d.name.clone())).collect();
         let consents: Vec<Value> = pc
             .collection_consents()
@@ -79,7 +77,7 @@ pub async fn os_sync_status(window: WebviewWindow, host: State<'_, Host>) -> R<V
         let migration_picks: Vec<Value> = slugs
             .into_iter()
             .filter_map(|slug| {
-                let count = replica(&paths, &slug).ok()?.link(collsync::MIGRATION_PEER).conflicts.len();
+                let count = bus.call("sync.conflict_count", json!({"peer": collsync::MIGRATION_PEER, "slug": slug})).ok()?["count"].as_u64().unwrap_or(0);
                 let title = registry.get(&slug).map(|x| x.title.clone()).unwrap_or_else(|| slug.clone());
                 (count > 0).then(|| json!({"peer": collsync::MIGRATION_PEER, "slug": slug, "title": title, "conflicts": count}))
             })
@@ -116,14 +114,11 @@ pub async fn os_sync_set_share(window: WebviewWindow, host: State<'_, Host>, on:
 #[tauri::command]
 pub async fn os_sync_set(window: WebviewWindow, host: State<'_, Host>, side: String, device: String, slug: String, on: bool, app_id: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_sync_set").map_err(|e| e.to_string())?;
-    let (paths, pc) = (host.paths.clone(), host.pc_repo.clone());
+    let (pc, bus) = (host.pc_repo.clone(), host.sync_bus());
     blocking(move || match (side.as_str(), on) {
         ("pc", on) => pc.set_collection(&device, &slug, on).map(|s| json!({"state": s})).map_err(|e| e.to_string()),
-        (_, true) => pcsync::request_again(&paths, &device, &slug, &app_id.unwrap_or_default()).map(|s| json!({"state": s})).map_err(|e| format!("{e:?}")),
-        (_, false) => {
-            pcsync::turn_off(&paths, &device, &slug);
-            Ok(json!({"state": pcsync::OFF}))
-        }
+        (_, true) => bus.call("sync.request_again", json!({"pc": device, "slug": slug, "appId": app_id.unwrap_or_default()})).map_err(text),
+        (_, false) => bus.call("sync.turn_off", json!({"pc": device, "slug": slug})).map_err(text),
     })
     .await?
 }
@@ -132,13 +127,12 @@ pub async fn os_sync_set(window: WebviewWindow, host: State<'_, Host>, side: Str
 #[tauri::command]
 pub async fn os_sync_consent(window: WebviewWindow, host: State<'_, Host>, pc: String, slug: String, app_id: String, allow: bool) -> R<Value> {
     authorize_shell(window.label(), "os_sync_consent").map_err(|e| e.to_string())?;
-    let paths = host.paths.clone();
+    let bus = host.sync_bus();
     blocking(move || {
         if allow {
-            pcsync::request_again(&paths, &pc, &slug, &app_id).map(|s| json!({"state": s})).map_err(|e| format!("{e:?}"))
+            bus.call("sync.request_again", json!({"pc": pc, "slug": slug, "appId": app_id})).map_err(text)
         } else {
-            pcsync::not_now(&paths, &pc, &slug);
-            Ok(json!({"state": pcsync::NOT_NOW}))
+            bus.call("sync.not_now", json!({"pc": pc, "slug": slug})).map_err(text)
         }
     })
     .await?
@@ -148,11 +142,11 @@ pub async fn os_sync_consent(window: WebviewWindow, host: State<'_, Host>, pc: S
 #[tauri::command]
 pub async fn os_sync_sheet(window: WebviewWindow, host: State<'_, Host>, app_id: String, app_name: String) -> R<Value> {
     authorize_shell(window.label(), "os_sync_sheet").map_err(|e| e.to_string())?;
-    let (paths, armory) = (host.paths.clone(), host.armory.clone());
+    let (armory, bus) = (host.armory.clone(), host.sync_bus());
     blocking(move || {
         let registry = armory.collections().unwrap_or_default();
-        let open = pcsync::on_app_open(&paths, &registry, &app_id, &app_name, collsync::now_ms());
-        json!(open.sheet.iter().map(|s| json!({"pc": s.pc, "pcName": s.pc_name, "slug": s.slug, "title": s.title, "appId": s.app_id, "text": s.text})).collect::<Vec<_>>())
+        let open = bus.call("sync.on_app_open", json!({"registry": registry_arg(&registry), "appId": app_id, "appName": app_name})).unwrap_or_default();
+        json!(open["sheet"].as_array().into_iter().flatten().map(|s| json!({"pc": s["pc"], "pcName": s["pcName"], "slug": s["slug"], "title": s["title"], "appId": s["appId"], "text": s["text"]})).collect::<Vec<_>>())
     })
     .await
 }
@@ -161,25 +155,19 @@ pub async fn os_sync_sheet(window: WebviewWindow, host: State<'_, Host>, app_id:
 #[tauri::command]
 pub async fn os_sync_now(window: WebviewWindow, host: State<'_, Host>, slug: Option<String>) -> R<Value> {
     authorize_shell(window.label(), "os_sync_now").map_err(|e| e.to_string())?;
-    let paths = host.paths.clone();
-    blocking(move || json!(pcsync::sync_now(&paths, slug.as_deref(), collsync::now_ms()).len())).await
+    let bus = host.sync_bus();
+    blocking(move || json!(bus.call("sync.now", json!({"slug": slug})).ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0))).await
 }
 
 /// The records of `slug` that need a pick against `peer`: `[{id, mine, theirs, labels}]`.
 #[tauri::command]
 pub async fn os_sync_conflicts(window: WebviewWindow, host: State<'_, Host>, peer: String, slug: String) -> R<Value> {
     authorize_shell(window.label(), "os_sync_conflicts").map_err(|e| e.to_string())?;
-    let h = host.paths.clone();
+    let (h, bus) = (host.paths.clone(), host.sync_bus());
     blocking(move || {
-        let mut r = replica(&h, &slug)?;
-        let open = r.link(&peer).conflicts.clone();
+        let open = bus.call("sync.conflicts", json!({"peer": peer, "slug": slug})).map_err(text)?;
         let names = labels(&h, &slug);
-        let mut out = Vec::new();
-        for (id, c) in open {
-            let mine = r.version(&id, &c.mine).map_err(|e| e.to_string())?.and_then(|d| d.values);
-            let theirs = r.version(&id, &c.theirs).map_err(|e| e.to_string())?.and_then(|d| d.values);
-            out.push(json!({"id": id, "mine": mine, "theirs": theirs, "labels": names}));
-        }
+        let out: Vec<Value> = open.as_array().into_iter().flatten().map(|c| json!({"id": c["id"], "mine": c["mine"], "theirs": c["theirs"], "labels": names})).collect();
         Ok(json!(out))
     })
     .await?
@@ -189,19 +177,8 @@ pub async fn os_sync_conflicts(window: WebviewWindow, host: State<'_, Host>, pee
 #[tauri::command]
 pub async fn os_sync_resolve(window: WebviewWindow, host: State<'_, Host>, peer: String, slug: String, id: String, pick: String, fields: Option<BTreeMap<String, String>>) -> R<Value> {
     authorize_shell(window.label(), "os_sync_resolve").map_err(|e| e.to_string())?;
-    let h = host.paths.clone();
-    blocking(move || {
-        let pick = match pick.as_str() {
-            "this" => Pick::This,
-            "other" => Pick::Other,
-            "both" => Pick::Both,
-            "fields" => Pick::Fields(fields.unwrap_or_default().into_iter().map(|(k, v)| (k, if v == "other" { Side::Other } else { Side::This })).collect()),
-            x => return Err(format!("'{x}' is not a pick")),
-        };
-        let mut r = replica(&h, &slug)?;
-        let copy = collsync::resolve(&mut r, &peer, &id, pick).map_err(|e| e.to_string())?;
-        Ok(json!({"copy": copy}))
-    })
+    let bus = host.sync_bus();
+    blocking(move || bus.call("sync.resolve", json!({"peer": peer, "slug": slug, "id": id, "pick": pick, "fields": fields.unwrap_or_default()})).map_err(text))
     .await?
 }
 
@@ -209,12 +186,8 @@ pub async fn os_sync_resolve(window: WebviewWindow, host: State<'_, Host>, peer:
 #[tauri::command]
 pub async fn os_sync_deleted(window: WebviewWindow, host: State<'_, Host>, slug: String) -> R<Value> {
     authorize_shell(window.label(), "os_sync_deleted").map_err(|e| e.to_string())?;
-    let h = host.paths.clone();
-    blocking(move || {
-        let mut r = replica(&h, &slug)?;
-        let docs = collsync::deleted(&mut r).map_err(|e| e.to_string())?;
-        Ok(json!(docs.into_iter().map(|d| json!({"id": d.id, "values": d.values})).collect::<Vec<_>>()))
-    })
+    let bus = host.sync_bus();
+    blocking(move || bus.call("sync.deleted", json!({"slug": slug})).map_err(text))
     .await?
 }
 
@@ -222,10 +195,7 @@ pub async fn os_sync_deleted(window: WebviewWindow, host: State<'_, Host>, slug:
 #[tauri::command]
 pub async fn os_sync_restore(window: WebviewWindow, host: State<'_, Host>, slug: String, id: String) -> R<Value> {
     authorize_shell(window.label(), "os_sync_restore").map_err(|e| e.to_string())?;
-    let h = host.paths.clone();
-    blocking(move || {
-        let mut r = replica(&h, &slug)?;
-        collsync::restore(&mut r, &id).map(|d| json!({"id": d.id, "rev": d.rev})).map_err(|e| e.to_string())
-    })
+    let bus = host.sync_bus();
+    blocking(move || bus.call("sync.restore", json!({"slug": slug, "id": id})).map_err(text))
     .await?
 }

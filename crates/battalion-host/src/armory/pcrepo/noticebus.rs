@@ -84,6 +84,15 @@ impl NoticeBus {
         NoticeBus { slot, mirror: Mutex::new(None) }
     }
 
+    /// MOD-BASE-1: the queue kept by the slot (`Slot::persist` at `state`, normally `Paths::module_state("pcqueue")`), so it survives
+    /// a restart and a swap hands it over. `q` was loaded from the old `notices.json` (the one-time read, used only while no state
+    /// file exists yet); the old file is not written any more.
+    pub fn persisted(q: Queue, state: std::path::PathBuf, settings: ModuleSettings) -> NoticeBus {
+        let slot = Slot::new(PREFIX, None, Arc::new(QueueModule::new(q.without_file(), VERSION)), settings).expect("the queue module starts");
+        slot.persist(state);
+        NoticeBus { slot, mirror: Mutex::new(None) }
+    }
+
     /// Attach the `notices.` slot; each notice pushed from now on is mirrored into it (best effort: a failing store never
     /// stops the phone queue).
     pub fn set_mirror(&self, slot: Arc<Slot>) {
@@ -173,6 +182,33 @@ mod tests {
         let titles: Vec<&str> = list["notices"].as_array().unwrap().iter().map(|x| x["title"].as_str().unwrap()).collect();
         assert!(titles.contains(&"two"), "a notice posted after the swap reaches the new version: {titles:?}");
         assert_eq!(b.pending("d1", 1002, 60_000).len(), 2, "the phone queue is unchanged");
+    }
+
+    #[test]
+    fn the_queue_survives_a_restart_through_the_slot_state_and_reads_the_old_file_once() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("module-state/pcqueue/state.bin");
+        let old = d.path().join("pc-repo");
+        // an old notices.json written by the pre-slot queue
+        Queue::load(&old).push(&["d1".into()], &n("legacy"), 1000, 10, 60_000).unwrap();
+        // first start with the slot: the old file is read once
+        let b = NoticeBus::persisted(Queue::load(&old), state.clone(), ModuleSettings::default());
+        assert_eq!(b.pending("d1", 1001, 60_000).len(), 1, "the old queue file was read");
+        b.push(&["d1".into()], &n("new"), 1002, 10, 60_000).unwrap();
+        b.slot().flush();
+        assert!(state.exists(), "the slot wrote its state");
+        drop(b);
+        // the old file is no longer written: change it, and the restart still uses the slot state
+        std::fs::remove_file(old.join("notices.json")).unwrap();
+        let b2 = NoticeBus::persisted(Queue::load(&old), state.clone(), ModuleSettings::default());
+        let titles: Vec<String> = b2.pending("d1", 1003, 60_000).into_iter().map(|x| x.title).collect();
+        assert_eq!(titles, ["legacy", "new"], "survived the simulated restart");
+        assert!(!old.join("notices.json").exists(), "notices.json is not written any more");
+        let p = b2.pending("d1", 1004, 60_000);
+        b2.ack("d1", &[p[0].id.clone()]).unwrap();
+        drop(b2);
+        let b3 = NoticeBus::persisted(Queue::load(&old), state, ModuleSettings::default());
+        assert_eq!(b3.queued(), 1, "an ack is kept across a restart too");
     }
 
     #[test]

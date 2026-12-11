@@ -31,6 +31,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// MOD-HOSTCALL-1: the module side of the bus (a wasm module's host calls); defined in [`crate::hostcall`], named here because a
+/// module reaches the host only through the bus types.
+pub use crate::hostcall::{HostAccess, HostBus, IMPORT_MODULE, IMPORT_NAME};
+
 /// The request header naming the calling app.
 pub const APP_HEADER: &str = "X-Battalion-App";
 
@@ -253,6 +257,16 @@ impl Dispatch {
             }
         }
         cap.call(caller, cmd, args)
+    }
+
+    /// MOD-HOSTCALL-1: the permission `cmd` needs (`None` = every caller), or `unknown` when no capability serves it. Lets the
+    /// module bus say which of declared / granted is missing before it dispatches.
+    pub fn permission_of(&self, cmd: &str) -> Result<Option<&'static str>, CapError> {
+        if cmd == "session.state" {
+            return Ok(None);
+        }
+        let cap = self.caps.iter().find(|c| cmd.starts_with(c.prefix()) && cmd.len() > c.prefix().len()).ok_or_else(|| CapError::new("unknown", format!("'{cmd}' is not an OS capability")))?;
+        Ok(cap.permission())
     }
 
     /// OS-GAP-NET-1: a call from app `caller`'s page (its frame call): only [`PAGE_PREFIXES`], then the same checks as a process

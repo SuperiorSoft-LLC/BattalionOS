@@ -15,6 +15,7 @@ pub mod collsync;
 pub mod dev;
 pub mod firstrun;
 pub mod fs;
+pub mod hostcall;
 pub mod job;
 pub mod journal;
 pub mod keyvault;

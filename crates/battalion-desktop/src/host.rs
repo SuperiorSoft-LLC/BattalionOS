@@ -50,18 +50,22 @@ pub struct Host {
     cap_dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
     /// OS-GAP-NET-1: the origins the person allowed each app (`net.*`); Settings lists and revokes them.
     pub net_grants: std::sync::Arc<battalion_host::net::Grants>,
+    /// MOD-OPENWITH-1: the `openwith.` slot, the fallback when the capability server did not start.
+    pub openwith: std::sync::Arc<battalion_host::modules::Slot>,
+    /// MOD-CATALOG-2: the `catalog.` slot (module feeds), synced at start and on the auto-update timer.
+    pub catalog: std::sync::Arc<battalion_host::modules::Slot>,
 }
 
 /// OS-GAP-NET-1: the capabilities an app's page reaches (`keystore.*`, `net.*`, `schedule.*`), the same on every device: the keystore
 /// unlocks only on the OS's own sheet, an origin is allowed only on the OS's own sheet, and the OS's one timer wakes the app.
-fn page_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
+fn page_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
     use battalion_host::caps::{KeystoreCap, UnlockPrompter};
     use battalion_host::net::{NetCap, NetSettings, OriginPrompter};
     use battalion_host::schedule::{ScheduleCap, ScheduleSettings, Schedules, Waker};
     use std::sync::Arc;
     let prompter: Arc<UnlockPrompter> = Arc::new(|id: &str, reason: Option<String>| crate::commands::keystore_request(id, reason));
     let origin_prompter: Arc<OriginPrompter> = Arc::new(crate::commands::net_origin_prompt);
-    let schedules = Schedules::new(ScheduleSettings::load(paths));
+    let schedules = Schedules::new(slots.iter().find(|s| s.prefix() == battalion_host::modules::schedule::PREFIX).cloned().expect("the schedule slot is registered"), ScheduleSettings::load(paths));
     let waker: Arc<Waker> = Arc::new(crate::commands::app_wake);
     schedules.start(waker);
     let base: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
@@ -71,23 +75,33 @@ fn page_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Sl
         Arc::new(ScheduleCap::new(schedules)),
         Arc::new(battalion_host::tools::ToolsCap::new(paths.clone())),
     ];
-    base.into_iter().chain(module_caps(paths, notices)).collect()
+    base.into_iter().chain(module_caps(paths, slots)).collect()
+}
+
+/// The key a module must verify under: the OS update key (a test build's replacement included). Empty when this build has none.
+fn os_module_key(paths: &Paths) -> String {
+    crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default()
 }
 
 /// OS-MODULES-1: the OS notification store (`notices.*`, a swappable module) and the OS's own control of the module host
 /// (`modules.*`). The modules installed under `<home>/modules` are loaded here, off the UI thread's critical path, and a
 /// signature that does not verify under the OS key never loads.
-fn module_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
+fn module_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>]) -> Vec<std::sync::Arc<dyn battalion_host::caps::Capability>> {
     use battalion_host::modhost as boot;
     use battalion_host::modules::SwapCap;
     use std::sync::Arc;
-    let slots = vec![notices.clone()];
-    let key = crate::osupdate::feed().and_then(|f| battalion_host::armory::osupdate::os_key(paths, &f).ok()).unwrap_or_default();
+    let slots = slots.to_vec();
+    // MOD-HOSTCALL-1: one bus for every slot, set before any module file loads, bound to the dispatch once it exists (start_caps).
+    let bus = battalion_host::hostcall::HostBus::new(paths);
+    for s in &slots {
+        s.set_host(bus.clone());
+    }
+    let key = os_module_key(paths);
     if !key.is_empty() {
         // OS-MODULES-1 step 5: the signed modules this build carries (`bundled/modules/<id>/<version>`, packaging/build-modules.ps1) are
         // laid down under <home>/modules first, each only if it verifies under the OS key; an installed version is left as it is.
         if let Some(b) = bundled_dir().map(|d| d.join("modules")).filter(|d| d.is_dir()) {
-            for (label, r) in boot::lay_down_bundled(paths, &key, &b) {
+            for (label, r) in boot::lay_down_bundled_with(paths, &key, &b, &bus) {
                 battalion_host::oslog::line(format!("modules: bundled {label}: {}", r.map(|(i, v)| format!("installed {i} {v}")).unwrap_or_else(|e| format!("not installed ({e})"))));
             }
         }
@@ -96,7 +110,12 @@ fn module_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::
         }
     }
     boot::watch(paths.clone(), slots.clone(), key.clone(), battalion_host::modules::ModuleSettings::load(paths).watch_ms);
-    let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key))];
+    // MOD-HOSTCALL-1: the module-only host caps (an app's manifest cannot name `pclink` or `syncfs`, so no app reaches them).
+    let mut caps: Vec<Arc<dyn battalion_host::caps::Capability>> = vec![
+        Arc::new(boot::ModulesCap::new(paths.clone(), slots.clone(), key).with_bus(bus)),
+        Arc::new(battalion_host::hostcall::PclinkCap::new(paths.clone())),
+        Arc::new(battalion_host::hostcall::SyncfsCap::new(paths.clone())),
+    ];
     caps.extend(slots.into_iter().map(|s| Arc::new(SwapCap(s)) as Arc<dyn battalion_host::caps::Capability>));
     // test homes only (never the default home): modules.* / notices.* callable from a file, no GUI (modules.probeMs, default off)
     boot::probe(paths.clone(), caps.clone(), battalion_host::modules::ModuleSettings::load(paths).probe_ms);
@@ -107,11 +126,11 @@ fn module_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::
 /// from now on. OS-GAP-NET-1: also `net.*` (origins the person allows, asked on the OS's own sheet) and `schedule.*` (the OS's one
 /// timer wakes the app); an app's page reaches `keystore.*`, `net.*` and `schedule.*` through the same dispatch (`os_frame_cap`).
 #[cfg(not(target_os = "android"))]
-fn start_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>, sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
+fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
     use battalion_host::caps::{CapsServer, CapsSettings, Dispatch, Events};
     use std::sync::Arc;
     let settings = CapsSettings::load(paths);
-    let mut caps = page_caps(paths, notices, vault, grants);
+    let mut caps = page_caps(paths, slots, vault, grants);
     let events = Events::new(settings.max_events);
     // OS-CAPS-2: transfers tell their app their progress (`ssh.progress`) on the same events.
     caps.insert(1, Arc::new(crate::ssh_caps::SshCap::new(paths.clone(), vault.clone(), crate::ssh_caps::SshCapSettings::load(paths)).with_events(events.clone())));
@@ -121,6 +140,7 @@ fn start_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::S
         Ok(s) => {
             sup.set_os_url(Some(s.url().to_string()));
             let d = s.dispatch();
+            bind_module_bus(slots, &d);
             (Some(s), Some(d))
         }
         Err(e) => {
@@ -133,10 +153,19 @@ fn start_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::S
 /// PHONE-PICKER-BUG-1 add-on: a phone's apps are pages only (no process parts), so no capability server: the pages' capabilities
 /// (`page_caps`) behind a dispatch of their own, reached through `os_frame_cap` like on the desktop.
 #[cfg(target_os = "android")]
-fn start_caps(paths: &Paths, notices: &std::sync::Arc<battalion_host::modules::Slot>, _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
+fn start_caps(paths: &Paths, slots: &[std::sync::Arc<battalion_host::modules::Slot>], _sup: &Supervisor, vault: &battalion_host::keyvault::KeyVault, grants: &std::sync::Arc<battalion_host::net::Grants>) -> (Option<battalion_host::caps::CapsServer>, Option<std::sync::Arc<battalion_host::caps::Dispatch>>) {
     use battalion_host::caps::{CapsSettings, Dispatch, Events};
     let settings = CapsSettings::load(paths);
-    (None, Some(std::sync::Arc::new(Dispatch::new(page_caps(paths, notices, vault, grants), Events::new(settings.max_events)))))
+    let d = std::sync::Arc::new(Dispatch::new(page_caps(paths, slots, vault, grants), Events::new(settings.max_events)));
+    bind_module_bus(slots, &d);
+    (None, Some(d))
+}
+
+/// MOD-HOSTCALL-1: the modules' host calls go to this dispatch from now on (before it, they answer `unavailable`).
+fn bind_module_bus(slots: &[std::sync::Arc<battalion_host::modules::Slot>], d: &std::sync::Arc<battalion_host::caps::Dispatch>) {
+    if let Some(bus) = slots.first().and_then(|s| s.host()) {
+        bus.bind(d);
+    }
 }
 
 /// OS-BIN-1: at start, off the UI thread: the OS tools folder follows every app's current version (`tools::sync_all`), and the
@@ -178,12 +207,31 @@ impl Host {
         // OS-MODULES-1: the OS notification store; every notice the PC queue takes is mirrored into it.
         let notices = battalion_host::modules::notices_slot(&paths);
         pc_repo.mirror_notices_to(notices.clone());
+        // MOD-OPENWITH-1: "open with" (`openwith.*`, a swappable module); the shell reaches it through `Host::openwith`.
+        let openwith = battalion_host::modules::openwith_slot(&paths);
+        // MOD-SCHEDULE-1: `schedule.*` (a swappable module); the OS's one timer stays in `page_caps` and calls `schedule.due`.
+        let schedule = battalion_host::modules::schedule_slot(&paths);
+        // MOD-SYNC-1: collection sync (`sync.*`, a swappable module, the one slot of this home); every sync caller goes through it.
+        let sync = battalion_host::modules::sync_slot(&paths);
+        // MOD-PCNOTICES-2: the phone's fetch/ack of PC notices (`pcnotices.*`, a swappable module, the one slot of this home).
+        let pcnotices = battalion_host::armory::pcnotices::slot(&paths);
+        let slots = vec![notices, openwith.clone(), schedule, sync, pcnotices];
+        // MOD-CATALOG-2: the `catalog.` slot with the means to fetch and swap modules from the feeds (`armory.moduleFeeds`, data).
+        let (catalog, slots) = battalion_host::armory::catalogmod::wire(&paths, &slots, &os_module_key(&paths));
         let vault = battalion_host::keyvault::KeyVault::open(&paths);
         let net_grants = std::sync::Arc::new(battalion_host::net::Grants::open(&paths));
-        let (caps, cap_dispatch) = start_caps(&paths, &notices, &sup, &vault, &net_grants);
+        let (caps, cap_dispatch) = start_caps(&paths, &slots, &sup, &vault, &net_grants);
+        // MOD-CATALOG-2: the bundled modules are laid down by now (`start_caps`); the feeds are synced in the background, once at
+        // start and then on the auto-update timer (`Host::sync_modules`); start-up does not wait for it.
+        battalion_host::armory::catalogmod::sync_in_background(catalog.clone(), "start");
         start_tools(&paths);
         Host {
-            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants }
+            pc_repo, windows, paths, sup, armory, servers: Mutex::new(HashMap::new()), pages: Default::default(), badges: Default::default(), open_request: Mutex::new(None), own_notices: Mutex::new(Vec::new()), os_update: Default::default(), first_run_plan: None, first_run_notice: Mutex::new(Vec::new()), vault, caps, cap_dispatch, net_grants, openwith, catalog }
+    }
+
+    /// MOD-CATALOG-2: sync the module feeds in the background (the auto-update timer's pass; `by` is for the log). Returns at once.
+    pub fn sync_modules(&self, by: &str) {
+        battalion_host::armory::catalogmod::sync_in_background(self.catalog.clone(), by);
     }
 
     /// The OS capability dispatch (see `cap_dispatch`): the frame calls and the OS's events go through it on every device.
@@ -191,10 +239,44 @@ impl Host {
         self.cap_dispatch.clone()
     }
 
+    /// MOD-OPENWITH-1: one `openwith.*` call as the OS shell (the permission `os.openwith`), over the OS bus; the slot itself when
+    /// the bus did not start. A refusal comes back as `"<message> [<code>]"`, the form the page calls use.
+    pub fn openwith(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        let me = battalion_host::caps::Caller { id: "os".into(), permissions: vec![battalion_host::modules::openwith::PERMISSION.into()] };
+        let out = match self.cap_dispatch() {
+            Some(d) => d.call(&me, cmd, &args),
+            None => self.openwith.call(&me, cmd, &args),
+        };
+        out.map_err(|e| format!("{} [{}]", e.message, e.code))
+    }
+
+    /// MOD-SYNC-1: the shell's way to the `sync.` module: over the OS bus as the OS (permission `os.sync`), or the slot itself when
+    /// the bus did not start. Cheap to clone into a blocking task.
+    pub fn sync_bus(&self) -> SyncBus {
+        SyncBus { dispatch: self.cap_dispatch(), paths: self.paths.clone() }
+    }
+
     /// A host whose first run installs the apps of this plan text (`first-run.json`, compiled in).
     pub fn with_first_run_plan(mut self, plan: &'static str) -> Host {
         self.first_run_plan = Some(plan);
         self
+    }
+}
+
+/// MOD-SYNC-1: see [`Host::sync_bus`].
+#[derive(Clone)]
+pub struct SyncBus {
+    dispatch: Option<std::sync::Arc<battalion_host::caps::Dispatch>>,
+    paths: Paths,
+}
+
+impl SyncBus {
+    pub fn call(&self, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, battalion_host::caps::CapError> {
+        let me = battalion_host::collsync::module::os_caller();
+        match &self.dispatch {
+            Some(d) => d.call(&me, cmd, &args),
+            None => battalion_host::modules::sync_slot(&self.paths).call(&me, cmd, &args),
+        }
     }
 }
 
@@ -254,22 +336,22 @@ pub fn migrate_collections(paths: &Paths, id: &str, m: &Manifest) -> Vec<(String
     if declared.is_empty() {
         return Vec::new();
     }
-    let fs = match battalion_host::fs::Fs::open(paths) {
-        Ok(fs) => fs,
+    // MOD-SYNC-1: through the `sync.` module (`sync.migrate`), like every other sync step.
+    let run = match battalion_host::collsync::module::call(paths, "sync.migrate", serde_json::json!({"app": id, "declared": declared})) {
+        Ok(v) => v,
         Err(e) => {
-            battalion_host::oslog::line(format!("collections: migration skipped: {e}"));
+            battalion_host::oslog::line(format!("collections: migration skipped: {}", e.message));
             return Vec::new();
         }
     };
-    let run = battalion_host::collsync::migrate_app(paths, fs.root(), id, &declared);
-    for e in &run.errors {
+    for e in run["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
         battalion_host::oslog::line(format!("collections: migration {e}"));
     }
     let mut notices = Vec::new();
-    for o in &run.outcomes {
-        if let Some(text) = battalion_host::collsync::migration_notice(o) {
-            battalion_host::oslog::line(&text);
-            notices.push((format!("{} moved", o.title), text));
+    for o in run["outcomes"].as_array().into_iter().flatten() {
+        if let Some(text) = o["notice"].as_str() {
+            battalion_host::oslog::line(text);
+            notices.push((format!("{} moved", o["title"].as_str().unwrap_or("")), text.to_string()));
         }
     }
     notices

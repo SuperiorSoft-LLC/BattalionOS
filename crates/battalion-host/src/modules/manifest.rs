@@ -30,6 +30,10 @@ pub struct ModuleManifest {
     pub runtime: String,
     /// The module file, relative to the module folder.
     pub entry: String,
+    /// MOD-HOSTCALL-1: the permissions its host calls need (`syncfs`, `pclink`). A host call runs with what is declared here
+    /// AND granted to the module id (`modules.grant`); see `crate::hostcall`. Absent = none (a module from before has none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
 }
 
 impl ModuleManifest {
@@ -54,6 +58,9 @@ impl ModuleManifest {
         }
         if self.version.split('.').count() != 3 || !self.version.split('.').all(|p| p.parse::<u32>().is_ok()) {
             return Err(format!("version '{}' is not major.minor.patch", self.version));
+        }
+        if let Some(p) = self.permissions.iter().find(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_lowercase() || b"._-".contains(&b))) {
+            return Err(format!("permission '{p}' is not a permission name"));
         }
         let p = Path::new(&self.entry);
         if self.entry.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
