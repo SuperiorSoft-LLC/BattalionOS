@@ -1243,7 +1243,7 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         }
     }
     if let crate::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
-        return Ok(api.remote_fs(&paths, &roots, &id, cmd, &args)?);
+        return Ok(api.remote_fs(ctx.principal.uid.as_str(), &paths, &roots, &id, cmd, &args)?);
     }
     // A remote watch id passed to os_fs_unwatch without its root still ends that watch.
     if cmd == crate::fs::UNWATCH {
@@ -1353,7 +1353,7 @@ fn os_frame_notify(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         super::frame_calls::take_notice(&id)?;
         let _ = api.core.pc_repo.notify(&super::phone_notice(&id, &name, &n));
         // To the shell only: another app's window never hears this app's notice.
-        api.emit_to("main", super::events::OS_NOTICE, super::os_notice(&id, &name, &n));
+        api.emit_user_to(ctx.principal.uid.as_str(), "main", super::events::OS_NOTICE, super::os_notice(&id, &name, &n));
         Ok(Value::Null)
     }
 }

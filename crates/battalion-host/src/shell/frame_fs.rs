@@ -62,7 +62,7 @@ impl ShellApi {
                     None => continue,
                 };
                 for (id, watch, c) in changes {
-                    api.emit(events::FRAME_FS_CHANGED, json!({"id": id, "watch": watch, "path": c["path"], "change": c["change"]}));
+                    api.emit_user(&uid, events::FRAME_FS_CHANGED, json!({"id": id, "watch": watch, "path": c["path"], "change": c["change"]}));
                 }
             }
         });
@@ -101,7 +101,7 @@ impl ShellApi {
     /// FS-REMOTE-2: a file call of app `id` on a remote root (`args.root` names one of `roots`). The call is made by the host,
     /// with the token it reads; the page gets the answer or the same `<text> [<code>]` refusal. A watch's changes come as the
     /// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app.
-    pub(crate) fn remote_fs(&self, paths: &Paths, roots: &crate::roots::Roots, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
+    pub(crate) fn remote_fs(&self, uid: &str, paths: &Paths, roots: &crate::roots::Roots, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
         use crate::fs::{UNWATCH, WATCH};
         use crate::roots::Target;
         let Ok(Target::Remote(r)) = roots.target(args) else { return Err("no such root [no_root]".into()) };
@@ -115,10 +115,10 @@ impl ShellApi {
                 }
                 let wid = format!("r{}", self.core.frame.remote_seq.fetch_add(1, Ordering::Relaxed) + 1);
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                let (ev, app_id, w2, root) = (self.events().clone(), id.to_string(), wid.clone(), r.id.clone());
+                let (ev, app_id, w2, root, uid) = (self.events().clone(), id.to_string(), wid.clone(), r.id.clone(), uid.to_string());
                 let stream = r
                     .watch(&path, move |c| {
-                        ev.publish_shell(None, events::FRAME_FS_CHANGED, json!({"id": app_id, "watch": w2, "root": root, "path": c["path"], "change": c["change"]}));
+                        ev.publish_shell_user(&uid, None, events::FRAME_FS_CHANGED, json!({"id": app_id, "watch": w2, "root": root, "path": c["path"], "change": c["change"]}));
                     })
                     .map_err(|e| e.to_string())?;
                 lock(&self.core.frame.remote).get_or_insert_with(Default::default).entry(id.to_string()).or_default().push((wid.clone(), stream));

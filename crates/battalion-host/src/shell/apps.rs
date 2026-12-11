@@ -463,7 +463,7 @@ impl ShellApi {
         if let Some(d) = self.core.cap_dispatch() {
             d.events().publish("keystore", json!({ "exists": s.exists, "unlocked": s.unlocked }));
         }
-        self.emit(events::KEYSTORE, s);
+        self.emit_user(user.as_str(), events::KEYSTORE, s);
         self.hooks().keystore_changed();
     }
 

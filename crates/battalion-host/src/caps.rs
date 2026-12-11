@@ -147,6 +147,8 @@ pub struct Event {
 pub struct ShellTo {
     /// One window (or connection) label (`main`); `None` = every window, as a Tauri `emit` reached every webview.
     pub window: Option<String>,
+    /// WEB-FIX-3: the person (uid) the event concerns; `None` = machine-wide (every person's clients hear it).
+    pub user: Option<String>,
 }
 
 impl Event {
@@ -159,6 +161,20 @@ impl Event {
     /// never an app's event. The desktop's listener routes the same events to its webviews (`emit` / `emit_to`).
     pub fn for_shell(&self, label: &str) -> bool {
         self.shell.as_ref().is_some_and(|to| to.window.as_deref().is_none_or(|w| w == label))
+    }
+
+    /// WEB-FIX-3: [`Event::for_shell`], and the event is machine-wide or for person `uid`. `uid` `None` = a client that speaks
+    /// for no one in particular (login off: one person): it hears every shell event.
+    pub fn for_shell_user(&self, label: &str, uid: Option<&str>) -> bool {
+        self.for_shell(label) && self.for_user(uid)
+    }
+
+    /// WEB-FIX-3: is the event machine-wide, or for person `uid` (`None` = no filter)? The desktop asks it with its signed-in person.
+    pub fn for_user(&self, uid: Option<&str>) -> bool {
+        match (self.shell.as_ref().and_then(|t| t.user.as_deref()), uid) {
+            (Some(mine), Some(who)) => mine == who,
+            _ => true,
+        }
     }
 }
 
@@ -187,7 +203,12 @@ impl Events {
 
     /// WEB-1B: a shell event `kind` (`os://app-state`) with payload `data`, for every shell window (`window` `None`) or one.
     pub fn publish_shell(&self, window: Option<&str>, kind: &str, data: Value) {
-        self.push_event(None, Some(ShellTo { window: window.map(str::to_string) }), kind, data)
+        self.push_event(None, Some(ShellTo { window: window.map(str::to_string), user: None }), kind, data)
+    }
+
+    /// WEB-FIX-3: a shell event that concerns person `uid` only (`window` `None` = any of their windows).
+    pub fn publish_shell_user(&self, uid: &str, window: Option<&str>, kind: &str, data: Value) {
+        self.push_event(None, Some(ShellTo { window: window.map(str::to_string), user: Some(uid.to_string()) }), kind, data)
     }
 
     /// Say `kind` happened (`session` `{locked}`, `keystore` `{exists, unlocked}`).
@@ -719,5 +740,24 @@ mod tests {
         assert_eq!(authenticate(&paths, Some("example-a"), Some("tok-123")).unwrap_err().code, "auth", "Bearer is needed");
         let e = authenticate(&paths, Some("example-a"), Some("Bearer tok-123")).unwrap_err();
         assert!(e.message.contains("not installed"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod web_fix_3_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// WEB-FIX-3: who hears a shell event: a person's goes to that person (and to a client that filters on no one); machine-wide to all.
+    #[test]
+    fn a_person_event_is_for_that_person_and_a_machine_wide_one_for_all() {
+        let ev = Events::new(8);
+        ev.publish_shell_user("alice", None, "os://keystore", json!({}));
+        ev.publish_shell(None, "os://network", json!({}));
+        let (_, got) = ev.since(0, std::time::Duration::ZERO);
+        let (mine, wide) = (&got[0], &got[1]);
+        assert!(mine.for_shell_user("main", Some("alice")) && !mine.for_shell_user("main", Some("bob")) && mine.for_shell_user("main", None));
+        assert!(wide.for_shell_user("main", Some("alice")) && wide.for_shell_user("main", Some("bob")));
+        assert!(mine.for_user(Some("alice")) && !mine.for_user(Some("bob")) && wide.for_user(Some("bob")));
     }
 }

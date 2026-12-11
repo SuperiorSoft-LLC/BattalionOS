@@ -466,3 +466,58 @@ fn redirect_sign_in_routes_dispatch_by_provider_id() {
     // The state is used once.
     assert_eq!(send(addr, "GET", &format!("/v1/auth/test-idp/callback?state={state}&user=sam"), &[], None).code(), Some("sign_in_failed"));
 }
+
+/// The event names `ws` is pushed within `wait` (frames of any other kind are ignored).
+fn heard(ws: &mut Ws, wait: Duration) -> Vec<String> {
+    if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+        s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    }
+    let end = Instant::now() + wait;
+    let mut got = Vec::new();
+    while Instant::now() < end {
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if let Some(e) = v["event"].as_str() {
+                    got.push(e.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    got
+}
+
+/// WEB-FIX-3: a person's shell event (their file change, their keystore) reaches that person's sockets only, live and on resume
+/// by `since`; a machine-wide event reaches everyone.
+#[test]
+fn web_fix_3_a_persons_shell_events_reach_only_their_sockets() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let api = shell_on(&paths);
+    let gw = Gateway::start(api.clone(), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let (alice, bob) = (sign_in(addr, "owner", OWNER_PW), sign_in(addr, "sam", SAM_PW));
+    let conn = |b: &Browser, q: &str| {
+        let mut r = format!("ws://{addr}/v1/ws{q}").into_client_request().unwrap();
+        for (n, v) in [("Cookie", format!("bos_sid={}", b.sid)), origin(addr)] {
+            r.headers_mut().insert(n, v.parse().unwrap());
+        }
+        tungstenite::connect(r).unwrap().0
+    };
+    let (mut wa, mut wb) = (conn(&alice, ""), conn(&bob, ""));
+    let since = api.events().seq();
+
+    api.emit_user("owner", "os://frame-fs-changed", json!({"id": "files"}));
+    api.emit_user("owner", "os://keystore", json!({"unlocked": true}));
+    api.emit_user_to("sam", "main", "os://os-notice", json!({"id": "n"}));
+    api.emit("os://network", json!({"changed": true}));
+    assert_eq!(heard(&mut wa, Duration::from_millis(700)), vec!["os://frame-fs-changed", "os://keystore", "os://network"], "alice: hers and the machine's");
+    assert_eq!(heard(&mut wb, Duration::from_millis(700)), vec!["os://os-notice", "os://network"], "bob: his and the machine's, never alice's");
+
+    // Resume from before all four: each socket gets only its own person's and the machine-wide events.
+    drop((wa, wb));
+    let (mut wa, mut wb) = (conn(&alice, &format!("?since={since}")), conn(&bob, &format!("?since={since}")));
+    assert_eq!(heard(&mut wa, Duration::from_millis(700)), vec!["os://frame-fs-changed", "os://keystore", "os://network"]);
+    assert_eq!(heard(&mut wb, Duration::from_millis(700)), vec!["os://os-notice", "os://network"]);
+}

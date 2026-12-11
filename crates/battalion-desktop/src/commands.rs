@@ -2165,7 +2165,12 @@ pub fn set_app_handle(app: AppHandle) {
     // of the bodies did: same name, same payload, to every webview or to the one window named.
     if let Some(host) = app.try_state::<Host>() {
         let a = app.clone();
+        let shell = host.shell.clone();
         host.shell.events().listen(std::sync::Arc::new(move |e: &battalion_host::caps::Event| {
+            // WEB-FIX-3: a person's event goes to the windows of the person signed in on this desktop only.
+            if !e.for_user(Some(shell.core.principal().uid.as_str())) {
+                return;
+            }
             if let Some((window, name, payload)) = crate::shell_events::tauri_target(e) {
                 let _ = match window {
                     Some(w) => a.emit_to(w, name, payload),

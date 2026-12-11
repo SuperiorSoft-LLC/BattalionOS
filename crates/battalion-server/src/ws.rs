@@ -83,6 +83,11 @@ fn still_signed_in(shared: &Shared, who: &Who) -> bool {
 
 fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Option<u64>) {
     let events = shared.shell.events().clone();
+    // WEB-FIX-3: a signed-in socket hears its own person's events and the machine-wide ones (live and on resume).
+    let who_uid: Option<String> = match &who {
+        Who::Session { uid, .. } => Some(uid.clone()),
+        Who::Start => None,
+    };
     let newest = events.seq();
     let mut seq = since.filter(|s| *s <= newest).unwrap_or(newest);
     let (tx, rx) = mpsc::channel::<Value>();
@@ -108,7 +113,7 @@ fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Opt
         let (_, evs) = events.since(seq, Duration::ZERO);
         for e in evs {
             seq = seq.max(e.seq);
-            if e.for_shell(access::MAIN) && send(&mut ws, &json!({"event": e.kind, "seq": e.seq, "payload": e.data})).is_err() {
+            if e.for_shell_user(access::MAIN, who_uid.as_deref()) && send(&mut ws, &json!({"event": e.kind, "seq": e.seq, "payload": e.data})).is_err() {
                 return;
             }
         }

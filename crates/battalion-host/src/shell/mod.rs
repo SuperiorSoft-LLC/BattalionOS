@@ -336,6 +336,16 @@ impl ShellApi {
         self.events.publish_shell(Some(window), kind, serde_json::to_value(data).unwrap_or(Value::Null));
     }
 
+    /// WEB-FIX-3: tell person `uid`'s shell clients only `kind` (their keystore, their file changes, their notices).
+    pub fn emit_user(&self, uid: &str, kind: &str, data: impl serde::Serialize) {
+        self.events.publish_shell_user(uid, None, kind, serde_json::to_value(data).unwrap_or(Value::Null));
+    }
+
+    /// WEB-FIX-3: [`ShellApi::emit_to`] for person `uid`'s window `window` only.
+    pub fn emit_user_to(&self, uid: &str, window: &str, kind: &str, data: impl serde::Serialize) {
+        self.events.publish_shell_user(uid, Some(window), kind, serde_json::to_value(data).unwrap_or(Value::Null));
+    }
+
     /// Itself, while it is alive (work a body leaves running holds it weakly).
     pub(crate) fn arc(&self) -> Option<Arc<ShellApi>> {
         self.me.upgrade()
