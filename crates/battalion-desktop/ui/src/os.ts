@@ -85,6 +85,7 @@ export interface Catalog { apps: CatalogEntry[]; rejected: unknown[]; sourceErro
 export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles }
 import type { PathApi, PathView } from "./path";
+import type { UserRow, UsersApi } from "./users";
 import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
@@ -219,6 +220,8 @@ export interface Os {
   net?: NetApi;
   /** OS-BIN-1: Settings > Path: the BattalionOS Path, its tools, the person's folders and the outside-terminals switch. */
   path?: PathApi;
+  /** UR-8: Settings > Users (`os_users_*`, `os_guest_set`, `os_login_set`); gated by `os.users.manage` on the host. */
+  users?: UsersApi;
   /** FS-API-1: a watched path of app `id` changed (`os://frame-fs-changed`); returns the unsubscribe. */
   onFrameFsChanged(cb: (e: { id: string; watch: string; path: string; change: string }) => void): () => void;
   /** OPEN-WITH-1: app `id`'s page asks to open a file (`os_frame_open_with`): `{opened, path}`, or `{choose, path, ext}` for the chooser. */
@@ -469,6 +472,15 @@ export const hostOs: Os = {
     answer: (rid, allow) => call<boolean>("os_net_origin_answer", { rid, allow }),
     grants: () => call<{ id: string; name: string; origins: NetGrant[] }[]>("os_net_grants"),
     revoke: (id, origin) => call<boolean>("os_net_grant_revoke", { id, origin }),
+  },
+  users: {
+    list: () => call<UserRow[]>("os_users_list"),
+    add: (id, name, role) => call<UserRow>("os_users_add", { id, name, role }),
+    remove: (id, wipe) => call<void>("os_users_remove", { id, wipe: !!wipe }),
+    setRole: (id, role) => call<void>("os_users_set_role", { id, role }),
+    setGuest: (enabled) => call<{ guestEnabled: boolean }>("os_guest_set", { enabled }).then((r) => r.guestEnabled),
+    loginStatus: () => call<{ enabled: boolean; user: string; guestEnabled?: boolean }>("os_login_status"),
+    setLogin: (enabled) => call<{ enabled: boolean }>("os_login_set", { enabled }),
   },
   path: {
     get: () => call<PathView>("os_path_get"),

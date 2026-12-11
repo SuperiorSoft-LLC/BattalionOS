@@ -12,6 +12,8 @@ import { SyncSettings } from "./SyncSettings";
 import type { SyncApi } from "./sync";
 import { KeystoreSettings } from "./KeystoreSettings";
 import { NetGrantsSettings } from "./NetGrantsSettings";
+import { UsersSettings } from "./UsersSettings";
+import type { UsersApi } from "./users";
 import { PathSettings } from "./PathSettings";
 import type { PathApi } from "./path";
 import type { NetApi } from "./os";
@@ -19,7 +21,7 @@ import type { Keystore } from "./useKeystore";
 import type { PcRepoApi } from "./pcRepo";
 import { AppDialog, Button, Field, ToggleGroup, ToggleGroupItem } from "../kit";
 
-export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo, sync, keystore, net, path, onCheckOs }: { /** COLL-SYNC-7: the Sync section. */ sync?: SyncApi; /** OS-BIN-1: the Path section (desktop only). */ path?: PathApi; /** PHONE-UPDATE-SAFE-1: "Check for OS updates" (the host's own check, never through the Armory app). */ onCheckOs?: () => void; /** CM-UI3: the Keystore section (when the host has a vault). */ keystore?: Keystore; /** OS-GAP-NET-1: the Connections section (origins apps were allowed). */ net?: NetApi; open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
+export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo, sync, keystore, net, path, onCheckOs, users }: { /** UR-8: the Users section (desktop only). */ users?: UsersApi; /** COLL-SYNC-7: the Sync section. */ sync?: SyncApi; /** OS-BIN-1: the Path section (desktop only). */ path?: PathApi; /** PHONE-UPDATE-SAFE-1: "Check for OS updates" (the host's own check, never through the Armory app). */ onCheckOs?: () => void; /** CM-UI3: the Keystore section (when the host has a vault). */ keystore?: Keystore; /** OS-GAP-NET-1: the Connections section (origins apps were allowed). */ net?: NetApi; open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
   return (
     <AppDialog open={open} onOpenChange={onOpenChange} title="Settings">
       {onCheckOs && (
@@ -32,6 +34,12 @@ export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = tru
         <section className="flex flex-col gap-3 border-b pb-4">
           <h3 className="text-sm font-semibold">Keystore</h3>
           <KeystoreSettings ks={keystore} />
+        </section>
+      )}
+      {users && (
+        <section className="flex flex-col gap-3 border-b pb-4" data-settings-users>
+          <h3 className="text-sm font-semibold">Users</h3>
+          <UsersSettings api={users} />
         </section>
       )}
       {net && (
