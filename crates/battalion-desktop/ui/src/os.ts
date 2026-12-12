@@ -805,8 +805,10 @@ export function createWebOs(env: WebEnv = {}): Os {
     shellWinMain: (id) => t.invoke("os_shell_win_main", { id, surface: view() }) as Promise<Win>,
     shellWin: (id, cmd, args) => t.invoke("os_shell_win", { id, cmd, args, surface: view() }),
     openLogin: async () => loc.assign(LOGIN_PAGE),
+    // WEB-FIX-10: a refused sign-out is not swallowed: exit rejects (the shell shows "Could not exit") and the page stays,
+    // since the person is still signed in.
     exit: async () => {
-      await auth.logout().catch(() => {});
+      await auth.logout();
       t.close();
       loc.assign(LOGIN_PAGE);
     },

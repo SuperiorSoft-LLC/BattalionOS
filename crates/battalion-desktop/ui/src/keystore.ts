@@ -139,14 +139,15 @@ export type LockState = "none" | "locked" | "unlocked" | "unknown";
 export const lockState = (s: VaultStatus | null): LockState => (!s ? "unknown" : !s.exists ? "none" : s.unlocked ? "unlocked" : "locked");
 
 /** The indicator's words (its label and tooltip). */
-export function lockLabel(s: VaultStatus | null): string {
+/** `osLock`: the host locks the keystore when its OS session locks (`osLock` in os_platform features; WEB-FIX-10). */
+export function lockLabel(s: VaultStatus | null, osLock = true): string {
   switch (lockState(s)) {
     case "none":
       return "No keystore yet. Click to create your passphrase.";
     case "locked":
       return "Keystore locked. Click to unlock.";
     case "unlocked":
-      return `Keystore unlocked. Locks after ${lockAfterLabel(s!.lockAfterMs)} unused${s!.lockOnOsLock === false ? "" : " or when Windows locks"}. Click to lock now.`;
+      return `Keystore unlocked. Locks after ${lockAfterLabel(s!.lockAfterMs)} unused${!osLock || s!.lockOnOsLock === false ? "" : " or when Windows locks"}. Click to lock now.`;
     default:
       return "Keystore";
   }

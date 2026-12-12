@@ -8,7 +8,8 @@ import { Button, Chip, Field, Select, SelectContent, SelectItem, SelectTrigger, 
 import { lockAfterLabel, lockAfterOptions, lockLabel, lockState } from "./keystore";
 import type { Keystore } from "./useKeystore";
 
-export function KeystoreSettings({ ks }: { ks: Keystore }) {
+/** `osLock`: the host has an OS session lock (`osLock` in os_platform features; WEB-FIX-10): else no "lock when Windows locks". */
+export function KeystoreSettings({ ks, osLock = true }: { ks: Keystore; osLock?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const s = ks.status;
   const st = lockState(s);
@@ -48,22 +49,22 @@ export function KeystoreSettings({ ks }: { ks: Keystore }) {
           </SelectContent>
         </Select>
       </Field>
-      <Field id="ks-os-lock" label="Lock when Windows locks" hint="Win+L, the screen lock and switching user lock the keystore too.">
+      {osLock && <Field id="ks-os-lock" label="Lock when Windows locks" hint="Win+L, the screen lock and switching user lock the keystore too.">
         <div className="flex items-center gap-2">
           <Switch id="ks-os-lock" checked={s.lockOnOsLock !== false} onCheckedChange={(on) => run(ks.saveSettings({ lockOnOsLock: on }))} aria-label="Lock when Windows locks" />
           <span className="text-sm">{s.lockOnOsLock !== false ? "On" : "Off"}</span>
         </div>
-      </Field>
+      </Field>}
       {error && <p className="text-sm text-danger" role="alert">{error}</p>}
     </div>
   );
 }
 
 /** The taskbar's lock indicator: the state as an icon; a click locks (unlocked), unlocks (locked) or creates (none). */
-export function LockButton({ ks, phone = false }: { ks: Keystore; phone?: boolean }) {
+export function LockButton({ ks, phone = false, osLock = true }: { ks: Keystore; phone?: boolean; osLock?: boolean }) {
   const st = lockState(ks.status);
   if (!ks.available) return null;
-  const label = lockLabel(ks.status);
+  const label = lockLabel(ks.status, osLock);
   const click = () => (st === "unlocked" ? void ks.lockNow().catch(() => {}) : ks.open(st === "none" ? "create" : "unlock"));
   return (
     <Button variant="ghost" size={phone ? "icon-lg" : "icon"} className={`shrink-0 ${st === "unlocked" ? "text-ok" : st === "locked" ? "text-warn" : "text-muted-foreground"}`} aria-label={label} title={label} onClick={click} data-keystore-indicator={st}>

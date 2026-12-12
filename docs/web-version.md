@@ -254,8 +254,15 @@ docker logs bos-web-test        # the one-time setup token
 # open http://localhost:18080 , set the owner password, use the OS
 ```
 
+The image starts `bos-server --first-run` (WEB-FIX-10): on a fresh volume the owner has no password, so the server waits for
+it with login on and prints the one-time setup token once (`bos-server: first run. Setup token (one use): ...`). After the
+setup, and on every later start of the same volume, it starts normally and prints no token. `-e BOS_OWNER_PASSWORD_FILE=...`
+(a Docker secret) sets the password on the first start instead.
+
 `packaging/server/check.sh` (the `tools/fs-service/check.sh` pattern) runs build, start, health, sign-in, one shell call over
-the socket, one app call, stop; container names `bos-web-*`, its own volume, removed at the end. The E2E (WEB-10) drives a real
+the socket, one app call, the owner's upload and download (byte-equal), stop, and the plain `docker run` above on a fresh
+volume (setup token printed, setup, sign-in, a restart with no token); container names `bos-web-*` (or `BOS_CHECK_NAME`), its
+own volumes, removed at the end. The E2E (WEB-10) drives a real
 browser with Playwright.
 
 ## 5. Droplet

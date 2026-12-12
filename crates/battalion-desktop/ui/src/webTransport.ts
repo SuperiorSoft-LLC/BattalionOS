@@ -206,7 +206,13 @@ export function createWebAuth(f: Fetch = (...a) => fetch(...a)): WebAuth {
     session: async () => keep(await httpCall<WebSession>(f, "GET", "/v1/session")),
     login: async (user, password) => keep({ signedIn: true, ...(await httpCall<Partial<WebSession>>(f, "POST", "/v1/login", { user, password })) }),
     setup: async (token, password) => void (await httpCall(f, "POST", "/v1/setup", { token, password })),
-    logout: async () => void (await httpCall(f, "POST", "/v1/logout", {}, csrf).finally(() => (csrf = undefined))),
+    // WEB-FIX-10: a WebAuth that has not read the session yet (the shell's own, made after pickOs read it with another) has no
+    // CSRF token: read it first, or the server refuses the sign-out (403 csrf) and the person stays signed in.
+    logout: async () => {
+      const token = csrf ?? keep(await httpCall<WebSession>(f, "GET", "/v1/session")).csrf;
+      await httpCall(f, "POST", "/v1/logout", {}, token);
+      csrf = undefined;
+    },
     csrf: () => csrf,
   };
 }

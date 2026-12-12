@@ -20,7 +20,12 @@ pub enum HostKind {
     Server,
 }
 
-/// Every feature the desktop host has (`docs/web-version.md` 1.2).
+/// Every feature the desktop host has (`docs/web-version.md` 1.2). WEB-FIX-10: `osLock` (the OS session locking locks the
+/// keystore and the session: `keystore.lockOnOsLock`, `login.lockOnOsLock`) only where the desktop watches it (Windows,
+/// `session_lock::watch`); a screen without it shows no "lock when Windows locks".
+#[cfg(windows)]
+pub const DESKTOP_FEATURES: &[&str] = &["osUpdate", "tray", "openWith", "localRepos", "pcLink", "nativeDialogs", "nativeWindows", "terminal", "osLock"];
+#[cfg(not(windows))]
 pub const DESKTOP_FEATURES: &[&str] = &["osUpdate", "tray", "openWith", "localRepos", "pcLink", "nativeDialogs", "nativeWindows", "terminal"];
 /// A phone: its own OS update (the APK feed), open-with, and pairing with a PC. No tray, terminal, local repos, native dialogs
 /// (the pickers refuse there today) or native windows (one window).
@@ -70,6 +75,9 @@ mod tests {
         }
         assert!(MOBILE_FEATURES.iter().all(|f| DESKTOP_FEATURES.contains(f)), "a phone feature the desktop lacks is a new feature name");
         assert!(SERVER_FEATURES.is_empty());
+        // WEB-FIX-10: only a Windows desktop watches the OS session lock; a server or a phone never says it does.
+        assert_eq!(DESKTOP_FEATURES.contains(&"osLock"), cfg!(windows));
+        assert!(!MOBILE_FEATURES.contains(&"osLock"));
         assert_eq!(HostKind::Server.platform(), "server");
         assert_eq!(HostKind::Desktop.platform(), std::env::consts::OS);
         assert_eq!(HostKind::Mobile.features(), MOBILE_FEATURES);

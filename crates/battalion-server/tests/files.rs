@@ -303,3 +303,28 @@ fn a_remote_root_uploads_and_downloads_byte_equal_through_the_same_routes() {
     // the token is never in an answer
     assert!(!String::from_utf8_lossy(&down.body[..64]).contains(TOKEN));
 }
+
+/// WEB-FIX-10: the image's layout. `HOME` and `BATTALION_HOME` are both `/data`, so the owner's Files root (`/data/BattalionOS
+/// Files`) lies INSIDE the OS home. The OS home is kept out of reach only when it lies under the root; a root inside it is the
+/// person's own folder (as every other person's `users/<uid>/Files` is), so the owner uploads, lists and downloads there.
+#[test]
+fn the_owners_root_inside_the_os_home_uploads_and_downloads_byte_equal() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = home(d.path(), 8);
+    let inside = paths.root().join("BattalionOS Files");
+    let mut doc: Value = battalion_host::store::read_json(&paths.os_json()).unwrap().unwrap();
+    doc["fs"]["root"] = json!(inside.to_string_lossy());
+    battalion_host::store::write_json(&paths.os_json(), &doc).unwrap();
+    let gw = Gateway::start(shell_on(&paths), WebSettings { listen: "127.0.0.1:0".into(), ..WebSettings::default() }, true).unwrap();
+    let owner = Browser::sign_in(gw.addr(), "owner", OWNER_PW);
+    let data = blob(70_000);
+    let up = owner.upload("owner.bin", false, &data);
+    assert_eq!(up.status, 200, "{} {}", up.head, String::from_utf8_lossy(&up.body));
+    assert_eq!(owner.get("/v1/files/owner.bin").body, data, "the owner's download is byte-equal");
+    let list = owner.get("/v1/files/");
+    assert_eq!(list.status, 200, "{}", String::from_utf8_lossy(&list.body));
+    assert!(list.json()["value"]["entries"].as_array().unwrap().iter().any(|e| e["name"] == "owner.bin"));
+    // the OS home itself (above the root) stays out of reach
+    assert_ne!(owner.get("/v1/files/..%2Fos.json").status, 200);
+    assert_eq!(std::fs::read(inside.join("owner.bin")).unwrap(), data);
+}

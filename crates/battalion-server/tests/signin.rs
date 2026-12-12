@@ -745,3 +745,24 @@ fn unify_1_a_float_moved_in_the_browser_is_persisted_for_that_person_only() {
         assert_eq!(a.body["value"]["bounds"]["x"].as_f64(), Some(x), "{user}: {}", a.raw);
     }
 }
+
+/// WEB-FIX-10: the browser's Start > Exit. A sign-out with the cookie but no `x-bos-csrf` (what the shell sent before the fix) is
+/// refused and leaves the person signed in; the shell now reads the token from `GET /v1/session` first, and that token signs out.
+#[test]
+fn a_sign_out_needs_the_csrf_token_that_the_session_read_gives() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let owner = sign_in(addr, "owner", OWNER_PW);
+    let cookie = ("Cookie", format!("bos_sid={}", owner.sid));
+    let refused = send(addr, "POST", "/v1/logout", &[origin(addr), cookie.clone()], Some(&json!({})));
+    assert_eq!(refused.status, 403, "{}", refused.raw);
+    assert_eq!(refused.code(), Some("csrf"));
+    assert_eq!(call(addr, &owner, "os_login_status").status, 200, "a refused sign-out leaves the session");
+    let s = send(addr, "GET", "/v1/session", &[cookie.clone()], None);
+    let csrf = s.body["value"]["csrf"].as_str().expect("the session read gives the csrf token").to_string();
+    let out = send(addr, "POST", "/v1/logout", &[origin(addr), cookie, ("X-BOS-CSRF", csrf)], Some(&json!({})));
+    assert_eq!(out.status, 200, "{}", out.raw);
+    assert_eq!(call(addr, &owner, "os_login_status").code(), Some("sign_in"));
+}

@@ -517,7 +517,10 @@ impl Fs {
         std::fs::create_dir_all(root).map_err(|e| FsError::NoRoot(format!("cannot create it ({:?})", e.kind())))?;
         let f = open_any(root).map_err(|e| FsError::NoRoot(format!("cannot open it ({:?})", e.kind())))?;
         let real = final_path(&f, root).map_err(|e| FsError::NoRoot(format!("cannot resolve it ({:?})", e.kind())))?;
-        let os_home = os_home.and_then(|h| std::fs::canonicalize(h).ok());
+        // WEB-FIX-10: only an OS home UNDER the root is kept out of reach. A root inside the OS home (a server: `HOME` and the OS
+        // home are both `/data`, so the default root is `/data/BattalionOS Files`) is a folder of its own, as every other person's
+        // `users/<uid>/Files` is; guarding the OS home there refused every path of the owner's Files with `leaves_root`.
+        let os_home = os_home.and_then(|h| std::fs::canonicalize(h).ok()).filter(|h| under(h, &real));
         Ok(Fs { root: real, os_home, settings })
     }
 
