@@ -476,6 +476,10 @@ fn os_guest_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_guest_set")?;
     authorize_os(&ctx.label, &ctx.principal, "os_guest_set")?;
     let enabled: bool = arg(a, "enabled")?;
+    // Q2 (`docs/unify.md` 3.1): no guest sign-in on a phone (one person's device); the setting does not apply there.
+    if api.hooks().host_kind() == super::HostKind::Mobile {
+        return Err(ShellError::new("guest_off_on_mobile", "guest sign-in does not apply on a phone"));
+    }
     let on = crate::usermgmt::set_guest(&api.core.paths, enabled)?;
     Ok(json!({ "guestEnabled": on }))
 }
@@ -1654,12 +1658,30 @@ fn shell_path(api: &ShellApi, ctx: &ShellCtx, path: Option<String>, what: super:
     let Some(path) = path else {
         return Ok(api.hooks().pick(&ctx.label, &what)?.map(|p| (p.clone(), p)));
     };
+    Ok(Some(caller_path(api, ctx, path)?))
+}
+
+/// SEC-ARMORY-PATH: the one path rule of every command that reads a path the caller names (`os_install_from_folder`,
+/// `os_local_repo_link`, `os_armory_install_from_folder`). On this device it is the device's own path. Over the network it is
+/// a path in the caller's own Files, resolved and checked there before anything reads it (one that leaves the root, or names
+/// the server's own folders, is refused by the Files rules). Answers (the path to act on, the path to give back).
+fn caller_path(api: &ShellApi, ctx: &ShellCtx, path: String) -> Result<(String, String), String> {
     if ctx.transport == crate::Transport::Local {
-        return Ok(Some((path.clone(), path)));
+        return Ok((path.clone(), path));
     }
     let fs = crate::fs::open_for(&user_paths(api, ctx)).map_err(|e| format!("{e} [{}]", e.code()))?;
     let real = fs.resolve(&path).map_err(|e| format!("{e} [{}]", e.code()))?;
-    Ok(Some((real.to_string_lossy().into_owned(), path)))
+    Ok((real.to_string_lossy().into_owned(), path))
+}
+
+/// The body of an install from a folder once the caller's path is checked ([`caller_path`]): a confirm gives back the path the
+/// caller named (over the network its Files path, never the server's own).
+fn install_given(api: &ShellApi, ctx: &ShellCtx, (real, given): (String, String), allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> Result<Value, String> {
+    let mut out = api.install_from_folder(ctx.principal.uid.as_str(), real, allow_unsigned, replace_catalog)?;
+    if let Some(p) = out.get_mut("path") {
+        *p = Value::String(given);
+    }
+    Ok(out)
 }
 
 /// "Install from folder...": `path` (else the picker: a folder, or a package file with `file`). The answer is `{ok, id, version,
@@ -1676,13 +1698,8 @@ fn os_install_from_folder(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (allow_unsigned, replace_catalog): (Option<bool>, Option<bool>) = (arg(a, "allowUnsigned")?, arg(a, "replaceCatalog")?);
     let title = "Install an app from a folder".to_string();
     let what = if file.unwrap_or(false) { super::Pick::File { title, filter: Some(("BattalionOS app package".into(), vec!["bosapp".into()])) } } else { super::Pick::Folder { title } };
-    let Some((real, given)) = shell_path(api, ctx, path, what)? else { return Ok(json!({"cancelled": true})) };
-    let mut out = api.install_from_folder(ctx.principal.uid.as_str(), real, allow_unsigned, replace_catalog)?;
-    // A confirm gives back the path the caller named (over the network its Files path, never the server's own).
-    if let Some(p) = out.get_mut("path") {
-        *p = Value::String(given);
-    }
-    Ok(out)
+    let Some(checked) = shell_path(api, ctx, path, what)? else { return Ok(json!({"cancelled": true})) };
+    Ok(install_given(api, ctx, checked, allow_unsigned, replace_catalog)?)
 }
 
 /// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the folder picker.
@@ -1818,7 +1835,8 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
         c::SWITCH_SOURCE => api.switch_app_source(ctx.principal.uid.as_str(), target()?, need(args, "source", cmd)?, need(args, "fingerprint", cmd)?),
         c::UPDATE_LOCAL => api.update_app_local(ctx.principal.uid.as_str(), target()?, need(args, "source", cmd)?, text(args, "fingerprint")),
         c::BACK_TO_RELEASE => api.app_back_to_release(ctx.principal.uid.as_str(), target()?),
-        c::INSTALL_FROM_FOLDER => api.install_from_folder(ctx.principal.uid.as_str(), need(args, "path", cmd)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")),
+        // SEC-ARMORY-PATH: the same path rule as os_install_from_folder, checked before the Armory reads anything.
+        c::INSTALL_FROM_FOLDER => install_given(api, ctx, caller_path(api, ctx, need(args, "path", cmd)?)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")),
         c::LOCAL_REPOS => Ok(local_repos(api)),
         c::LOCAL_REPO_ADD => local_repo_add(api, need(args, "name", cmd)?),
         c::LOCAL_REPO_RENAME => local_repo_rename(api, need(args, "name", cmd)?, need(args, "newName", cmd)?),
