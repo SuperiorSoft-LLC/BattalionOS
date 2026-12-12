@@ -440,7 +440,7 @@ fn os_shell_win_main(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         None => {
             let m = super::manifest::manifest_of(&api.core.paths, &id)?;
             let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
-            let args = win_calls::main_open_args(ui, &m.name);
+            let args = win_calls::main_open_args_on(ui, &m.name, api.win_device_for(who));
             api.win_run_for(who, &id, OPEN, args, true, asked)?;
         }
     }

@@ -121,6 +121,9 @@ export interface OsWindow {
   onMaximized(cb: (maximized: boolean) => void): () => void;
   /** BOS-LAYOUT-1: logical px the maximized window reaches past the monitor's work area (all 0 when not maximized). Absent: none. */
   workAreaInset?(): Promise<Inset>;
+  /** WEB-PARITY-1: false when the shell has no OS window of its own (a browser tab): the OS bar shows no minimize / maximize /
+   *  close and the shell no resize edges, since they could do nothing. The app windows inside keep their own bars. Absent: true. */
+  controls?: boolean;
 }
 export interface Inset { top: number; right: number; bottom: number; left: number }
 
@@ -806,6 +809,7 @@ export function createWebOs(env: WebEnv = {}): Os {
       startResize: tabWindow.startResizeDragging,
       onMaximized: (cb) => (cb(false), () => {}),
       workAreaInset: async () => zero,
+      controls: false,
     },
     currentWindow: () => tabWindow,
     // UNIFY-2: the server answers its own platform and features (os_platform), as every host does.

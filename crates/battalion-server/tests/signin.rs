@@ -783,6 +783,51 @@ fn unify_1_a_float_moved_in_the_browser_is_persisted_for_that_person_only() {
     }
 }
 
+/// WEB-PARITY-1 (owner 12-12: "Writer window does not minimize maximize"): an app whose main window is `fill` (Writer: no mode
+/// set) opens in a browser as its own float at the manifest's size, with the full bar, and minimizes, maximizes, restores and closes
+/// through the same calls as on the desktop. Before, it filled the page with no bar of its own, under an OS bar that does nothing.
+#[test]
+fn web_parity_1_a_fill_app_is_its_own_window_in_the_browser() {
+    const APP: &str = "writer";
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    install_windowed(&paths, APP);
+    let vdir = paths.version_dir(APP, "1.0.0").unwrap();
+    let manifest = json!({
+        "manifest": 1, "id": APP, "name": "Writer", "version": "1.0.0", "contract": {"min": 1, "max": 1},
+        "ui": {"entry": "ui/index.html", "window": {"width": 1100, "height": 760}}
+    });
+    std::fs::write(vdir.join("app.json"), manifest.to_string()).unwrap();
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let owner = sign_in(addr, "owner", OWNER_PW);
+    let surface = json!({"w": 1600, "h": 900});
+    let a = call_with(addr, &owner, "os_shell_win_main", json!({"id": APP, "surface": surface}));
+    assert_eq!(a.status, 200, "{}", a.raw);
+    let w = &a.body["value"];
+    assert_eq!((w["kind"].as_str(), w["main"].as_bool()), (Some("float"), Some(true)), "{}", a.raw);
+    assert_ne!(w["taskbar"].as_bool(), Some(false), "it has its taskbar entry: {}", a.raw);
+    assert_eq!((w["bounds"]["w"].as_f64(), w["bounds"]["h"].as_f64()), (Some(1100.0), Some(760.0)), "{}", a.raw);
+    for c in ["minimize", "maximize", "close"] {
+        assert_eq!(w["chrome"][c].as_bool(), Some(true), "{c}: {}", a.raw);
+    }
+    let wid = w["wid"].as_str().unwrap().to_string();
+    let run = |cmd: &str| {
+        let a = call_with(addr, &owner, "os_shell_win", json!({"id": APP, "cmd": cmd, "surface": surface, "args": {"wid": wid}}));
+        assert_eq!(a.body["ok"].as_bool(), Some(true), "{cmd}: {}", a.raw);
+        a.body["value"].clone()
+    };
+    assert_eq!(run("os_win_minimize")["state"], "minimized");
+    // The taskbar's click on a minimized main window: os_shell_win_main brings it back.
+    let a = call_with(addr, &owner, "os_shell_win_main", json!({"id": APP, "surface": surface}));
+    assert_eq!((a.body["value"]["wid"].as_str(), a.body["value"]["state"].as_str()), (Some(wid.as_str()), Some("normal")), "{}", a.raw);
+    assert_eq!(run("os_win_maximize")["state"], "maximized");
+    assert_eq!(run("os_win_restore")["state"], "normal");
+    run("os_win_close");
+    let a = call_with(addr, &owner, "os_shell_win", json!({"id": APP, "cmd": "os_win_list"}));
+    assert_eq!(a.body["value"].as_array().map(Vec::len), Some(0), "{}", a.raw);
+}
+
 /// WEB-FIX-10: the browser's Start > Exit. A sign-out with the cookie but no `x-bos-csrf` (what the shell sent before the fix) is
 /// refused and leaves the person signed in; the shell now reads the token from `GET /v1/session` first, and that token signs out.
 #[test]

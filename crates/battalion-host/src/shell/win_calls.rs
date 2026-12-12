@@ -259,9 +259,19 @@ pub const MAIN_DEFAULT_XY: i64 = 40;
 /// `fill` (default) | `windowed` (a float) | `external` (a native window). Saved geometry for `bos:main` still wins over the size
 /// here, as for every window.
 pub fn main_open_args(ui: &battalion_app_api::manifest::UiSpec, name: &str) -> Value {
+    main_open_args_on(ui, name, Device::DESKTOP)
+}
+
+/// WEB-PARITY-1: [`main_open_args`] on `device`. A page that draws floats but has no OS windows (`Device::IN_PAGE`: a browser tab)
+/// has no OS window around it to minimize or maximize, so a `fill` or `external` main window is its own float there, at the
+/// manifest's size, with the full window bar (minimize to the taskbar, maximize/restore, close, drag, resize): the browser's app
+/// windows behave like the desktop's. The desktop (and a phone) keep the manifest's kind.
+pub fn main_open_args_on(ui: &battalion_app_api::manifest::UiSpec, name: &str, device: Device) -> Value {
     use battalion_app_api::manifest::LaunchMode;
     let w = ui.window.clone().unwrap_or_default();
+    let in_page = device.floats && !device.native;
     let kind = match w.launch_mode() {
+        LaunchMode::Fill | LaunchMode::External if in_page => Kind::Float,
         LaunchMode::Fill => Kind::Fill,
         LaunchMode::Windowed => Kind::Float,
         LaunchMode::External => Kind::Native,
@@ -873,6 +883,33 @@ mod tests {
         assert_eq!((b["bounds"]["w"].as_f64(), b["bounds"]["h"].as_f64()), (Some(500.0), Some(400.0)));
         let e = main_open_args(&ui(json!({"mode": "external"})), "X");
         assert_eq!((e["kind"].as_str(), e.get("bounds")), (Some("native"), None), "a native main window is placed by the host");
+    }
+
+    #[test]
+    fn in_a_browser_a_fill_main_window_is_its_own_float_with_the_full_bar() {
+        // WEB-PARITY-1: a browser tab has no OS window around the app, so Writer (fill, the default) is a float there: its own
+        // minimize, maximize/restore, close, drag and resize, as a desktop window. The desktop keeps the fill.
+        let d = tempfile::tempdir().unwrap();
+        let wm = start(&Paths::new(d.path()));
+        let writer = ui(json!({"width": 1100, "height": 760}));
+        assert_eq!(main_open_args_on(&writer, "Writer", Device::DESKTOP)["kind"], "fill");
+        assert_eq!(main_open_args_on(&writer, "Writer", Device::NONE)["kind"], "fill");
+        let a = main_open_args_on(&writer, "Writer", Device::IN_PAGE);
+        let r = call_os_device(&wm, "writer", OPEN, &a, BIG, Device::IN_PAGE, &Policy::default()).unwrap().result;
+        assert_eq!((r["kind"].as_str(), r["bounds"]["w"].as_f64(), r["bounds"]["h"].as_f64()), (Some("float"), Some(1100.0), Some(760.0)));
+        let w = wm.list(Some("writer")).unwrap().remove(0);
+        assert!(w.main && w.taskbar);
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close), (Some(true), Some(true), Some(true)));
+        let wid = json!({"wid": w.wid});
+        let run = |cmd: &str| call_os_device(&wm, "writer", cmd, &wid, BIG, Device::IN_PAGE, &Policy::default()).unwrap().result;
+        assert_eq!(run(MAXIMIZE)["state"], "maximized");
+        assert_eq!(run(RESTORE)["state"], "normal");
+        assert_eq!(run(MINIMIZE)["state"], "minimized");
+        assert_eq!(run(FOCUS)["state"], "normal");
+        // An external main window is a float in the page too (a browser has no OS windows); a windowed one stays a float.
+        assert_eq!(main_open_args_on(&ui(json!({"mode": "external"})), "X", Device::IN_PAGE)["kind"], "float");
+        assert!(main_open_args_on(&ui(json!({"mode": "external"})), "X", Device::IN_PAGE).get("bounds").is_some());
+        assert_eq!(main_open_args_on(&ui(json!({"mode": "windowed"})), "X", Device::IN_PAGE)["kind"], "float");
     }
 
     #[test]
