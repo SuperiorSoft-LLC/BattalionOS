@@ -111,6 +111,20 @@ fn installed_page(paths: &battalion_host::Paths, id: &str) -> Result<Installed, 
     Ok(Installed { version: cur.version, vdir, manifest: m, entry })
 }
 
+/// WEB-APPS-1: `os_open_app_window {id}` on a server. The desktop's command (DESKTOP_ONLY) brings its native main window to the
+/// front and emits `os://app-open`; a browser has no native window, so the gateway answers it: the same checks (the caller may
+/// open apps, the id is valid, the app is installed for them and has a page), then `os://app-open` to the caller's shell window,
+/// which opens the app's frame (`os_app_page`). Nothing is started here, as on the desktop: the shell starts a stopped app.
+pub(crate) fn open(shared: &Shared, ctx: &ShellCtx, args: &Value) -> Result<Value, ShellError> {
+    access::authorize_os(&ctx.label, &ctx.principal, "os_open_app_window")?;
+    let id = args.get("id").and_then(Value::as_str).ok_or_else(|| ShellError::new("bad_args", "argument 'id': a string is needed"))?;
+    access::app_label(id)?;
+    shared.shell.core.armory.ensure_visible(id, &ctx.principal).map_err(|_| ShellError::new("not_found", format!("app '{id}' is not installed")))?;
+    installed_page(&ctx.principal.scoped(&shared.shell.core.paths), id).map_err(|e| ShellError::new("not_found", e))?;
+    shared.shell.emit_user_to(ctx.principal.uid.as_str(), &ctx.label, battalion_host::shell::events::APP_OPEN, id);
+    Ok(Value::Null)
+}
+
 /// `os_app_page {id}` on a server: `{id, version, origin, url, sandbox?, migrated}`. `origin` is the one the frame's messages must
 /// come from (`"null"` for a sandbox page: an opaque origin); `sandbox` (when set) is the iframe's `sandbox` attribute.
 pub(crate) fn page(shared: &Shared, ctx: &ShellCtx, site: &Site, args: &Value) -> Result<Value, ShellError> {

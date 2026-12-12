@@ -5,6 +5,7 @@
 # Bundled apps: run `pwsh packaging/fetch-bundled.ps1 -Platform linux-x86_64 -OutDir packaging/server/bundled` first (signed
 # with the OS key outside the image build). The verify stage checks every package against the OS public key and that every app
 # of packaging/bundled-apps.json is there; a build without them fails, unless --build-arg ALLOW_NO_BUNDLED=1 (a dev image).
+# WEB-APPS-1: bos-server installs them at every start (--bundled); the other apps' linux packages: packaging/server/build-linux-apps.sh.
 ARG NODE_IMAGE=node:22-slim
 ARG RUST_IMAGE=rust:1-bookworm
 ARG RUNTIME_IMAGE=debian:bookworm-slim
@@ -72,7 +73,7 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 CMD curl 
 # WEB-FIX-10: --first-run, so a plain `docker run` on a fresh volume waits for the owner's password with a one-time setup token
 # (printed once in `docker logs`; login is on while it waits). A home whose owner has a password starts normally, and
 # BOS_OWNER_PASSWORD_FILE (a Docker secret) still wins on a fresh volume.
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/bos-server", "--listen", "0.0.0.0:8080", "--web-root", "/usr/share/bos/ui", "--first-run"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/bos-server", "--listen", "0.0.0.0:8080", "--web-root", "/usr/share/bos/ui", "--bundled", "/usr/share/bos/bundled", "--first-run"]
 
 # WEB-FIX-11: `docker build --target load -t bos-server:load .`: the same image plus the load driver, for check.sh CHECK_LOAD=1
 # (`docker exec <c> bos-server load ...` next to the real server, health check on). Never shipped.

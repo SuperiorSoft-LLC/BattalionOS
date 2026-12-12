@@ -285,3 +285,45 @@ fn two_peoples_app_stores_are_apart() {
     assert!(!get(&sam).to_string().contains("owner's flight"));
     assert!(get(&owner).to_string().contains("owner's flight") && !get(&owner).to_string().contains("dentist"), "{}", get(&owner));
 }
+
+/// WEB-APPS-1: `os_open_app_window` over the gateway (the desktop's is a native-window command): an installed app with a page says
+/// `os://app-open` to the caller's shell, for the caller only; a missing app, another person's private app and a bad id are refused
+/// with nothing said.
+#[test]
+fn opening_an_app_in_a_browser_says_app_open_to_the_caller_only() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = home(d.path());
+    let shell = shell_on(&paths);
+    let events = shell.events().clone();
+    let gw = Gateway::start(shell, WebSettings { listen: "127.0.0.1:0".into(), app_origins: "auto".into(), ..WebSettings::default() }, true).unwrap();
+    let addr = gw.addr();
+    let sam = sign_in(addr, "sam", SAM_PW);
+    let opens = |after: u64| -> Vec<(String, Option<String>, Option<String>)> {
+        let (_, evs) = events.since(after, Duration::from_millis(0));
+        evs.into_iter()
+            .filter(|e| e.kind == battalion_host::shell::events::APP_OPEN)
+            .map(|e| (e.data.as_str().unwrap_or_default().to_string(), e.shell.as_ref().and_then(|s| s.user.clone()), e.shell.and_then(|s| s.window)))
+            .collect()
+    };
+    let (start, _) = events.since(u64::MAX, Duration::from_millis(0));
+
+    let a = call(addr, &sam, "os_open_app_window", json!({"id": "cal"}));
+    assert_eq!(a.status, 200, "{}", a.raw);
+    assert_eq!(opens(start), vec![("cal".to_string(), Some("sam".to_string()), Some("main".to_string()))]);
+
+    let (mark, _) = events.since(u64::MAX, Duration::from_millis(0));
+    for (id, code) in [("nope", Some("not_found")), ("mine", Some("not_found")), ("../x", None)] {
+        let r = call(addr, &sam, "os_open_app_window", json!({"id": id}));
+        assert_ne!(r.status, 200, "{id}: {}", r.raw);
+        assert!(r.code().is_some() && (code.is_none() || r.code() == code), "{id}: {}", r.raw);
+    }
+    assert!(opens(mark).is_empty(), "a refused open said app-open");
+}
+
+/// WEB-APPS-1: the server trusts the OS publisher key of the desktop's tauri.conf.json (so the bundled Armory holds armory.manage).
+#[test]
+fn the_server_trusts_the_os_publisher_key() {
+    let k = battalion_server::os_public_key().expect("tauri.conf.json names the OS updater key");
+    let conf: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../battalion-desktop/tauri.conf.json")).unwrap()).unwrap();
+    assert_eq!(k, conf["plugins"]["updater"]["pubkey"].as_str().unwrap());
+}

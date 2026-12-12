@@ -6,6 +6,10 @@
 //!
 //! WEB-3, first run (doc 3.5): when the owner has no sign-in method, `BOS_OWNER_PASSWORD_FILE` sets their password, or, with
 //! `--first-run` (or os.json `web.firstRunSetup`), a one-time setup token is written and the server waits for it.
+//!
+//! WEB-APPS-1: `--bundled <dir>` names the folder of the apps the server carries (`<id>-<version>-linux-x86_64.bosapp` + `.minisig`,
+//! the image's `/usr/share/bos/bundled`): at every start each one that is missing, broken or older is installed from it, as the
+//! desktop does with the `bundled\` folder beside its exe.
 
 use battalion_server::{login_on, start_core, Gateway, WebSettings};
 
@@ -29,6 +33,7 @@ fn run() -> Result<(), String> {
     let mut listen: Option<String> = None;
     let mut first_run = false;
     let mut web_root: Option<String> = None;
+    let mut bundled: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -36,8 +41,9 @@ fn run() -> Result<(), String> {
             "--listen" => listen = Some(args.next().ok_or("--listen needs an address")?),
             "--web-root" => web_root = Some(args.next().ok_or("--web-root needs a folder")?),
             "--first-run" => first_run = true,
+            "--bundled" => bundled = Some(args.next().ok_or("--bundled needs a folder")?),
             "-h" | "--help" => {
-                println!("bos-server [--home <dir>] [--listen <addr>] [--web-root <dir>] [--first-run]\nbos-server load --users <n> --duration <30s|10m|2h> [--home <dir>]   (a build with --features load)");
+                println!("bos-server [--home <dir>] [--listen <addr>] [--web-root <dir>] [--first-run] [--bundled <dir>]\nbos-server load --users <n> --duration <30s|10m|2h> [--home <dir>]   (a build with --features load)");
                 return Ok(());
             }
             other => return Err(format!("unknown argument '{other}' (bos-server --help)")),
@@ -63,7 +69,12 @@ fn run() -> Result<(), String> {
     let login = login_on(&paths) || battalion_server::firstrun::pending(&paths);
     // Refuse a bad listen address before anything starts.
     battalion_server::check_listen(&settings.listen, login)?;
+    if let Some(b) = bundled {
+        battalion_host::shell::set_bundled_dir(b.into());
+    }
     let booted = start_core(paths);
+    // WEB-APPS-1: the carried apps, before the gateway serves (a failure is logged; the others still install).
+    booted.shell.ensure_bundled(&booted.shell.signed_in_uid());
     // WEB-7: a server samples by default; os.json `telemetry.enabled: false` turns it off. (The desktop passes false.)
     booted.shell.telemetry().start(true);
     let gateway = Gateway::start(booted.shell.clone(), settings, login).map_err(|e| format!("the gateway did not start: {e}"))?;

@@ -517,7 +517,8 @@ pub(crate) fn socket_ctx(shared: &Shared, who: &Who) -> Result<ShellCtx, NotRun>
     Ok(ctx_of(p))
 }
 
-/// Run one call through the shell table. A body that panics answers `failed`, never its panic text. WEB-5: `os_app_page` is the
+/// Run one call through the shell table. A body that panics answers `failed`, never its panic text. WEB-APPS-1: so is
+/// `os_open_app_window` ([`crate::apps::open`]: the browser's shell has no native window to raise). WEB-5: `os_app_page` is the
 /// gateway's own (only it knows the host the browser reached it by, `site`): [`crate::apps::page`]. UNIFY-4: so is `os_lock`
 /// (`session`: the hash of the calling browser session): a browser session locks itself, the same state as `POST /v1/lock`, and
 /// drops to its sign-in page; the host's own one-session lock is for a screen (doc 2.1 #9).
@@ -525,6 +526,8 @@ pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if cmd == "os_app_page" {
             crate::apps::page(shared, ctx, site, &args)
+        } else if cmd == "os_open_app_window" {
+            crate::apps::open(shared, ctx, &args)
         } else if cmd == "os_lock" {
             lock_session(shared, session)
         } else if cmd == "os_login_status" && session.is_some() {

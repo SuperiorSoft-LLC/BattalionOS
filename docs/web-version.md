@@ -165,6 +165,20 @@ The detailed list is in section 1; the classes:
 - **App process parts**: a package's process part runs only if the package carries a `linux-x64` build (`bos-pack` already
   knows platform names, BOS-PACK-PLATFORMS-1 `f46a9a1`). An app without one opens page-only and the shell says "this app's
   background part is not available on this server". Page-only apps (Calendar, Files, Blog pages) work.
+- **The apps' linux-x86_64 packages** (WEB-APPS-1): every core app is page-only, so its linux package is the same zip as
+  the Windows one; what was missing was the package itself (the apps' `scripts/package.mjs` and `scripts/local-os-repo.ps1`
+  packed Windows only). Now the apps' packers default to `windows-x86_64,android-aarch64,linux-x86_64` (as the template and
+  `bos-pack` do), `local-os-repo.ps1` adds `linux-x86_64` for every app with a page, and
+  `packaging/server/build-linux-apps.sh <out>` builds each app of `packaging/server/linux-apps.json` in a node container
+  from its commit (`git archive`, the checkout is only read), packs `linux-x86_64`, checks each signature and writes a
+  `file:` `catalog.json` for a test server (`armory.sources: ["file:///apps/catalog.json"]`, the out folder mounted at
+  `/apps`). The key comes from `BOS_APP_SIGNING_KEY` only; without it, a throwaway key (local test only).
+  Three server gaps that kept the apps from opening were closed with it: the gateway answers `os_open_app_window` (the
+  desktop's command raises its native window; in a browser it checks the app and says `os://app-open` to the caller's
+  shell, `battalion-server/src/apps.rs` `open`); `bos-server --bundled <dir>` installs the image's carried apps at every
+  start and the server trusts the OS publisher key of `tauri.conf.json` (before, the bundled Armory was never installed and
+  could not hold `armory.manage`); and the shell no longer calls the Armory app broken when an OS update call ends with the
+  coded `[not_available]` of a host without an updater (`osUpdateSafe.ts`).
 
 ## 3. Auth for the browser
 

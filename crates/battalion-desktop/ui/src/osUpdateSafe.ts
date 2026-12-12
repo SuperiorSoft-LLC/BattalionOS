@@ -29,6 +29,9 @@ export type NoticeStep = "ready" | "confirm";
 
 const ARMORY = new Set<string>(ARMORY_COMMANDS);
 
+/** WEB-APPS-1: the code a host without an OS updater ends an OS update call with (battalion-host `ShellHooks::os_update_call`). */
+const NO_OS_UPDATER = /\s*\[not_available\]\s*$/;
+
 /** Whether a failed Armory call of the Armory app means the app cannot do its work here: any OS call of it (os_armory_os_*) that
  *  did not end with an update outcome code (OS-LOCAL-CHANNEL-2), or
  *  a call the shell or host refused as not available on this device (the 0.1.17 case). An ordinary failure (a download that
@@ -39,7 +42,9 @@ export function armoryCallBreaks(cmd: string, error: string): boolean {
   if (cmd.startsWith("os_armory_pc_") || cmd === "os_armory_developer_installs") return false;
   // OS-LOCAL-CHANNEL-2: an OS update that was refused (wrong signing key) or failed (a download) reached the OS: the outcome is
   // the update's, shown as such, never "the Armory app could not reach BattalionOS".
-  if (cmd.startsWith("os_armory_os_")) return !UPDATE_OUTCOME.test(error);
+  // WEB-APPS-1: a host with no OS updater of its own (a server: its image is its update) ends the call with the coded
+  // `[not_available]`: there is no OS update here, which is an outcome too, not an Armory that cannot reach the OS.
+  if (cmd.startsWith("os_armory_os_")) return !UPDATE_OUTCOME.test(error) && !NO_OS_UPDATER.test(error);
   return /not available/i.test(error);
 }
 

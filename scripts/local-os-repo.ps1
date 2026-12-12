@@ -286,8 +286,9 @@ function Do-Catalog {
             foreach ($d in $new, $old) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
             New-Item -ItemType Directory -Force (Split-Path $new) | Out-Null
             # CAL-PHONE-1: an entry may name its platforms (e.g. ["windows-x86_64", "android-aarch64"] for a page app that also runs
-            # on the phone OS); left out, this PC's windows-x86_64 alone, as before.
-            $plats = if ($a.platforms) { @($a.platforms) -join ',' } else { 'windows-x86_64' }
+            # on the phone OS); left out, this PC's windows-x86_64, plus linux-x86_64 for an app with a page (WEB-APPS-1: the browser
+            # version, bos-server, installs it; a page always fits linux, a Windows-only process part just stays off there).
+            $plats = if ($a.platforms) { @($a.platforms) -join ',' } elseif ($m.ui) { 'windows-x86_64,linux-x86_64' } else { 'windows-x86_64' }
             Invoke-Native $bosPack $dist --out $new --key $key --base-url "$base/apps/$($m.id)/" --platforms $plats --channel stable | Out-Null
             $e = Get-Content (Join-Path $new 'catalog-entry.json') -Raw | ConvertFrom-Json
             if ($Linkable) {
