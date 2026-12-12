@@ -613,7 +613,7 @@ impl ShellApi {
         let c = &self.core;
         let uid = who.uid.clone();
         let stop_apps = crate::userreg::load_users(&c.paths.system()).map(|u| u.login.stop_apps_on_switch).unwrap_or(false);
-        let on_switch = c.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps);
+        let on_switch = self.switch_host_session(who, stop_apps);
         if let OnSwitch::Stop(prev) | OnSwitch::KeepRunning(prev) = &on_switch {
             // UR-FIX-4: the previous user's vault is locked before the next user gets control; signing back in unlocks again.
             c.vault.lock_user(prev);

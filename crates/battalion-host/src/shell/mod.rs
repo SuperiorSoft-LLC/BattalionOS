@@ -444,6 +444,13 @@ impl ShellApi {
         self.core.principal().uid.as_str().to_string()
     }
 
+    /// The ONE write to the host's desktop session: a sign-in on this device's own screen (`sign_in_screen` refuses every other
+    /// caller) makes `who` the person at the screen. A command body never reads or writes the host session itself; this seam is
+    /// the only door, as `signed_in_uid` is for the read (WEB-FIX-2 guard, `no_shell_body_reads_the_host_session_principal`).
+    pub(crate) fn switch_host_session(&self, who: crate::Principal, stop_apps: bool) -> crate::principal::OnSwitch {
+        self.core.session.lock().unwrap_or_else(|p| p.into_inner()).switch(who, stop_apps)
+    }
+
     /// WEB-FIX-3: [`ShellApi::emit_to`] for person `uid`'s window `window` only.
     pub fn emit_user_to(&self, uid: &str, window: &str, kind: &str, data: impl serde::Serialize) {
         self.events.publish_shell_user(uid, Some(window), kind, serde_json::to_value(data).unwrap_or(Value::Null));
