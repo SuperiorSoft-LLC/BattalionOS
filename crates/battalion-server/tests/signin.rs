@@ -766,3 +766,86 @@ fn a_sign_out_needs_the_csrf_token_that_the_session_read_gives() {
     assert_eq!(out.status, 200, "{}", out.raw);
     assert_eq!(call(addr, &owner, "os_login_status").code(), Some("sign_in"));
 }
+
+/// An upload of `bytes` to `path` (octet-stream, the shape `/v1/upload` takes).
+fn upload_raw(addr: SocketAddr, b: &Browser, path: &str, bytes: &[u8]) -> Answer {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut head = format!("POST /v1/upload?path={path} HTTP/1.1\r\nHost: {addr}\r\n");
+    for (n, v) in b.headers(addr) {
+        head.push_str(&format!("{n}: {v}\r\n"));
+    }
+    head.push_str(&format!("Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n", bytes.len()));
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(bytes).unwrap();
+    let mut out = Vec::new();
+    if let Err(e) = s.read_to_end(&mut out) {
+        assert!(!out.is_empty(), "{e}");
+    }
+    let raw = String::from_utf8_lossy(&out).to_string();
+    let status = raw.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let text = raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    Answer { status, body: serde_json::from_str(&text).unwrap_or(Value::Null), raw }
+}
+
+/// WEB-FIX-11: a locked owner session refuses an owner call (`os_users_list`) on `/v1/call` and `/v1/ws`, and refuses
+/// `/v1/upload` and `/v1/files`, with `locked`; the same requests work once it is unlocked.
+#[test]
+fn web_fix_11_a_locked_session_refuses_call_socket_upload_and_files() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let owner = sign_in(addr, "owner", OWNER_PW);
+    let mut ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", owner.sid)), origin(addr)]).unwrap();
+    assert_eq!(upload_raw(addr, &owner, "a.txt", b"a").status, 200, "unlocked upload");
+
+    assert_eq!(send(addr, "POST", "/v1/lock", &owner.headers(addr), Some(&json!({}))).status, 200);
+    assert_eq!(call(addr, &owner, "os_users_list").code(), Some("locked"));
+    assert_eq!(ws_call(&mut ws, 1, "os_users_list")["code"].as_str(), Some("locked"));
+    let up = upload_raw(addr, &owner, "b.txt", b"b");
+    assert_eq!((up.status, up.code()), (409, Some("locked")), "{}", up.raw);
+    for p in ["/v1/files/", "/v1/files/a.txt"] {
+        let a = send(addr, "GET", p, &owner.headers(addr), None);
+        assert_eq!((a.status, a.code()), (409, Some("locked")), "{p}: {}", a.raw);
+    }
+
+    assert_eq!(send(addr, "POST", "/v1/unlock", &owner.headers(addr), Some(&json!({"password": OWNER_PW}))).status, 200);
+    assert_eq!(call(addr, &owner, "os_users_list").status, 200);
+    assert_eq!(ws_call(&mut ws, 2, "os_users_list")["ok"], json!(true));
+    assert_eq!(send(addr, "GET", "/v1/files/a.txt", &owner.headers(addr), None).status, 200);
+}
+
+/// WEB-FIX-11: a session locked before a restart comes back locked on every route; one that was not locked comes back open, and
+/// `os_login_status` says so (it used to report the host's start-time screen lock, `locked: true`, to an open session: the
+/// WEB-10 finding).
+#[test]
+fn web_fix_11_the_lock_survives_a_restart_and_os_login_status_reports_the_sessions_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let (owner, sam) = (sign_in(gw.addr(), "owner", OWNER_PW), sign_in(gw.addr(), "sam", SAM_PW));
+    assert_eq!(call(gw.addr(), &owner, "os_login_status").body["value"]["locked"], json!(false));
+    assert_eq!(send(gw.addr(), "POST", "/v1/lock", &owner.headers(gw.addr()), Some(&json!({}))).status, 200);
+    drop(gw);
+
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    // The owner's session: locked on every route.
+    assert_eq!(send(addr, "GET", "/v1/session", &owner.headers(addr), None).body["value"]["locked"], json!(true));
+    let mut ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", owner.sid)), origin(addr)]).unwrap();
+    for cmd in ["os_users_list", "os_login_status"] {
+        assert_eq!(call(addr, &owner, cmd).code(), Some("locked"), "{cmd} over /v1/call");
+        assert_eq!(ws_call(&mut ws, 1, cmd)["code"].as_str(), Some("locked"), "{cmd} over /v1/ws");
+    }
+    assert_eq!(upload_raw(addr, &owner, "c.txt", b"c").code(), Some("locked"));
+    assert_eq!(send(addr, "GET", "/v1/files/", &owner.headers(addr), None).code(), Some("locked"));
+    // Sam's session was never locked: open, and os_login_status says so on both routes.
+    let a = call(addr, &sam, "os_login_status");
+    assert_eq!((a.status, &a.body["value"]["locked"]), (200, &json!(false)), "{}", a.raw);
+    let mut sam_ws = ws_connect(addr, &[("Cookie", format!("bos_sid={}", sam.sid)), origin(addr)]).unwrap();
+    assert_eq!(ws_call(&mut sam_ws, 1, "os_login_status")["value"]["locked"], json!(false));
+    // Unlocked, the owner's call runs.
+    assert_eq!(send(addr, "POST", "/v1/unlock", &owner.headers(addr), Some(&json!({"password": OWNER_PW}))).status, 200);
+    assert_eq!(call(addr, &owner, "os_users_list").status, 200);
+}

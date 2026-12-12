@@ -527,6 +527,14 @@ pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site
             crate::apps::page(shared, ctx, site, &args)
         } else if cmd == "os_lock" {
             lock_session(shared, session)
+        } else if cmd == "os_login_status" && session.is_some() {
+            // WEB-FIX-11: the host's `locked` is its one-session screen lock (set at every login-on start, never opened by a
+            // browser), so over the gateway it said `true` to a session that was not locked. A browser's lock is its session's;
+            // a locked session never gets here (its calls answer `locked`), so the caller's session is open.
+            shared.shell.call(ctx, cmd, args).map(|mut v| {
+                v["locked"] = json!(false);
+                v
+            })
         } else {
             shared.shell.call(ctx, cmd, args)
         }

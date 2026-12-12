@@ -265,6 +265,15 @@ volume (setup token printed, setup, sign-in, a restart with no token); container
 own volumes, removed at the end. The E2E (WEB-10) drives a real
 browser with Playwright.
 
+**Load run (WEB-FIX-11).** The default image has no load driver. `docker build -f packaging/server/Dockerfile --target load
+-t bos-server:load .` builds the same image plus `bos-server load` (feature `load`): a test image, never shipped or tagged
+with a version. `CHECK_LOAD=1 packaging/server/check.sh` builds it as `<tag>-load`, starts it like the shipped image
+(`--memory`/`--cpus` of the check, HEALTHCHECK on), runs `docker exec <c> bos-server load --users $BOS_CHECK_LOAD_USERS
+--duration $BOS_CHECK_LOAD_DURATION` inside it (the driver's own test home and gateway, in the same cgroup as the server),
+and times `GET /v1/health` of the server once a second for the whole run. It reports the probes' p50/p95/max and checks that
+every probe answered 200, the HEALTHCHECK is still healthy with a failing streak of 0, and the container was not OOM-killed.
+Example: `CHECK_LOAD=1 BOS_CHECK_LOAD_DURATION=10m BOS_CHECK_MEMORY=1g BOS_CHECK_CPUS=1 packaging/server/check.sh`.
+
 ## 5. Droplet
 
 ### 5.1 Deploy steps are data

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # WEB-8 (docs/web-version.md section 4): the bos-server image. Build from the repo root:
 #   docker build -f packaging/server/Dockerfile -t bos-server:dev .
+#   docker build -f packaging/server/Dockerfile --target load -t bos-server:load .   (+ the load driver: a test image, never shipped)
 # Bundled apps: run `pwsh packaging/fetch-bundled.ps1 -Platform linux-x86_64 -OutDir packaging/server/bundled` first (signed
 # with the OS key outside the image build). The verify stage checks every package against the OS public key and that every app
 # of packaging/bundled-apps.json is there; a build without them fails, unless --build-arg ALLOW_NO_BUNDLED=1 (a dev image).
@@ -16,13 +17,21 @@ COPY crates/battalion-desktop/ui/ ./
 COPY packages/ /src/packages/
 RUN pnpm install --frozen-lockfile && pnpm exec vite build --mode web
 
-FROM ${RUST_IMAGE} AS build
+FROM ${RUST_IMAGE} AS src
 WORKDIR /src
 COPY . .
+
+FROM src AS build
 ARG FEATURES=""
 # BuildKit caches: a code change recompiles only the changed crates, not every dependency.
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/src/target \
     cargo build --release -p battalion-server --locked ${FEATURES:+--features $FEATURES} \
+ && mkdir -p /out && cp target/release/bos-server /out/bos-server
+
+# WEB-FIX-11: the load driver (`bos-server load`, feature `load`) is built only for `--target load`; the default image never has it.
+FROM src AS build-load
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/src/target \
+    cargo build --release -p battalion-server --locked --features load \
  && mkdir -p /out && cp target/release/bos-server /out/bos-server
 
 FROM ${NODE_IMAGE} AS verify
@@ -48,12 +57,11 @@ RUN node -e ' \
     console.log("verified "+f) \
   }' 
 
-FROM ${RUNTIME_IMAGE}
+FROM ${RUNTIME_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin bos \
     && mkdir -p /data /usr/share/bos/ui /usr/share/bos/bundled && chown bos:bos /data
-COPY --from=build /out/bos-server /usr/local/bin/bos-server
 COPY --from=ui /src/crates/battalion-desktop/ui/dist-web/ /usr/share/bos/ui/
 COPY --from=verify /v/bundled/ /usr/share/bos/bundled/
 ENV BATTALION_HOME=/data
@@ -65,3 +73,12 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 CMD curl 
 # (printed once in `docker logs`; login is on while it waits). A home whose owner has a password starts normally, and
 # BOS_OWNER_PASSWORD_FILE (a Docker secret) still wins on a fresh volume.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/bos-server", "--listen", "0.0.0.0:8080", "--web-root", "/usr/share/bos/ui", "--first-run"]
+
+# WEB-FIX-11: `docker build --target load -t bos-server:load .`: the same image plus the load driver, for check.sh CHECK_LOAD=1
+# (`docker exec <c> bos-server load ...` next to the real server, health check on). Never shipped.
+FROM runtime AS load
+COPY --from=build-load /out/bos-server /usr/local/bin/bos-server
+
+# The default (last) stage: the shipped image, no load driver.
+FROM runtime
+COPY --from=build /out/bos-server /usr/local/bin/bos-server

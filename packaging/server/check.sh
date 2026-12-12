@@ -5,7 +5,9 @@
 # container limit, the home-version guard (newer home refused, same home restarts), then remove ONLY what this run made.
 # WEB-FIX-10: also the owner's Files (upload, list, byte-equal download) and the plain `docker run` on a fresh volume (docs 4.3).
 # Names, port, limits and the image tag are data (the BOS_* variables below). Needs Docker; exits 0 only when every check passed.
-#   packaging/server/check.sh            (CHECK_LOAD=1 also runs `bos-server load` for BOS_CHECK_LOAD_DURATION, default 30s)
+#   packaging/server/check.sh            (CHECK_LOAD=1 also builds the `load` target, image tag <tag>-load, and runs
+#                                         `bos-server load` for BOS_CHECK_LOAD_DURATION, default 30s, inside a running server
+#                                         container with its HEALTHCHECK on, probing /v1/health every second: p50/p95/max)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 id="${BOS_CHECK_ID:-$$}"
@@ -21,10 +23,13 @@ fails=0
 ok()   { echo "PASS  $1"; }
 bad()  { echo "FAIL  $1"; fails=$((fails + 1)); }
 check(){ if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi; }
+probe=""
 cleanup() {
-  docker rm -f "$name" "$name-guard" "$name-load" "$name-plain" >/dev/null 2>&1 || true
+  [ -z "$probe" ] || kill "$probe" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$name-guard" "$name-plain" >/dev/null 2>&1 || true
+  docker rm -f -v "$name-load" >/dev/null 2>&1 || true
   docker volume rm "$volume" "$plainvol" >/dev/null 2>&1 || true
-  [ -n "${BOS_KEEP_IMAGE:-}" ] || docker image rm "$image" >/dev/null 2>&1 || true
+  [ -n "${BOS_KEEP_IMAGE:-}" ] || docker image rm "$image" "$image-load" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -33,7 +38,6 @@ docker info >/dev/null 2>&1 || { echo "FAIL  Docker engine is not running"; exit
 
 # Build. No bundled apps in the context = a dev image (the verify stage says so); with them, every package is signature-checked.
 extra=(); [ -n "$(ls "$root/packaging/server/bundled"/*.bosapp 2>/dev/null)" ] || extra+=(--build-arg ALLOW_NO_BUNDLED=1)
-[ -z "${CHECK_LOAD:-}" ] || extra+=(--build-arg FEATURES=load)
 docker build -q -f "$hostroot/packaging/server/Dockerfile" -t "$image" "${extra[@]}" "$hostroot" >/dev/null && ok "build" || { bad "build"; exit 1; }
 
 # The owner's password goes in as a file (a Docker secret), never on a command line.
@@ -102,11 +106,29 @@ check "a restart prints no setup token" "! docker logs $name-plain 2>&1 | grep -
 check "a restart asks for a sign-in, not a setup" "curl -fsS $base/v1/session | grep -q '\"login\":true' && ! curl -fsS $base/v1/session | grep -q '\"setup\":true'"
 docker rm -f "$name-plain" >/dev/null
 
+# WEB-FIX-11: the load run. The default image has no load driver; the `load` target is the same image plus it. The driver runs
+# INSIDE a normally started server container (same --memory/--cpus cgroup, HEALTHCHECK on), while this script times
+# GET /v1/health of that server once a second for the whole run.
 if [ -n "${CHECK_LOAD:-}" ]; then
-  dur="${BOS_CHECK_LOAD_DURATION:-30s}"
-  docker run --name "$name-load" --no-healthcheck --entrypoint /usr/local/bin/bos-server --memory "$mem" --cpus "$cpus" "$image" load --users 5 --duration "$dur" --home /tmp/load > "$tmp/load.out" 2>&1 \
-    && ok "load run $dur under $mem/$cpus: $(tail -n 1 "$tmp/load.out" | cut -c1-120)" || bad "load run $dur (see below)"
-  [ "$(docker inspect -f '{{.State.OOMKilled}}' "$name-load")" = false ] || bad "load run was OOM-killed"
+  dur="${BOS_CHECK_LOAD_DURATION:-30s}"; users="${BOS_CHECK_LOAD_USERS:-5}"; limage="$image-load"
+  check "default image has no load driver" "docker run --rm --entrypoint /usr/local/bin/bos-server $image load --users 1 --duration 1s 2>&1 | grep -q 'no load driver'"
+  docker build -q -f "$hostroot/packaging/server/Dockerfile" --target load -t "$limage" "${extra[@]}" "$hostroot" >/dev/null && ok "build --target load" || { bad "build --target load"; exit 1; }
+  docker run -d --name "$name-load" -p "127.0.0.1:$port:8080" --memory "$mem" --cpus "$cpus" "$limage" >/dev/null
+  for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$name-load")" = healthy ] && break; sleep 2; done
+  check "load image HEALTHCHECK healthy before the run" "[ \"\$(docker inspect -f '{{.State.Health.Status}}' $name-load)\" = healthy ]"
+  : > "$tmp/health.txt"
+  ( while :; do curl -s -o /dev/null -w '%{http_code} %{time_total}\n' --max-time 5 "$base/v1/health" >> "$tmp/health.txt" || true; sleep 1; done ) &
+  probe=$!
+  docker exec "$name-load" /usr/local/bin/bos-server load --users "$users" --duration "$dur" --home /tmp/load > "$tmp/load.out" 2>&1 \
+    && ok "load run $dur, $users users under $mem/$cpus" || bad "load run $dur (see below)"
+  kill "$probe" >/dev/null 2>&1 || true; wait "$probe" 2>/dev/null || true; probe=""
+  n=$(wc -l < "$tmp/health.txt"); non200=$(awk '$1 != 200' "$tmp/health.txt" | wc -l)
+  stats=$(awk '{print $2 * 1000}' "$tmp/health.txt" | sort -n | awk '{v[NR]=$1} END {if (NR == 0) {print "none"; exit} i=int(NR*0.95+0.999); if (i>NR) i=NR; j=int(NR*0.5+0.999); printf "p50 %.1f ms, p95 %.1f ms, max %.1f ms", v[j], v[i], v[NR]}')
+  echo "INFO  /v1/health during the load: $n probes, $non200 not 200, $stats"
+  check "/v1/health answered 200 to every probe during the load" "[ '$n' -gt 0 ] && [ '$non200' = 0 ]"
+  check "HEALTHCHECK still healthy after the load (failing streak 0)" "[ \"\$(docker inspect -f '{{.State.Health.Status}} {{.State.Health.FailingStreak}}' $name-load)\" = 'healthy 0' ]"
+  check "load container was not OOM-killed" "[ \"\$(docker inspect -f '{{.State.OOMKilled}}' $name-load)\" = false ]"
+  echo "---- load report (tail)"; tail -n 20 "$tmp/load.out" | cut -c1-160
 fi
 echo "image: $image   checks failed: $fails"
 [ "$fails" = 0 ]
