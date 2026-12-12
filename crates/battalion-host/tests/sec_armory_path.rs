@@ -181,3 +181,84 @@ fn guest_set_is_refused_on_a_phone_and_works_on_the_desktop() {
     let desk = shell(&t, &paths, &os, Box::new(Kind(HostKind::Desktop)));
     assert_eq!(desk.call(&main, "os_guest_set", json!({"enabled": true})).unwrap(), json!({"guestEnabled": true}));
 }
+
+/// SEC-3: a catalog on the server, outside any caller's Files, that lists the Armory page app under another publisher key.
+/// Were a caller's `source` ever read, this is what the switch or the local update would find.
+fn bait_catalog(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let other = DeviceKey::generate().unwrap();
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD.encode(format!("untrusted comment: minisign public key\n{}\n", other.public_line()));
+    let cat = json!({"schema": 2, "apps": [{"id": ARMORY, "name": ARMORY, "publisher": "Bait", "publicKey": key, "contract": {"min": 1, "max": 1},
+        "channels": {"stable": file_url(&dir.join("stable.json"))}, "platforms": [platform_key()]}]});
+    std::fs::write(dir.join("catalog.json"), cat.to_string()).unwrap();
+    dir.to_path_buf()
+}
+
+/// The four doors to the two bodies: the shell commands and the Armory page's calls.
+fn source_calls(api: &ShellApi, ctx: &ShellCtx, source: &str) -> Vec<(String, Result<Value, battalion_host::shell::ShellError>)> {
+    vec![
+        ("os_switch_app_source".into(), api.call(ctx, "os_switch_app_source", json!({"id": ARMORY, "source": source, "fingerprint": "x"}))),
+        ("os_update_app_local".into(), api.call(ctx, "os_update_app_local", json!({"id": ARMORY, "source": source, "fingerprint": "x"}))),
+        ("os_armory_switch_source".into(), api.call(ctx, "os_frame_armory", json!({"id": ARMORY, "cmd": "os_armory_switch_source", "args": {"app": ARMORY, "source": source, "fingerprint": "x"}}))),
+        ("os_armory_update_local".into(), api.call(ctx, "os_frame_armory", json!({"id": ARMORY, "cmd": "os_armory_update_local", "args": {"app": ARMORY, "source": source, "fingerprint": "x"}}))),
+    ]
+}
+
+const UNLISTED: &str = "is not in any catalog";
+
+/// SEC-3: `source` of os_switch_app_source / os_update_app_local (and the Armory's switch_source / update_local) is never read:
+/// it only names one of the sources the owner configured (`armory.sources`, the linked local repos), matched against the
+/// listing the Armory already reads with its own fetch rules. So over the network a server folder, a `file:` url, a loopback
+/// or private-network url, or a path in the caller's Files that is not a configured source is refused as not in any catalog,
+/// with nothing read; a configured source answers the same over the network as on the desktop.
+#[test]
+fn remote_source_is_only_a_configured_source_never_read_and_desktop_local_is_unchanged() {
+    let t = common::TestDir::new("bos-sec-armory-source");
+    let paths = home(&t);
+    let os = DeviceKey::generate().unwrap();
+    let sam = Principal { uid: UserId::new("sam").unwrap(), role: "admin".into(), rights: vec!["os.apps.install".into(), "os.trust".into()], method: "password".into() };
+    let remote = ShellCtx { principal: sam.clone(), label: access::MAIN.into(), transport: Transport::Remote };
+    let local = ShellCtx { principal: Principal::owner(), label: access::MAIN.into(), transport: Transport::Local };
+
+    let bait = bait_catalog(&t.path().join("server-only/cat"));
+    let files = battalion_host::paths::UserPaths::new(paths.system(), sam.uid.clone()).files_dir();
+    bait_catalog(&files.join("cat"));
+    let api = shell(&t, &paths, &os, Box::new(battalion_host::shell::NoHooks));
+
+    let unlisted = [
+        bait.to_string_lossy().into_owned(),
+        bait.join("catalog.json").to_string_lossy().into_owned(),
+        file_url(&bait.join("catalog.json")),
+        "cat".into(),
+        "../../server-only/cat".into(),
+        "http://127.0.0.1:9/catalog.json".into(),
+        "https://127.0.0.1:9/catalog.json".into(),
+        "http://localhost:9/catalog.json".into(),
+    ];
+    for (ctx, who) in [(&remote, "remote"), (&local, "desktop")] {
+        for src in &unlisted {
+            for (cmd, r) in source_calls(&api, ctx, src) {
+                let e = r.expect_err(&format!("{who} {cmd} {src}"));
+                assert!(e.message.contains(UNLISTED), "{who} {cmd} {src}: refused as no configured source, nothing read: {e:?}");
+            }
+        }
+    }
+
+    // The owner configures the bait folder as a source (os.json `armory.sources`): now it is a source the Armory reads by its own
+    // rules, and naming it gets past the lookup the same way over the network as on the desktop (the switch asks for the other
+    // publisher's fingerprint; the local update refuses a source that is not a local repo).
+    let t2 = common::TestDir::new("bos-sec-armory-source-listed");
+    let paths2 = home(&t2);
+    let listed = file_url(&bait_catalog(&t2.path().join("server-only/cat")).join("catalog.json"));
+    std::fs::write(paths2.os_json(), json!({"armory": {"sources": [listed]}}).to_string()).unwrap();
+    let api2 = shell(&t2, &paths2, &os, Box::new(battalion_host::shell::NoHooks));
+    let over_net: Vec<String> = source_calls(&api2, &remote, &listed).into_iter().map(|(c, r)| format!("{c}: {}", r.map(|v| v.to_string()).unwrap_or_else(|e| e.message))).collect();
+    let on_desk: Vec<String> = source_calls(&api2, &local, &listed).into_iter().map(|(c, r)| format!("{c}: {}", r.map(|v| v.to_string()).unwrap_or_else(|e| e.message))).collect();
+    for line in &over_net {
+        assert!(!line.contains(UNLISTED), "a configured source is found: {line}");
+        // Found: the switch judges the entry's publisher key, the local update refuses a source that is not a local repo.
+        assert!(line.contains(&format!("lists '{ARMORY}'")) || line.contains("is not a local repo"), "{line}");
+    }
+    assert_eq!(over_net, on_desk, "a configured source answers the same over the network as on the desktop");
+}
