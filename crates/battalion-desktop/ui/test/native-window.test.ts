@@ -163,7 +163,7 @@ describe("native window host page", () => {
 
   it("WIN-POPIN-1: the bar docks the window back into the OS: os_shell_win_pop_in for its own app and wid, with a button on the bar", async () => {
     const calls: unknown[][] = [];
-    const invoke = async (cmd: string, args: Record<string, unknown>) => (calls.push([cmd, args]), { wid: "w-demo-app-9", kind: "float" });
+    const invoke = async (cmd: string, args?: Record<string, unknown>) => (calls.push([cmd, args]), { wid: "w-demo-app-9", kind: "float" });
     await popInCall(me, invoke);
     expect(calls).toEqual([["os_shell_win_pop_in", { id: "demo-app", wid: "w-demo-app-3" }]]);
     await expect(popInCall(me, async () => { throw new Error("refused"); })).rejects.toThrow("refused");
