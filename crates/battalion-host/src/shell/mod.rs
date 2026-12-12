@@ -137,10 +137,16 @@ pub trait ShellHooks: Send + Sync {
     fn app_updated(&self, _u: &crate::armory::Updated) {}
     /// The keystore's state changed (the event is already sent): the host's own indicators follow (the tray's Lock item).
     fn keystore_changed(&self) {}
-    /// An Armory page's OS-update call (`os_armory_os_state`, `_os_check`, `_os_set_channel`, `_os_install`): a host with its own
-    /// OS updater answers it; one without refuses.
+    /// UNIFY-7: an OS update call, the shell's `os_update_*` (state, check, set_channel, install, abort) or an Armory page's
+    /// `os_armory_os_*`: a host with its own OS updater answers it from the one state machine (`crate::osupdate`). Default (a
+    /// host without one, a server: its image is its update): the state and a check answer [`crate::osupdate::managed_state`],
+    /// the rest a coded `not_available`; an Armory page's call is refused as before.
     fn os_update_call(&self, cmd: &str, _args: &Value) -> Result<Value, String> {
-        Err(format!("'{cmd}': this host has no OS updater of its own [not_available]"))
+        match cmd {
+            crate::osupdate::STATE | crate::osupdate::CHECK => Ok(crate::osupdate::managed_state()),
+            c if crate::osupdate::COMMANDS.contains(&c) => Err(crate::osupdate::managed_refusal(c)),
+            _ => Err(format!("'{cmd}': this host has no OS updater of its own [not_available]")),
+        }
     }
 
     // ---- UNIFY-1: the window manager's native side. The window state and rules are the shell's; these are the host's screen. ----

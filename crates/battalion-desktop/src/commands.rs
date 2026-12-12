@@ -836,34 +836,27 @@ fn os_version(app: &AppHandle) -> String {
 /// What the Armory shows about the OS: the version, a newer one if the last check found it, and what the confirm needs to name
 /// (apps that report work in flight, apps that will be stopped). Never reads the network.
 pub(crate) async fn os_update_json(app: &AppHandle, host: &Host) -> Value {
-    let (available, installing, error, refused) = {
-        let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-        (s.available.clone(), s.installing, s.error.clone(), s.refused_note.clone())
-    };
     let a = host.armory.clone();
     let (busy, running) = blocking(move || (a.os_busy_apps(), a.os_running_apps())).await.unwrap_or_default();
     let a = host.armory.clone();
     let (channel, channels) = blocking(move || (a.os_channel(), a.os_channels())).await.unwrap_or_else(|_| ("stable".into(), battalion_host::armory::osupdate::OS_CHANNELS.to_vec()));
-    json!({"current": os_version(app), "available": available.map(|u| json!({"version": u.version, "notes": u.notes})), "installing": installing, "busy": busy, "running": running, "channel": channel, "channels": channels,
-        // OS-LOCAL-CHANNEL-2: what the last check could not read, and the last refused installer (version and the real reason).
-        "error": error, "refused": refused.map(|(version, reason)| json!({"version": version, "reason": reason}))})
+    // UNIFY-7: the one answer shape (`battalion_host::osupdate::state_json`), the desktop's with its channels.
+    let s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
+    battalion_host::osupdate::state_json(&s, battalion_host::osupdate::StateView { current: &os_version(app), busy: json!(busy), running: json!(running), channels: Some((channel, channels)), extra: None })
 }
 
-/// What the OS knows about its own update now. No network.
+/// What the OS knows about its own update now. No network. UNIFY-7: a row of the shell table (`authorize_os`), answered by the
+/// host's updater through `ShellHooks::os_update_call` ([`armory_os_call`]).
 #[tauri::command]
-pub async fn os_update_state(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_update_state").map_err(|e| e.to_string())?;
-    Ok(os_update_json(&app, &host).await)
+pub async fn os_update_state(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_update_state", json!({})).await
 }
 
 /// Read the OS's own feed. A feed that is missing, 404, offline or broken is not an error here: the Armory keeps working and
 /// the answer is what was known before.
 #[tauri::command]
-pub async fn os_update_check(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_update_check").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_update_check").map_err(|e| e.to_string())?;
-    check_os_update(&app, &host).await;
-    Ok(os_update_json(&app, &host).await)
+pub async fn os_update_check(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_update_check", json!({})).await
 }
 
 /// One check of the feed; the result is kept in the host and told to the shell. Used by the command and by the daily timer.
@@ -892,27 +885,16 @@ pub async fn check_os_update(app: &AppHandle, host: &Host) {
         (channel, r)
     })
     .await;
-    // Only a real read changes what is known: "nothing newer" clears it, an error (no feed, 404, offline) keeps it.
-    {
-        let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-        match r {
-            Ok((channel, Ok((found, problems)))) => {
-                // A refused offer is never offered again (stable and prerelease have no other one to fall back to).
-                s.available = found.filter(|u| !refused.contains(&u.signature));
-                s.error = if problems.is_empty() { None } else { Some(crate::osupdate::short_error(&problems.join("; "))) };
-                s.checked_channel = Some(channel);
-            }
-            Ok((channel, Err(e))) => {
+    // Only a real read changes what is known: "nothing newer" clears it, an error (no feed, 404, offline) keeps it; a refused
+    // offer is never offered again (UNIFY-7: the one state machine's `checked`).
+    match r {
+        Ok((channel, read)) => {
+            if let Err(e) = &read {
                 eprintln!("os update check: {e}");
-                s.error = Some(crate::osupdate::short_error(&format!("Could not check for updates: {e}")));
-                if s.checked_channel.as_deref() != Some(channel.as_str()) {
-                    // What another channel offered is not this channel's.
-                    s.available = None;
-                }
-                s.checked_channel = Some(channel);
             }
-            Err(e) => eprintln!("os update check: {e}"),
+            host.os_update.lock().unwrap_or_else(|p| p.into_inner()).checked(&channel, read.map_err(|e| e.to_string()));
         }
+        Err(e) => eprintln!("os update check: {e}"),
     }
     let state = os_update_json(app, host).await;
     let _ = app.emit(crate::events::OS_UPDATE, state);
@@ -975,10 +957,8 @@ async fn os_sources_recheck(app: &AppHandle, host: &Host) {
 /// uses; OS-LOCAL-CHANNEL-1: or `local` while a local repo is added), then check again at once. What the old channel offered is dropped first, so a stable OS never keeps a pre-release
 /// offer. Nothing is installed here; the update itself still needs the person's confirm and the pinned key.
 #[tauri::command]
-pub async fn os_update_set_channel(window: WebviewWindow, app: AppHandle, host: State<'_, Host>, channel: String) -> R<Value> {
-    authorize_shell(window.label(), "os_update_set_channel").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_update_set_channel").map_err(|e| e.to_string())?;
-    set_os_channel(&app, &host, channel).await
+pub async fn os_update_set_channel(window: WebviewWindow, host: State<'_, Host>, channel: String) -> R<Value> {
+    shell_call(&window, &host, "os_update_set_channel", json!({"channel": channel})).await
 }
 
 /// The body of `os_update_set_channel` (and `os_armory_os_set_channel`).
@@ -1036,22 +1016,50 @@ pub async fn os_telemetry_clear(window: WebviewWindow, host: State<'_, Host>) ->
 /// installer and end. A bad signature, a broken download or an app that will not stop is an error and the running version, and its
 /// apps, are as they were. The installer (per user, no admin) starts the OS again; the apps that ran start again at that start.
 #[tauri::command]
-pub async fn os_update_install(window: WebviewWindow, app: AppHandle, host: State<'_, Host>) -> R<Value> {
-    authorize_shell(window.label(), "os_update_install").map_err(|e| e.to_string())?;
-    crate::access::authorize_os(window.label(), &host.principal(), "os_update_install").map_err(|e| e.to_string())?;
-    install_os_update(&app, &host).await
+pub async fn os_update_install(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_update_install", json!({})).await
 }
 
-/// The body of `os_update_install` (and `os_armory_os_install`).
+/// UNIFY-7: take back an update handed to an installer that answers later (the phone's PackageInstaller cancelled, refused or
+/// without permission): the apps start again, the staged file goes, the offer stays. On the desktop the MSI hand-over ends the
+/// OS, so there is never one to take back: the answer is the state (or `update_busy` while the update is being prepared).
+#[tauri::command]
+pub async fn os_update_abort(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_update_abort", json!({})).await
+}
+
+/// UNIFY-7: the abort of the one state machine, for every host: `staged_ext` names the staged files to drop (`.apk` on the
+/// phone). `Ok(true)`: a pending update was taken back and the apps started again.
+pub async fn abort_os_update(host: &Host, staged_ext: &'static str) -> R<bool> {
+    let taken = host.os_update.lock().unwrap_or_else(|p| p.into_inner()).abort()?;
+    if !taken {
+        return Ok(false);
+    }
+    let a = host.armory.clone();
+    let failed = blocking(move || {
+        if let Ok(rd) = std::fs::read_dir(a.paths().staging()) {
+            for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(staged_ext)) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        a.os_resume_apps()
+    })
+    .await?;
+    for (id, e) in &failed {
+        eprintln!("start {id} after a cancelled update: {e}");
+    }
+    Ok(true)
+}
+
+/// The body of `os_update_install` (and `os_armory_os_install`). UNIFY-7: the moves are the one state machine's
+/// (`battalion_host::osupdate::OsUpdateState`); this host adds its install step, the MSI helper ([`InstallStep::Exit`]).
+///
+/// [`InstallStep::Exit`]: battalion_host::osupdate::InstallStep::Exit
 pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
     let (upd, feed) = {
         let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-        if s.installing {
-            return Err("an update is already running".into());
-        }
-        let upd = s.available.clone().ok_or("there is no newer BattalionOS to install")?;
-        s.installing = true;
-        (upd, crate::osupdate::feed().ok_or("this build has no update feed")?)
+        let feed = crate::osupdate::feed().ok_or("this build has no update feed")?;
+        (s.begin_install()?, feed)
     };
     let feed_kept = feed.clone();
     let a = host.armory.clone();
@@ -1073,7 +1081,7 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
         r
     })
     .await?;
-    let finish_err = |host: &Host| host.os_update.lock().unwrap_or_else(|p| p.into_inner()).installing = false;
+    let finish_err = |host: &Host| host.os_update.lock().unwrap_or_else(|p| p.into_inner()).hand_over_failed();
     let (msi, stopped) = match r {
         Ok(x) => x,
         Err(e) => {
@@ -1082,19 +1090,8 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
             // (`update_refused` / `update_failed`) so the shell never reads the update's own outcome as an Armory that cannot
             // reach the OS.
             let code = crate::osupdate::update_error_code(&e);
-            {
-                let mut s = host.os_update.lock().unwrap_or_else(|p| p.into_inner());
-                s.installing = false;
-                if code == "update_refused" {
-                    if !s.refused.contains(&upd.signature) {
-                        s.refused.push(upd.signature.clone());
-                    }
-                    s.refused_note = Some((upd.version.clone(), e.to_string()));
-                    if s.available.as_ref().is_some_and(|a| a.signature == upd.signature) {
-                        s.available = None;
-                    }
-                }
-            }
+            let why = e.to_string();
+            host.os_update.lock().unwrap_or_else(|p| p.into_inner()).staging_failed(&upd, (code == "update_refused").then_some(why.as_str()));
             if code == "update_refused" {
                 // OS-REFUSED-1: kept on disk too, so the same build is not offered again after the OS restarts.
                 let (a, u, why) = (host.armory.clone(), upd.clone(), e.to_string());
@@ -1134,6 +1131,7 @@ pub async fn install_os_update(app: &AppHandle, host: &Host) -> R<Value> {
         return Err(format!("could not start the installer: {e}"));
     }
     let _ = stopped;
+    host.os_update.lock().unwrap_or_else(|p| p.into_inner()).handed_over(&battalion_host::osupdate::InstallStep::Exit);
     app.exit(0);
     Ok(json!({"ok": true}))
 }
@@ -1646,25 +1644,35 @@ pub async fn os_frame_armory(window: WebviewWindow, host: State<'_, Host>, id: S
 
 /// WEB-1B: an Armory page's OS-update call (`os_armory_os_*`, `ShellHooks::os_update_call`): the OS's own updater, the host's
 /// (AND-UPD-1: a host with its own, Android; else the desktop's MSI updater).
+/// UNIFY-7: also the shell's own `os_update_*` (the table rows in `battalion_host::shell::cmds`): one entry for every OS update
+/// call of this host.
 pub(crate) async fn armory_os_call(app: &AppHandle, host: &Host, cmd: &str, args: &Value) -> R<Value> {
-    use crate::armory_calls::{self as c, need};
+    use battalion_host::osupdate::Op;
+    let op = Op::parse(cmd, args)?;
     if let Some(u) = crate::os_updater::get() {
-        return match cmd {
-            c::OS_STATE => u.state(app, host).await,
-            c::OS_CHECK => u.check(app, host).await,
-            c::OS_SET_CHANNEL => u.set_channel(app, host, need(args, "channel", cmd)?).await,
-            _ => u.install(app, host).await,
+        return match op {
+            Op::State => u.state(app, host).await,
+            Op::Check => u.check(app, host).await,
+            Op::SetChannel(channel) => u.set_channel(app, host, channel).await,
+            Op::Install => u.install(app, host).await,
+            Op::Abort => u.abort(app, host).await,
         };
     }
-    match cmd {
-        c::OS_STATE => Ok(os_update_json(app, host).await),
-        c::OS_CHECK => {
+    match op {
+        Op::State => Ok(os_update_json(app, host).await),
+        Op::Check => {
             check_os_update(app, host).await;
             Ok(os_update_json(app, host).await)
         }
-        c::OS_SET_CHANNEL => set_os_channel(app, host, need(args, "channel", cmd)?).await,
-        c::OS_INSTALL => install_os_update(app, host).await,
-        _ => Err(format!("'{cmd}' is not an OS update call")),
+        Op::SetChannel(channel) => set_os_channel(app, host, channel).await,
+        Op::Install => install_os_update(app, host).await,
+        Op::Abort => {
+            if abort_os_update(host, ".msi").await? {
+                let state = os_update_json(app, host).await;
+                let _ = app.emit(crate::events::OS_UPDATE, state);
+            }
+            Ok(os_update_json(app, host).await)
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 //! test build (cargo feature `test-update`) lets `BATTALION_OS_UPDATE_FEED` and `BATTALION_OS_UPDATE_PUBKEY` replace them: a
 //! release build has no such door, so no environment variable can point the OS at another feed or another key.
 
-use battalion_host::armory::osupdate::{OsFeed, OsUpdate};
+use battalion_host::armory::osupdate::OsFeed;
 use serde_json::Value;
 
 const CONFIG: &str = include_str!("../tauri.conf.json");
@@ -72,51 +72,8 @@ pub fn test_poll_secs() -> Option<u64> {
     None
 }
 
-/// What the Armory shows about the OS.
-#[derive(Default)]
-pub struct OsUpdateState {
-    pub available: Option<OsUpdate>,
-    /// An install is running: a second one is refused.
-    pub installing: bool,
-    /// OS-LOCAL-CHANNEL-2: the installer signatures of offers this OS refused to install (a wrong signing key, a broken
-    /// signature) since it started. A refused offer is cleared at once and a check never offers it again; the local channel
-    /// offers the next newest valid build instead. OS-REFUSED-1: each refusal is also stored in `<home>/os-update-refused.json`
-    /// (`Armory::os_refuse`), so it holds after a restart too; this list covers a store that could not be written.
-    pub refused: Vec<String>,
-    /// OS-LOCAL-CHANNEL-2: the last refusal, for the person: the version and the real reason.
-    pub refused_note: Option<(String, String)>,
-    /// OS-LOCAL-CHANNEL-2: what the last check could not read, in short words (a refused feed url, a broken or unreachable
-    /// feed); `None` after a clean check.
-    pub error: Option<String>,
-    /// OS-LOCAL-CHANNEL-2: the channel the last check read, so a change of the effective channel (the last local repo removed)
-    /// is checked again.
-    pub checked_channel: Option<String>,
-}
-
-/// OS-LOCAL-CHANNEL-2: the longest problem text the OS row shows (the full text goes to the log).
-pub const MAX_ERROR_CHARS: usize = 400;
-
-/// OS-LOCAL-CHANNEL-2: a check's problem text as the OS row shows it: one line, at most [`MAX_ERROR_CHARS`] characters.
-pub fn short_error(text: &str) -> String {
-    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= MAX_ERROR_CHARS {
-        return one;
-    }
-    let mut cut: String = one.chars().take(MAX_ERROR_CHARS - 3).collect();
-    cut.push_str("...");
-    cut
-}
-
-/// OS-LOCAL-CHANNEL-2: the stable code a failed OS update ends with. `update_refused`: the installer was refused (its signature,
-/// its key, its hash), so the offer is dropped; `update_failed`: anything else the update met (a download, an app that would not
-/// stop). Either is the update's outcome, never a sign that the caller (the Armory app) cannot reach the OS.
-pub fn update_error_code(e: &battalion_host::armory::ArmoryError) -> &'static str {
-    use battalion_host::armory::ArmoryError as E;
-    match e {
-        E::BadSignature(_) | E::ShaMismatch | E::KeyChanged => "update_refused",
-        _ => "update_failed",
-    }
-}
+/// UNIFY-7: the state, the moves and the error codes are the host's one OS-update state machine.
+pub use battalion_host::osupdate::{short_error, update_error_code, OsUpdateState, MAX_ERROR_CHARS};
 
 #[cfg(test)]
 mod local_channel_2_tests {

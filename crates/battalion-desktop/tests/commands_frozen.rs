@@ -161,11 +161,14 @@ fn the_os_update_commands_are_shell_only_and_never_granted_to_an_app_window() {
     let app = read("capabilities/app.json");
     let main = read("capabilities/main.json");
     let src = read("src/commands.rs");
-    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install"), ("os_update_set_channel", "os-update-set-channel")] {
+    // UNIFY-7: the bodies are shell table rows now (`battalion-host/src/shell/cmds.rs`): read through to them, and abort joins.
+    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install"), ("os_update_set_channel", "os-update-set-channel"), ("os_update_abort", "os-update-abort")] {
         assert!(main.contains(&format!("allow-{perm}\"")), "main is granted {name}");
         assert!(!app.contains(perm), "{name} is not for app windows");
-        let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
-        assert!(body.contains("authorize_shell("), "{name} is for the shell only");
+        let chunk = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        let body = with_shell_body(name, chunk);
+        assert!(body.contains(&format!("authorize_shell(&ctx.label, \"{name}\")")), "{name} is for the shell only");
+        assert!(body.contains(&format!("authorize_os(&ctx.label, &ctx.principal, \"{name}\")")), "{name} checks the caller's rights (UR-5)");
     }
 }
 

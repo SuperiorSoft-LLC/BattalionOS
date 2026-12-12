@@ -103,6 +103,12 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_app_back_to_release", os_app_back_to_release),
     ("os_set_app_channel", os_set_app_channel),
     ("os_update_later", os_update_later),
+    // UNIFY-7: BattalionOS's own update, one state machine (`crate::osupdate`) behind the host's updater.
+    ("os_update_state", os_update_state),
+    ("os_update_check", os_update_check),
+    ("os_update_set_channel", os_update_set_channel),
+    ("os_update_install", os_update_install),
+    ("os_update_abort", os_update_abort),
     ("os_rollback_app", os_rollback_app),
     ("os_remove_app", os_remove_app),
     ("os_armory_repair", os_armory_repair),
@@ -1245,6 +1251,44 @@ fn os_set_app_channel(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_os(&ctx.label, &ctx.principal, "os_set_app_channel")?;
     api.set_app_channel(ctx.principal.uid.as_str(), id, channel)?;
     Ok(Value::Null)
+}
+
+/// UNIFY-7: an OS update command. Every one is the shell's own and checked against the caller's rights (`authorize_os`, UR-5;
+/// the phone checked `authorize_shell` only before), then answered by the host's updater ([`super::ShellHooks::os_update_call`]):
+/// the desktop's MSI, the phone's APK, or a server's defined "updates come from the image" answer.
+fn os_update_op(api: &ShellApi, cmd: &str, a: &Value) -> R {
+    crate::osupdate::Op::parse(cmd, a)?;
+    api.hooks().os_update_call(cmd, a).map_err(ShellError::from)
+}
+
+fn os_update_state(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_update_state")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_state")?;
+    os_update_op(api, "os_update_state", a)
+}
+
+fn os_update_check(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_update_check")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_check")?;
+    os_update_op(api, "os_update_check", a)
+}
+
+fn os_update_set_channel(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_update_set_channel")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_set_channel")?;
+    os_update_op(api, "os_update_set_channel", a)
+}
+
+fn os_update_install(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_update_install")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_install")?;
+    os_update_op(api, "os_update_install", a)
+}
+
+fn os_update_abort(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_update_abort")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_update_abort")?;
+    os_update_op(api, "os_update_abort", a)
 }
 
 fn os_update_later(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {

@@ -427,7 +427,8 @@ impl Armory {
         if skipped.iter().any(|v| v == latest.version.trim().trim_start_matches('v')) {
             return Ok(None);
         }
-        let plat = latest.platforms.get(&format!("{}-msi", feed.platform)).or_else(|| latest.platforms.get(&feed.platform)).ok_or_else(|| ArmoryError::NoPlatform(feed.platform.clone()))?;
+        // UNIFY-7: the one lookup rule (`<key>-msi`, then `<key>`), the same every released client has.
+        let plat = crate::osupdate::platform_entry(&latest.platforms, &feed.platform).ok_or_else(|| ArmoryError::NoPlatform(feed.platform.clone()))?;
         Ok(Some(OsUpdate {
             version: latest.version,
             notes: latest.notes,

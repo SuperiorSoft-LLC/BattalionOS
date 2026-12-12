@@ -255,6 +255,8 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_terminal_open", &[]),
     // UR-8A: managing people is `os.users.manage`.
     ("os_guest_set", &[USERS]),
+    // UNIFY-7: taking a pending OS update back starts the apps again: the same right as installing it.
+    ("os_update_abort", &[UPDATE]),
     ("os_update_app", &[INSTALL]),
     ("os_update_app_local", &[INSTALL]),
     ("os_update_check", &[UPDATE]),

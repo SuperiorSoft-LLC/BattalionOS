@@ -554,3 +554,31 @@ fn unify_1_window_commands_answer_the_same_over_the_socket_and_the_shell_api() {
     let e = wire_api.call(&desktop_ctx(), "os_shell_win_pop_in", json!({"id": APP, "wid": "w-files-probe-1"})).unwrap_err();
     assert_eq!(e.code, "not_available", "{e:?}");
 }
+
+/// UNIFY-7 (WEB-FIX-11's load run saw `os_update_state` fail on every round, "unknown command"): every OS update command is a
+/// shell table row, and a server, whose image is its update, answers each with a defined result: the state and a check answer
+/// `managed: "image"`, the rest a coded `not_available`. Never `unknown_command`.
+#[test]
+fn a_server_answers_every_os_update_command_with_a_defined_result() {
+    let d = tempfile::tempdir().unwrap();
+    let api = shell(d.path());
+    let gw = Gateway::start(api.clone(), loopback(), false).unwrap();
+    let addr = gw.addr();
+    for cmd in ["os_update_state", "os_update_check"] {
+        let (st, v) = post_call(addr, &json!({"cmd": cmd}));
+        assert_eq!((st, v["ok"].as_bool()), (200, Some(true)), "{cmd}: {v}");
+        assert_eq!(v["value"]["managed"], "image", "{cmd}: {v}");
+        assert_eq!(v["value"]["installing"], false, "{cmd}: {v}");
+        assert!(v["value"]["available"].is_null(), "{cmd}: {v}");
+    }
+    for (cmd, args) in [("os_update_install", json!({})), ("os_update_abort", json!({})), ("os_update_set_channel", json!({"channel": "stable"}))] {
+        let (_, v) = post_call(addr, &json!({"cmd": cmd, "args": args}));
+        assert_eq!((v["ok"].as_bool(), v["code"].as_str()), (Some(false), Some("not_available")), "{cmd}: {v}");
+    }
+    let (_, v) = post_call(addr, &json!({"cmd": "os_update_set_channel", "args": {}}));
+    assert_eq!(v["code"].as_str(), Some("bad_args"), "{v}");
+    // The same answer over the socket.
+    let mut ws = connect(addr, "");
+    let (v, _) = call(&mut ws, 1, "os_update_state", json!({}));
+    assert_eq!(v["value"]["managed"], "image", "{v}");
+}

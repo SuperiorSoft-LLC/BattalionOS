@@ -848,15 +848,21 @@ Event `os://open-request`: a second start asked for an app; the shell calls `os_
 The OS has its own signed feed (`latest.json`, address and key as data in `tauri.conf.json`, `plugins.updater`). It is not an app:
 the Armory shows it as one row in Installed, with no Open and no Remove, and it is never an argument of an app command.
 
+UNIFY-7: the five `os_update_*` commands are rows of the shell table (`battalion-host/src/shell/cmds.rs`), each checked with
+`authorize_os` (the phone checked only the window before), and answered by the host's updater through `ShellHooks::os_update_call`
+over ONE state machine (`battalion_host::osupdate`). A server answers `os_update_state` / `os_update_check` with `managed: "image"`
+and the other three with `not_available`. `latest.json` platform keys are additive (`packaging/latest-feed.ps1`): `windows-x86_64`
+as before, plus `windows-x86_64-msi`, `darwin-universal`, `linux-x86_64`, `android-aarch64`, each with `url` and `signature`.
+
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_update_state` | | main | `{current, available: {version, notes} \| null, installing, busy: [{id, name, busy}], running: [id]}`; no network |
+| `os_update_state` | | main | `{current, available: {version, notes} \| null, installing, busy: [{id, name, busy}], running: [id], error, refused}` (desktop also `channel`, `channels`; phone also `confirmNote`); no network. UNIFY-7: on a server (no updater of its own) `{managed: "image", note, available: null, installing: false, ...}` |
 | `os_update_check` | | main | the same, after reading the feed. No feed, 404 or offline: `available` stays as it was, no error |
 | `os_update_set_channel` | `channel` | main | BOS-NIGHTLY-CHANNEL-1: put the OS on `stable` (default) or `prerelease`, drop the old offer and check again; answers the state, now with `channel` and `channels`. `prerelease` also reads the newest pre-release (`plugins.updater.prereleaseList`, the GitHub releases API, no token) and offers the higher of it and stable; same pinned key |
 | `os_auto_update_get` | | main | AUTO-UPDATE-1: this device's "Install updates automatically" choice `{os, apps, quietStart, quietEnd, idleOnly, realHome}` |
 | `os_auto_update_set` | `os?`, `apps?`, `quietStart?`, `quietEnd?`, `idleOnly?` | main | AUTO-UPDATE-1: change any of the fields (quiet hours are local hours 0..23, both or neither); answers the stored choice. The OS is off by default in a sandbox or test home |
 | `os_update_install` | | main | downloads and verifies the signature first; only then stops every app, starts the installer (per user, no admin) and ends the OS. The installer starts the OS again; the apps that ran start again. A bad signature, a broken download or a failed stop is an error and nothing was stopped |
-| `os_update_abort` | | main | Android only (BOS-AND-SELFUPDATE-1): Android did not install the update (cancelled, wrong signing certificate, no permission to install): the apps the update stopped start again and the downloaded APK is removed. On Android `os_update_install` answers `{apk, sha256, version}` after the sha256 check and the app stop; the shell hands it to Android's PackageInstaller (`bosSlots` op `osInstall`) |
+| `os_update_abort` | | main | right `os.update`. UNIFY-7: every host. Takes back an update handed to an installer that answers later; while the update is still being prepared it answers `update_busy`; with nothing pending it answers the state. On the desktop the MSI hand-over ends the OS, so there is never one to take back. On Android (BOS-AND-SELFUPDATE-1): Android did not install the update (cancelled, wrong signing certificate, no permission to install): the apps the update stopped start again and the downloaded APK is removed. On Android `os_update_install` answers `{apk, sha256, version}` after the sha256 check and the app stop; the shell hands it to Android's PackageInstaller (`bosSlots` op `osInstall`) |
 
 Event `os://os-update` (`{current, available}`): a check finished (when the Armory opens, and once a day). Progress of the install is
 `os://armory-progress` with `id` `battalionos`, `op` `update`. Test builds only (cargo feature `test-update`): `BATTALION_OS_UPDATE_FEED`

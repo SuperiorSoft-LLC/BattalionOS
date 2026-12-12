@@ -7,7 +7,8 @@
 //! into the table: its state and rules are the shell's, its native step a `ShellHooks` seam. UNIFY-4 moved the lock, the sign-in
 //! screen's calls, the pickers, install from a folder, a linked repo, "open in the browser" and `os_window_info` the same way
 //! (`ShellHooks::show_login`, `login_done`, `pick`, `open_external`; `docs/unify.md` 2.1): what is left is the native window, the
-//! app page server, terminal windows and the MSI updater (UNIFY-7 moves the updater). The guard `tests/shell_table_guard.rs` fails when a command is in neither
+//! app page server and terminal windows. UNIFY-7 moved the OS updater: its five `os_update_*` commands are table rows answered by the host's
+//! updater (`ShellHooks::os_update_call`, the one state machine in `battalion_host::osupdate`). The guard `tests/shell_table_guard.rs` fails when a command is in neither
 //! place, or in both. Design: `docs/web-version.md` sections 1.2 and 8 (WEB-1).
 
 /// Commands that stay in `battalion-desktop`, each with its reason.
@@ -31,11 +32,6 @@ pub const DESKTOP_ONLY: &[(&str, &str)] = &[
     ("os_term_attach", "a native terminal window's own call"),
     ("os_term_write", "a native terminal window's own call"),
     ("os_term_resize", "a native terminal window's own call"),
-    // BattalionOS's own update (MSI; a server updates by image tag, design 5).
-    ("os_update_state", "the desktop OS updater (MSI)"),
-    ("os_update_check", "the desktop OS updater (MSI)"),
-    ("os_update_install", "the desktop OS updater: downloads and runs the MSI, then exits"),
-    ("os_update_set_channel", "the desktop OS updater's channel"),
 ];
 
 /// UNIFY-2: the commands the phone app does not register (`bos_handlers!(mobile, ..)`, `handlers.rs`), each with its reason. Only a
@@ -71,9 +67,4 @@ pub const NOT_ON_MOBILE: &[(&str, &str)] = &[
     ("os_term_attach", "a native terminal window's own call (feature terminal)"),
     ("os_term_write", "a native terminal window's own call (feature terminal)"),
     ("os_term_resize", "a native terminal window's own call (feature terminal)"),
-    // The desktop's OS updater (MSI). The phone registers its own (battalion-android selfupdate.rs) until UNIFY-7 makes one.
-    ("os_update_state", "the desktop OS updater; the phone registers its own os_update_state (selfupdate.rs) until UNIFY-7"),
-    ("os_update_check", "the desktop OS updater; the phone registers its own os_update_check (selfupdate.rs) until UNIFY-7"),
-    ("os_update_install", "the desktop OS updater (MSI); the phone registers its own os_update_install (selfupdate.rs) until UNIFY-7"),
-    ("os_update_set_channel", "the desktop OS updater's channel; the phone's updater has no channel command until UNIFY-7"),
 ];

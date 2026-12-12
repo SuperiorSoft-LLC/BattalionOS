@@ -48,11 +48,16 @@ param(
     [string]$Bundled,
     [string]$Overlay,
     [switch]$NoSign,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # UNIFY-7: the other OS builds' entries for latest.json (a JSON file, see latest-feed.ps1). Added beside the Windows entry, never
+    # in place of it: old clients read the feed forever.
+    [string]$Platforms
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'msi-version.ps1')
+. (Join-Path $PSScriptRoot 'latest-feed.ps1')   # UNIFY-7: the one latest.json builder (additive platform keys)
+if ($Platforms -and -not (Test-Path -LiteralPath $Platforms -PathType Leaf)) { throw "-Platforms: no such file: $Platforms" }
 $msiVersion = ConvertTo-MsiVersion $Version   # INTEG-13: numeric MSI ProductVersion (dev.N < release), see msi-version.ps1
 if ($NoSign -and -not $TestBuild) { throw '-NoSign is for a -TestBuild only: a release is always signed' }
 if (-not $KeyFile -and -not $NoSign) { $KeyFile = $env:BATTALION_UPDATER_KEY_FILE }
@@ -165,12 +170,8 @@ try {
 if (-not (Test-Path "$msi.sig")) { throw 'the signer wrote no signature' }
 $sig = (Get-Content "$msi.sig" -Raw).Trim()
 
-$latest = [ordered]@{
-    version  = $Version
-    notes    = $Notes
-    pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    platforms = [ordered]@{ 'windows-x86_64' = [ordered]@{ signature = $sig; url = $BaseUrl + $msiName } }
-}
+# UNIFY-7: windows-x86_64 exactly as before, plus windows-x86_64-msi and the -Platforms entries (latest-feed.ps1).
+$latest = New-LatestFeed -Version $Version -Notes $Notes -Signature $sig -Url ($BaseUrl + $msiName) -Platforms $Platforms
 # OS-MODULES-1 step 5: the feed names the OS modules this build carries, each version with its manifest and the urls of its signed
 # file (modhost::install_from_index reads `modules`: manifest, wasm, sig); the files go out beside the MSI under flat names.
 $modIndex = if ($Bundled) { Join-Path $Bundled 'modules-index.json' } else { '' }

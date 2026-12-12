@@ -5,8 +5,8 @@
 //!
 //! - `bos_handlers!(desktop)`: every command.
 //! - `bos_handlers!(mobile, <extra commands>..)`: every command except those on [`crate::shell_lists::NOT_ON_MOBILE`] (each with
-//!   its reason: a feature a phone lacks, or the desktop's own window or updater), plus the phone's own (its OS updater, until
-//!   UNIFY-7 makes that one state machine).
+//!   its reason: a feature a phone lacks, or the desktop's own window), plus any the caller adds. UNIFY-7: the OS updater is one
+//!   state machine and both programs register its five commands.
 //!
 //! The arm is named by the caller rather than read from `cfg(mobile)`: a `cfg` inside a macro is evaluated in the calling crate,
 //! so `cargo check -p battalion-android` on a desktop target would otherwise register the desktop's updater beside the phone's.
@@ -45,10 +45,6 @@ macro_rules! bos_handlers {
             $crate::commands::os_term_attach,
             $crate::commands::os_term_write,
             $crate::commands::os_term_resize,
-            $crate::commands::os_update_state,
-            $crate::commands::os_update_check,
-            $crate::commands::os_update_set_channel,
-            $crate::commands::os_update_install,
         )
     };
     (mobile $(, $($extra:tt)*)?) => {
@@ -119,6 +115,12 @@ macro_rules! __bos_handlers {
                 $crate::commands::os_users_backup_delete,
                 $crate::commands::os_update_app,
                 $crate::commands::os_update_later,
+                // UNIFY-7: the OS's own update, one state machine for both programs (the host's updater answers).
+                $crate::commands::os_update_state,
+                $crate::commands::os_update_check,
+                $crate::commands::os_update_set_channel,
+                $crate::commands::os_update_install,
+                $crate::commands::os_update_abort,
                 $crate::commands::os_set_app_channel,
                 $crate::commands::os_switch_app_source,
                 $crate::commands::os_update_app_local,

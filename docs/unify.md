@@ -388,6 +388,19 @@ Every ticket: BattalionOS repo, its own branch off `web-series`, scoped tests on
   test feed (`test-update` feature).
 - Tests: `osupdate` unit tests (feed parse old and new, channel, signature refusal); `update_helper` tests;
   `battalion-android` `selfupdate` tests; `verify-minisig.mjs` on the produced feed.
+- Done (ticket UNIFY-7): `battalion_host::osupdate` holds the one state machine (`OsUpdateState`: idle -> staging -> handed over,
+  `begin_install`, `staging_failed`, `handed_over`, `abort`, `checked`), the platform keys and lookup (`platform_entry`, the
+  `<key>-msi`-then-`<key>` rule every client has), one state answer (`state_json`) and `feed_compat_problems` (what would break an old
+  client: every `platforms` entry needs a string `url` and `signature`, or a BOS-30 parser drops the WHOLE feed). The five
+  `os_update_*` are shell table rows with `authorize_os` (UR-5 closed on the phone); `ShellHooks::os_update_call` is the per-host seam
+  (desktop MSI: `InstallStep::Exit`; phone APK: `InstallStep::Pending`; server: `managed: "image"`). `DESKTOP_ONLY` is 15.
+  `packaging/latest-feed.ps1` builds `latest.json` (Windows key unchanged plus additive keys, from `release-os.ps1 -Platforms`).
+  Tests: `tests/osupdate_unify7.rs` (a frozen dev.9 parser reads the new feed; the install path stages from 0.2.21-dev.9; the old feed
+  as rollback), `packaging/tests/latest-feed.test.ps1`, the server gateway test.
+- Left out (named in 2.2 but not reachable without a build or a device): the macOS `.app` swap and Linux AppImage swap install steps
+  (no mac/linux desktop updater yet: `osupdate::feed` is the Windows feed; the keys are ready), and the phone reading `latest.json`
+  `android-aarch64` (it keeps reading `bos-android.json`, sha256-checked). The name `ShellHooks::install_os_update` became
+  `ShellHooks::os_update_call` + `InstallStep` (the install step needs the Tauri app handle, which the host crate does not have).
 
 **UNIFY-8: macOS, Linux and iOS CI builds** (risk: medium; new pipelines, nothing shipped)
 - Steps: rename `battalion-android` to `battalion-mobile` (4.2); `cargo tauri ios init`, commit `gen/apple` (needs a Mac:

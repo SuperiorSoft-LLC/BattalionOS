@@ -63,15 +63,9 @@ pub fn run() {
     selfupdate::register();
     // UNIFY-4: the system picker and opener behind the shell's pickers and "open in the browser".
     battalion_desktop::boot::native_steps(tauri::Builder::default())
-        // UNIFY-2: the desktop's one command list (battalion-desktop handlers.rs): every command but `NOT_ON_MOBILE`, plus the phone's
-        // own OS updater (the APK feed and Android's installer) until UNIFY-7 makes one update state machine.
-        .invoke_handler(battalion_desktop::bos_handlers!(
-            mobile,
-            selfupdate::os_update_state,
-            selfupdate::os_update_check,
-            selfupdate::os_update_install,
-            selfupdate::os_update_abort
-        ))
+        // UNIFY-2: the desktop's one command list (battalion-desktop handlers.rs): every command but `NOT_ON_MOBILE`. UNIFY-7: the
+        // OS update commands are among them (table rows, `authorize_os`); the phone's updater (selfupdate.rs) answers them.
+        .invoke_handler(battalion_desktop::bos_handlers!(mobile))
         .setup(|app| {
             // The OS home is the app's own private storage (`<data>/os`); nothing outside it.
             let paths = Paths::new(app.path().app_data_dir()?.join("os"));

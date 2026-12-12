@@ -21,6 +21,8 @@ pub trait OsUpdater: Send + Sync + 'static {
     fn set_channel<'a>(&'a self, app: &'a AppHandle, host: &'a Host, channel: String) -> Fut<'a>;
     /// Download, check and hand over the update.
     fn install<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> Fut<'a>;
+    /// UNIFY-7: take a pending hand-over back (the OS's installer did not install it), then answer the state.
+    fn abort<'a>(&'a self, app: &'a AppHandle, host: &'a Host) -> Fut<'a>;
 }
 
 static UPDATER: OnceLock<Box<dyn OsUpdater>> = OnceLock::new();
