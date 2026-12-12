@@ -121,7 +121,8 @@ pub(crate) fn open(shared: &Shared, ctx: &ShellCtx, args: &Value) -> Result<Valu
     access::app_label(id)?;
     shared.shell.core.armory.ensure_visible(id, &ctx.principal).map_err(|_| ShellError::new("not_found", format!("app '{id}' is not installed")))?;
     installed_page(&ctx.principal.scoped(&shared.shell.core.paths), id).map_err(|e| ShellError::new("not_found", e))?;
-    shared.shell.emit_user_to(ctx.principal.uid.as_str(), &ctx.label, battalion_host::shell::events::APP_OPEN, id);
+    // UNIFY-WEB-2: the caller's side only: inside the desktop (browser access) the desktop's own window does not open it too.
+    shared.shell.emit_caller(ctx, battalion_host::shell::events::APP_OPEN, id);
     Ok(Value::Null)
 }
 

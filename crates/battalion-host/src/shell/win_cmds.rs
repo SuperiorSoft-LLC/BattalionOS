@@ -11,6 +11,7 @@ use super::access::{app_label, authorize_shell, authorize_win_caller, WIN_PREFIX
 use super::win_calls::{self, Done, Policy, CLOSE, FOCUS, LIST, MAXIMIZE, MINIMIZE, OPEN, RESTORE, SET, SNAP};
 use super::windows::{closing_exits_app, Kind, Windows};
 use super::{Body, ShellApi, ShellCtx, ShellError};
+use crate::Transport;
 use battalion_app_api::geometry::{Rect, Surface};
 use serde_json::{json, Value};
 
@@ -68,30 +69,89 @@ fn drop_nulls(a: &mut Value) -> Value {
     a
 }
 
+/// UNIFY-WEB-2: who a window call is for: person `uid`, at the host's own screen or over the network (`remote`: a browser, on a
+/// server or on the desktop's browser access). A remote caller never acts on the host's screen: its windows are floats in its own
+/// page (`Device::IN_PAGE`), on the person's own desk, the area the page sent, and its window events go to the remote side only.
+/// On a server every caller is remote and that was already the rule, so nothing changes there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinCaller<'a> {
+    pub uid: &'a str,
+    pub remote: bool,
+}
+
+impl<'a> WinCaller<'a> {
+    /// The caller of a shell command.
+    pub fn of(ctx: &'a ShellCtx) -> WinCaller<'a> {
+        WinCaller { uid: ctx.principal.uid.as_str(), remote: ctx.transport == Transport::Remote }
+    }
+
+    /// The person at the host's own screen (the desktop's own calls: a restore at start, a native window closed on screen).
+    pub fn screen(uid: &'a str) -> WinCaller<'a> {
+        WinCaller { uid, remote: false }
+    }
+}
+
 impl ShellApi {
-    /// UNIFY-1: the window desk of person `uid`: the host's one shared desk when its screen is one person's at a time
-    /// (`ShellHooks::win_shared_screen`, the desktop), else that person's own.
+    /// UNIFY-1: the window desk of person `uid` at the host's screen: the host's one shared desk when its screen is one person's
+    /// at a time (`ShellHooks::win_shared_screen`, the desktop), else that person's own.
     pub fn windows_of(&self, uid: &str) -> Result<Windows, String> {
-        if self.hooks().win_shared_screen() {
+        self.windows_for(WinCaller::screen(uid))
+    }
+
+    /// UNIFY-WEB-2: the desk `who` acts on: a remote caller has the person's own desk (the server's rule) even on a host with a
+    /// shared screen, so a browser's floats never enter the desktop's table (and the desktop's native windows never its list).
+    pub fn windows_for(&self, who: WinCaller<'_>) -> Result<Windows, String> {
+        if !who.remote && self.hooks().win_shared_screen() {
             Ok(self.core.windows.shared())
         } else {
-            self.core.windows.person(uid).map_err(|e| e.to_string())
+            self.core.windows.person(who.uid).map_err(|e| e.to_string())
+        }
+    }
+
+    /// UNIFY-WEB-2: which side hears a window event of a remote (or local) caller: `None` (every client) on a host whose clients
+    /// are all of one kind (a server), else that side only ([`crate::caps::ShellTo::via`]).
+    pub(crate) fn win_audience(&self, remote: bool) -> Option<Transport> {
+        self.hooks().win_shared_screen().then_some(if remote { Transport::Remote } else { Transport::Local })
+    }
+
+    /// UNIFY-WEB-2: the windows `who` gets: the host's own device at its screen, floats in the page for a remote caller.
+    fn win_device_for(&self, who: WinCaller<'_>) -> win_calls::Device {
+        if who.remote {
+            win_calls::Device::IN_PAGE
+        } else {
+            self.hooks().win_device()
+        }
+    }
+
+    /// UNIFY-WEB-2: the area `who`'s windows live in: the host measures its own screen; a remote caller's is the view it sent.
+    fn win_surface_for(&self, who: WinCaller<'_>, asked: Option<Surface>) -> Surface {
+        if who.remote {
+            asked.unwrap_or(DEFAULT_SURFACE)
+        } else {
+            self.hooks().win_surface(asked)
         }
     }
 
     /// `os://win` to the owning app's windows only: the shell (it forwards to that app's frames, `{bos:1, event:"os_win", ...}`),
-    /// the app's own window and its native windows, of person `uid`. Never to another app's window.
+    /// the app's own window and its native windows, of person `uid` at the host's screen. Never to another app's window.
     pub fn emit_win(&self, uid: &str, id: &str, ev: Value) {
+        self.emit_win_for(WinCaller::screen(uid), id, ev)
+    }
+
+    /// UNIFY-WEB-2: [`ShellApi::emit_win`] for `who`'s side only (a browser's float events reach that person's browsers, never the
+    /// desktop's window, and the reverse).
+    pub fn emit_win_for(&self, who: WinCaller<'_>, id: &str, ev: Value) {
         let mut payload = json!({"bos": 1, "event": "os_win", "id": id});
         if let (Some(p), Value::Object(e)) = (payload.as_object_mut(), ev) {
             p.extend(e);
         }
         let mut to = vec![super::access::MAIN.to_string(), format!("{}{id}", super::access::APP_PREFIX)];
-        if let Ok(wm) = self.windows_of(uid) {
+        if let Ok(wm) = self.windows_for(who) {
             to.extend(wm.list(Some(id)).unwrap_or_default().iter().filter(|w| w.kind == Kind::Native).filter_map(|w| win_calls::label_of(&w.wid)));
         }
+        let via = self.win_audience(who.remote);
         for label in to {
-            self.emit_user_to(uid, &label, super::events::WIN, payload.clone());
+            self.events.publish_shell_user_via(who.uid, Some(&label), via, super::events::WIN, payload.clone());
         }
     }
 
@@ -105,10 +165,16 @@ impl ShellApi {
         });
     }
 
-    /// UNIFY-1 (was the desktop's `win_run_as`): window call `cmd` for app `id` of person `uid`, as the app (`os` false: its
-    /// `window` permission, no `bos:` keys) or as the OS (`os` true, WINDOW-MODEL-1: the shell acting on any window of the app,
-    /// its main window included, from the OS's own taskbar and chrome). `asked`: the shell's view, when it sent one.
+    /// UNIFY-1 (was the desktop's `win_run_as`): window call `cmd` for app `id` of person `uid` at the host's screen, as the app
+    /// (`os` false: its `window` permission, no `bos:` keys) or as the OS (`os` true, WINDOW-MODEL-1: the shell acting on any
+    /// window of the app, its main window included, from the OS's own taskbar and chrome). `asked`: the shell's view, when it sent one.
     pub fn win_run(&self, uid: &str, id: &str, cmd: &'static str, args: Value, os: bool, asked: Option<Surface>) -> Result<Value, String> {
+        self.win_run_for(WinCaller::screen(uid), id, cmd, args, os, asked)
+    }
+
+    /// UNIFY-WEB-2: [`ShellApi::win_run`] for `who`: a remote caller's call runs on its own desk with floats only, and none of the
+    /// host's native steps (placing, opening or closing an OS window, its memory in a list) run for it.
+    pub fn win_run_for(&self, who: WinCaller<'_>, id: &str, cmd: &'static str, args: Value, os: bool, asked: Option<Surface>) -> Result<Value, String> {
         app_label(id).map_err(|e| e.to_string())?;
         let hooks = self.hooks();
         // OS-WINMODE-1: the app's ui.window presentations are read with the permissions (the installed manifest, at every call). The
@@ -118,9 +184,9 @@ impl ShellApi {
             Err(_) if os => (Vec::new(), Policy::default()),
             Err(e) => return Err(e),
         };
-        let wm = self.windows_of(uid)?;
-        let device = hooks.win_device();
-        let mut surface = hooks.win_surface(asked);
+        let wm = self.windows_for(who)?;
+        let device = self.win_device_for(who);
+        let mut surface = self.win_surface_for(who, asked);
         let mut monitor = None;
         let mut args = args;
         if cmd == OPEN && device.native {
@@ -137,15 +203,17 @@ impl ShellApi {
         } else {
             win_calls::call_device(&wm, id, &perms, cmd, &args, surface, device, &policy)?
         };
-        hooks.win_native(&wm, id, cmd, &args, &done.result, before.as_ref(), monitor)?;
+        if !who.remote {
+            hooks.win_native(&wm, id, cmd, &args, &done.result, before.as_ref(), monitor)?;
+        }
         if let Some(ev) = done.event {
-            self.emit_win(uid, id, ev);
+            self.emit_win_for(who, id, ev);
         }
         if closing_exits_app(cmd, before.as_ref()) {
-            self.exit_app_of(uid, id);
+            self.exit_app_of(who.uid, id);
         }
         let mut result = done.result;
-        if cmd == LIST {
+        if cmd == LIST && !who.remote {
             hooks.win_list_extra(&mut result);
         }
         Ok(result)
@@ -153,12 +221,23 @@ impl ShellApi {
 
     /// UNIFY-1 (was the desktop's `close_native_of`): app `id` of person `uid` stopped: its native and float windows leave the
     /// table (their geometry stays saved), the host closes the native ones, and the app's frames hear `closed` for each.
+    /// UNIFY-WEB-2: on a host with a shared screen, the person's browser desk (made when a browser opened a window) too.
     pub(crate) fn windows_app_stopped(&self, uid: &str, id: &str) {
-        let Ok(wm) = self.windows_of(uid) else { return };
-        for w in wm.app_stopped(id).unwrap_or_default() {
-            // WM-8: a float lives in the shell, which drops it on `closed`; a native one is closed on screen by the host.
-            self.hooks().win_closed(&w);
-            self.emit_win(uid, id, json!({"wid": w.wid, "change": "closed"}));
+        let screen = WinCaller::screen(uid);
+        if let Ok(wm) = self.windows_of(uid) {
+            for w in wm.app_stopped(id).unwrap_or_default() {
+                // WM-8: a float lives in the shell, which drops it on `closed`; a native one is closed on screen by the host.
+                self.hooks().win_closed(&w);
+                self.emit_win_for(screen, id, json!({"wid": w.wid, "change": "closed"}));
+            }
+        }
+        if self.hooks().win_shared_screen() {
+            let remote = WinCaller { uid, remote: true };
+            if let Some(wm) = self.core.windows.person_made(uid) {
+                for w in wm.app_stopped(id).unwrap_or_default() {
+                    self.emit_win_for(remote, id, json!({"wid": w.wid, "change": "closed"}));
+                }
+            }
         }
     }
 
@@ -176,7 +255,7 @@ impl ShellApi {
 /// `os_win_<x>` from an app's own window: the app `id` is the window's (its label, `authorize_win_caller`), never the arguments'.
 fn app_win(api: &ShellApi, ctx: &ShellCtx, id: &str, a: &mut Value, cmd: &'static str) -> R {
     let args = drop_nulls(a);
-    Ok(api.win_run(ctx.principal.uid.as_str(), id, cmd, args, false, None)?)
+    Ok(api.win_run_for(WinCaller::of(ctx), id, cmd, args, false, None)?)
 }
 
 fn os_win_open(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
@@ -226,7 +305,7 @@ fn frame_win(api: &ShellApi, ctx: &ShellCtx, a: &mut Value, cmd: &'static str) -
     if let Some(o) = args.as_object_mut() {
         o.remove("id"); // the app is the frame's, never the message's
     }
-    Ok(api.win_run(ctx.principal.uid.as_str(), &id, cmd, args, false, asked)?)
+    Ok(api.win_run_for(WinCaller::of(ctx), &id, cmd, args, false, asked)?)
 }
 
 fn os_frame_win_open(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
@@ -273,12 +352,12 @@ fn os_shell_win_bounds(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let (id, wid) = (str_arg(a, "id")?, str_arg(a, "wid")?);
     let bounds: Rect = serde_json::from_value(a.get("bounds").cloned().unwrap_or(Value::Null)).map_err(|e| ShellError::new("bad_args", format!("argument 'bounds': {e}")))?;
     app_label(&id)?;
-    let uid = ctx.principal.uid.as_str();
-    let wm = api.windows_of(uid)?;
-    let surface = api.hooks().win_surface(take_surface(a));
+    let who = WinCaller::of(ctx);
+    let wm = api.windows_for(who)?;
+    let surface = api.win_surface_for(who, take_surface(a));
     let done: Done = win_calls::shell_bounds(&wm, &id, &wid, bounds, surface)?;
     if let Some(ev) = done.event {
-        api.emit_win(uid, &id, ev);
+        api.emit_win_for(who, &id, ev);
     }
     Ok(done.result)
 }
@@ -290,18 +369,18 @@ fn os_shell_win_pop_out(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_shell_win_pop_out")?;
     let (id, wid) = (str_arg(a, "id")?, str_arg(a, "wid")?);
     app_label(&id)?;
-    if !api.hooks().win_device().native {
+    let who = WinCaller::of(ctx);
+    if !api.win_device_for(who).native {
         return Err("this device has no windows of its own".into());
     }
-    let uid = ctx.principal.uid.as_str();
-    let wm = api.windows_of(uid)?;
+    let wm = api.windows_for(who)?;
     let (args, done) = win_calls::pop_out(&wm, &id, &wid)?;
     if let Some(ev) = done.event {
-        api.emit_win(uid, &id, ev);
+        api.emit_win_for(who, &id, ev);
     }
     // WINDOW-MODEL-1: a main window pops out as the OS's (its `bos:main` key, no `window` permission asked).
     let main = args.get("main").and_then(Value::as_bool).unwrap_or(false);
-    Ok(api.win_run(uid, &id, OPEN, args, main, take_surface(a))?)
+    Ok(api.win_run_for(who, &id, OPEN, args, main, take_surface(a))?)
 }
 
 /// WIN-POPIN-1 (owner 12-11: "the only way to reattach is to close the window and open again"): "Dock back into BattalionOS", the
@@ -321,15 +400,15 @@ fn os_shell_win_pop_in(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         authorize_shell(&ctx.label, "os_shell_win_pop_in")?;
     }
     app_label(&id)?;
-    if !api.hooks().win_device().native {
+    let who = WinCaller::of(ctx);
+    if !api.win_device_for(who).native {
         return Err(ShellError::new("not_available", "this device has no windows of its own, so nothing is popped out"));
     }
-    let uid = ctx.principal.uid.as_str();
-    let wm = api.windows_of(uid)?;
+    let wm = api.windows_for(who)?;
     let (was, args, done) = win_calls::pop_in(&wm, &id, &wid)?;
     api.hooks().win_closed(&was);
     if let Some(ev) = done.event {
-        api.emit_win(uid, &id, ev);
+        api.emit_win_for(who, &id, ev);
     }
     let open = match args {
         Some(args) => args,
@@ -340,7 +419,7 @@ fn os_shell_win_pop_in(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         }
     };
     // The OS's own call (no `window` permission of the app), as the main window's pop-out is.
-    Ok(api.win_run(uid, &id, OPEN, open, true, take_surface(a))?)
+    Ok(api.win_run_for(who, &id, OPEN, open, true, take_surface(a))?)
 }
 
 /// WINDOW-MODEL-1: open app `id`'s main window from its installed `ui.window` (mode `fill` | `windowed` | `external`, size, chrome,
@@ -351,18 +430,18 @@ fn os_shell_win_main(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id = str_arg(a, "id")?;
     app_label(&id)?;
     let asked = take_surface(a);
-    let uid = ctx.principal.uid.as_str();
-    let wm = api.windows_of(uid)?;
+    let who = WinCaller::of(ctx);
+    let wm = api.windows_for(who)?;
     let open = wm.list(Some(&id)).map_err(|e| e.to_string())?.into_iter().find(|w| w.main);
     match open {
         Some(w) => {
-            api.win_run(uid, &id, FOCUS, json!({"wid": w.wid}), true, asked)?;
+            api.win_run_for(who, &id, FOCUS, json!({"wid": w.wid}), true, asked)?;
         }
         None => {
             let m = super::manifest::manifest_of(&api.core.paths, &id)?;
             let ui = m.ui.as_ref().ok_or_else(|| format!("app '{id}' has no window"))?;
             let args = win_calls::main_open_args(ui, &m.name);
-            api.win_run(uid, &id, OPEN, args, true, asked)?;
+            api.win_run_for(who, &id, OPEN, args, true, asked)?;
         }
     }
     let w = wm.list(Some(&id)).map_err(|e| e.to_string())?.into_iter().find(|w| w.main).ok_or_else(|| format!("app '{id}' has no main window"))?;
@@ -392,5 +471,5 @@ fn os_shell_win(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     if native {
         win_calls::own_chrome(&ctx.label, &id, cmd, &args)?;
     }
-    Ok(api.win_run(ctx.principal.uid.as_str(), &id, cmd, args, true, asked)?)
+    Ok(api.win_run_for(WinCaller::of(ctx), &id, cmd, args, true, asked)?)
 }

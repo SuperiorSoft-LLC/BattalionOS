@@ -126,7 +126,11 @@ try {
                 if (-not $Wasm) { throw "-Bundled: $Bundled carries OS modules (modules\) but this build has no wasm runtime: pass -Wasm" }
                 Copy-Item -LiteralPath (Join-Path $Bundled 'modules') (Join-Path $stage 'modules') -Recurse
             }
-            $msiConf.bundle | Add-Member -NotePropertyName resources -NotePropertyValue ([ordered]@{ '../../packaging/.bundled/' = 'bundled/' }) -Force
+            # UNIFY-WEB-2: added beside the committed resources (the browser shell, ui/dist-web -> web\), never in their place.
+            $res = [ordered]@{}
+            if ($msiConf.bundle.resources) { foreach ($r in $msiConf.bundle.resources.PSObject.Properties) { $res[$r.Name] = $r.Value } }
+            $res['../../packaging/.bundled/'] = 'bundled/'
+            $msiConf.bundle | Add-Member -NotePropertyName resources -NotePropertyValue $res -Force
         } elseif ($TestBuild) {
             Write-Warning 'no -Bundled: this test MSI carries no Armory (the OS opens with no app store; Repair Armory has nothing to repair from)'
         } else {
@@ -141,6 +145,9 @@ try {
         try {
             pnpm --dir ui install --frozen-lockfile; if ($LASTEXITCODE) { throw 'ui install failed' }
             pnpm --dir ui build; if ($LASTEXITCODE) { throw 'ui build failed' }
+            # UNIFY-WEB-2: the browser shell Settings > Browser access serves, laid down as web\ beside the program (bundle.resources).
+            pnpm --dir ui build:web; if ($LASTEXITCODE) { throw 'ui web build failed' }
+            if (-not (Test-Path 'ui\dist-web\index.html')) { throw 'the ui web build wrote no ui\dist-web\index.html' }
             $tauriArgs = @('dlx', '@tauri-apps/cli@2', 'build', '--config', "../../packaging/.build-config-$Version.json", '--bundles', 'msi')
             if ($TestBuild) { $tauriArgs += @('--features', 'test-update') }
             if ($Wasm) { $i = [array]::IndexOf($tauriArgs, '--features'); if ($i -ge 0) { $tauriArgs[$i + 1] += ',wasm' } else { $tauriArgs += @('--features', 'wasm') } }

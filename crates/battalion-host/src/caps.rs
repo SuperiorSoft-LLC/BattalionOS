@@ -149,6 +149,10 @@ pub struct ShellTo {
     pub window: Option<String>,
     /// WEB-FIX-3: the person (uid) the event concerns; `None` = machine-wide (every person's clients hear it).
     pub user: Option<String>,
+    /// UNIFY-WEB-2: which side of a host with its own screen hears it: `Local` (the host's own windows: the desktop's webviews),
+    /// `Remote` (a gateway's connections: the browsers of the desktop's browser access), `None` both. A window event of one side
+    /// (a browser's floats, the desktop's native windows) is never the other's.
+    pub via: Option<crate::Transport>,
 }
 
 impl Event {
@@ -167,6 +171,12 @@ impl Event {
     /// for no one in particular (login off: one person): it hears every shell event.
     pub fn for_shell_user(&self, label: &str, uid: Option<&str>) -> bool {
         self.for_shell(label) && self.for_user(uid)
+    }
+
+    /// UNIFY-WEB-2: may a client on side `t` hear it (an event for both sides, or for `t`)? The desktop's listener asks `Local`, a
+    /// gateway's socket `Remote`.
+    pub fn for_transport(&self, t: crate::Transport) -> bool {
+        self.shell.as_ref().and_then(|s| s.via).is_none_or(|v| v == t)
     }
 
     /// WEB-FIX-3: is the event machine-wide, or for person `uid` (`None` = no filter)? The desktop asks it with its signed-in person.
@@ -203,12 +213,17 @@ impl Events {
 
     /// WEB-1B: a shell event `kind` (`os://app-state`) with payload `data`, for every shell window (`window` `None`) or one.
     pub fn publish_shell(&self, window: Option<&str>, kind: &str, data: Value) {
-        self.push_event(None, Some(ShellTo { window: window.map(str::to_string), user: None }), kind, data)
+        self.push_event(None, Some(ShellTo { window: window.map(str::to_string), user: None, via: None }), kind, data)
     }
 
     /// WEB-FIX-3: a shell event that concerns person `uid` only (`window` `None` = any of their windows).
     pub fn publish_shell_user(&self, uid: &str, window: Option<&str>, kind: &str, data: Value) {
-        self.push_event(None, Some(ShellTo { window: window.map(str::to_string), user: Some(uid.to_string()) }), kind, data)
+        self.publish_shell_user_via(uid, window, None, kind, data)
+    }
+
+    /// UNIFY-WEB-2: [`Events::publish_shell_user`] for one side of the host only (`via`, see [`ShellTo::via`]).
+    pub fn publish_shell_user_via(&self, uid: &str, window: Option<&str>, via: Option<crate::Transport>, kind: &str, data: Value) {
+        self.push_event(None, Some(ShellTo { window: window.map(str::to_string), user: Some(uid.to_string()), via }), kind, data)
     }
 
     /// Say `kind` happened (`session` `{locked}`, `keystore` `{exists, unlocked}`).

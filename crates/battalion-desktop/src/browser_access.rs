@@ -24,6 +24,8 @@ pub const SECTION: &str = "browserAccess";
 pub const DEFAULT_PORT: u16 = 8812;
 /// The folder of the browser shell (`vite build --mode web`) beside the program, when `root` names none.
 pub const WEB_DIR: &str = "web";
+/// UNIFY-WEB-2: where `vite build --mode web` writes the browser shell, under this crate (a dev run's fallback, debug builds only).
+pub const DEV_WEB_DIR: &str = "ui/dist-web";
 /// An address of the documentation range (RFC 5737): a UDP "connect" to it sends nothing and only asks the system which local
 /// address faces the network, the address to show for LAN access.
 const ROUTE_PROBE: &str = "192.0.2.1:9";
@@ -192,17 +194,17 @@ fn start(shell: &Arc<ShellApi>, s: &BrowserAccessSettings) -> Result<Gateway, Sh
     })
 }
 
-/// The browser shell's folder: `s.root`, else [`WEB_DIR`] beside the program when it holds an `index.html`. Empty: none (the
-/// `/v1` routes still serve; `/` answers not found).
-fn web_root(s: &BrowserAccessSettings) -> String {
+/// The browser shell's folder: `s.root`, else [`WEB_DIR`] beside the program when it holds an `index.html` (UNIFY-WEB-2: the MSI
+/// lays `ui/dist-web` down there, `packaging/tauri.msi.conf.json` `bundle.resources`), else, in a debug build (a dev run from the
+/// repository), this crate's `ui/dist-web` (`scripts/ui-dist.*` builds it). Empty: none (the `/v1` routes still serve; `/`
+/// answers not found).
+pub fn web_root(s: &BrowserAccessSettings) -> String {
     if !s.root.trim().is_empty() {
         return s.root.clone();
     }
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(WEB_DIR)));
-    match beside {
-        Some(d) if d.join("index.html").is_file() => d.to_string_lossy().into_owned(),
-        _ => String::new(),
-    }
+    let dev = cfg!(debug_assertions).then(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DEV_WEB_DIR));
+    [beside, dev].into_iter().flatten().find(|d| d.join("index.html").is_file()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// The addresses to open: this PC's network address first with LAN, then the loopback one.

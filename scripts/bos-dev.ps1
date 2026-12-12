@@ -141,6 +141,11 @@ if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
   Write-Host 'Installing the OS screens packages (first start only)...'
   if ((Invoke-Logged (Join-Path $logs 'pnpm-install.log') pnpm --dir $ui install --frozen-lockfile) -ne 0) { Fail "pnpm install failed (no network?). See $(Join-Path $logs 'pnpm-install.log'), fix it, and run this again." }
 }
+# UNIFY-WEB-2: the browser shell Settings > Browser access serves (a debug build finds ui\dist-web); built once when missing.
+if (-not (Test-Path (Join-Path $ui 'dist-web\index.html'))) {
+  Write-Host 'Building the browser shell for Browser access (first start only)...'
+  if ((Invoke-Logged (Join-Path $logs 'ui-web.log') pnpm --dir $ui build:web) -ne 0) { Write-Host "bos-dev: the browser shell did not build (Browser access will answer 404 at /); see $(Join-Path $logs 'ui-web.log')" -ForegroundColor Yellow }
+}
 $psi = [Diagnostics.ProcessStartInfo]::new('cmd.exe', "/c pnpm exec vite --host 127.0.0.1 --port $uiPort --strictPort > `"$(Join-Path $logs 'ui.log')`" 2>&1")
 $psi.WorkingDirectory = $ui; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
 $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true   # the log files get the output; the terminal (or a pipe reading this script) is not held open by it

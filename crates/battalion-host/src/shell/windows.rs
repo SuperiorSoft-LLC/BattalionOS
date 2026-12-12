@@ -438,6 +438,11 @@ impl WindowManager {
             .clone())
     }
 
+    /// UNIFY-WEB-2: person `uid`'s own desk when one was made (never makes it).
+    pub fn person_made(&self, uid: &str) -> Option<Windows> {
+        self.people.lock().unwrap_or_else(|p| p.into_inner()).get(uid).cloned()
+    }
+
     /// Every desk made so far (the shared one first).
     pub fn all(&self) -> Vec<Windows> {
         let mut v = vec![self.shared.clone()];

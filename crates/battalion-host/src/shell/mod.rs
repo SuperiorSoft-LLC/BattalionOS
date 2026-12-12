@@ -24,7 +24,7 @@ pub mod win_calls;
 mod win_cmds;
 pub mod windows;
 
-pub use win_cmds::DEFAULT_SURFACE;
+pub use win_cmds::{WinCaller, DEFAULT_SURFACE};
 pub use platform::HostKind;
 
 pub use apps::{bundled_dir, change_of, os_notice, phone_notice, set_bundled_dir, Change, NetOriginRequest};
@@ -461,6 +461,14 @@ impl ShellApi {
     /// WEB-FIX-3: [`ShellApi::emit_to`] for person `uid`'s window `window` only.
     pub fn emit_user_to(&self, uid: &str, window: &str, kind: &str, data: impl serde::Serialize) {
         self.events.publish_shell_user(uid, Some(window), kind, serde_json::to_value(data).unwrap_or(Value::Null));
+    }
+
+    /// UNIFY-WEB-2: tell the CALLER only `kind`: person `ctx`'s window `ctx.label`, on the caller's side of a host with its own
+    /// screen (a browser of the desktop's browser access hears it, the desktop's own window does not, and the reverse). On a host
+    /// with no screen of its own (a server) every client is a browser: the same as [`ShellApi::emit_user_to`].
+    pub fn emit_caller(&self, ctx: &ShellCtx, kind: &str, data: impl serde::Serialize) {
+        let via = self.win_audience(ctx.transport == Transport::Remote);
+        self.events.publish_shell_user_via(ctx.principal.uid.as_str(), Some(&ctx.label), via, kind, serde_json::to_value(data).unwrap_or(Value::Null));
     }
 
     /// Itself, while it is alive (work a body leaves running holds it weakly; UNIFY-WEB-1: a host hook that serves the shell

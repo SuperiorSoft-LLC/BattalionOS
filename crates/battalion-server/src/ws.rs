@@ -114,7 +114,8 @@ fn serve(mut ws: WebSocket<TcpStream>, shared: Arc<Shared>, who: Who, since: Opt
         let (_, evs) = events.since(seq, Duration::ZERO);
         for e in evs {
             seq = seq.max(e.seq);
-            if e.for_shell_user(access::MAIN, who_uid.as_deref()) && send(&mut ws, &json!({"event": e.kind, "seq": e.seq, "payload": e.data})).is_err() {
+            // UNIFY-WEB-2: never the host's own screen's events (the desktop's native windows, when the gateway runs inside it).
+            if e.for_shell_user(access::MAIN, who_uid.as_deref()) && e.for_transport(battalion_host::Transport::Remote) && send(&mut ws, &json!({"event": e.kind, "seq": e.seq, "payload": e.data})).is_err() {
                 return;
             }
         }

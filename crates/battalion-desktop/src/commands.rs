@@ -1969,6 +1969,10 @@ pub fn set_app_handle(app: AppHandle) {
             if !e.for_user(Some(shell.core.principal().uid.as_str())) {
                 return;
             }
+            // UNIFY-WEB-2: a browser's own window events (browser access: its floats, an app it opened) are never this screen's.
+            if !e.for_transport(battalion_host::Transport::Local) {
+                return;
+            }
             if let Some((window, name, payload)) = crate::shell_events::tauri_target(e) {
                 let _ = match window {
                     Some(w) => a.emit_to(w, name, payload),
