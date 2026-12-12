@@ -39,6 +39,18 @@ pub fn os_public_key() -> Option<String> {
     conf.pointer("/plugins/updater/pubkey")?.as_str().map(str::to_string).filter(|k| !k.trim().is_empty())
 }
 
+/// ARMORY-SRV-1: the same plan the Windows installer lays down as `first-run.json` and the Android app carries (AND-2), compiled
+/// in: one list of default catalog sources for every build, no second copy.
+pub const DEFAULT_PLAN: &str = include_str!("../../../packaging/first-run.json");
+
+/// ARMORY-SRV-1: seed the default Armory sources ([`DEFAULT_PLAN`] `sources`) into os.json `armory.sources` while it names
+/// none, so a fresh (or older, never-configured) server home browses the same store as the desktop. A source list the person
+/// set is never replaced, and a corrupt os.json is left as it was (an error). Call before [`start_core`]: the Armory reads
+/// os.json at start. Only the sources: the plan's apps are the desktop installer's choice, a server installs its `--bundled` apps.
+pub fn seed_default_sources(paths: &battalion_host::Paths) -> std::io::Result<bool> {
+    battalion_host::firstrun::seed_source_list(paths, &battalion_host::firstrun::plan_sources(DEFAULT_PLAN))
+}
+
 /// Start the core on `paths` (no windows; the capability server for app process parts; the shared prompters, which tell the
 /// shell's clients through the event log).
 pub fn start_core(paths: battalion_host::Paths) -> battalion_host::shell::boot::Booted {

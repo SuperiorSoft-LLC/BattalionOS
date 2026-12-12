@@ -72,6 +72,12 @@ fn run() -> Result<(), String> {
     if let Some(b) = bundled {
         battalion_host::shell::set_bundled_dir(b.into());
     }
+    // ARMORY-SRV-1: the desktop's default store (packaging/first-run.json) while os.json names no source; before the Armory reads it.
+    match battalion_server::seed_default_sources(&paths) {
+        Ok(true) => battalion_host::oslog::line("bos-server: default Armory sources written to os.json".to_string()),
+        Ok(false) => {}
+        Err(e) => eprintln!("bos-server: Armory sources: {e}"),
+    }
     let link_paths = paths.clone();
     let booted = start_core(paths);
     // WEB-APPS-1: the carried apps, before the gateway serves (a failure is logged; the others still install).
