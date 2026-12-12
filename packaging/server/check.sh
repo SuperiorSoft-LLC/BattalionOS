@@ -13,6 +13,9 @@ mem="${BOS_CHECK_MEMORY:-1g}"; cpus="${BOS_CHECK_CPUS:-1}"
 image="${BOS_IMAGE_TAG:-bos-server:web-check-$id}"
 name="bos-web-check-$id"; volume="bos-web-check-vol-$id"
 tmp="$(mktemp -d)"
+hostroot="$root"; command -v cygpath >/dev/null 2>&1 && hostroot="$(cygpath -m "$root")"
+# Git Bash on Windows: Docker needs a Windows path for a bind mount and must not have its arguments rewritten.
+docker() { MSYS_NO_PATHCONV=1 command docker "$@"; }; hosttmp="$tmp"; command -v cygpath >/dev/null 2>&1 && hosttmp="$(cygpath -m "$tmp")"
 fails=0
 ok()   { echo "PASS  $1"; }
 bad()  { echo "FAIL  $1"; fails=$((fails + 1)); }
@@ -30,11 +33,11 @@ docker info >/dev/null 2>&1 || { echo "FAIL  Docker engine is not running"; exit
 # Build. No bundled apps in the context = a dev image (the verify stage says so); with them, every package is signature-checked.
 extra=(); [ -n "$(ls "$root/packaging/server/bundled"/*.bosapp 2>/dev/null)" ] || extra+=(--build-arg ALLOW_NO_BUNDLED=1)
 [ -z "${CHECK_LOAD:-}" ] || extra+=(--build-arg FEATURES=load)
-docker build -q -f "$root/packaging/server/Dockerfile" -t "$image" "${extra[@]}" "$root" >/dev/null && ok "build" || { bad "build"; exit 1; }
+docker build -q -f "$hostroot/packaging/server/Dockerfile" -t "$image" "${extra[@]}" "$hostroot" >/dev/null && ok "build" || { bad "build"; exit 1; }
 
 # The owner's password goes in as a file (a Docker secret), never on a command line.
 printf 'check-pw-%s\n' "$id" > "$tmp/pw"; chmod 644 "$tmp/pw"
-run() { docker run -d --name "$1" -p "127.0.0.1:$port:8080" -v "$volume:/data" -v "$tmp/pw:/run/secrets/owner-pw:ro" \
+run() { docker run -d --name "$1" -p "127.0.0.1:$port:8080" -v "$volume:/data" -v "$hosttmp/pw:/run/secrets/owner-pw:ro" \
   -e BOS_OWNER_PASSWORD_FILE=/run/secrets/owner-pw --memory "$mem" --cpus "$cpus" "$image" >/dev/null; }
 run "$name"
 base="http://127.0.0.1:$port"; org="Origin: $base"
@@ -55,8 +58,8 @@ check "call without a session is refused" "! curl -fsS -H '$org' -H 'Content-Typ
 sleep 3
 tele="$(call os_telemetry_get || true)"
 want_mem=$(( $(echo "$mem" | sed 's/[gG]$/ * 1073741824/; s/[mM]$/ * 1048576/') ))
-check "telemetry reports the container memory limit ($want_mem)" "echo '$tele' | grep -q '\"memLimit\":$want_mem'"
-check "telemetry reports the cpu limit ($cpus)" "echo '$tele' | grep -Eq '\"cpuLimit\":$cpus(\\.0)?[,}]'"
+check "telemetry reports the container memory limit ($want_mem)" "echo '$tele' | grep -q '\"mem_limit\":$want_mem'"
+check "telemetry reports the cpu limit ($cpus)" "echo '$tele' | grep -Eq '\"cpu_limit\":$cpus(\\.0)?[,}]'"
 
 ver="$(docker exec "$name" cat /data/state/home-version 2>/dev/null | tr -d '\n' || true)"
 check "state/home-version written ($ver)" "[ -n '$ver' ]"
@@ -72,7 +75,7 @@ check "refused home exits non-zero" "[ \"\$(docker inspect -f '{{.State.ExitCode
 
 if [ -n "${CHECK_LOAD:-}" ]; then
   dur="${BOS_CHECK_LOAD_DURATION:-30s}"
-  docker run --name "$name-load" --entrypoint /usr/local/bin/bos-server --memory "$mem" --cpus "$cpus" "$image" load --users 5 --duration "$dur" --home /tmp/load > "$tmp/load.out" 2>&1 \
+  docker run --name "$name-load" --no-healthcheck --entrypoint /usr/local/bin/bos-server --memory "$mem" --cpus "$cpus" "$image" load --users 5 --duration "$dur" --home /tmp/load > "$tmp/load.out" 2>&1 \
     && ok "load run $dur under $mem/$cpus: $(tail -n 1 "$tmp/load.out" | cut -c1-120)" || bad "load run $dur (see below)"
   [ "$(docker inspect -f '{{.State.OOMKilled}}' "$name-load")" = false ] || bad "load run was OOM-killed"
 fi

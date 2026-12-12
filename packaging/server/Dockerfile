@@ -20,7 +20,10 @@ FROM ${RUST_IMAGE} AS build
 WORKDIR /src
 COPY . .
 ARG FEATURES=""
-RUN cargo build --release -p battalion-server --locked ${FEATURES:+--features $FEATURES}
+# BuildKit caches: a code change recompiles only the changed crates, not every dependency.
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/src/target \
+    cargo build --release -p battalion-server --locked ${FEATURES:+--features $FEATURES} \
+ && mkdir -p /out && cp target/release/bos-server /out/bos-server
 
 FROM ${NODE_IMAGE} AS verify
 ARG ALLOW_NO_BUNDLED=0
@@ -50,7 +53,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certifi
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin bos \
     && mkdir -p /data /usr/share/bos/ui /usr/share/bos/bundled && chown bos:bos /data
-COPY --from=build /src/target/release/bos-server /usr/local/bin/bos-server
+COPY --from=build /out/bos-server /usr/local/bin/bos-server
 COPY --from=ui /src/crates/battalion-desktop/ui/dist-web/ /usr/share/bos/ui/
 COPY --from=verify /v/bundled/ /usr/share/bos/bundled/
 ENV BATTALION_HOME=/data

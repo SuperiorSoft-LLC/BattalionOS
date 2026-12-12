@@ -5,3 +5,4 @@
 .git
 .github
 *.log
+!packages/crud/dist
