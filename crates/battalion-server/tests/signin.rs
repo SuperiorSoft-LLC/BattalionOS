@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! WEB-3: web sign-in on a real (temporary) home, port 0. Each refusal (a wrong or missing origin, a missing CSRF header, `auto`
-//! and `guest` over the network), the first-run setup token (single use) and the owner signing in with the password it set, the
+//! and `guest` over the network), the first-run setup (no token: the first account made wins) and the owner signing in with the password it set, the
 //! rate limit, no user enumeration, the session lock and lifetime, sign-out and a removed person closing their sockets, and the
 //! generic redirect routes (dispatched by provider id).
 
@@ -203,11 +203,11 @@ fn closes_within(ws: &mut Ws, wait: Duration) -> bool {
 fn the_first_run_creates_the_persons_own_account_signs_them_in_and_they_sign_in_by_that_name() {
     let d = tempfile::tempdir().unwrap();
     let paths = home(d.path());
-    assert_eq!(firstrun::prepare(&paths, true, None, 32).unwrap(), FirstRun::TokenWritten);
-    let token = std::fs::read_to_string(firstrun::token_file(&paths)).unwrap();
-    // SETUP-1: the token reaches the person inside a one-click link (a wildcard listen address shown as localhost).
-    assert_eq!(firstrun::setup_link(&paths, "0.0.0.0:8080", None), Some(format!("http://localhost:8080/?setup={}", token.trim())));
-    assert_eq!(firstrun::setup_link(&paths, "0.0.0.0:8080", Some("http://box.lan:8814/")), Some(format!("http://box.lan:8814/?setup={}", token.trim())));
+    assert_eq!(firstrun::prepare(&paths, true, None, None).unwrap(), FirstRun::SetupWaiting);
+    // SETUP-2: no token: the log names the plain address (a wildcard listen address shown as localhost).
+    assert_eq!(firstrun::open_address(&paths, "0.0.0.0:8080", None), Some("http://localhost:8080/".to_string()));
+    assert_eq!(firstrun::open_address(&paths, "0.0.0.0:8080", Some("http://box.lan:8814/")), Some("http://box.lan:8814/".to_string()));
+    assert!(!paths.setup_token().exists(), "no token file is written");
     let gw = Gateway::start(shell_on(&paths), loopback(), false).unwrap();
     let addr = gw.addr();
 
@@ -217,17 +217,17 @@ fn the_first_run_creates_the_persons_own_account_signs_them_in_and_they_sign_in_
     assert_eq!(send(addr, "POST", "/v1/call", &[origin(addr)], Some(&json!({"cmd": "os_login_status"}))).code(), Some("sign_in"));
     assert_eq!(login(addr, "owner", OWNER_PW).code(), Some("setup"));
 
-    let setup = |tok: &str, user: &str, pw: &str, o: (&'static str, String)| send(addr, "POST", "/v1/setup", &[o], Some(&json!({"token": tok, "user": user, "password": pw})));
-    // Another origin, a wrong token, no user name, a blank one, a password too short: refused, the token kept.
-    assert_eq!(setup(&token, "anthony-test", OWNER_PW, ("Origin", "http://evil.example".into())).code(), Some("origin"));
-    assert_eq!(setup("not-the-token", "anthony-test", OWNER_PW, origin(addr)).code(), Some("denied"));
-    assert_eq!(send(addr, "POST", "/v1/setup", &[origin(addr)], Some(&json!({"token": token, "password": OWNER_PW}))).code(), Some("bad_args"));
-    assert_eq!(setup(&token, "   ", OWNER_PW, origin(addr)).code(), Some("bad_args"));
-    assert_eq!(setup(&token, "anthony-test", "short", origin(addr)).code(), Some("bad_args"));
+    let setup = |user: &str, pw: &str, o: (&'static str, String)| send(addr, "POST", "/v1/setup", &[o], Some(&json!({"user": user, "password": pw})));
+    // Another origin, no user name, a blank one, a password too short: refused, the setup still waits.
+    assert_eq!(setup("anthony-test", OWNER_PW, ("Origin", "http://evil.example".into())).code(), Some("origin"));
+    assert_eq!(send(addr, "POST", "/v1/setup", &[origin(addr)], Some(&json!({"password": OWNER_PW}))).code(), Some("bad_args"));
+    assert_eq!(setup("   ", OWNER_PW, origin(addr)).code(), Some("bad_args"));
+    assert_eq!(setup("anthony-test", "short", origin(addr)).code(), Some("bad_args"));
     assert!(firstrun::pending(&paths));
-    let a = setup(&token, "Anthony-Test", OWNER_PW, origin(addr));
+    // No token is asked for: name and password alone make the account.
+    let a = setup("Anthony-Test", OWNER_PW, origin(addr));
     assert_eq!(a.status, 200, "{}", a.raw);
-    assert!(!firstrun::token_file(&paths).exists(), "the token is deleted");
+    assert!(!firstrun::pending(&paths), "the setup no longer waits");
     let web = &battalion_host::store::read_json::<Value>(&paths.os_json()).unwrap().unwrap()["web"];
     assert_eq!(web["publicOrigins"], json!([format!("http://{addr}")]), "the setup's origin is the first public origin");
     // Signed straight in: the setup's answer is a session, named as the person chose.
@@ -235,8 +235,9 @@ fn the_first_run_creates_the_persons_own_account_signs_them_in_and_they_sign_in_
     let first = Browser { sid: a.cookie().expect("the setup signs the person in"), csrf: a.body["value"]["csrf"].as_str().unwrap().into() };
     let c = call(addr, &first, "os_login_status");
     assert_eq!(c.status, 200, "{}", c.raw);
-    // Single use.
-    assert_eq!(setup(&token, "someone-else", "another-password", origin(addr)).code(), Some("not_available"));
+    // The first account made wins: every later setup is refused, and the owner keeps their name and password.
+    assert_eq!(setup("someone-else", "another-password", origin(addr)).code(), Some("not_available"));
+    assert_eq!(firstrun::complete(&paths, "someone-else", "another-password"), Err(firstrun::SetupError::NotPending));
 
     // Sign out, then sign in with exactly the chosen name (any case) and password; the hidden id does not sign in.
     assert_eq!(send(addr, "POST", "/v1/logout", &first.headers(addr), Some(&json!({}))).status, 200);
@@ -274,8 +275,8 @@ fn the_first_run_migrates_a_fresh_home_and_a_password_file_turns_login_on() {
     let fresh = Paths::new(d.path().join("a"));
     fresh.ensure().unwrap();
     test_home::pin_files_root(&fresh.os_json(), &d.path().join("a-files"));
-    assert_eq!(firstrun::prepare(&fresh, false, None, 32).unwrap(), FirstRun::Nothing, "setup off: nothing happens");
-    assert_eq!(firstrun::prepare(&fresh, true, None, 32).unwrap(), FirstRun::TokenWritten);
+    assert_eq!(firstrun::prepare(&fresh, false, None, None).unwrap(), FirstRun::Nothing, "setup off: nothing happens");
+    assert_eq!(firstrun::prepare(&fresh, true, None, None).unwrap(), FirstRun::SetupWaiting);
     assert!(fresh.users_migrated() && firstrun::pending(&fresh));
 
     let p = Paths::new(d.path().join("b"));
@@ -283,17 +284,45 @@ fn the_first_run_migrates_a_fresh_home_and_a_password_file_turns_login_on() {
     test_home::pin_files_root(&p.os_json(), &d.path().join("b-files"));
     let file = d.path().join("owner-secret");
     std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();
-    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::PasswordFromFile);
-    assert!(!firstrun::pending(&p), "no token when the password came from the file");
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), None).unwrap(), FirstRun::PasswordFromFile);
+    assert!(!firstrun::pending(&p), "no setup waits when the password came from the file");
     assert!(battalion_host::userreg::load_users(&p.system()).unwrap().login.enabled);
     assert!(auth::sign_in(&p, &Providers::shipped(), &UserId::owner(), PASSWORD, &Credential::secret(OWNER_PW), battalion_host::Transport::Remote).is_ok());
     let log = std::fs::read_to_string(p.root().join("logs").join("os.log")).unwrap_or_default();
     assert!(!log.contains(OWNER_PW), "the password is never logged");
-    // Done once: a second start does nothing (and a leftover token is no way in).
-    std::fs::create_dir_all(firstrun::token_file(&p).parent().unwrap()).unwrap();
-    std::fs::write(firstrun::token_file(&p), "stale").unwrap();
-    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::Nothing);
-    assert!(!firstrun::pending(&p));
+    // Done once: a second start does nothing (and a leftover marker or SETUP-1 token is dropped).
+    std::fs::create_dir_all(firstrun::marker_file(&p).parent().unwrap()).unwrap();
+    std::fs::write(firstrun::marker_file(&p), "stale").unwrap();
+    std::fs::write(p.setup_token(), "stale").unwrap();
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), None).unwrap(), FirstRun::Nothing);
+    assert!(!firstrun::pending(&p) && !p.setup_token().exists());
+    assert_eq!(firstrun::complete(&p, "late-comer", "another-password"), Err(firstrun::SetupError::NotPending));
+}
+
+#[test]
+fn a_deploy_sets_the_owners_user_name_and_password_and_no_create_screen_appears() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(d.path().join("h"));
+    p.ensure().unwrap();
+    test_home::pin_files_root(&p.os_json(), &d.path().join("h-files"));
+    let file = d.path().join("owner-secret");
+    std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();
+    // SETUP-2: BOS_OWNER_USER with BOS_OWNER_PASSWORD_FILE: the account by name, at deploy.
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), Some("deploy-owner")).unwrap(), FirstRun::PasswordFromFile);
+    assert!(!firstrun::pending(&p), "the create screen never appears");
+    let gw = Gateway::start(shell_on(&p), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let s = send(addr, "GET", "/v1/session", &[], None);
+    assert_eq!(s.body["value"]["setup"].as_bool(), Some(false), "{}", s.raw);
+    assert_eq!(send(addr, "POST", "/v1/setup", &[origin(addr)], Some(&json!({"user": "intruder", "password": "another-password"}))).code(), Some("not_available"));
+    assert_eq!(login(addr, "owner", OWNER_PW).code(), Some("sign_in_failed"), "the internal id is not a way in");
+    let a = login(addr, "Deploy-Owner", OWNER_PW);
+    assert_eq!((a.status, a.body["value"]["name"].as_str()), (200, Some("deploy-owner")), "{}", a.raw);
+    // A bad name is refused at start, before any password is set.
+    let q = Paths::new(d.path().join("q"));
+    q.ensure().unwrap();
+    test_home::pin_files_root(&q.os_json(), &d.path().join("q-files"));
+    assert!(firstrun::prepare(&q, true, Some(file.to_str().unwrap()), Some("bad\u{7}name")).unwrap_err().contains("BOS_OWNER_USER"));
 }
 
 #[test]
@@ -707,7 +736,7 @@ fn the_first_run_with_a_password_file_migrates_while_the_server_holds_its_home_l
     let _one = battalion_host::Lock::try_acquire(&p.server_lock()).expect("the home lock");
     let file = d.path().join("owner-secret");
     std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();
-    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::PasswordFromFile);
+    assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), None).unwrap(), FirstRun::PasswordFromFile);
     assert!(p.users_migrated());
 }
 

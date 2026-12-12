@@ -3,12 +3,14 @@
 //!
 //! When the owner has no sign-in method yet:
 //! - `BOS_OWNER_PASSWORD_FILE` names a file (a Docker secret): its first line becomes the owner's password, read once and never
-//!   logged, and login is turned on.
-//! - else, with `web.firstRunSetup` on (the image turns it on): a one-time setup token is written to `run/setup-token`, and the
-//!   server prints a one-click setup link holding it ([`setup_link`], SETUP-1) on every start until it is used. The gateway then
-//!   serves nothing but `/v1/session`, `/v1/setup` and health: `/v1/setup` `{token, user, password}` gives the owner the user
-//!   name the person chose (their sign-in name; the internal id stays `owner` and is never asked for) and their password, turns
-//!   login on, records the page's origin as the first `web.publicOrigins`, deletes the token and signs the person in.
+//!   logged, and login is turned on. `BOS_OWNER_USER` (SETUP-2), when set, is the owner's sign-in name. A server other people
+//!   can reach gets its account this way, at deploy: the create screen never appears on it.
+//! - else, with `web.firstRunSetup` on (the image turns it on): SETUP-2, no token and no link. A marker (`run/setup-waiting`)
+//!   says the setup waits, and the server logs the address to open. The gateway then serves nothing but `/v1/session`,
+//!   `/v1/setup` and health: `/v1/setup` `{user, password}` gives the owner the user name the person chose (their sign-in name;
+//!   the internal id stays `owner` and is never asked for) and their password, turns login on, records the page's origin as the
+//!   first `web.publicOrigins` and signs the person in. It is accepted only while the owner has no sign-in method: the first
+//!   account made wins, every later call is refused.
 //!
 //! Either way the home is migrated first (UR-2), since login lives in `etc/users.json`.
 
@@ -17,31 +19,37 @@ use battalion_host::{Paths, UserId};
 
 /// The environment variable that names the owner's password file.
 pub const OWNER_PASSWORD_FILE: &str = "BOS_OWNER_PASSWORD_FILE";
-/// SETUP-1: the environment variable that names the address people open this server at (`http://host:port`), for the setup
-/// link. Unset: the listen address (a wildcard one as `localhost`).
+/// SETUP-2: the environment variable that names the owner's sign-in name, set at deploy with [`OWNER_PASSWORD_FILE`].
+pub const OWNER_USER: &str = "BOS_OWNER_USER";
+/// SETUP-1: the environment variable that names the address people open this server at (`http://host:port`), for the
+/// first-run log line. Unset: the listen address (a wildcard one as `localhost`).
 pub const PUBLIC_URL: &str = "BOS_PUBLIC_URL";
-/// SETUP-1: the query parameter of the setup link that carries the token.
-pub const LINK_PARAM: &str = "setup";
 
 /// What the first run left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstRun {
     /// The owner already had a sign-in method, or the first-run setup is off: nothing done.
     Nothing,
-    /// The owner's password came from the password file; login is on.
+    /// The owner's password (and, with [`OWNER_USER`], their sign-in name) came from the deploy; login is on.
     PasswordFromFile,
-    /// A setup token waits at [`token_file`].
-    TokenWritten,
+    /// The setup waits for the first person to create the account ([`pending`]).
+    SetupWaiting,
 }
 
-/// Where the setup token waits.
-pub fn token_file(paths: &Paths) -> std::path::PathBuf {
-    paths.setup_token()
+/// The marker that says the first-run setup waits (`run/setup-waiting`). It holds no secret.
+pub fn marker_file(paths: &Paths) -> std::path::PathBuf {
+    paths.setup_token().with_file_name("setup-waiting")
 }
 
-/// Whether a setup token waits to be used.
+/// Whether the first-run setup waits for the account to be made.
 pub fn pending(paths: &Paths) -> bool {
-    token_file(paths).is_file()
+    marker_file(paths).is_file()
+}
+
+/// SETUP-2: drop the marker and the SETUP-1 token a home may still hold (neither is a way in once the owner has a method).
+fn clear(paths: &Paths) {
+    let _ = std::fs::remove_file(marker_file(paths));
+    let _ = std::fs::remove_file(paths.setup_token());
 }
 
 fn owner_has_method(paths: &Paths) -> bool {
@@ -61,10 +69,12 @@ fn migrate(paths: &Paths) -> Result<(), String> {
     }
 }
 
-/// SETUP-1: the one-click setup link: `<base>/?setup=<token>`. `base`: [`PUBLIC_URL`] when set, else `http://<listen>` with a
-/// wildcard host (`0.0.0.0`, `[::]`) shown as `localhost`. `None`: no setup waits.
-pub fn setup_link(paths: &Paths, listen: &str, public_url: Option<&str>) -> Option<String> {
-    let token = zeroize::Zeroizing::new(std::fs::read_to_string(token_file(paths)).ok()?);
+/// SETUP-2: the address to open to create the account: [`PUBLIC_URL`] when set, else `http://<listen>/` with a wildcard host
+/// (`0.0.0.0`, `[::]`) shown as `localhost`. `None`: no setup waits.
+pub fn open_address(paths: &Paths, listen: &str, public_url: Option<&str>) -> Option<String> {
+    if !pending(paths) {
+        return None;
+    }
     let base = match public_url.map(str::trim).filter(|u| !u.is_empty()) {
         Some(u) => u.trim_end_matches('/').to_string(),
         None => {
@@ -74,16 +84,14 @@ pub fn setup_link(paths: &Paths, listen: &str, public_url: Option<&str>) -> Opti
             if port.is_empty() { format!("http://{host}") } else { format!("http://{host}:{port}") }
         }
     };
-    Some(format!("{base}/?{LINK_PARAM}={}", token.trim()))
+    Some(format!("{base}/"))
 }
 
-/// SETUP-1: write the setup link to the OS log and the console (each start while the setup waits): the person opens it to create
-/// their account.
+/// SETUP-2: while the setup waits, log where to open the server to create the account (each start, until it is made).
 pub fn announce(paths: &Paths, listen: &str, public_url: Option<&str>) {
-    if let Some(link) = setup_link(paths, listen, public_url) {
-        battalion_host::oslog::line(format!("web: first run. Open this link in a browser to create your account (one use): {link}"));
-        eprintln!("bos-server: first run. Open this link in a browser to create your account (one use): {link}");
-        eprintln!("bos-server: reached at another address? Keep the '/?{LINK_PARAM}=...' part and change the address (or set {PUBLIC_URL}).");
+    if let Some(at) = open_address(paths, listen, public_url) {
+        battalion_host::oslog::line(format!("web: first run: open {at} to create your account"));
+        eprintln!("bos-server: first run: open {at} to create your account");
     }
 }
 
@@ -96,33 +104,42 @@ pub fn set_owner_password(paths: &Paths, password: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The first run of `paths` (see the module doc). `password_file`: the value of [`OWNER_PASSWORD_FILE`], if set.
-/// `token_bytes`: `web.tokenBytes`.
-pub fn prepare(paths: &Paths, setup_on: bool, password_file: Option<&str>, token_bytes: usize) -> Result<FirstRun, String> {
+/// The first run of `paths` (see the module doc). `password_file`: the value of [`OWNER_PASSWORD_FILE`], if set; `owner_user`:
+/// the value of [`OWNER_USER`], if set (used only with the password file).
+pub fn prepare(paths: &Paths, setup_on: bool, password_file: Option<&str>, owner_user: Option<&str>) -> Result<FirstRun, String> {
     if owner_has_method(paths) {
-        // A token left from an earlier run is no longer a way in.
-        let _ = std::fs::remove_file(token_file(paths));
+        clear(paths);
         return Ok(FirstRun::Nothing);
     }
     if let Some(f) = password_file.map(str::trim).filter(|f| !f.is_empty()) {
         let text = zeroize::Zeroizing::new(std::fs::read_to_string(f).map_err(|e| format!("{OWNER_PASSWORD_FILE}: the file cannot be read ({})", e.kind()))?);
         let pw = text.lines().next().unwrap_or("").trim_end_matches(['\r', '\n']);
+        let user = owner_user.map(str::trim).filter(|u| !u.is_empty());
+        if let Some(u) = user {
+            battalion_host::userreg::login_name(u).map_err(|e| format!("{OWNER_USER}: {e}"))?;
+            set_owner_login(paths, u).map_err(|e| format!("{OWNER_USER}: {e}"))?;
+        }
         set_owner_password(paths, pw)?;
-        battalion_host::oslog::line("web: the owner's password was set from the password file; login is on");
+        clear(paths);
+        battalion_host::oslog::line(if user.is_some() {
+            "web: the owner's user name and password were set at deploy; login is on"
+        } else {
+            "web: the owner's password was set from the password file; login is on"
+        });
         return Ok(FirstRun::PasswordFromFile);
     }
     if !setup_on {
         return Ok(FirstRun::Nothing);
     }
     migrate(paths)?;
-    let file = token_file(paths);
+    // SETUP-1 left a token file: it is no longer used.
+    let _ = std::fs::remove_file(paths.setup_token());
+    let file = marker_file(paths);
     if !file.is_file() {
-        let token = crate::sessions::random_token(token_bytes)?;
-        battalion_host::store::write_atomic(&file, token.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
-        // SETUP-1: the token reaches the person inside the setup link the server prints once it listens ([`announce`]).
-        battalion_host::oslog::line("web: first run, a setup token was made; the setup link follows once the server listens");
+        battalion_host::store::write_atomic(&file, b"waiting").map_err(|e| format!("{}: {e}", file.display()))?;
+        battalion_host::oslog::line("web: first run, the setup waits for the account to be created");
     }
-    Ok(FirstRun::TokenWritten)
+    Ok(FirstRun::SetupWaiting)
 }
 
 /// SETUP-1: give the owner the sign-in name `user` the person chose (also their display name). Checked before anything is set.
@@ -134,18 +151,17 @@ fn set_owner_login(paths: &Paths, user: &str) -> Result<(), String> {
     battalion_host::userreg::save_users(&sys, &users).map_err(|e| format!("the user registry cannot be written: {e}"))
 }
 
-/// Use the setup token: `token` must match (compared whole), then the owner gets the user name `user` and the password
-/// `password`, login is turned on and the token deleted. A refused name or password keeps the token (the person tries again).
-pub fn complete(paths: &Paths, token: &str, user: &str, password: &str) -> Result<(), SetupError> {
-    let file = token_file(paths);
-    let want = zeroize::Zeroizing::new(std::fs::read_to_string(&file).map_err(|_| SetupError::NotPending)?);
-    if !crate::sessions::same(want.trim().as_bytes(), token.trim().as_bytes()) {
-        return Err(SetupError::WrongToken);
+/// SETUP-2: make the account: accepted only while the setup waits and the owner has no sign-in method (the first account made
+/// wins). The owner gets the user name `user` and the password `password`, login is turned on and the marker deleted. A refused
+/// name or password keeps the setup waiting (the person tries again). The caller holds the gateway's setup lock.
+pub fn complete(paths: &Paths, user: &str, password: &str) -> Result<(), SetupError> {
+    if !pending(paths) || owner_has_method(paths) {
+        return Err(SetupError::NotPending);
     }
     battalion_host::userreg::login_name(user).map_err(SetupError::Refused)?;
     set_owner_login(paths, user).map_err(SetupError::Refused)?;
     set_owner_password(paths, password).map_err(SetupError::Refused)?;
-    std::fs::remove_file(&file).map_err(|e| SetupError::Refused(format!("the setup token could not be deleted: {e}")))?;
+    std::fs::remove_file(marker_file(paths)).map_err(|e| SetupError::Refused(format!("the setup marker could not be deleted: {e}")))?;
     battalion_host::oslog::line("web: first-run setup done; the owner's user name and password are set and login is on");
     Ok(())
 }
@@ -153,6 +169,5 @@ pub fn complete(paths: &Paths, token: &str, user: &str, password: &str) -> Resul
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupError {
     NotPending,
-    WrongToken,
     Refused(String),
 }

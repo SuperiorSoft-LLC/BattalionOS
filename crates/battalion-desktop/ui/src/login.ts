@@ -4,7 +4,7 @@
 // kept here after the call, never logged and never shown.
 
 import { hostOs, isDesktopHost, errText } from "./os";
-import { createWebAuth } from "./webTransport";
+import { CallError, createWebAuth } from "./webTransport";
 
 export interface LoginUser {
   id: string;
@@ -20,7 +20,7 @@ export interface LoginState {
   guestEnabled?: boolean;
   /** WEB-4: over HTTP the server lists no one (no enumeration): the person types who they are. */
   typedUser?: boolean;
-  /** WEB-4: a first-run setup is waiting for its token (`/v1/setup`). */
+  /** WEB-4: a first-run setup waits: the first person to create the account owns the server (`/v1/setup`, SETUP-2). */
   setup?: boolean;
 }
 export interface LoginApi {
@@ -28,10 +28,8 @@ export interface LoginApi {
   submit(user: string, password: string): Promise<unknown>;
   /** `os_login_guest`: a guest signs in with no password (UR-FIX-1). */
   guest?(): Promise<unknown>;
-  /** SETUP-1: the first-run setup: the token (from the setup link), the person's own user name and password. Signs them in. */
-  setup?(token: string, user: string, password: string): Promise<unknown>;
-  /** SETUP-1: the token the page's setup link carried (`?setup=`), if any. */
-  setupToken?(): string | undefined;
+  /** SETUP-2: the first-run setup: the person's own user name and password (no token, no link). Signs them in. */
+  setup?(user: string, password: string): Promise<unknown>;
   /** Called once a sign-in or setup worked (the browser goes on to the shell; the desktop window closes itself). */
   done?(): void;
 }
@@ -44,6 +42,13 @@ export function signInChoices(s: LoginState): LoginUser[] {
 
 /** Whether the page shows the Guest button: only while the host says guest sign-in is on. */
 export const offersGuest = (s: LoginState): boolean => s.guestEnabled === true;
+
+/** SETUP-2: what a failed sign-in shows: plain text, never an error class name ("CallError: ..."). */
+export const WRONG_SIGN_IN = "That name or password is wrong.";
+export function signInError(e: unknown): string {
+  if (e instanceof CallError && e.code === "sign_in_failed") return WRONG_SIGN_IN;
+  return errText(e);
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, props: Record<string, string> = {}): HTMLElementTagNameMap[K] {
   return Object.assign(doc.createElement(tag), props);
@@ -58,7 +63,7 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
   try {
     state = await api.users();
   } catch (e) {
-    card.append(el(doc, "p", { className: "err", textContent: String(e) }));
+    card.append(el(doc, "p", { className: "err", textContent: errText(e) }));
     return;
   }
   if (state.setup && api.setup) {
@@ -67,7 +72,7 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
   }
   const choices = signInChoices(state);
   card.append(el(doc, "h1", { textContent: state.locked ? "Locked" : "Sign in" }));
-  card.append(el(doc, "p", { className: "sub", textContent: state.locked ? "Sign in to unlock BattalionOS. Apps keep running." : "Choose who is signing in." }));
+  card.append(el(doc, "p", { className: "sub", textContent: state.locked ? "Sign in to unlock BattalionOS. Apps keep running." : "Sign in" }));
   const guestOk = offersGuest(state) && !!api.guest;
   const guestButton = () => {
     const b = el(doc, "button", { type: "button", id: "login-guest", textContent: "Continue as guest" });
@@ -80,7 +85,7 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
         await api.guest!();
         api.done?.();
       } catch (x) {
-        e.textContent = String(x);
+        e.textContent = signInError(x);
       } finally {
         b.disabled = false;
       }
@@ -120,7 +125,7 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
       await api.submit(who.value, password);
       api.done?.();
     } catch (e) {
-      err.textContent = String(e);
+      err.textContent = signInError(e);
       pw.focus();
     } finally {
       go.disabled = false;
@@ -128,20 +133,11 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
   });
 }
 
-/** SETUP-1: the token a pasted setup link (or the bare token) holds. */
-export function tokenFromLink(text: string): string {
-  const t = text.trim();
-  const m = /[?&]setup=([^&#\s]+)/.exec(t);
-  return m ? decodeURIComponent(m[1]!) : t;
-}
-
 /**
- * SETUP-1: the first-run screen, "Create your account": the person's own user name, a password and its confirmation. The setup
- * token comes from the setup link (`?setup=`) and stays hidden; opened without it, the screen says where the link is and takes
- * the pasted link instead.
+ * SETUP-2: the first-run screen, "Create your account": the person's own user name, a password and its confirmation, nothing
+ * else (no token, no link). The first account made owns the server.
  */
 function mountSetup(doc: Document, card: HTMLElement, api: LoginApi): void {
-  const fromLink = api.setupToken?.() ?? "";
   card.append(el(doc, "h1", { textContent: "Create your account" }), el(doc, "p", { className: "sub", textContent: "Choose the user name and password you will sign in with." }));
   const form = el(doc, "form");
   const user = el(doc, "input", { id: "setup-user", type: "text", autocomplete: "username" });
@@ -150,14 +146,6 @@ function mountSetup(doc: Document, card: HTMLElement, api: LoginApi): void {
   const go = el(doc, "button", { type: "submit", textContent: "Create account" });
   const err = el(doc, "p", { className: "err" });
   err.setAttribute("role", "alert");
-  const link = el(doc, "input", { id: "setup-link", type: "text", autocomplete: "off" });
-  if (!fromLink) {
-    form.append(
-      el(doc, "p", { className: "sub", id: "setup-where", textContent: "Open this page with the setup link the server printed when it started (in the server's log; with Docker: docker logs <container>), or paste that link here." }),
-      el(doc, "label", { htmlFor: "setup-link", textContent: "Setup link" }),
-      link,
-    );
-  }
   form.append(
     el(doc, "label", { htmlFor: "setup-user", textContent: "User name" }), user,
     el(doc, "label", { htmlFor: "setup-password", textContent: "Password" }), pw,
@@ -165,13 +153,11 @@ function mountSetup(doc: Document, card: HTMLElement, api: LoginApi): void {
     go, err,
   );
   card.append(form);
-  (fromLink ? user : link).focus();
+  user.focus();
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     err.textContent = "";
-    const token = fromLink || tokenFromLink(link.value);
     const name = user.value.trim();
-    if (!token) { err.textContent = "Paste the setup link from the server's log."; link.focus(); return; }
     if (!name) { err.textContent = "Choose a user name."; user.focus(); return; }
     if (!pw.value) { err.textContent = "Choose a password."; pw.focus(); return; }
     if (pw.value !== pw2.value) { err.textContent = "The two passwords do not match."; pw2.value = ""; pw2.focus(); return; }
@@ -180,7 +166,7 @@ function mountSetup(doc: Document, card: HTMLElement, api: LoginApi): void {
     pw.value = "";
     pw2.value = "";
     try {
-      await api.setup!(token, name, password);
+      await api.setup!(name, password);
       api.done?.();
     } catch (e) {
       err.textContent = errText(e);
@@ -210,8 +196,7 @@ export function loginApiFor(): LoginApi {
     },
     submit: (user, password) => auth.login(user, password),
     // SETUP-1: the setup signs the person in; `done` goes straight on to the desktop.
-    setup: (token, user, password) => auth.setup(token, user, password),
-    setupToken: () => new URLSearchParams(globalThis.location.search).get("setup") ?? undefined,
+    setup: (user, password) => auth.setup(user, password),
     done: go,
   };
 }

@@ -69,7 +69,7 @@ pub struct Sessions {
     skew: Arc<AtomicU64>,
 }
 
-/// `n` random bytes, base64url: a session id or a setup token.
+/// `n` random bytes, base64url: a session id.
 pub fn random_token(n: usize) -> Result<String, String> {
     let mut b = vec![0u8; n.max(1)];
     getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;

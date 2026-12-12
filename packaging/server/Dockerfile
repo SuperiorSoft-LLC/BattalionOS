@@ -70,9 +70,9 @@ VOLUME /data
 USER bos
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8080/v1/health || exit 1
-# WEB-FIX-10: --first-run, so a plain `docker run` on a fresh volume waits for the owner's password with a one-time setup token
-# (printed once in `docker logs`; login is on while it waits). A home whose owner has a password starts normally, and
-# BOS_OWNER_PASSWORD_FILE (a Docker secret) still wins on a fresh volume.
+# WEB-FIX-10: --first-run, so a plain `docker run` on a fresh volume opens to "Create your account" (SETUP-2: no token or link;
+# login is on while it waits). A home whose owner has a password starts normally, and BOS_OWNER_USER + BOS_OWNER_PASSWORD_FILE
+# (a Docker secret) set the account at deploy on a fresh volume: use that for any server others can reach.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/bos-server", "--listen", "0.0.0.0:8080", "--web-root", "/usr/share/bos/ui", "--bundled", "/usr/share/bos/bundled", "--first-run"]
 
 # WEB-FIX-11: `docker build --target load -t bos-server:load .`: the same image plus the load driver, for check.sh CHECK_LOAD=1

@@ -5,7 +5,7 @@
 //! same home is refused. `--listen` replaces os.json `web.listen` and `--web-root` os.json `web.root` for this start (the image passes both).
 //!
 //! WEB-3, first run (doc 3.5): when the owner has no sign-in method, `BOS_OWNER_PASSWORD_FILE` sets their password, or, with
-//! `--first-run` (or os.json `web.firstRunSetup`), a one-time setup token is written and the server waits for it.
+//! `--first-run` (or os.json `web.firstRunSetup`), the server waits for the first person to create the account (SETUP-2).
 //!
 //! WEB-APPS-1: `--bundled <dir>` names the folder of the apps the server carries (`<id>-<version>-linux-x86_64.bosapp` + `.minisig`,
 //! the image's `/usr/share/bos/bundled`): at every start each one that is missing, broken or older is installed from it, as the
@@ -64,8 +64,9 @@ fn run() -> Result<(), String> {
         settings.root = r;
     }
     let pw_file = std::env::var(battalion_server::firstrun::OWNER_PASSWORD_FILE).ok();
-    battalion_server::firstrun::prepare(&paths, first_run || settings.first_run_setup, pw_file.as_deref(), settings.token_bytes)?;
-    // A waiting setup token counts as login on: nothing but the setup is served until it is used.
+    let owner_user = std::env::var(battalion_server::firstrun::OWNER_USER).ok();
+    battalion_server::firstrun::prepare(&paths, first_run || settings.first_run_setup, pw_file.as_deref(), owner_user.as_deref())?;
+    // A waiting first-run setup counts as login on: nothing but the setup is served until it is used.
     let login = login_on(&paths) || battalion_server::firstrun::pending(&paths);
     // Refuse a bad listen address before anything starts.
     battalion_server::check_listen(&settings.listen, login)?;
@@ -87,7 +88,7 @@ fn run() -> Result<(), String> {
     let gateway = Gateway::start(booted.shell.clone(), settings, login).map_err(|e| format!("the gateway did not start: {e}"))?;
     battalion_host::oslog::line(format!("bos-server: serving http://{} (login {})", gateway.addr(), if login { "on" } else { "off" }));
     eprintln!("bos-server: serving http://{}", gateway.addr());
-    // SETUP-1: while the first-run setup waits, the one-click link to create the account (each start, until it is used).
+    // SETUP-2: while the first-run setup waits, the address to open to create the account (each start, until it is made).
     let public_url = std::env::var(battalion_server::firstrun::PUBLIC_URL).ok();
     battalion_server::firstrun::announce(&link_paths, &gateway.addr().to_string(), public_url.as_deref());
     let _caps = booted.caps;

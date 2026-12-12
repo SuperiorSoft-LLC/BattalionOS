@@ -9,7 +9,7 @@
 //! - `GET /v1/session`: who this browser is (`signedIn`, `user`, `role`, `locked`, `csrf`), or what it may do (`login`, `setup`,
 //!   `providers`).
 //! - `POST /v1/lock`, `POST /v1/unlock` `{password}`: the session lock; a locked session's calls answer `locked`.
-//! - `POST /v1/setup` `{token, user, password}`: the first-run setup ([`crate::firstrun`]): the person's own user name and
+//! - `POST /v1/setup` `{user, password}` (SETUP-2: no token): the first-run setup ([`crate::firstrun`]): the person's own user name and
 //!   password; the answer is a session, like `/v1/login` (SETUP-1: no second sign-in).
 //! - `GET /v1/auth/<provider>/start` and `/callback`: a redirect sign-in, dispatched by provider id ([`RedirectSignIn`]). The
 //!   shipped `password` provider has none; a later one (an account service) plugs in without a change here.
@@ -233,7 +233,7 @@ pub(crate) fn login(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
         return Reply::error("not_available", "login is off on this server: calls need no sign-in here");
     }
     if shared.setup_pending() {
-        return Reply::error("setup", "this server is not set up yet: open the setup link from the server's log to create your account");
+        return Reply::error("setup", "this server is not set up yet: create your account first");
     }
     if shared.redirects.iter().any(|r| r.id() == provider) {
         return Reply::error("bad_request", format!("'{provider}' signs in by redirect: /v1/auth/{provider}/start"));
@@ -344,25 +344,26 @@ pub(crate) fn unlock(req: &Request, body: &Value, ip: &str, shared: &Shared) -> 
     }
 }
 
-/// `POST /v1/setup` `{token, user, password}`: the owner's account gets the person's own user name and password, and the
-/// person is signed in (the answer carries the session and its cookie, as `/v1/login` does).
+/// `POST /v1/setup` `{user, password}` (SETUP-2: no token): the owner's account gets the person's own user name and password, and
+/// the person is signed in (the answer carries the session and its cookie, as `/v1/login` does). Accepted only while the setup
+/// waits: the first account made wins, every later call is refused.
 pub(crate) fn setup(req: &Request, body: &Value, ip: &str, shared: &Shared) -> Reply {
     let origin = match origin_allowed(req, shared) {
         Ok(o) => o,
         Err(r) => return r,
     };
-    let (token, user, password) = match (str_arg(body, "token"), str_arg(body, "user"), str_arg(body, "password")) {
-        (Ok(t), Ok(u), Ok(p)) => (t.to_string(), u.to_string(), zeroize::Zeroizing::new(p.to_string())),
-        (Err(r), _, _) | (_, Err(r), _) | (_, _, Err(r)) => return r,
+    let (user, password) = match (str_arg(body, "user"), str_arg(body, "password")) {
+        (Ok(u), Ok(p)) => (u.to_string(), zeroize::Zeroizing::new(p.to_string())),
+        (Err(r), _) | (_, Err(r)) => return r,
     };
-    // One setup at a time: the token is used once.
+    // One setup at a time: the first account made wins.
     let _one = shared.setup_lock.lock().unwrap_or_else(|p| p.into_inner());
     let key = "\0setup";
     let now = shared.sessions.now();
     if let Err(wait) = shared.limiter.check(ip, key, now) {
         return rate_limited(wait);
     }
-    match firstrun::complete(&shared.shell.core.paths, &token, &user, &password) {
+    match firstrun::complete(&shared.shell.core.paths, &user, &password) {
         Ok(()) => {
             shared.limiter.succeeded(ip, key);
             if let Err(e) = shared.add_origin(&origin) {
@@ -383,11 +384,9 @@ pub(crate) fn setup(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
                 None => Reply::json(crate::http::OK, &json!({"ok": true, "value": {"signedIn": false, "origin": origin}})),
             }
         }
-        Err(SetupError::NotPending) => Reply::error("not_available", "no first-run setup is waiting"),
-        Err(SetupError::WrongToken) => {
+        Err(SetupError::NotPending) => {
             shared.limiter.failed(ip, key, now);
-            battalion_host::oslog::line(format!("web: a setup try from {ip} named a wrong token"));
-            Reply::error("denied", "the setup token did not match")
+            Reply::error("not_available", "this server already has its account; sign in instead")
         }
         Err(SetupError::Refused(e)) => Reply::error("bad_args", e),
     }

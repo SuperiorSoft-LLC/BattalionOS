@@ -843,8 +843,8 @@ export async function pickOs(env: WebEnv = {}): Promise<Os | null> {
   const loc = env.location ?? globalThis.location;
   const s = await (env.auth ?? createWebAuth()).session();
   if ((s.login || s.setup) && !s.signedIn) {
-    // SETUP-1: the setup link (`/?setup=<token>`) keeps its token on the way to the setup screen.
-    loc.assign(s.setup && loc.search ? LOGIN_PAGE + loc.search : LOGIN_PAGE);
+    // SETUP-2: a fresh server goes straight to "Create your account" (login.html); no token or link is carried.
+    loc.assign(LOGIN_PAGE);
     return null;
   }
   return createWebOs(env);

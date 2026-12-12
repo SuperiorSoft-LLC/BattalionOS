@@ -47,7 +47,7 @@ pub struct WebSettings {
     pub session_max_ms: u64,
     /// The most sessions kept; a sign-in past it ends the least recently used one.
     pub max_sessions: usize,
-    /// Random bytes in a session id (and in a first-run setup token).
+    /// Random bytes in a session id.
     pub token_bytes: usize,
     /// Failed sign-ins one (client address, user) may make per `loginWindowMs` before it waits.
     pub login_max_per_min: u32,
@@ -64,7 +64,7 @@ pub struct WebSettings {
     pub auth_state_ms: u64,
     /// Addresses of proxies whose `X-Forwarded-For` names the client (doc 3.4). Empty: the socket's address is the client's.
     pub trusted_proxies: Vec<String>,
-    /// First run (doc 3.5): on a home whose owner has no sign-in method, write a one-time setup token and wait for it.
+    /// First run (doc 3.5): on a home whose owner has no sign-in method, wait for the first person to create the account.
     pub first_run_setup: bool,
     // ---- WEB-5: app pages (doc 1.4, 9.2) ----
     /// Where app pages are served: `subdomain` (each (user, app) its own origin `<app>--<uid>.<host>`: browser storage kept apart,
