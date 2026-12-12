@@ -4,6 +4,9 @@
 //! rate limit, no user enumeration, the session lock and lifetime, sign-out and a removed person closing their sockets, and the
 //! generic redirect routes (dispatched by provider id).
 
+#[path = "../../battalion-host/src/test_home.rs"]
+mod test_home;
+
 use battalion_host::auth::{self, Credential, Providers, PASSWORD};
 use battalion_host::shell::{CoreParts, NoHooks, ShellApi, ShellCore};
 use battalion_host::{Paths, UserId};
@@ -47,21 +50,20 @@ fn shell_on(paths: &Paths) -> Arc<ShellApi> {
     ShellApi::new(core, battalion_host::caps::Events::new(64), Box::new(NoHooks))
 }
 
+/// A temp home, login off. The owner's Files root is pinned inside the temp dir (`fs.root`, WEB-FIX-13): unpinned, it is
+/// `<USERPROFILE>/BattalionOS Files`, the real one, and an upload there outlives the test (WEB-FIX-12: the first run's a.txt
+/// made every later run's upload `exists`).
 fn home(d: &std::path::Path) -> Paths {
     let paths = Paths::new(d.join("os"));
     paths.ensure().unwrap();
+    test_home::pin_files_root(&paths.os_json(), &d.join("owner-files"));
     battalion_host::userreg::save_users(&paths, &battalion_host::userreg::Users::default()).unwrap();
     paths
 }
 
-/// A home with login on: the owner and `sam` (role user) with passwords. The owner's Files root is pinned inside the temp dir
-/// (`fs.root`, as tests/files.rs does): unpinned, it is `<USERPROFILE>/BattalionOS Files`, the real one, and an upload there
-/// outlives the test (WEB-FIX-12: the first run's a.txt made every later run's upload `exists`).
+/// A home with login on: the owner and `sam` (role user) with passwords; the owner's Files root pinned by [`home`].
 fn login_on_home(d: &std::path::Path) -> Paths {
     let paths = home(d);
-    let mut doc: Value = battalion_host::store::read_json(&paths.os_json()).unwrap().unwrap_or_else(|| json!({}));
-    doc["fs"] = json!({"root": d.join("owner-files").to_string_lossy()});
-    battalion_host::store::write_json(&paths.os_json(), &doc).unwrap();
     let ps = Providers::shipped();
     battalion_host::usermgmt::add(&paths, "sam", "Sam", "user", 7).unwrap();
     auth::enroll(&paths, &ps, &UserId::owner(), PASSWORD, &Credential::secret(OWNER_PW)).unwrap();
@@ -244,12 +246,14 @@ fn the_first_run_migrates_a_fresh_home_and_a_password_file_turns_login_on() {
     let d = tempfile::tempdir().unwrap();
     let fresh = Paths::new(d.path().join("a"));
     fresh.ensure().unwrap();
+    test_home::pin_files_root(&fresh.os_json(), &d.path().join("a-files"));
     assert_eq!(firstrun::prepare(&fresh, false, None, 32).unwrap(), FirstRun::Nothing, "setup off: nothing happens");
     assert_eq!(firstrun::prepare(&fresh, true, None, 32).unwrap(), FirstRun::TokenWritten);
     assert!(fresh.users_migrated() && firstrun::pending(&fresh));
 
     let p = Paths::new(d.path().join("b"));
     p.ensure().unwrap();
+    test_home::pin_files_root(&p.os_json(), &d.path().join("b-files"));
     let file = d.path().join("owner-secret");
     std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();
     assert_eq!(firstrun::prepare(&p, true, Some(file.to_str().unwrap()), 32).unwrap(), FirstRun::PasswordFromFile);
@@ -672,6 +676,7 @@ fn the_first_run_with_a_password_file_migrates_while_the_server_holds_its_home_l
     let d = tempfile::tempdir().unwrap();
     let p = Paths::new(d.path().join("h"));
     p.ensure().unwrap();
+    test_home::pin_files_root(&p.os_json(), &d.path().join("h-files"));
     let _one = battalion_host::Lock::try_acquire(&p.server_lock()).expect("the home lock");
     let file = d.path().join("owner-secret");
     std::fs::write(&file, format!("{OWNER_PW}\n")).unwrap();

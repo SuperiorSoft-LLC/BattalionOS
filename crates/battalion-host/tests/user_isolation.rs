@@ -20,12 +20,12 @@ const APP: &str = "my-app";
 fn two_user_home(d: &common::TestDir) -> Paths {
     let p = Paths::new(d.join("home"));
     p.ensure().unwrap();
+    // The owner's Files root is a test folder, never the real home folder (WEB-FIX-13: the shared helper).
+    common::test_home::pin_files_root(&p.os_json(), &d.join("owner-files"));
     let mut u = Users::default();
     u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
     save_users(&p, &u).unwrap();
     install(&p);
-    // The owner's Files root is a test folder, never the real home folder.
-    std::fs::write(p.os_json(), json!({ "fs": { "root": d.join("owner-files").display().to_string() } }).to_string()).unwrap();
     p
 }
 
@@ -180,6 +180,7 @@ fn a_login_off_start_is_identical_to_today() {
         let d = common::TestDir::new("bos-ur4-same");
         let p = Paths::new(d.join("home"));
         p.ensure().unwrap();
+        common::test_home::pin_files_root(&p.os_json(), &d.join("owner-files"));
         if migrated {
             save_users(&p, &Users::default()).unwrap();
         }
@@ -242,6 +243,8 @@ fn the_shell_keystore_with_login_off_is_the_owners_as_before() {
     let d = common::TestDir::new("bos-urfix2-owner");
     let p = Paths::new(d.join("home"));
     p.ensure().unwrap();
+    // The owner's Files root is a test folder, never the real home folder (WEB-FIX-13: the shared helper).
+    common::test_home::pin_files_root(&p.os_json(), &d.join("owner-files"));
     let cheap = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
     let host_vault = KeyVault::open_with(&p, &cheap);
     let who = sign_in_auto(&p, Transport::Local).unwrap();
@@ -353,6 +356,8 @@ fn the_sync_bus_with_login_off_is_the_owners_as_before() {
     let d = common::TestDir::new("bos-urfix3-owner");
     let p = Paths::new(d.join("home"));
     p.ensure().unwrap();
+    // The owner's Files root is a test folder, never the real home folder (WEB-FIX-13: the shared helper).
+    common::test_home::pin_files_root(&p.os_json(), &d.join("owner-files"));
     let who = sign_in_auto(&p, Transport::Local).unwrap();
     let me = battalion_host::collsync::module::os_caller_for(&who.uid);
     assert_eq!(me.user, battalion_host::collsync::module::os_caller().user);
@@ -396,6 +401,8 @@ fn switching_user_locks_the_previous_users_vault_only() {
     let d = common::TestDir::new("bos-urfix4");
     let p = Paths::new(d.join("home"));
     p.ensure().unwrap();
+    // The owner's Files root is a test folder, never the real home folder (WEB-FIX-13: the shared helper).
+    common::test_home::pin_files_root(&p.os_json(), &d.join("owner-files"));
     let cheap = VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() };
     let host_vault = KeyVault::open_with(&p, &cheap);
     let alice = UserId::new("alice").unwrap();

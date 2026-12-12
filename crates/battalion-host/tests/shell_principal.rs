@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 const APP: &str = "my-app";
 
+/// The owner's Files root is pinned next to the home, in the test's temp dir (WEB-FIX-13).
 fn shell(paths: &Paths) -> Arc<ShellApi> {
+    common::test_home::pin_files_root(&paths.os_json(), &paths.root().parent().unwrap().join("owner-files"));
     let sup = battalion_host::Supervisor::new(paths.clone());
     let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
     let (who, login, _) = battalion_host::auth::start(paths);

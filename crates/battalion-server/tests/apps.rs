@@ -4,6 +4,9 @@
 //! cookie never set for it nor read on it); `sandbox` mode serves the page under `/apps/<uid>/<app>/` as an opaque origin and
 //! refuses an app that keeps data in the browser; two people's app stores are apart.
 
+#[path = "../../battalion-host/src/test_home.rs"]
+mod test_home;
+
 use battalion_host::auth::{self, Credential, Providers, PASSWORD};
 use battalion_host::shell::{CoreParts, NoHooks, ShellApi, ShellCore};
 use battalion_host::{Paths, UserId};
@@ -56,10 +59,11 @@ fn install(paths: &Paths, id: &str, storage: bool, owner: Option<&str>) {
 }
 
 /// A home with login on: the owner and `sam` (role user) with passwords; apps `cal`, `keeper` (which says `ui.storage`) and
-/// `mine` (the owner's private install, UR-5).
+/// `mine` (the owner's private install, UR-5). The owner's Files root is in the temp dir (WEB-FIX-13).
 fn home(d: &std::path::Path) -> Paths {
     let paths = Paths::new(d.join("os"));
     paths.ensure().unwrap();
+    test_home::pin_files_root(&paths.os_json(), &d.join("owner-files"));
     battalion_host::userreg::save_users(&paths, &battalion_host::userreg::Users::default()).unwrap();
     let ps = Providers::shipped();
     battalion_host::usermgmt::add(&paths, "sam", "Sam", "user", 7).unwrap();

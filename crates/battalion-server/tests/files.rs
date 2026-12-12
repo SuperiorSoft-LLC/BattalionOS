@@ -3,6 +3,9 @@
 //! An upload then a download is byte-equal; the path refusals are the `os_fs_*` ones (a path that leaves the person's Files);
 //! the size limit (`fs.maxUploadMb`) is refused before the body is read and leaves nothing; a person sees only their own Files.
 
+#[path = "../../battalion-host/src/test_home.rs"]
+mod test_home;
+
 use battalion_host::auth::{self, Credential, Providers, PASSWORD};
 use battalion_host::shell::{CoreParts, NoHooks, ShellApi, ShellCore};
 use battalion_host::{Paths, UserId};
@@ -50,9 +53,9 @@ fn home(d: &std::path::Path, max_mb: u64) -> Paths {
     auth::enroll(&paths, &ps, &UserId::owner(), PASSWORD, &Credential::secret(OWNER_PW)).unwrap();
     auth::enroll(&paths, &ps, &UserId::new("sam").unwrap(), PASSWORD, &Credential::secret(SAM_PW)).unwrap();
     auth::set_login(&paths, &ps, true).unwrap();
-    let doc: Value = battalion_host::store::read_json(&paths.os_json()).unwrap().unwrap_or_else(|| json!({}));
-    let mut doc = doc;
-    doc["fs"] = json!({"root": d.join("owner-files").to_string_lossy(), "maxUploadMb": max_mb});
+    test_home::pin_files_root(&paths.os_json(), &d.join("owner-files"));
+    let mut doc: Value = battalion_host::store::read_json(&paths.os_json()).unwrap().unwrap_or_else(|| json!({}));
+    doc["fs"]["maxUploadMb"] = json!(max_mb);
     battalion_host::store::write_json(&paths.os_json(), &doc).unwrap();
     paths
 }

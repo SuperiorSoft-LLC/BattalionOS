@@ -4,6 +4,9 @@
 //! before web sign-in), static files, and the PARITY rule: a command answers byte for byte the same through the ShellApi the
 //! desktop's Tauri adapter calls and over `/v1/ws`, and its events carry the same payloads.
 
+#[path = "../../battalion-host/src/test_home.rs"]
+mod test_home;
+
 use battalion_host::caps::Event;
 use battalion_host::shell::{access, CoreParts, NoHooks, ShellApi, ShellCore, ShellCtx};
 use battalion_host::{Paths, Principal, Transport};
@@ -22,10 +25,12 @@ type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 const APP: &str = "files-probe";
 
 /// A shell on a temp home (a users registry, login off; one page app holding files.read and files.write), as the WEB-1 tests
-/// build it: no window, no capability server.
+/// build it: no window, no capability server. The owner's Files root is in the temp dir (WEB-FIX-13: unpinned, the PARITY
+/// test's parity-wire.txt landed in the real `<USERPROFILE>/BattalionOS Files`).
 fn shell(home: &std::path::Path) -> Arc<ShellApi> {
     let paths = Paths::new(home.join("os"));
     paths.ensure().unwrap();
+    test_home::pin_files_root(&paths.os_json(), &home.join("owner-files"));
     battalion_host::userreg::save_users(&paths, &battalion_host::userreg::Users::default()).unwrap();
     let vdir = paths.version_dir(APP, "1.0.0").unwrap();
     std::fs::create_dir_all(vdir.join("ui")).unwrap();
@@ -248,8 +253,11 @@ fn the_socket_answers_byte_for_byte_what_the_desktop_adapter_answers() {
     let direct_write = api.call(&desktop_ctx(), "os_frame_fs", fs("os_fs_write", json!({"path": "parity.txt", "data": "same on both"}))).unwrap();
     let (wire_write, _) = call(&mut ws, 1000, "os_frame_fs", fs("os_fs_write", json!({"path": "parity-wire.txt", "data": "same on both"})));
     assert_eq!(serde_json::to_string(&wire_write["value"]).unwrap(), serde_json::to_string(&direct_write).unwrap(), "{wire_write}");
+    // A mkdir is not idempotent (the second one is `exists`), so each transport makes a folder of its own, as the writes do.
+    let direct_mkdir = api.call(&desktop_ctx(), "os_frame_fs", fs("os_fs_mkdir", json!({"path": "folder"}))).unwrap();
+    let (wire_mkdir, _) = call(&mut ws, 1001, "os_frame_fs", fs("os_fs_mkdir", json!({"path": "folder-wire"})));
+    assert_eq!(serde_json::to_string(&wire_mkdir["value"]).unwrap(), serde_json::to_string(&direct_mkdir).unwrap(), "{wire_mkdir}");
     let cases: Vec<(&str, Value)> = vec![
-        ("os_frame_fs", fs("os_fs_mkdir", json!({"path": "folder"}))),
         ("os_frame_fs", fs("os_fs_list", json!({"path": ""}))),
         ("os_frame_fs", fs("os_fs_read", json!({"path": "parity.txt", "as": "text"}))),
         ("os_frame_fs", fs("os_fs_stat", json!({"path": "parity.txt"}))),
@@ -374,7 +382,8 @@ fn a_non_loopback_listen_is_refused_while_login_is_off_and_login_on_waits_for_we
 #[test]
 fn bos_server_refuses_a_non_loopback_listen_with_login_off() {
     let d = tempfile::tempdir().unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bos-server")).args(["--home"]).arg(d.path().join("os")).args(["--listen", "0.0.0.0:0"]).env_remove("BATTALION_HOME").output().unwrap();
+    let user_home = test_home::pin_user_home();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bos-server")).args(["--home"]).arg(d.path().join("os")).args(["--listen", "0.0.0.0:0"]).env_remove("BATTALION_HOME").envs(test_home::HOME_VARS.map(|v| (v, user_home))).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("login is off"), "{err}");
@@ -412,6 +421,7 @@ fn bos_server_starts_the_core_and_serves_it() {
     let d = tempfile::tempdir().unwrap();
     let paths = Paths::new(d.path().join("os"));
     paths.ensure().unwrap();
+    test_home::pin_files_root(&paths.os_json(), &d.path().join("owner-files"));
     let booted = battalion_server::start_core(paths);
     assert!(booted.caps.is_some(), "the capability server for app process parts started");
     let gw = Gateway::start(booted.shell.clone(), loopback(), false).unwrap();

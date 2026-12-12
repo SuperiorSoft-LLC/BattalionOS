@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 mod test_dir;
 pub use test_dir::TestDir;
 
+/// WEB-FIX-13: a test home's Files stay in its temp dir, and the user home is a folder in the cargo target.
+#[path = "../../src/test_home.rs"]
+pub mod test_home;
+
 /// The fixture OS program: answers to the worker argument like the real OS.
 pub fn fixture_os() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_bos-fixture-os"))

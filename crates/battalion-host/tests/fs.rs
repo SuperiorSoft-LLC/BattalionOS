@@ -182,6 +182,7 @@ fn the_os_home_under_the_root_stays_out_of_reach() {
 
 #[test]
 fn the_root_comes_from_os_json_and_is_created_when_missing() {
+    common::test_home::pin_user_home();
     let t = tempfile::tempdir().unwrap();
     let paths = Paths::new(t.path().join("home"));
     std::fs::create_dir_all(paths.root()).unwrap();
