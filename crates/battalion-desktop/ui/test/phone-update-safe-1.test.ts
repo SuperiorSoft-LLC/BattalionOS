@@ -86,7 +86,9 @@ describe("PHONE-UPDATE-SAFE-1: a broken Armory app never locks the OS out of its
     expect(appSrc).toMatch(/\{armory && <Armory /);
     expect(appSrc).toMatch(/onCallFailed=\{onCallFailed\}/);
     expect(taskbarSrc).toMatch(/Check for OS updates/);
-    expect(taskbarSrc).toMatch(/Open built-in Armory/);
+    // APPS-LATEST-1 (owner 12-12, one Armory only): the panel stays reachable through "Armory" when the app is broken and the
+    // missing / not-working notices ("Open built-in Armory"), no longer as a second Start item (test/apps-latest-1.test.ts).
+    expect(appSrc).toMatch(/Open built-in Armory/);
     expect(settingsSrc).toMatch(/Check for OS updates/);
   });
 });

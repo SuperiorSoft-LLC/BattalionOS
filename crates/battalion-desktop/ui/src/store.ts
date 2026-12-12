@@ -437,6 +437,9 @@ export const managerOf = (m: Model): string | null => m.installed.find((a) => a.
 /** PHONE-ARMORY-1: what "Open Armory" opens: the Armory app when one is installed (desktop and phone alike), else the phone's
  *  built-in panel (its fallback), else on the desktop the "no Armory" notice with Repair Armory. */
 export const armoryTarget = (phone: boolean, manager: string | null): "app" | "panel" | "missing" => (manager ? "app" : phone ? "panel" : "missing");
+/** APPS-LATEST-1 (one Armory only): Start's app list. The Armory app is left out: Start's own "Armory" entry opens it (or the
+ *  built-in panel when it is missing or broken), so Start names the Armory once. */
+export const startAppIds = (m: Model): string[] => { const manager = managerOf(m); return openableIds(m).filter((id) => id !== manager); };
 /** PHONE-ARMORY-1: the home screen's icons: the built-in Armory icon only on a phone without the Armory app (no duplicate). */
 export const homeIcons = (m: Model, phone: boolean): string[] => (phone && !managerOf(m) ? iconIds(m) : openableIds(m));
 
