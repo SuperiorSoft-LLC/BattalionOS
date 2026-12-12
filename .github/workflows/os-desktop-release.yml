@@ -54,7 +54,7 @@ on:
         required: false
         default: ''
       platforms_run:
-        description: 'UNIFY-8: run id of a finished os-macos / os-linux workflow run (same version); its signed updater bundles join the release and latest.json (darwin-universal / linux-x86_64). Several runs: comma-separated.'
+        description: 'UNIFY-8: run id of a finished os-macos / os-linux / os-server-image workflow run (the server image has no entry.json: it adds no feed key) (same version); its signed updater bundles join the release and latest.json (darwin-universal / linux-x86_64). Several runs: comma-separated.'
         required: false
         default: ''
 
