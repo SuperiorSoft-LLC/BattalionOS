@@ -59,8 +59,10 @@ pub fn start_core(paths: battalion_host::Paths) -> battalion_host::shell::boot::
         paths,
         Boot {
             os_version: OS_VERSION.to_string(),
-            // No OS update key in a server build yet: the built-in slots serve, no module file loads (WEB-8 bundles them).
-            module_key: String::new(),
+            // No OS update key in a shipped server build yet: the built-in slots serve, no module file loads (WEB-8 bundles them).
+            // DEV-LOOP-1: a build with feature `wasm` (a dev server only) trusts the OS publisher key for modules, so a module
+            // signed with it swaps in live (`modules.watchMs`).
+            module_key: if cfg!(feature = "wasm") { os_public_key().and_then(|k| battalion_host::armory::trust::key_line(&k)).unwrap_or_default() } else { String::new() },
             // WEB-APPS-1: the OS publisher key (the desktop's: tauri.conf.json `plugins.updater.pubkey`), so the bundled Armory,
             // signed with it, holds `armory.manage` here as on the desktop.
             trust_os_key: os_public_key(),

@@ -297,6 +297,32 @@ and times `GET /v1/health` of the server once a second for the whole run. It rep
 every probe answered 200, the HEALTHCHECK is still healthy with a failing streak of 0, and the container was not OOM-killed.
 Example: `CHECK_LOAD=1 BOS_CHECK_LOAD_DURATION=10m BOS_CHECK_MEMORY=1g BOS_CHECK_CPUS=1 packaging/server/check.sh`.
 
+### 4.4 Testing a change (DEV-LOOP-1)
+
+Never rebuild the whole image to test one change. ONE long-lived test server, container `devloop-bos` at
+`http://127.0.0.1:8820` (volume `devloop-bos-data`), already holds the OS, the shell UI and the six apps. A ticket builds ONLY
+the piece it changed, from its own checkout, and swaps that piece in with `packaging/server/devloop.sh`:
+
+| Changed | Command | What happens | Measured (DEV-LOOP-1) |
+|---|---|---|---|
+| (once) | `devloop.sh up` | starts `devloop-bos` from the dev image (`DEVLOOP_IMAGE`, default `setup1-bos-server:dev`) and the cached app packages (`.qa-build/linux-apps-cache`); a no-op while it runs | 2s |
+| shell UI | `devloop.sh ui` | `vite build --mode web` of this checkout, copied into the bind-mounted web root; reload the page | 18s first, 3s after |
+| bos-server (Rust core) | `devloop.sh core` | the sources go to a cached builder container (`devloop-bos-builder`, cargo registry and target in volumes), `cargo build --release -p battalion-server --features wasm` for linux, the binary is swapped and only the process restarts (the container, its volume and the signed-in apps stay) | 230s the first time (cold cache), 2-3s build + 5s swap after |
+| an OS module | `devloop.sh module <id>` | builds `modules/<id>` (wasm32), signs it with the dev key, drops it into `<home>/modules/<id>/<next version>/`; the running OS swaps it in live (`modules.watchMs`), no restart | 1-7s build + 1-2s swap |
+| an app | `devloop.sh app <file.bosapp>` | installs that package through the Armory (`os_install_from_folder` from the owner's Files), live; apps are never rebuilt here, only when the ticket changes the app's own repo | 4s |
+
+`devloop.sh status` shows what serves (binary, health, module versions); `devloop.sh down` removes the containers and keeps the
+volumes. Sign in as `owner` with the password in `.qa-build/devloop/run/owner-password` (random, written once, never printed);
+`packaging/server/devloop-call.mjs <url> <password file> <cmd> [args]` makes one shell call as the owner. Run `core` once before
+the first `module`: the image's binary loads no module file. A build with feature `wasm` (dev only, never the shipped image)
+trusts the OS publisher key compiled into it for modules, which in a dev build is the dev key; the shipped server still loads no
+module file. A module that declares permissions also needs `modules.grant` before it serves (section 14.3 of os-modules.md).
+
+What can be swapped without a core build today: the shell UI (files), the five module slots `notices.`, `openwith.`,
+`schedule.`, `sync.`, `pcnotices.` (each has a wasm build under `modules/` and a compiled-in version), and apps. The `catalog.`
+and `pcqueue.` slots are swap points with no wasm build yet: a change there is a `core`. Everything else (the bus, the loader, trust,
+the updater, the file and network gates, the Armory install engine, processes, the gateway) is the core: `devloop.sh core`.
+
 ## 5. Droplet
 
 ### 5.1 Deploy steps are data

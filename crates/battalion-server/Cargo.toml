@@ -38,3 +38,7 @@ default = ["pq-tls"]
 pq-tls = ["battalion-host/pq-tls"]
 # WEB-7: `bos-server load` (a test driver that signs N test users in against a test home and replays a call mix). Dev only.
 load = []
+# DEV-LOOP-1: the module runtime (wasmtime) and the live module watcher, for a DEV server only (packaging/server/devloop.sh
+# `core`). With it, a module signed with this build's OS key and dropped into `<home>/modules` swaps in while the server runs.
+# Off by default: the shipped image loads no module file, as before.
+wasm = ["battalion-host/wasm"]
