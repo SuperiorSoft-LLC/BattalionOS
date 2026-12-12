@@ -9,7 +9,7 @@ build = "build.rs"
 [features]
 default = ["gui", "pq-tls"]
 # PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
-pq-tls = ["battalion-host/pq-tls"]
+pq-tls = ["battalion-host/pq-tls", "battalion-server/pq-tls"]
 # OS-MODULES-1: load an OS module from a signed .wasm file (wasmtime). Off = the compiled-in modules only.
 wasm = ["battalion-host/wasm"]
 # The Tauri part. Without it the crate is the pure logic (labels, access, scheme server), fast to test.
@@ -39,6 +39,9 @@ base64 = "0.22"
 # SOURCES-LIVE-1: the file watch on os.json, the local repos and their linked folders (ReadDirectoryChangesW on Windows). A phone
 # has none: it reads its sources on a timer and when it comes back to the front.
 notify = { version = "8.2", default-features = false }
+# UNIFY-WEB-1: "Browser access": the bos-server gateway (/v1) started in this process over the desktop's own shell. Not on a phone.
+# No default features: the desktop's own `pq-tls` switch decides (the `pq-tls` feature above forwards it).
+battalion-server = { path = "../battalion-server", default-features = false }
 
 # UNIFY-4: a phone's native step of the pickers and of "open in the browser" (ShellHooks::pick / open_external): the system picker
 # (Android SAF, iOS UIDocumentPicker) and the system opener. The desktop keeps rfd and open.

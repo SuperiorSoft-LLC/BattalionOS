@@ -7,6 +7,9 @@ pub mod shell_lists;
 pub mod shell_events;
 pub mod armory_calls;
 pub mod badge;
+// UNIFY-WEB-1: the desktop serves the browser version of itself (the bos-server gateway in this process). Not on a phone.
+#[cfg(not(bos_mobile))]
+pub mod browser_access;
 pub mod events;
 pub mod frame_calls;
 pub mod handlers;

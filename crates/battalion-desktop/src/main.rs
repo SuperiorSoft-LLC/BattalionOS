@@ -92,6 +92,8 @@ fn main() {
     let dev_ids = battalion_desktop::devmode::register_from_args(&paths, &std::env::args().skip(1).collect::<Vec<_>>());
     let boot_paths = paths.clone();
     let host = Host::new(paths, &version);
+    // UNIFY-WEB-1: Settings > Browser access, when os.json turned it on (off by default; a failure is logged, the desktop starts).
+    battalion_desktop::browser_access::start_saved(&host.shell);
     if let Some(id) = &boot_plan.hold {
         host.sup.hold(id);
     }

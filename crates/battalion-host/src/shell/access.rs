@@ -153,6 +153,8 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_armory_repair", &[INSTALL]),
     ("os_auto_update_get", &[]),
     ("os_auto_update_set", &[UPDATE]),
+    ("os_browser_access_get", &[SETTINGS]),
+    ("os_browser_access_set", &[SETTINGS]),
     ("os_catalog", &[]),
     ("os_developer_installs", &[]),
     ("os_exit", &[]),

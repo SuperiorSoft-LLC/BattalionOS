@@ -98,6 +98,8 @@ const COMMANDS: &[&str] = &[
     "os_telemetry_clear",
     "os_update_install",
     "os_update_abort",
+    "os_browser_access_get",
+    "os_browser_access_set",
     "os_win_open",
     "os_win_close",
     "os_win_minimize",

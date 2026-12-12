@@ -10,7 +10,8 @@ name = "bos-server"
 path = "src/main.rs"
 
 [dependencies]
-battalion-host = { path = "../battalion-host" }
+# UNIFY-WEB-1: no default features here, so the desktop that links this crate keeps its own `pq-tls` switch; bos-server turns it on.
+battalion-host = { path = "../battalion-host", default-features = false }
 battalion-app-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,5 +33,8 @@ bos-fs-service = { path = "../../tools/fs-service" }
 tiny_http = "0.12"
 
 [features]
+default = ["pq-tls"]
+# PQ-TLS-1, forwarded (UNIFY-WEB-1): on for bos-server as before; the desktop passes its own choice.
+pq-tls = ["battalion-host/pq-tls"]
 # WEB-7: `bos-server load` (a test driver that signs N test users in against a test home and replays a call mix). Dev only.
 load = []

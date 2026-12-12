@@ -109,6 +109,9 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_update_set_channel", os_update_set_channel),
     ("os_update_install", os_update_install),
     ("os_update_abort", os_update_abort),
+    // UNIFY-WEB-1: the desktop serves the browser version of itself (the host's part: `ShellHooks::browser_access`).
+    ("os_browser_access_get", os_browser_access_get),
+    ("os_browser_access_set", os_browser_access_set),
     ("os_rollback_app", os_rollback_app),
     ("os_remove_app", os_remove_app),
     ("os_armory_repair", os_armory_repair),
@@ -1293,6 +1296,24 @@ fn os_update_abort(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_update_abort")?;
     authorize_os(&ctx.label, &ctx.principal, "os_update_abort")?;
     os_update_op(api, "os_update_abort", a)
+}
+
+/// UNIFY-WEB-1: Settings > Browser access: on or off, the port, loopback or LAN, and the address to open. `os.settings`.
+fn os_browser_access_get(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_browser_access_get")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_browser_access_get")?;
+    api.hooks().browser_access(api, "get", a)
+}
+
+/// UNIFY-WEB-1: change browser access (`enabled`, `port`, `lan`). Only at the screen it serves: a browser may not open the OS
+/// wider (to the LAN) or move it, nor turn off the access it is using; that is the person at the desktop's to decide.
+fn os_browser_access_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_browser_access_set")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_browser_access_set")?;
+    if ctx.transport != crate::Transport::Local {
+        return Err(ShellError::new("denied", "browser access is changed at the desktop itself, never from a browser"));
+    }
+    api.hooks().browser_access(api, "set", a)
 }
 
 fn os_update_later(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {

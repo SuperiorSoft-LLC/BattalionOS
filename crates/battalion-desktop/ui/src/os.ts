@@ -236,6 +236,8 @@ export interface Os {
   net?: NetApi;
   /** WEB-7: Settings > System: the host, app cost and call latency (`os_telemetry_*`). */
   telemetry?: TelemetryApi;
+  /** UNIFY-WEB-1: Settings > Browser access: the desktop serves the browser version of itself (`os_browser_access_*`). Desktop only. */
+  browserAccess?: BrowserAccessApi;
   /** OS-BIN-1: Settings > Path: the BattalionOS Path, its tools, the person's folders and the outside-terminals switch. */
   path?: PathApi;
   /** UR-8: Settings > Users (`os_users_*`, `os_guest_set`, `os_login_set`); gated by `os.users.manage` on the host. */
@@ -348,6 +350,13 @@ export interface TelemetryApi {
   range(from: number, to: number, group?: "minute" | "hour" | "day"): Promise<{ lines: TelemetryRollup[]; bucketMs: number[] }>;
   set(patch: { enabled?: boolean; retainDays?: number; maxMb?: number; prometheus?: boolean }): Promise<{ on: boolean }>;
   clear(): Promise<void>;
+}
+/** UNIFY-WEB-1: `os_browser_access_get`. */
+export interface BrowserAccessState { enabled: boolean; port: number; lan: boolean; running: boolean; url: string | null; urls: string[]; loginOn: boolean; webShell: boolean; error: string | null; defaultPort: number }
+/** UNIFY-WEB-1: Settings > Browser access (`os_browser_access_*`, right `os.settings`; a change only at the desktop). */
+export interface BrowserAccessApi {
+  get(): Promise<BrowserAccessState>;
+  set(patch: { enabled?: boolean; port?: number; lan?: boolean }): Promise<BrowserAccessState>;
 }
 export interface NetApi {
   onRequest(cb: (r: NetOriginRequest) => void): () => void;
@@ -536,6 +545,10 @@ export const hostOs: Os = {
     answer: (rid, allow) => call<boolean>("os_net_origin_answer", { rid, allow }),
     grants: () => call<{ id: string; name: string; origins: NetGrant[] }[]>("os_net_grants"),
     revoke: (id, origin) => call<boolean>("os_net_grant_revoke", { id, origin }),
+  },
+  browserAccess: {
+    get: () => call<BrowserAccessState>("os_browser_access_get"),
+    set: (patch) => call<BrowserAccessState>("os_browser_access_set", patch),
   },
   telemetry: {
     get: () => call<TelemetryState>("os_telemetry_get"),
@@ -775,6 +788,8 @@ export function createWebOs(env: WebEnv = {}): Os {
   const webFiles = createFilesApi({ fetch: env.fetch, csrf: async () => auth.csrf() ?? (await auth.session().catch(() => null))?.csrf ?? auth.csrf() });
   return {
     ...hostOs,
+    // UNIFY-WEB-1: browser access is changed at the desktop it serves, never from a browser.
+    browserAccess: undefined,
     webFiles,
     framePickFile: (_id, title) => picker.request("file", title),
     framePickFolder: (_id, title) => picker.request("folder", title),

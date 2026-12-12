@@ -1028,6 +1028,18 @@ pub async fn os_update_abort(window: WebviewWindow, host: State<'_, Host>) -> R<
     shell_call(&window, &host, "os_update_abort", json!({})).await
 }
 
+/// UNIFY-WEB-1: Settings > Browser access: the saved choice, whether it serves and the addresses to open (the host's hook).
+#[tauri::command]
+pub async fn os_browser_access_get(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_browser_access_get", json!({})).await
+}
+
+/// UNIFY-WEB-1: turn browser access on or off, its port, loopback or LAN (each optional); answers the state.
+#[tauri::command]
+pub async fn os_browser_access_set(window: WebviewWindow, host: State<'_, Host>, enabled: Option<bool>, port: Option<u64>, lan: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_browser_access_set", json!({"enabled": enabled, "port": port, "lan": lan})).await
+}
+
 /// UNIFY-7: the abort of the one state machine, for every host: `staged_ext` names the staged files to drop (`.apk` on the
 /// phone). `Ok(true)`: a pending update was taken back and the apps started again.
 pub async fn abort_os_update(host: &Host, staged_ext: &'static str) -> R<bool> {

@@ -146,6 +146,12 @@ impl battalion_host::shell::ShellHooks for DesktopHooks {
         tauri::async_runtime::block_on(crate::commands::armory_os_call(app, &host, cmd, args))
     }
 
+    /// UNIFY-WEB-1: "Browser access": the bos-server gateway in this process, over this shell (`crate::browser_access`).
+    #[cfg(not(bos_mobile))]
+    fn browser_access(&self, api: &battalion_host::shell::ShellApi, op: &str, args: &serde_json::Value) -> Result<serde_json::Value, battalion_host::shell::ShellError> {
+        crate::browser_access::global().call(api, op, args)
+    }
+
     // ---- UNIFY-1: the window manager's native side (the state and rules are the shell's) ----
 
     /// The desktop's screen is the signed-in person's: one desk, moved to them on a sign-in (UR-FIX-2, `Windows::set_paths`).

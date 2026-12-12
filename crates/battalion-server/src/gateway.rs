@@ -146,6 +146,10 @@ impl Conns {
     pub fn close_user(&self, uid: &str) {
         self.list.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.uid == uid).for_each(|o| o.close.store(true, Ordering::SeqCst));
     }
+    /// UNIFY-WEB-1: the gateway stops: every socket closes (turning browser access off ends the open tabs, never leaves them on).
+    pub fn close_all(&self) {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|o| o.close.store(true, Ordering::SeqCst));
+    }
 }
 
 /// Who a socket speaks for.
@@ -172,6 +176,8 @@ pub struct Gateway {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     clock: Arc<std::sync::atomic::AtomicU64>,
+    /// UNIFY-WEB-1: what the connections share, so a stop closes their sockets.
+    shared: Arc<Shared>,
 }
 
 impl Gateway {
@@ -185,6 +191,18 @@ impl Gateway {
 
     /// [`Gateway::start`] with the options given.
     pub fn start_with(shell: Arc<ShellApi>, settings: WebSettings, opts: Options) -> io::Result<Gateway> {
+        Gateway::start_on(shell, settings, opts, false)
+    }
+
+    /// UNIFY-WEB-1: [`Gateway::start_with`] inside a host that has a screen of its own (the desktop's "Browser access"). The host's
+    /// one-session lock is then that screen's and stays as it is: a server clears it at start (it has no screen, each browser
+    /// session has its own lock), which inside the desktop would open a locked screen. While the screen is locked, the shell's
+    /// commands answer `locked` to every caller, browsers included: no lock bypass.
+    pub fn start_in_host(shell: Arc<ShellApi>, settings: WebSettings, opts: Options) -> io::Result<Gateway> {
+        Gateway::start_on(shell, settings, opts, true)
+    }
+
+    fn start_on(shell: Arc<ShellApi>, settings: WebSettings, opts: Options, host_screen: bool) -> io::Result<Gateway> {
         let gate = opts.sign_in;
         let want = check_listen(&settings.listen, gate).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let listener = TcpListener::bind(want)?;
@@ -194,9 +212,11 @@ impl Gateway {
             let r = shell.core.paths.resolve(r);
             r.canonicalize().unwrap_or(r)
         });
-        if gate {
+        if gate && !host_screen {
             // Each browser session has its own lock; the host's one-session lock (set at a login-on start) is for a screen.
             access::set_shell_locked(false);
+        }
+        if gate {
             battalion_host::auth::warm_uniform();
         }
         let sessions = Sessions::open(Some(shell.core.paths.state_dir().join("web-sessions.json")), Limits::of(&settings));
@@ -220,8 +240,9 @@ impl Gateway {
         shared.shell.telemetry().set_source(Arc::new(GatewaySource(Arc::downgrade(&shared))));
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
-        let thread = std::thread::Builder::new().name("bos-gateway".into()).spawn(move || accept(listener, shared, st))?;
-        Ok(Gateway { addr, stop, thread: Some(thread), clock })
+        let conns = shared.clone();
+        let thread = std::thread::Builder::new().name("bos-gateway".into()).spawn(move || accept(listener, conns, st))?;
+        Ok(Gateway { addr, stop, thread: Some(thread), clock, shared })
     }
 
     /// The address it listens on (the port chosen when `web.listen` named port 0).
@@ -250,6 +271,7 @@ impl Drop for Gateway {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        self.shared.conns.close_all();
     }
 }
 

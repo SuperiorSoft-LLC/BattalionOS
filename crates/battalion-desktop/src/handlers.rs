@@ -121,6 +121,9 @@ macro_rules! __bos_handlers {
                 $crate::commands::os_update_set_channel,
                 $crate::commands::os_update_install,
                 $crate::commands::os_update_abort,
+                // UNIFY-WEB-1: Settings > Browser access (a phone's host answers not_available).
+                $crate::commands::os_browser_access_get,
+                $crate::commands::os_browser_access_set,
                 $crate::commands::os_set_app_channel,
                 $crate::commands::os_switch_app_source,
                 $crate::commands::os_update_app_local,

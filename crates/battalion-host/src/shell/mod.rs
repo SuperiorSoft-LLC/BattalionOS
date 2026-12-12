@@ -149,6 +149,13 @@ pub trait ShellHooks: Send + Sync {
         }
     }
 
+    /// UNIFY-WEB-1: "Browser access", the host serving the browser version of itself (`os_browser_access_get` / `_set`, `op`
+    /// `get` or `set`). A host that can (the desktop: the bos-server gateway in its own process) answers its state; the default
+    /// (a server, which IS the browser version; a phone) answers `not_available`.
+    fn browser_access(&self, _api: &ShellApi, op: &str, _args: &Value) -> Result<Value, ShellError> {
+        Err(ShellError::new("not_available", format!("browser access ({op}): this host serves no browser version of itself")))
+    }
+
     // ---- UNIFY-1: the window manager's native side. The window state and rules are the shell's; these are the host's screen. ----
 
     /// One window desk for every caller (a screen that is one person's at a time: the desktop, which moves it to the signed-in
@@ -456,8 +463,9 @@ impl ShellApi {
         self.events.publish_shell_user(uid, Some(window), kind, serde_json::to_value(data).unwrap_or(Value::Null));
     }
 
-    /// Itself, while it is alive (work a body leaves running holds it weakly).
-    pub(crate) fn arc(&self) -> Option<Arc<ShellApi>> {
+    /// Itself, while it is alive (work a body leaves running holds it weakly; UNIFY-WEB-1: a host hook that serves the shell
+    /// on (the desktop's browser access) holds it strongly).
+    pub fn arc(&self) -> Option<Arc<ShellApi>> {
         self.me.upgrade()
     }
 

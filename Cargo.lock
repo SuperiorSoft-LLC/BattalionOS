@@ -395,6 +395,7 @@ dependencies = [
  "base64 0.22.1",
  "battalion-app-api",
  "battalion-host",
+ "battalion-server",
  "battalion-ssh",
  "notify",
  "open",
