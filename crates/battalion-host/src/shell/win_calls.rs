@@ -256,24 +256,26 @@ pub const MAIN_DEFAULT_H: u32 = 720;
 pub const MAIN_DEFAULT_XY: i64 = 40;
 
 /// WINDOW-MODEL-1: the `os_win_open` arguments of app `app`'s main window from its `ui.window` (`name`: the app's name, the title).
-/// `fill` (default) | `windowed` (a float) | `external` (a native window). Saved geometry for `bos:main` still wins over the size
-/// here, as for every window.
+/// FILL-1 (owner 12-12, option a): on every device that draws windows (a desktop and a browser) the main window is its own framed
+/// window: `fill` (default) and `windowed` open a float with the full bar (minimize, maximize/restore, close, drag, resize, taskbar
+/// entry); `external` is its own OS window where the device has them (a desktop), else a float. A phone keeps its rule (`fill`).
+/// Saved geometry for `bos:main` still wins over the size here, as for every window.
 pub fn main_open_args(ui: &battalion_app_api::manifest::UiSpec, name: &str) -> Value {
     main_open_args_on(ui, name, Device::DESKTOP)
 }
 
-/// WEB-PARITY-1: [`main_open_args`] on `device`. A page that draws floats but has no OS windows (`Device::IN_PAGE`: a browser tab)
-/// has no OS window around it to minimize or maximize, so a `fill` or `external` main window is its own float there, at the
-/// manifest's size, with the full window bar (minimize to the taskbar, maximize/restore, close, drag, resize): the browser's app
-/// windows behave like the desktop's. The desktop (and a phone) keep the manifest's kind.
+/// [`main_open_args`] on `device`. FILL-1: the window kind no longer depends on desktop vs browser: a `fill` main window is a float
+/// on both (`Device::DESKTOP` and `Device::IN_PAGE`), at the manifest's `width`/`height` (else [`MAIN_DEFAULT_W`] x
+/// [`MAIN_DEFAULT_H`], kept on the work area by the shell) and `minWidth`/`minHeight`, and it can be maximized. The only device
+/// difference left is `external`: an OS window of its own is what a desktop can do and a browser tab cannot, so there it is a float
+/// (WEB-PARITY-1). A phone (no floats) keeps `fill`.
 pub fn main_open_args_on(ui: &battalion_app_api::manifest::UiSpec, name: &str, device: Device) -> Value {
     use battalion_app_api::manifest::LaunchMode;
     let w = ui.window.clone().unwrap_or_default();
-    let in_page = device.floats && !device.native;
     let kind = match w.launch_mode() {
-        LaunchMode::Fill | LaunchMode::External if in_page => Kind::Float,
-        LaunchMode::Fill => Kind::Fill,
-        LaunchMode::Windowed => Kind::Float,
+        LaunchMode::Fill | LaunchMode::Windowed | LaunchMode::External if device.floats && !device.native => Kind::Float,
+        LaunchMode::Fill if !device.floats => Kind::Fill,
+        LaunchMode::Fill | LaunchMode::Windowed => Kind::Float,
         LaunchMode::External => Kind::Native,
     };
     let mut a = json!({"key": MAIN_KEY, "main": true, "kind": kind, "title": name, "route": format!("/{}", ui.entry.trim_start_matches('/'))});
@@ -852,12 +854,13 @@ mod tests {
     fn the_main_window_is_a_window_like_any_other() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        // Nothing set: fill, no chrome, a taskbar entry, opened by the OS without the `window` permission.
+        // Nothing set (FILL-1): its own framed window (a float with the full bar), a taskbar entry, opened by the OS without the
+        // `window` permission.
         let r = call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!(null)), "Aa"), BIG, true).unwrap().result;
-        assert_eq!(r["kind"], "fill");
+        assert_eq!(r["kind"], "float");
         let w = wm.list(Some("aa")).unwrap().remove(0);
         assert!(w.main && w.taskbar && w.key == MAIN_KEY && w.route.as_deref() == Some("/ui/index.html"));
-        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close, w.chrome.pop_out), (Some(false), Some(false), Some(false), Some(false)));
+        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close), (Some(true), Some(true), Some(true)));
         // Minimize and restore it through the same calls as any window.
         let wid = json!({"wid": w.wid});
         assert_eq!(call_os(&wm, "aa", MINIMIZE, &wid, BIG, true).unwrap().result["state"], "minimized");
@@ -886,30 +889,39 @@ mod tests {
     }
 
     #[test]
-    fn in_a_browser_a_fill_main_window_is_its_own_float_with_the_full_bar() {
-        // WEB-PARITY-1: a browser tab has no OS window around the app, so Writer (fill, the default) is a float there: its own
-        // minimize, maximize/restore, close, drag and resize, as a desktop window. The desktop keeps the fill.
-        let d = tempfile::tempdir().unwrap();
-        let wm = start(&Paths::new(d.path()));
-        let writer = ui(json!({"width": 1100, "height": 760}));
-        assert_eq!(main_open_args_on(&writer, "Writer", Device::DESKTOP)["kind"], "fill");
-        assert_eq!(main_open_args_on(&writer, "Writer", Device::NONE)["kind"], "fill");
-        let a = main_open_args_on(&writer, "Writer", Device::IN_PAGE);
-        let r = call_os_device(&wm, "writer", OPEN, &a, BIG, Device::IN_PAGE, &Policy::default()).unwrap().result;
-        assert_eq!((r["kind"].as_str(), r["bounds"]["w"].as_f64(), r["bounds"]["h"].as_f64()), (Some("float"), Some(1100.0), Some(760.0)));
-        let w = wm.list(Some("writer")).unwrap().remove(0);
-        assert!(w.main && w.taskbar);
-        assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close), (Some(true), Some(true), Some(true)));
-        let wid = json!({"wid": w.wid});
-        let run = |cmd: &str| call_os_device(&wm, "writer", cmd, &wid, BIG, Device::IN_PAGE, &Policy::default()).unwrap().result;
-        assert_eq!(run(MAXIMIZE)["state"], "maximized");
-        assert_eq!(run(RESTORE)["state"], "normal");
-        assert_eq!(run(MINIMIZE)["state"], "minimized");
-        assert_eq!(run(FOCUS)["state"], "normal");
-        // An external main window is a float in the page too (a browser has no OS windows); a windowed one stays a float.
+    fn a_fill_main_window_is_its_own_framed_window_on_desktop_and_browser() {
+        // FILL-1 (owner 12-12, option a): Writer (fill, the default) is its own window on the desktop AND in the browser: a float at
+        // the manifest's size with minimize, maximize/restore, close, drag and resize. A phone keeps its rule (fill).
+        for device in [Device::DESKTOP, Device::IN_PAGE] {
+            let d = tempfile::tempdir().unwrap();
+            let wm = start(&Paths::new(d.path()));
+            let writer = ui(json!({"width": 1100, "height": 760, "minWidth": 600, "minHeight": 400}));
+            let a = main_open_args_on(&writer, "Writer", device);
+            let r = call_os_device(&wm, "writer", OPEN, &a, BIG, device, &Policy::default()).unwrap().result;
+            assert_eq!((r["kind"].as_str(), r["bounds"]["w"].as_f64(), r["bounds"]["h"].as_f64()), (Some("float"), Some(1100.0), Some(760.0)), "{device:?}");
+            let w = wm.list(Some("writer")).unwrap().remove(0);
+            assert!(w.main && w.taskbar && w.resizable, "{device:?}");
+            assert_eq!((w.chrome.minimize, w.chrome.maximize, w.chrome.close), (Some(true), Some(true), Some(true)), "{device:?}");
+            let b = shell_bounds(&wm, "writer", &w.wid, Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, BIG).unwrap().result;
+            assert_eq!((b["bounds"]["w"].as_f64(), b["bounds"]["h"].as_f64()), (Some(600.0), Some(400.0)), "the manifest's minimum, {device:?}");
+            let wid = json!({"wid": w.wid});
+            let run = |cmd: &str| call_os_device(&wm, "writer", cmd, &wid, BIG, device, &Policy::default()).unwrap().result;
+            assert_eq!(run(MAXIMIZE)["state"], "maximized");
+            assert_eq!(run(RESTORE)["state"], "normal");
+            assert_eq!(run(MINIMIZE)["state"], "minimized");
+            assert_eq!(run(FOCUS)["state"], "normal");
+            // No size in the manifest: the default box (the shell keeps it on the work area).
+            let none = main_open_args_on(&ui(json!(null)), "Aa", device);
+            assert_eq!((none["kind"].as_str(), none["bounds"]["w"].as_f64(), none["bounds"]["h"].as_f64()), (Some("float"), Some(MAIN_DEFAULT_W as f64), Some(MAIN_DEFAULT_H as f64)));
+            assert_eq!(main_open_args_on(&ui(json!({"mode": "windowed"})), "X", device)["kind"], "float");
+        }
+        // External: an OS window of its own on the desktop (a browser tab has none), a float in the page.
+        assert_eq!(main_open_args_on(&ui(json!({"mode": "external"})), "X", Device::DESKTOP)["kind"], "native");
         assert_eq!(main_open_args_on(&ui(json!({"mode": "external"})), "X", Device::IN_PAGE)["kind"], "float");
         assert!(main_open_args_on(&ui(json!({"mode": "external"})), "X", Device::IN_PAGE).get("bounds").is_some());
-        assert_eq!(main_open_args_on(&ui(json!({"mode": "windowed"})), "X", Device::IN_PAGE)["kind"], "float");
+        // A phone: unchanged.
+        assert_eq!(main_open_args_on(&ui(json!({"width": 1100, "height": 760})), "Writer", Device::NONE)["kind"], "fill");
+        assert_eq!(main_open_args_on(&ui(json!({"mode": "windowed"})), "X", Device::NONE)["kind"], "float");
     }
 
     #[test]
@@ -937,16 +949,26 @@ mod tests {
         let (args, _) = pop_out(&wm, "aa", &w.wid).unwrap();
         assert_eq!((args["kind"].as_str(), args["key"].as_str(), args["main"].as_bool()), (Some("native"), Some(MAIN_KEY), Some(true)));
         assert!(call(&wm, "aa", &win(), OPEN, &args, BIG).is_err(), "the app cannot reopen it as its own");
-        // INF-WINDOW-CHROME-1: the host offers the native default box (`native::default_bounds`); the fill row's remembered placeholder
-        // box (480x360 at 40,40) must not win over it.
+        // FILL-1: the main window was a float (its own window), so the native one opens at the box the person had, as any float's.
         let mut args = args;
         args["bounds"] = json!({"x": 510.0, "y": 170.0, "w": 900.0, "h": 700.0});
         call_os(&wm, "aa", OPEN, &args, BIG, true).unwrap();
         let w = wm.list(Some("aa")).unwrap().remove(0);
         assert_eq!((w.kind, w.main), (Kind::Native, true));
-        assert_eq!((w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h), (510.0, 170.0, 900.0, 700.0), "not the fill row's placeholder box");
-        // Nothing set (fill, no controls): it stays where it is.
-        call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!(null)), "Bb"), BIG, true).unwrap();
+        assert_eq!((w.bounds.w, w.bounds.h), (MAIN_DEFAULT_W as f64, MAIN_DEFAULT_H as f64), "the float's own box");
+        // INF-WINDOW-CHROME-1: a `fill` row (the phone's rule since FILL-1) keeps a placeholder box that never wins over the native
+        // default the host offers.
+        call_os(&wm, "cc", OPEN, &main_open_args_on(&ui(json!({"chrome": {"popOut": true}})), "Cc", Device::NONE), BIG, true).unwrap();
+        let c = wm.list(Some("cc")).unwrap().remove(0);
+        assert_eq!(c.kind, Kind::Fill);
+        let (mut args, _) = pop_out(&wm, "cc", &c.wid).unwrap();
+        args["bounds"] = json!({"x": 510.0, "y": 170.0, "w": 900.0, "h": 700.0});
+        call_os(&wm, "cc", OPEN, &args, BIG, true).unwrap();
+        let c = wm.list(Some("cc")).unwrap().remove(0);
+        assert_eq!((c.bounds.x, c.bounds.y, c.bounds.w, c.bounds.h), (510.0, 170.0, 900.0, 700.0), "not the fill row's placeholder box");
+        // Nothing set (fill, no controls): it stays where it is. FILL-1: a `fill` row is the phone's rule now (a desktop opens it as
+        // a float), so the fill row is made from the phone's arguments.
+        call_os(&wm, "bb", OPEN, &main_open_args_on(&ui(json!(null)), "Bb", Device::NONE), BIG, true).unwrap();
         let b = wm.list(Some("bb")).unwrap().remove(0);
         assert!(pop_out(&wm, "bb", &b.wid).is_err());
     }
@@ -958,10 +980,12 @@ mod tests {
     fn a_main_close_is_exit_and_fill_chrome_stays_opt_in() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        call_os(&wm, "aa", OPEN, &main_open_args(&ui(json!(null)), "Aa"), BIG, true).unwrap();
+        // FILL-1: a `fill` row is the phone's rule now (a desktop and a browser open the main window as a float with the full bar).
+        let fill = |w: Value, n: &str| main_open_args_on(&ui(w), n, Device::NONE);
+        call_os(&wm, "aa", OPEN, &fill(json!(null), "Aa"), BIG, true).unwrap();
         let plain = wm.list(Some("aa")).unwrap().remove(0);
         assert_eq!((plain.chrome.minimize, plain.chrome.close), (Some(false), Some(false)), "no bar by default on a fill main window");
-        call_os(&wm, "bb", OPEN, &main_open_args(&ui(json!({"chrome": {"minimize": true, "close": true}})), "Bb"), BIG, true).unwrap();
+        call_os(&wm, "bb", OPEN, &fill(json!({"chrome": {"minimize": true, "close": true}}), "Bb"), BIG, true).unwrap();
         let declared = wm.list(Some("bb")).unwrap().remove(0);
         assert_eq!((declared.kind, declared.chrome.minimize, declared.chrome.close, declared.chrome.maximize), (Kind::Fill, Some(true), Some(true), Some(false)));
         for w in [&plain, &declared] {
