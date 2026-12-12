@@ -83,7 +83,7 @@ fn no_command_left_in_the_tauri_crate_reaches_a_moved_body() {
 
 /// UNIFY-4 (`docs/unify.md` 2.1, 6): the lock, the sign-in screen's calls, the pickers, install from a folder, a linked repo, "open in
 /// the browser" and `os_window_info` are the shell table's (their native step a `ShellHooks` method). DESKTOP_ONLY keeps the 15 that
-/// are the native window or the page server, plus the 4 OS update commands UNIFY-7 moves: 19.
+/// are the native window or the page server (the 4 OS update commands moved to the table in UNIFY-7): exactly these 15.
 #[test]
 fn unify_4_left_only_the_native_window_the_page_server_and_the_updater_on_desktop_only() {
     let moved = ["os_window_info", "os_lock", "os_login_users", "os_login_submit", "os_login_guest", "os_frame_pick_file", "os_frame_pick_folder", "os_install_from_folder", "os_local_repo_link", "os_frame_open_external"];
@@ -92,5 +92,8 @@ fn unify_4_left_only_the_native_window_the_page_server_and_the_updater_on_deskto
         assert!(table.contains(name), "{name} must be a shell table command (UNIFY-4)");
         assert!(!DESKTOP_ONLY.iter().any(|(n, _)| *n == name), "{name} is back on DESKTOP_ONLY");
     }
-    assert_eq!(DESKTOP_ONLY.len(), 19, "UNIFY-4 done-when: 15 native plus the 4 update commands; a new one needs its reason and this count");
+    let expected: BTreeSet<&str> = ["os_main_inset", "os_exit", "os_show_desktop", "os_open_app_window", "os_close_app_window", "os_notice_click", "os_open_login", "os_login_done", "os_frame_login_open", "os_frame_login_close", "os_app_page", "os_terminal_open", "os_term_attach", "os_term_write", "os_term_resize"].into_iter().collect();
+    let actual: BTreeSet<&str> = DESKTOP_ONLY.iter().map(|(n, _)| *n).collect();
+    assert_eq!(DESKTOP_ONLY.len(), 15, "UNIFY-4/7 done-when: exactly the 15 native commands; a new one needs its reason and this count");
+    assert_eq!(actual, expected, "DESKTOP_ONLY must be exactly docs/unify.md 2.1's 15 native commands");
 }
