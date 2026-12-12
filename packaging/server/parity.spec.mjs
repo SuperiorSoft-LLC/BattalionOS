@@ -92,6 +92,11 @@ try {
     expect(b.width > 200 && b.width < 1600, `its window is ${b.width}px wide (the page is 1600)`);
     for (const c of ["minimize", "maximize", "close"]) expect((await btn(c).count()) === 1, `no ${c} button`);
   });
+  // The app's page is in its window (the frame loads in the float's slot), not only an empty box.
+  await check(`${APP}'s page is inside its window`, async () => {
+    await page.waitForFunction(() => { const s = document.querySelector("[data-main-slot]"); const f = s?.querySelector("iframe"); return !!f && f.getBoundingClientRect().width > 200; }, null, { timeout: 15000 });
+    await page.waitForTimeout(1500);
+  });
   await shot("writer-restored");
 
   await check("minimize hides it and the taskbar shows it", async () => {
