@@ -6,26 +6,31 @@
 #   release  its repo's latest release (the signed package installed copies update to; made by that repo's release.yml)
 #   build    no release yet: the public repo checked out at the pinned commit `ref`, built, packed and signed here with
 #            the key in $env:BOS_APP_SIGNING_KEY (+ BOS_APP_SIGNING_KEY_PASSWORD): in CI, the OS updater secrets.
+#   path     CM-A7: an app kept IN this repository (`path`, no `repo`; none today: SVC-APP-1 moved Services to its own repo): built from this checkout (the OS's
+#            own commit), packed with templates/page-app/scripts/package.mjs and signed with the same key as `build`.
 #            pnpm 11, as the app repos build with (npx pnpm@11), whatever pnpm the OS build uses
 # Every package is then checked against the OS public key (verify-minisig.mjs). An app that cannot be had, or does not
 # verify, stops the script with an error: a release never ships without one of its preinstalled apps.
 #
-#   pwsh packaging/fetch-bundled.ps1 -OutDir <folder> [-Route auto|release|build] [-PublicKey <key>] [-WorkDir <folder>]
+#   pwsh packaging/fetch-bundled.ps1 -OutDir <folder> [-Route auto|release|build] [-PublicKey <key>] [-WorkDir <folder>] [-Platform <key>]
+# PHONE-ARMORY-1: -Platform picks the package of each app (default windows-x86_64, the MSI's); android-release.yml passes
+# android-aarch64 and compiles the result into the APK (crates/battalion-android/build.rs, BOS_BUNDLED_DIR).
 # -PublicKey defaults to the OS's own (crates/battalion-desktop/tauri.conf.json plugins.updater.pubkey). A local test passes
 # a throwaway key's .pub instead, with that key in BOS_APP_SIGNING_KEY and -Route build.
 param(
     [Parameter(Mandatory)][string]$OutDir,
     [ValidateSet('auto', 'release', 'build')][string]$Route = 'auto',
     [string]$PublicKey,
-    [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "bos-bundled-$PID")
+    [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "bos-bundled-$PID"),
+    [ValidateSet('windows-x86_64', 'android-aarch64', 'linux-x86_64')][string]$Platform = 'windows-x86_64'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $list = (Get-Content (Join-Path $PSScriptRoot 'bundled-apps.json') -Raw | ConvertFrom-Json).apps
 if (-not $list) { throw 'packaging/bundled-apps.json names no app' }
-if (-not $PublicKey) { $PublicKey = (Get-Content (Join-Path $repo 'crates\battalion-desktop\tauri.conf.json') -Raw | ConvertFrom-Json).plugins.updater.pubkey }
+if (-not $PublicKey) { $PublicKey = (Get-Content (Join-Path $repo 'crates/battalion-desktop/tauri.conf.json') -Raw | ConvertFrom-Json).plugins.updater.pubkey }
 if (-not $PublicKey) { throw 'no OS public key to check the bundled apps with' }
-$plat = 'windows-x86_64'
+$plat = $Platform
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
@@ -56,18 +61,34 @@ function Get-ByBuild($app, $dir) {
     "build $($app.ref.Substring(0, 7))"
 }
 
+function Get-FromPath($app, $dir) {
+    if (-not $env:BOS_APP_SIGNING_KEY) { throw "$($app.id): BOS_APP_SIGNING_KEY is not set to sign the in-repo app $($app.path) (never a throwaway key in a release)" }
+    $src = Join-Path $repo $app.path
+    if (-not (Test-Path (Join-Path $src 'app.json'))) { throw "$($app.id): $($app.path) has no app.json" }
+    $pack = Join-Path $repo 'templates/page-app/scripts/package.mjs'
+    $ErrorActionPreference = 'Continue'
+    Push-Location $src
+    try {
+        npx --yes pnpm@11 install --frozen-lockfile 2>&1 | Select-Object -Last 3 | Out-Host; if ($LASTEXITCODE) { throw "$($app.id): install failed" }
+        npx --yes pnpm@11 build 2>&1 | Select-Object -Last 3 | Out-Host; if ($LASTEXITCODE) { throw "$($app.id): build failed" }
+        node $pack --app dist-app --out $dir --platforms $plat | Out-Host; if ($LASTEXITCODE) { throw "$($app.id): pack failed" }
+    } finally { Pop-Location }
+    "path $($app.path) at $((git -C $repo rev-parse --short HEAD 2>$null))"
+}
+
 try {
     foreach ($app in $list) {
         $dir = Join-Path $WorkDir "$($app.id)-pkg"
         Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force $dir | Out-Null
         $how = $null
-        if ($Route -ne 'build') { $how = Get-FromRelease $app $dir }
+        if ($app.path) { $how = Get-FromPath $app $dir }
+        elseif ($Route -ne 'build') { $how = Get-FromRelease $app $dir }
         if (-not $how) {
             if ($Route -eq 'release') { throw "$($app.id): $($app.repo) has no release" }
             $how = Get-ByBuild $app $dir
         }
-        $pkgs = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match "^$([regex]::Escape($app.id))-\d+\.\d+\.\d+[^-]*-$plat\.bosapp$" })
+        $pkgs = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match "^$([regex]::Escape($app.id))-\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?-$plat\.bosapp$" })
         if ($pkgs.Count -ne 1) { throw "$($app.id): expected one $plat package, found $($pkgs.Count)" }
         $p = $pkgs[0]
         node (Join-Path $PSScriptRoot 'verify-minisig.mjs') $p.FullName $PublicKey | Out-Null

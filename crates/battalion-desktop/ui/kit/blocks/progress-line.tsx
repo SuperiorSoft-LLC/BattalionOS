@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Thin progress line on agent cards: determinate fill, or animated stripes when the value is unknown.
 import { cn } from "../lib/utils";

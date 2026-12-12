@@ -1,18 +1,47 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* The views' look. Every colour and size is a --bcrud-* variable: set them on any parent to restyle, or leave this file
-   out and style the bcrud-* classes yourself. Light by default, dark under prefers-color-scheme. */
-:root {
+/* SPDX-License-Identifier: MPL-2.0 */
+/* The views' look. Every colour and size is a --bcrud-* variable; an app sets any of them on :root (or any parent) to
+   restyle, or leaves this file out and styles the bcrud-* classes itself. CRUD-9: the defaults follow the OS theme: the
+   OS window tokens (--bos-win-*, put on the page by theme.ts from the os_theme event) when present, else this palette;
+   the scheme is the OS one (data-bos-scheme) inside the OS, prefers-color-scheme outside. All at zero specificity
+   (:where), so an app's own rule always wins. */
+:where(:root) {
   --bcrud-font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  --bcrud-fg: #1d2430; --bcrud-muted: #5d6778; --bcrud-bg: #f6f7f9; --bcrud-card: #ffffff;
-  --bcrud-border: #d6dae1; --bcrud-accent: #3b6fd8; --bcrud-accent-fg: #ffffff; --bcrud-row-on: #e8effc;
-  --bcrud-danger: #b42318; --bcrud-danger-bg: #fdecea; --bcrud-radius: 8px; --bcrud-gap: 12px;
+  --bcrud-radius: var(--bos-win-radius, 8px); --bcrud-gap: 12px;
+  --bcrud-fg: var(--bos-win-fg, #1d2430);
+  --bcrud-muted: #5d6778;
+  --bcrud-bg: var(--bos-win-bg, #f6f7f9);
+  --bcrud-card: #ffffff;
+  --bcrud-border: var(--bos-win-border, #d6dae1);
+  --bcrud-accent: var(--bos-win-focus-ring, #3b6fd8);
+  --bcrud-accent-fg: #ffffff;
+  --bcrud-row-on: var(--bos-win-btn-hover, #e8effc);
+  --bcrud-danger: var(--bos-win-btn-danger, #b42318);
+  --bcrud-danger-bg: #fdecea;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bcrud-fg: #e6e9ef; --bcrud-muted: #9aa3b2; --bcrud-bg: #15181d; --bcrud-card: #1d2128;
-    --bcrud-border: #333a45; --bcrud-accent: #6c9bff; --bcrud-accent-fg: #0d1117; --bcrud-row-on: #26324a;
-    --bcrud-danger: #ff8a80; --bcrud-danger-bg: #3a1f1f;
-  }
+@media (prefers-color-scheme: dark) { :where(:root:not([data-bos-scheme="light"])) {
+  --bcrud-fg: var(--bos-win-fg, #e6e9ef);
+  --bcrud-muted: #9aa3b2;
+  --bcrud-bg: var(--bos-win-bg, #15181d);
+  --bcrud-card: #1d2128;
+  --bcrud-border: var(--bos-win-border, #333a45);
+  --bcrud-accent: var(--bos-win-focus-ring, #6c9bff);
+  --bcrud-accent-fg: #0d1117;
+  --bcrud-row-on: var(--bos-win-btn-hover, #26324a);
+  --bcrud-danger: var(--bos-win-btn-danger, #ff8a80);
+  --bcrud-danger-bg: #3a1f1f;
+} }
+:where(:root[data-bos-scheme="dark"]) {
+  --bcrud-fg: var(--bos-win-fg, #e6e9ef);
+  --bcrud-muted: #9aa3b2;
+  --bcrud-bg: var(--bos-win-bg, #15181d);
+  --bcrud-card: #1d2128;
+  --bcrud-border: var(--bos-win-border, #333a45);
+  --bcrud-accent: var(--bos-win-focus-ring, #6c9bff);
+  --bcrud-accent-fg: #0d1117;
+  --bcrud-row-on: var(--bos-win-btn-hover, #26324a);
+  --bcrud-danger: var(--bos-win-btn-danger, #ff8a80);
+  --bcrud-danger-bg: #3a1f1f;
 }
 .bcrud-page { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.5fr); gap: var(--bcrud-gap); align-items: start; font: var(--bcrud-font); color: var(--bcrud-fg); }
 @media (max-width: 640px) { .bcrud-page { grid-template-columns: 1fr; } }
@@ -49,3 +78,37 @@
 .bcrud-text-multi { white-space: pre-wrap; }
 .bcrud-empty { color: var(--bcrud-muted); }
 .bcrud-invalid { font-size: 12px; color: var(--bcrud-muted); }
+/* Edit and Delete (edit.tsx) */
+.bcrud-danger { background: var(--bcrud-danger); color: var(--bcrud-card); border-color: var(--bcrud-danger); }
+.bcrud-danger-outline { color: var(--bcrud-danger); border-color: var(--bcrud-danger); }
+.bcrud-delete { border-color: var(--bcrud-danger); margin-top: var(--bcrud-gap); }
+.bcrud-detail > .bcrud-actions { margin-top: var(--bcrud-gap); }
+.bcrud-inline { padding: 1px 8px; font-size: 12px; }
+
+/* The list / table skin (list.tsx). */
+.bcrud-table-tools { display: flex; gap: 8px; align-items: center; }
+.bcrud-filter { width: 180px; padding: 4px 8px; }
+.bcrud-table-wrap { overflow: auto; border: 1px solid var(--bcrud-border); border-radius: var(--bcrud-radius); }
+.bcrud-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.bcrud-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--bcrud-muted); padding: 6px 10px; border-bottom: 1px solid var(--bcrud-border); white-space: nowrap; }
+.bcrud-table td { padding: 6px 10px; border-bottom: 1px solid var(--bcrud-border); vertical-align: top; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcrud-table tbody tr:last-child td { border-bottom: 0; }
+.bcrud-tr[tabindex] { cursor: pointer; }
+.bcrud-th-sort { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.bcrud-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.bcrud-check { width: 16px; height: 16px; margin: 2px 0; accent-color: var(--bcrud-accent); align-self: flex-start; }
+.bcrud-check[aria-invalid="true"] { outline: 1px solid var(--bcrud-danger); }
+.bcrud-id { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+/* Field kinds in a table cell: one line, like every other cell. */
+.bcrud-table td .bcrud-text-multi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* BLOG-1: the tags and markdown kinds */
+.bcrud-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.bcrud-tag { border: 1px solid var(--bcrud-border); border-radius: 999px; padding: 0 8px; font-size: 0.85em; }
+.bcrud-markdown { line-height: 1.55; overflow-wrap: anywhere; }
+.bcrud-markdown > :first-child { margin-top: 0; }
+.bcrud-markdown img { max-width: 100%; height: auto; }
+.bcrud-markdown pre { overflow-x: auto; padding: 8px; border: 1px solid var(--bcrud-border); border-radius: var(--bcrud-radius); }
+.bcrud-markdown blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--bcrud-border); color: var(--bcrud-muted); }
+.bcrud-table td .bcrud-markdown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 1.6em; }
+.bcrud-markdown a { color: var(--bcrud-accent); }

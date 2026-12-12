@@ -14,14 +14,13 @@ use std::sync::Arc;
 mod common;
 
 struct World {
-    root: PathBuf,
+    root: common::TestDir,
     paths: Paths,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-personal-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-personal-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         World { root, paths }
@@ -102,6 +101,9 @@ fn approve_signs_with_the_device_key_publishes_to_my_apps_and_installs() {
     // Listed from the local repo "My apps", marked personal with the agent that made it.
     let repo = a.local_repos().into_iter().find(|r| r.name == DEFAULT_REPO).expect("My apps repo");
     assert!(repo.dir.join("apps/notes-me/stable.json").is_file());
+    // BOS-CATALOG-TOOLS-1: the personal repo's feed says what a store shows before an install.
+    let feed: serde_json::Value = serde_json::from_slice(&std::fs::read(repo.dir.join("apps/notes-me/stable.json")).unwrap()).unwrap();
+    assert!(feed["platforms"].as_object().unwrap().values().all(|p| p["toolOnly"] == false && p["cli"] == serde_json::json!([])), "{feed}");
     let entry = a.catalog().unwrap().apps.into_iter().find(|e| e.app.id == "notes-me").unwrap();
     assert!(entry.from_local_repo && entry.source == format!("local:{DEFAULT_REPO}"));
     assert_eq!(a.personal_app("notes-me").unwrap().agent, "agent A");
@@ -246,7 +248,7 @@ fn dev_ops_install_update_rollback_uninstall_headless() {
     w.request("d4", serde_json::json!({"schema":1,"op":"open","id":"dev-me"}));
     assert!(matches!(a.process_inbox().into_iter().next(), Some(InboxEvent::Open { id, .. }) if id == "dev-me"));
     // The OS window opens it and answers (the desktop does this part).
-    a.inbox_finish(&battalion_host::armory::InboxResult { schema: 1, rid: "d4".into(), state: "done".into(), id: Some("dev-me".into()), version: None, from: None, message: "opened".into() }).unwrap();
+    a.inbox_finish(&battalion_host::armory::InboxResult { schema: 1, rid: "d4".into(), state: "done".into(), id: Some("dev-me".into()), version: None, from: None, message: "opened".into(), result: None }).unwrap();
     w.request("d5", serde_json::json!({"schema":1,"op":"uninstall","id":"dev-me"}));
     done(&a);
     assert_eq!(w.version("dev-me"), None);

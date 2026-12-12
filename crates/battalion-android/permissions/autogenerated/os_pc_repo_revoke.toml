@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-pc-repo-revoke"
+description = "Enables the os_pc_repo_revoke command without any pre-configured scope."
+commands.allow = ["os_pc_repo_revoke"]
+
+[[permission]]
+identifier = "deny-os-pc-repo-revoke"
+description = "Denies the os_pc_repo_revoke command without any pre-configured scope."
+commands.deny = ["os_pc_repo_revoke"]

@@ -6,26 +6,11 @@ use battalion_host::Paths;
 use serde_json::json;
 use std::path::Path;
 
+mod common;
+use common::dir_link;
+
 fn fs_in(dir: &Path) -> Fs {
     Fs::with_root(&dir.join("root"), None, Settings::default()).unwrap()
-}
-
-/// A link `link` -> `target` (a junction on Windows, which needs no admin; a symlink elsewhere). False if not possible.
-fn dir_link(link: &Path, target: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
 }
 
 fn file_link(link: &Path, target: &Path) -> bool {
@@ -119,6 +104,10 @@ fn read_is_capped_by_the_setting_and_chunks_on_a_character_boundary() {
 
 #[test]
 fn a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed() {
+    // AUDIT-FIX-1: fails where links must work (NTFS, CI, BOS_REQUIRE_LINK_TESTS=1); elsewhere the skip is printed past the capture.
+    if !common::dir_links_or_skip("a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed") {
+        return;
+    }
     let t = tempfile::tempdir().unwrap();
     let fs = fs_in(t.path());
     let outside = t.path().join("outside");
@@ -126,10 +115,8 @@ fn a_junction_or_symlink_pointing_out_is_refused_one_inside_is_followed() {
     std::fs::write(outside.join("secret.txt"), "no").unwrap();
     std::fs::create_dir_all(fs.root().join("inner")).unwrap();
     std::fs::write(fs.root().join("inner/ok.txt"), "yes").unwrap();
-    if !dir_link(&fs.root().join("out"), &outside) || !dir_link(&fs.root().join("in"), &fs.root().join("inner")) {
-        eprintln!("skipped: cannot make a directory link here");
-        return;
-    }
+    // The probe made and followed a link: a link that cannot be made now is a fault, not a skip.
+    assert!(dir_link(&fs.root().join("out"), &outside) && dir_link(&fs.root().join("in"), &fs.root().join("inner")), "cannot make a directory link here");
     assert_eq!(fs.list("out", None, None), Err(FsError::LeavesRoot));
     assert_eq!(fs.stat("out/secret.txt"), Err(FsError::LeavesRoot));
     assert_eq!(fs.read("out/secret.txt", 0, None, true), Err(FsError::LeavesRoot));
@@ -156,6 +143,10 @@ fn a_file_symlink_pointing_out_is_refused() {
 
 #[test]
 fn a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open() {
+    // AUDIT-FIX-1: fails where links must work (NTFS, CI, BOS_REQUIRE_LINK_TESTS=1); elsewhere the skip is printed past the capture.
+    if !common::dir_links_or_skip("a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open") {
+        return;
+    }
     let t = tempfile::tempdir().unwrap();
     let fs = fs_in(t.path());
     let outside = t.path().join("outside");
@@ -170,10 +161,7 @@ fn a_folder_swapped_for_a_junction_after_a_check_is_refused_at_the_open() {
     ws.add(&fs, "aa", "d").unwrap();
     // Swap the folder for a link out.
     std::fs::remove_dir_all(fs.root().join("d")).unwrap();
-    if !dir_link(&fs.root().join("d"), &outside) {
-        eprintln!("skipped: cannot make a directory link here");
-        return;
-    }
+    assert!(dir_link(&fs.root().join("d"), &outside), "the probe made a link; this one must be made too");
     assert_eq!(fs.read("d/x.txt", 0, None, true), Err(FsError::LeavesRoot));
     // A watch on it reports the path gone, never the outside folder's entries.
     let changes = ws.poll(&fs);
@@ -194,6 +182,7 @@ fn the_os_home_under_the_root_stays_out_of_reach() {
 
 #[test]
 fn the_root_comes_from_os_json_and_is_created_when_missing() {
+    common::test_home::pin_user_home();
     let t = tempfile::tempdir().unwrap();
     let paths = Paths::new(t.path().join("home"));
     std::fs::create_dir_all(paths.root()).unwrap();
@@ -203,8 +192,8 @@ fn the_root_comes_from_os_json_and_is_created_when_missing() {
     assert!(want.is_dir());
     assert_eq!(fs.settings.list_max, 7);
     assert_eq!(fs.root(), std::fs::canonicalize(&want).unwrap());
-    // Default: <user home>/BattalionOS.
-    assert!(Settings::default().root_path().unwrap().ends_with("BattalionOS"));
+    // Default (BOS-FSROOT-1): the OS's own folder, never <user home>/BattalionOS by name alone (tests/fs_root.rs).
+    assert_eq!(battalion_host::fs::DEFAULT_ROOT_NAME, "BattalionOS Files");
 }
 
 #[test]

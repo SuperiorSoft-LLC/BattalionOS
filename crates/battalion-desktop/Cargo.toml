@@ -7,37 +7,61 @@ description = "BattalionOS desktop host (Tauri 2): main window, one window per a
 build = "build.rs"
 
 [features]
-default = ["gui"]
+default = ["gui", "pq-tls"]
+# PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
+pq-tls = ["battalion-host/pq-tls", "battalion-server/pq-tls"]
+# OS-MODULES-1: load an OS module from a signed .wasm file (wasmtime). Off = the compiled-in modules only.
+wasm = ["battalion-host/wasm"]
 # The Tauri part. Without it the crate is the pure logic (labels, access, scheme server), fast to test.
+# BOS-30 test build (never a release): reads BATTALION_OS_UPDATE_* (another feed and key; BOS-LOCALREPO-1: a poll that installs).
 test-update = []
 # BOS-31 developer mode (compile time; never in a release build): an app from a folder, live reload, its own identity.
 dev = ["battalion-host/dev"]
-gui = ["dep:windows", "dep:webview2-com", "dep:windows-core", "dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:rfd", "dep:open"]
+gui = ["dep:webview2-com", "dep:windows-core", "dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:rfd", "dep:open", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener"]
 
 [dependencies]
 battalion-app-api.workspace = true
-battalion-host = { path = "../battalion-host" }
+battalion-host = { path = "../battalion-host", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.12.6", optional = true, features = ["tray-icon", "image-png", "image-ico"] }
 open = { version = "5", optional = true }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+# SVC-APP-2: rt-multi-thread, net and io-util for the ssh.* runtime and its tunnels.
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "rt-multi-thread", "net", "io-util", "fs"] }
 
 # AND-1: desktop only (no native file dialog or single-instance plugin on Android; the system owns both there).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", optional = true }
 rfd = { version = "0.17", optional = true }
+# SVC-APP-2: the OS's SSH transport as the ssh.* capability (an app's own key in the OS keystore). Not on a phone.
+battalion-ssh = { path = "../battalion-ssh", features = ["keystore"] }
+base64 = "0.22"
+# SOURCES-LIVE-1: the file watch on os.json, the local repos and their linked folders (ReadDirectoryChangesW on Windows). A phone
+# has none: it reads its sources on a timer and when it comes back to the front.
+notify = { version = "8.2", default-features = false }
+# UNIFY-WEB-1: "Browser access": the bos-server gateway (/v1) started in this process over the desktop's own shell. Not on a phone.
+# No default features: the desktop's own `pq-tls` switch decides (the `pq-tls` feature above forwards it).
+battalion-server = { path = "../battalion-server", default-features = false }
+
+# UNIFY-4: a phone's native step of the pickers and of "open in the browser" (ShellHooks::pick / open_external): the system picker
+# (Android SAF, iOS UIDocumentPicker) and the system opener. The desktop keeps rfd and open.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
+# BOS-P0-1: Win32_System_DataExchange for the single-instance hand-off message (WM_COPYDATA) the guard sends itself. SVC-APP-2:
+# RemoteDesktop + LibraryLoader (+ Gdi, named here so a build without the GUI features compiles too) for the session-lock watch.
+# SOURCES-LIVE-1: NetworkManagement_IpHelper + System_IO for NotifyAddrChange (the network came back: read the sources again).
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_DataExchange", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_RemoteDesktop", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_System_IO"] }
 # WM-7: WebView2 MemoryUsageTargetLevel and process infos (the versions Tauri/wry already use).
 webview2-com = { version = "0.39.1", optional = true }
 windows-core = { version = "0.62", optional = true }
-# BOS-NOTIFY-1: the WinRT toast of os_notify (the version Tauri already uses).
-windows = { version = "0.62", optional = true, features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"] }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# OS-CAPS-2: an in-process SSH server plays the far side of `ssh.upload` / `ssh.download` (tests/ssh_transfer.rs). Same version as battalion-ssh.
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }

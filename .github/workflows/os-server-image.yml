@@ -1,0 +1,109 @@
+# UNIFY-9: the bos-server image (packaging/server) joins the build matrix. docs/unify.md section 6.
+# Build only: the image is a workflow artifact (docker save tarball); nothing is pushed unless the owner turns it on (owner Q10).
+# Targets: linux/amd64 is built AND checked (packaging/server/check.sh). linux/arm64 is optional (input arm64, default false):
+#   it builds under QEMU emulation (a Rust compile, slow) and is not run through check.sh; it is only exported as a tarball.
+# Push: DISABLED. It runs only when input push is true AND the secret BOS_REGISTRY_TOKEN is set (checked by NAME in the shell);
+#   either missing = the step is skipped, never fails. Never push to a registry without the owner's explicit OK.
+# Secrets (names only): BOS_REGISTRY_USER (default: the actor), BOS_REGISTRY_TOKEN. Input push_image names the image
+#   (e.g. ghcr.io/<owner>/bos-server); it must be set for a push.
+# The image is the dev image (no bundled apps, ALLOW_NO_BUNDLED=1) as check.sh builds it; a release image with signed
+# bundled apps is a later step.
+name: os-server-image
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'version, e.g. 0.2.0 (the tarball and the image tag name it)'
+        required: true
+      arm64:
+        description: 'also build linux/arm64 under QEMU (slow, not checked)'
+        type: boolean
+        default: false
+      push:
+        description: 'push the image (needs secret BOS_REGISTRY_TOKEN and push_image; default false)'
+        type: boolean
+        default: false
+      push_image:
+        description: 'image name to push, e.g. ghcr.io/<owner>/bos-server (only used when push is true)'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      arm64:
+        type: boolean
+        default: false
+      push:
+        type: boolean
+        default: false
+      push_image:
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: os-server-image-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  server-image:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ inputs.version }}
+      DO_PUSH: ${{ inputs.push }}
+      PUSH_IMAGE: ${{ inputs.push_image }}
+      REGISTRY_USER: ${{ secrets.BOS_REGISTRY_USER }}
+      REGISTRY_TOKEN: ${{ secrets.BOS_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]] || { echo "::error::version '$VERSION' is not <major>.<minor>.<patch>[-dev.<N>]"; exit 1; }
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image and run check.sh (linux/amd64)
+        run: |
+          set -euo pipefail
+          BOS_IMAGE_TAG="bos-server:$VERSION" BOS_KEEP_IMAGE=1 BOS_CHECK_NAME=bos-ci-check BOS_WEB_PORT=18080 packaging/server/check.sh
+      - name: Export the image (docker save)
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/os-server-image"; mkdir -p "$out"
+          docker save "bos-server:$VERSION" | gzip > "$out/bos-server_${VERSION}_linux-amd64.tar.gz"
+          ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os-platform-server-linux-amd64
+          path: ${{ runner.temp }}/os-server-image
+          if-no-files-found: error
+          retention-days: 14
+      - uses: docker/setup-qemu-action@v3
+        if: ${{ inputs.arm64 }}
+      - name: Build linux/arm64 (QEMU, not checked)
+        if: ${{ inputs.arm64 }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/os-server-image-arm64"; mkdir -p "$out"
+          docker buildx build --platform linux/arm64 -f packaging/server/Dockerfile --build-arg ALLOW_NO_BUNDLED=1 \
+            --output "type=docker,dest=$RUNNER_TEMP/arm64.tar" .
+          gzip -c "$RUNNER_TEMP/arm64.tar" > "$out/bos-server_${VERSION}_linux-arm64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.arm64 }}
+        with:
+          name: os-platform-server-linux-arm64
+          path: ${{ runner.temp }}/os-server-image-arm64
+          if-no-files-found: error
+          retention-days: 14
+      # DISABLED unless push is true AND BOS_REGISTRY_TOKEN is set AND push_image is named. Pushes the amd64 image only.
+      - name: Push (off by default)
+        if: ${{ inputs.push }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REGISTRY_TOKEN" ] || [ -z "$PUSH_IMAGE" ]; then
+            echo "::notice::push requested but BOS_REGISTRY_TOKEN or push_image is missing: nothing is pushed"; exit 0
+          fi
+          host="${PUSH_IMAGE%%/*}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "${REGISTRY_USER:-$GITHUB_ACTOR}" --password-stdin
+          docker tag "bos-server:$VERSION" "$PUSH_IMAGE:$VERSION"
+          docker push "$PUSH_IMAGE:$VERSION"

@@ -23,7 +23,7 @@ abstract class BuildTask : DefaultTask() {
 
     @TaskAction
     fun assemble() {
-        val executable = """pnpm""";
+        val executable = """cargo""";  // PHONE-DEV-1: cargo-tauri; this crate has no package.json (CI made the same swap)
         try {
             runTauriCli(executable)
         } catch (e: Exception) {

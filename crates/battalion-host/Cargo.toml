@@ -20,24 +20,64 @@ libloading = "0.7"
 ed25519-dalek = "2"
 blake2 = "0.10"
 getrandom = "0.2"
+# PQ-SIG-1: ML-DSA-65 (FIPS 204) for the dual-signature check of packages and OS updates. RustCrypto, pure Rust, no
+# default features (no RNG, no pkcs8: verification needs neither; tests sign with a throwaway key from a seed).
+ml-dsa = { version = "0.1.2", default-features = false }
 # CRUD-6: bos-pack bake reads the patterns of packages/crud/collection.schema.json.
 regex = "1"
+# PCREPO-1: "My apps" served to paired phones over TLS 1.3 with a pinned self-signed P-256 certificate. PCREPO-4's "Your
+# PC" source pins the PC's certificate with the same rustls (TLS 1.3 only); `tls12` as PCREPO-4 had it.
+# PQ-TLS-1: the provider is picked in src/tls.rs: aws-lc-rs with the hybrid X25519MLKEM768 under the `pq-tls` feature,
+# `ring` (always compiled, ureq needs it) as the off switch.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+# PQ-TLS-1: the roots of src/tls.rs's web config, the same bundle ureq's default config uses.
+webpki-roots = "0.26"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+# SVC-APP-2: the OS keystore (keyvault.rs) and the loopback server of the OS capabilities an app's process part calls (caps.rs).
+battalion-keystore = { path = "../battalion-keystore" }
+zeroize = "1"
+# UR-7: the `password` sign-in provider (auth.rs): argon2id PHC hashes, the same vetted RustCrypto crate the keystore uses.
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
+tiny_http = "0.12"
+# OS-GAP-NET-1: the origin of a url an app asks for (net.rs); already in the tree through ureq.
+url = "2"
+# OS-MODULES-1: the wasm runtime of a module (src/modules/wasm.rs), feature `wasm`. Runtime + Cranelift JIT on desktop; the Android
+# spike (Pulley interpreter / .cwasm) is a later target config. Apache-2.0 with the LLVM exception.
+wasmtime = { version = "50", default-features = false, features = ["runtime", "cranelift", "std"], optional = true }
 
 [features]
+default = ["pq-tls"]
+# PQ-TLS-1: every rustls config on aws-lc-rs, offering and preferring the hybrid X25519MLKEM768 (classic groups still
+# offered). aws-lc-sys builds from C (cc; prebuilt NASM objects on Windows). Off = ring, classic groups only.
+pq-tls = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 # BOS-31 developer mode: an app from a folder, live reload. Never in a release build.
 dev = []
+# OS-MODULES-1: load a module from a signed .wasm file (wasmtime). Off by default until the Android spike settles.
+wasm = ["dep:wasmtime"]
 # Tests only: BATTALION_KILL_AT=<journal step> ends the process at that step (a power cut).
 crash-points = []
 
 [dev-dependencies]
+wat = "1"
 battalion-host = { path = ".", features = ["crash-points"] }
 ed25519-dalek = "2"
 tempfile = "3"
 # FS-REMOTE-2: the roots tests run a real file service in process (127.0.0.1:0), no Docker.
 bos-fs-service = { path = "../../tools/fs-service" }
 tiny_http = "0.12"
+# PCREPO-4: the mock PC server in the tests (a self-signed certificate, TLS on loopback).
+rcgen = "0.13"
 blake2 = "0.10"
+
+# BOS-TERM-1: the OS terminal (terminal.rs): a pseudo terminal, ConPTY on Windows and openpty on Linux/macOS. Not on a phone.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+portable-pty = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 # FS-API-1: the final path (FS-API-2: + the recycle bin, SHFileOperationW) of an open handle (GetFinalPathNameByHandleW), the TOCTOU-safe root check.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
+# BOS-P0-1: the program of a pid and the process table (a stale OS tree is ended by its own exe path), stderr to the OS log.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
+
+[target.'cfg(unix)'.dependencies]
+# WEB-7 / UNIFY-5: statvfs for the disk of the home (diskspace.rs).
+libc = "0.2"

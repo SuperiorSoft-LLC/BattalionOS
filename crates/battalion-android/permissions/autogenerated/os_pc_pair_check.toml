@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-pc-pair-check"
+description = "Enables the os_pc_pair_check command without any pre-configured scope."
+commands.allow = ["os_pc_pair_check"]
+
+[[permission]]
+identifier = "deny-os-pc-pair-check"
+description = "Denies the os_pc_pair_check command without any pre-configured scope."
+commands.deny = ["os_pc_pair_check"]

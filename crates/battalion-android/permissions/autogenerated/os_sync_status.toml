@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-sync-status"
+description = "Enables the os_sync_status command without any pre-configured scope."
+commands.allow = ["os_sync_status"]
+
+[[permission]]
+identifier = "deny-os-sync-status"
+description = "Denies the os_sync_status command without any pre-configured scope."
+commands.deny = ["os_sync_status"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-sync-sheet"
+description = "Enables the os_sync_sheet command without any pre-configured scope."
+commands.allow = ["os_sync_sheet"]
+
+[[permission]]
+identifier = "deny-os-sync-sheet"
+description = "Denies the os_sync_sheet command without any pre-configured scope."
+commands.deny = ["os_sync_sheet"]

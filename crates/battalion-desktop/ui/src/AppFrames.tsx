@@ -8,11 +8,11 @@ import { ExternalLink } from "lucide-react";
 import { ChromeButton, WindowFrame } from "../kit/blocks/window-frame";
 import { Button } from "../kit";
 import { winTokens } from "../kit/lib/win-tokens";
-import { answer, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, openFileEventFor, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answer, postTarget, appActionEventFor, armoryBackend, armoryEventsFor, ARMORY_HOLDERS, closedFrames, eventFor, fsEventFor, keystoreEvents, networkEvents, openFileEventFor, sessionEvents, sourcesEvents, themeEvents, wakeEventsFor, winEventFor, slotReplies, type FrameBackend, type FrameEntry } from "./frames";
 import type { AppPage, OpenWithCandidate, Os } from "./os";
 import { errText } from "./os";
-import { areaOf, labelOf, mainOf, type Model } from "./store";
-import { NativeCalls, openOp, parseSlotEvent, send, slotChannel, slotLimit, SlotWindows, type SlotChannel } from "./slots";
+import { activeFill, areaOf, labelOf, mainOf, topDrawn, type Model } from "./store";
+import { NativeCalls, openOp, parseSlotEvent, send, slotChannel, slotEndIsExit, slotLimit, SlotWindows, type SlotChannel } from "./slots";
 
 /** The query the shell adds to a page's url so the page knows it is shown inside the OS window (the frame is what the OS trusts, not this). */
 export const FRAME_FLAG = "bos-app";
@@ -33,6 +33,8 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
       data-app={id}
       className={`absolute inset-0 size-full border-0 bg-background ${active ? "" : "hidden"}`}
       allow="clipboard-read; clipboard-write"
+      // WEB-5: a sandbox page (bos-server without per-app origins) runs with an opaque origin: scripts and forms, nothing else.
+      sandbox={page.sandbox}
       onLoad={() => onWindow(id, ref.current?.contentWindow ?? null)}
     />
   );
@@ -41,7 +43,7 @@ function Frame({ id, page, reload, active, onWindow }: { id: string; page: AppPa
 /** OPEN-WITH-1: the shell's chooser: the app the person picked and whether to always use it, or null when cancelled. */
 export type ChooseOpenWith = (req: { path: string; ext: string; choose: OpenWithCandidate[] }) => Promise<{ appId: string; always: boolean } | null>;
 
-export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots }: { /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
+export function AppFrames({ armoryShell, armoryRouteN = 0, armoryNotices, m, os, close, ended, exited, onSlotLimit, minimize, retry, notify, slots: given, winChanged, chooseOpenWith, mainSlots, onCallFailed }: { /** ARMORY-PC-1: the Armory calls the shell answers itself (routes, Scan QR, PC notices, the package picker). */ armoryShell?: (id: string, cmd: string, args: Record<string, unknown>) => Promise<unknown>; /** ARMORY-PC-1: grows each time a route waits for the Armory app: its page hears `os_armory_route`. */ armoryRouteN?: number; /** ARMORY-PC-1: the PC notices state (PUSH-1); each change is told to the Armory app as `os_armory_pc_notices`. */ armoryNotices?: unknown; /** PHONE-UPDATE-SAFE-1: a page's call was answered with an error (the shell watches the Armory app's). */ onCallFailed?: (id: string, cmd: string, error: string) => void; /** WINDOW-MODEL-1: the slot of each windowed main window (by wid), given by the float layer. */ mainSlots?: Record<string, HTMLElement | null>; chooseOpenWith?: ChooseOpenWith; winChanged?: (id: string) => void; m: Model; os: Os; close: (id: string) => void; ended?: (id: string) => void; /** PHONE-TASKS-1: the app's slot was swiped away in Recents: close it and stop the app. */ exited?: (id: string) => void; onSlotLimit?: (l: { inUse: number; max: number }) => void; minimize: (id: string) => void; retry: (id: string) => void; notify?: (text: string) => void; slots?: SlotChannel | null }) {
   // AND-3: on Android every app's page runs in its own process slot (the host's channel); everywhere else in a frame here.
   const slots = useMemo(() => (given === undefined ? slotChannel() : given), [given]);
   const slotWin = useRef(new SlotWindows());
@@ -57,7 +59,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
   const onWindow = useCallback((id: string, w: Window | null) => {
     windows.current[id] = w;
     const origin = pagesRef.current[id]?.origin;
-    if (w && origin) for (const r of themeEvents([{ id, origin, window: w }], winTokens(osDark()))) (r.to as Window).postMessage(r.message, r.origin);
+    if (w && origin) for (const r of themeEvents([{ id, origin, window: w }], winTokens(osDark()))) (r.to as Window).postMessage(r.message, postTarget(r.origin));
   }, []);
 
   // The page of every view: fetched when the view opens, and again when the app's version changes (an update).
@@ -154,12 +156,17 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     // BOS-NOTIFY-1: on the desktop the host shows a Windows toast for the app.
     notify: (id, title, text, extra) => (phone ? phone(id, "os_notify", { title, text }).then(() => undefined) : os.frameNotify(id, { title, ...(text !== undefined ? { text } : {}), ...extra })),
     scanCode: (id) => (phone ? (phone(id, "os_scan_code", {}) as Promise<string | null>) : notOnDesktop()),
+    // PHONE-1: a call is placed by the phone after its own confirm sheet; the desktop has no phoneCall ("calls are only on the phone").
+    phoneCall: phone ? (id, args) => phone(id, "os_phone_call", args) : undefined,
     // WM-2: the window calls are served by the desktop host's window manager (not on a phone yet).
     // WM-3: after a page's window call (open and set send no event) the shell reads that app's windows again for the taskbar.
     win: (id, cmd, args) => (phone ? notOnDesktop() : os.frameWin(id, cmd, args).then((r) => { if (cmd !== "os_win_list") winChanged?.(id); return r; })),
-    // FS-API-1: the file calls under the OS root (desktop; a phone has none yet).
-    fs: phone ? undefined : (id, cmd, args) => os.frameFs(id, cmd, args),
+    // FS-API-1: the file calls under the OS root. COLL-SYNC-6: on a phone the host serves only the app's declared Collections/<slug>/ (and
+    // answers "not available" to an app that declares none), so the same call is routed there.
+    fs: (id, cmd, args) => os.frameFs(id, cmd, args),
     store: os.frameStore ? (id, cmd, args) => os.frameStore!(id, cmd, args) : undefined,
+    // OS-GAP-NET-1: keystore.*, net.*, schedule.* for the page; on a phone too (PHONE-PICKER-BUG-1 add-on: the phone OS answers os_frame_cap).
+    cap: os.frameCap ? (id, cmd, args) => os.frameCap!(id, cmd, args) : undefined,
     // OPEN-WITH-1: the host picks the app (named, or the remembered default); otherwise the person chooses here.
     openWith:
       phone || !os.frameOpenWith
@@ -171,10 +178,15 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
             return pick ? os.openWithPick!(r.path, pick.appId, pick.always) : { opened: null, path: r.path };
           },
     openFileTake: os.frameOpenFileTake ? (id) => os.frameOpenFileTake!(id) : undefined,
-    // BOS-ARMORY-APP-1: the Armory app's calls (desktop; the phone keeps its Armory panel for now).
-    armory: phone || !os.frameArmory ? undefined : (id, cmd, args) => os.frameArmory!(id, cmd, args),
+    actionTake: os.frameActionTake ? (id) => os.frameActionTake!(id) : undefined,
+    actionDone: os.frameActionDone ? (id, args) => os.frameActionDone!(id, args) : undefined,
+    // BOS-ARMORY-APP-1: the Armory app's calls. PHONE-ARMORY-2: on the phone too (its host serves os_frame_armory since
+    // PHONE-ARMORY-1); without them the Armory app's catalog call failed and the app showed "Offline".
+    armory: armoryBackend(os),
+    armoryShell,
     // On a phone the host words the refusal of a call a page may not make (process.spawn: never on a phone).
     refusal: slots ? (id, cmd) => os.framePhoneCall(id, cmd).then(() => undefined) : undefined,
+    failed: onCallFailed,
   };
   const backendRef = useRef(backend);
   backendRef.current = backend;
@@ -253,6 +265,11 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
           slotWin.current.drop(ev.id);
           if (shownSlot.current === ev.id) shownSlot.current = null;
           slotViews.current = slotViews.current.filter((v) => v !== ev.id);
+          // PHONE-TASKS-1: swiped away in Recents = closed (it leaves the taskbar, the app stops); any other end stays as ended.
+          if (slotEndIsExit(ev)) {
+            (exited ?? close)(ev.id);
+            break;
+          }
           (ended ?? close)(ev.id);
           notifyRef.current?.(ev.text);
           break;
@@ -264,14 +281,14 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
     };
     send(slots, { op: "hello" });
     return () => void (slots.onmessage = null);
-  }, [slots, close, minimize, ended]);
+  }, [slots, close, minimize, ended, exited]);
 
   useEffect(() => {
     if (slots) return;
     const on = (ev: MessageEvent) => {
       const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
       void answer(frames, { source: ev.source, origin: ev.origin, data: ev.data }, backendRef.current).then((r) => {
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       });
     };
     window.addEventListener("message", on);
@@ -287,12 +304,72 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
       for (const r of themeEvents(frames, winTokens(dark))) {
         if (slots) send(slots, { op: "reply", id: r.id, message: r.message });
-        else (r.to as Window).postMessage(r.message, r.origin);
+        else (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }
     });
     ob.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => ob.disconnect();
   }, [slots]);
+  // SVC-APP-2: the OS session locked or unlocked: every app page hears `os_session` (its process part hears the `session` event).
+  useEffect(
+    () =>
+      os.onSession?.((locked) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        for (const r of sessionEvents(frames, locked)) {
+          if (slots) {
+            const owner = frames.find((f) => f.window === r.to);
+            if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+          } else (r.to as Window).postMessage(r.message, postTarget(r.origin));
+        }
+      }),
+    [os, slots],
+  );
+
+  // SOURCES-LIVE-1: where apps come from changed (the OS noticed it by itself): every app page hears `os_sources_changed`, its
+  // process part the `sources` event. One generic event; no app is special.
+  useEffect(
+    () =>
+      os.onSourcesChanged?.((change) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        for (const r of sourcesEvents(frames, change)) {
+          if (slots) {
+            const owner = frames.find((f) => f.window === r.to);
+            if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+          } else (r.to as Window).postMessage(r.message, postTarget(r.origin));
+        }
+      }),
+    [os, slots],
+  );
+
+  // OS-GAP-NET-1: an app's schedule is due (that app's frames only), and the network changed (every app frame).
+  useEffect(() => {
+    const post = (rs: { to: unknown; origin: string; message: Record<string, unknown> }[], frames: FrameEntry[]) => {
+      for (const r of rs) {
+        if (slots) {
+          const owner = frames.find((f) => f.window === r.to);
+          if (owner) send(slots, { op: "reply", id: owner.id, message: r.message });
+        } else (r.to as Window).postMessage(r.message, postTarget(r.origin));
+      }
+    };
+    const entries = (): FrameEntry[] => Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const offWake = os.onAppWake?.((e) => {
+      const f = entries();
+      post(wakeEventsFor(f, e), f);
+    }) ?? (() => {});
+    const offNet = os.onNetwork?.(() => {
+      const f = entries();
+      post(networkEvents(f), f);
+    }) ?? (() => {});
+    const offKs = os.keystore?.onChange((s) => {
+      const f = entries();
+      post(keystoreEvents(f, s), f);
+    }) ?? (() => {});
+    return () => {
+      offWake();
+      offNet();
+      offKs();
+    };
+  }, [os, slots]);
 
   // The sign-in window of an app (opened for its page by os_login_window_open) reports to THAT app's frame only.
   useEffect(
@@ -301,7 +378,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
         const r = e.closed ? eventFor(frames, e.id, "os_login_closed") : e.url ? eventFor(frames, e.id, "os_login_url", { url: e.url }) : null;
         if (r && slots) send(slots, { op: "reply", id: e.id, message: r.message });
-        else if (r) (r.to as Window).postMessage(r.message, r.origin);
+        else if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os, slots],
   );
@@ -312,7 +389,7 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       os.onFrameNotifyClick((e) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = eventFor(frames, e.id, "os_notify_click", { tag: e.tag ?? null, route: e.route ?? null });
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os],
   );
@@ -322,21 +399,45 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
   useEffect(
     () =>
       os.onArmoryEvent?.((event, payload) => {
-        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
-        for (const r of armoryEventsFor(frames, ARMORY_HOLDERS, event, payload)) (r.to as Window).postMessage(r.message, r.origin);
+        // PHONE-ARMORY-2: on a phone the Armory app's page is in a slot; its events go there.
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+        const rs = armoryEventsFor(frames, ARMORY_HOLDERS, event, payload);
+        if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
+        else for (const r of rs) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
-    [os],
+    [os, slots],
   );
+
+  // ARMORY-PC-1: a route waits for the Armory app: its page (once it made an Armory call) is told to take it. A page that opens
+  // later takes it at its start.
+  useEffect(() => {
+    if (!armoryRouteN) return;
+    const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const rs = armoryEventsFor(frames, ARMORY_HOLDERS, "os_armory_route", { n: armoryRouteN });
+    if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
+    else for (const r of rs) (r.to as Window).postMessage(r.message, postTarget(r.origin));
+  }, [armoryRouteN, slots]);
+  useEffect(() => {
+    if (armoryNotices == null) return;
+    const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
+    const rs = armoryEventsFor(frames, ARMORY_HOLDERS, "os_armory_pc_notices", { state: armoryNotices });
+    if (slots) for (const r of slotReplies(frames, rs)) send(slots, { op: "reply", id: r.id, message: r.message });
+    else for (const r of rs) (r.to as Window).postMessage(r.message, postTarget(r.origin));
+  }, [armoryNotices, slots]);
 
   // FS-API-1: a watched path under the OS root changed: told to THAT app's frame only.
   useEffect(
     () =>
       os.onFrameFsChanged((payload) => {
-        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
+        // 216582d4: on a phone the app runs in its slot (no frame window here), so the change goes to its slot, as the armory
+        // events above do; before, it was dropped and a sync round's records showed only after the app was reopened.
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: slots ? slotWin.current.token(id) : (windows.current[id] ?? null) }));
         const r = fsEventFor(frames, payload);
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (!r) return;
+        if (slots) for (const x of slotReplies(frames, [r])) send(slots, { op: "reply", id: x.id, message: x.message });
+        else (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
-    [os],
+    [os, slots],
   );
 
   // OPEN-WITH-1: a file was handed to an app: told to THAT app's frame only (a frame not open yet takes it when its page loads).
@@ -345,7 +446,18 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
       os.onOpenFile?.((payload) => {
         const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
         const r = openFileEventFor(frames, payload);
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
+      }),
+    [os],
+  );
+
+  // CAL-AGENT-1: an action call waits for an app: told to THAT app's frame only (a frame not open yet takes it when its page loads).
+  useEffect(
+    () =>
+      os.onAppAction?.((payload) => {
+        const frames: FrameEntry[] = Object.entries(pagesRef.current).map(([id, p]) => ({ id, origin: p.origin, window: windows.current[id] ?? null }));
+        const r = appActionEventFor(frames, payload);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os],
   );
@@ -358,13 +470,31 @@ export function AppFrames({ m, os, close, ended, onSlotLimit, minimize, retry, n
         const r = winEventFor(frames, payload);
         const id = (payload as { id?: string }).id;
         if (r && slots && id) send(slots, { op: "reply", id, message: r.message });
-        else if (r) (r.to as Window).postMessage(r.message, r.origin);
+        else if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       }),
     [os, slots],
   );
 
+  // OS-WINDOWS-1: the fill area is drawn at its main window's z, in the one stacking context it shares with the floats (App's
+  // window-stack), so a fill app raised last is in front of Blog and the other floats. A press on its own chrome raises it here; a
+  // click into its frame is seen by App (frameFocus.ts).
+  const fill = !slots ? activeFill(m) : undefined;
+  const covered = fill?.kind === "fill" && topDrawn(m) !== fill.wid;
+  const areaRef = useRef<HTMLDivElement>(null);
+  const raise = (e: { target: EventTarget | null }) => {
+    // A windowed view is portaled into its float: its events bubble here through React, but it is not the fill area.
+    if (!covered || !fill || !(e.target instanceof Node) || !areaRef.current?.contains(e.target)) return;
+    const call = os.shellWin ? os.shellWin(fill.app, "os_win_focus", { wid: fill.wid }) : os.frameWin(fill.app, "os_win_focus", { wid: fill.wid });
+    void call.then(() => winChanged?.(fill.app), () => {});
+  };
   return (
-    <div className={`absolute inset-0 z-[5] ${m.active ? "" : "pointer-events-none"}`} data-testid="app-area">
+    <div
+      ref={areaRef}
+      className={`absolute inset-0 ${m.active ? "pointer-events-auto" : "pointer-events-none"}`}
+      style={{ zIndex: fill?.z ?? 0 }}
+      onPointerDownCapture={raise}
+      data-testid="app-area"
+    >
       {m.views.map((id) => {
         const area = areaOf(m, id);
         const active = m.active === id;

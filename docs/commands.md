@@ -2,6 +2,17 @@
 
 Crate `battalion-desktop` (Tauri 2.12.6). Names below are frozen: later tickets may add, never rename.
 
+**Where the bodies live (WEB-1).** A command that needs no window has its body in the transport-neutral shell table,
+`battalion_host::shell` (`ShellApi::call(&ShellCtx { principal, label, transport }, cmd, args)`); its Tauri command is a one-line
+adapter (`shell_call`) and the access rules (`battalion_host::shell::access`, the `RIGHTS` table) run inside the body, so a
+server's gateway (WEB-2) gets the same checks. The rest need a native window, dialog, tray, the MSI updater or the page server
+and are listed with their reason in `crates/battalion-desktop/src/shell_lists.rs` (`DESKTOP_ONLY`); `tests/shell_table_guard.rs`
+fails when a command is in neither place, or in both. Names, arguments and answers are unchanged. **WEB-1B:** a body tells the
+windows what happened with a shell event (`ShellApi::emit` / `emit_to`, on the OS's one event log `ShellApi::events()`, never heard
+by an app); the desktop forwards each to its webviews through one listener (`src/shell_events.rs`), with the same name and payload
+the Tauri `emit` had. What a body does to the desktop's own windows, tray, Start menu or updater is a `ShellHooks` call. The event
+names below live in `battalion_host::shell::events` (`src/events.rs` re-exports them).
+
 ## Windows
 
 | Label | What | Webview data | Origin |
@@ -15,7 +26,10 @@ The window label is the caller's identity. It comes from the Tauri runtime, neve
 ## Windows (OS-WINDOW-1)
 
 The OS's window model (WM-1) and its calls (WM-2). WM-3 adds the taskbar items, WM-6 native windows.
-One `WindowManager` actor (`src/windows.rs`, a tokio task behind an mpsc) owns the window table; nothing else writes it.
+UNIFY-1: the window state and rules are the transport-neutral shell's (`battalion-host/src/shell/windows.rs`, `win_calls.rs`; the
+commands are shell table bodies, `win_cmds.rs`), so the desktop and `bos-server` run one code path; only the native OS window is
+the host's (`ShellHooks::win_native`). A desk (the window table and its saved geometry) is one person's: the desktop has one shared
+desk that follows the signed-in user, a server one desk per person. Nothing else writes the table.
 
 | Field | What |
 |---|---|
@@ -87,6 +101,15 @@ names only its own wids (`access::authorize_wid`): a wid of another app is refus
 | `os_win_set` | `wid`, `title?`, `icon?`, `badge?` (`{count?, text?}`, `null` clears), `attention?`, `bounds?` | nothing. `bounds` only for `inline` (the app moved it; the OS saves it) |
 | `os_win_list` | | the caller's own windows (`Window[]`, z order; native windows carry `memoryMb` where known) |
 
+OS-WINMODE-1 (`bos.window` 1.1, [apps/windows.md](apps/windows.md)): `os_win_open` also takes `presentation?` (`window`, `modal`,
+`sheet`, `fullscreen`, `overlay`), `edge?` (a sheet's: `bottom` default, `top`, `left`, `right`) and `parent?` (a wid of the same app,
+for a modal or sheet), and answers `presentation`. `os_win_set` takes `presentation?` and `edge?` to switch an open window; the app's
+frames then get `{change: "presentation", wid, presentation, edge?}`. Without `presentation` a window opens in the manifest's
+`ui.window.presentation`, else `window`; no device type chooses. A requested one must be in the app's `ui.window.presentations` (absent:
+`window` only) or is refused by name; one the device cannot draw (not `kind: "float"`, or a device without OS windows) is refused with
+the reason. `Window` rows carry `presentation`, `edge`, `parent` and `presentations` (the app's list) when
+they are not a plain window. `os_shell_win` serves `os_win_set` for the window's menu: `{wid, presentation, edge?}` and nothing else.
+
 The SDK (WM-5) wraps these calls: Rust types in `battalion-app-api::windows` (`WindowSpec`, `WindowKind`, `WindowState`, `SnapZone`,
 `WinEvent`; schema `schemas/window.schema.json`), and the TS `windows` client in the kit (`kit/lib/windows`, types generated from the
 schema): `osBackend` over these calls, `localBackend` (standalone Tauri, browser) with the same rules in the page, `localStorage`, `inline`
@@ -105,6 +128,7 @@ restore keeps its bounds). Floats close when their app stops. The frame in a flo
 | Command | Args | Result |
 |---|---|---|
 | `os_shell_win_bounds` | `id`, `wid`, `bounds` | `{state, bounds}`: the OS moved or resized float `wid` (clamped to the work area, state `normal`). Refused for any other kind. |
+| `os_shell_win_pop_in` | `id`, `wid` | WIN-POPIN-1: the `os_win_open` answer of the float that replaces popped-out native window `wid` (same key, route, title, saved size; a main window reopens from its manifest). The native window closes first; the app keeps running, its page reloads. Called by the shell or by that native window's own bar. A host with no OS windows answers `not_available`. |
 | `os_shell_win_pop_out` | `id`, `wid` | The `os_win_open` answer of a native window with the float's key, route, title and size; the float closes first. |
 
 A native window is a real OS window: it shows in the Windows taskbar and minimizes there; the BOS taskbar does not list it as minimized.
@@ -139,7 +163,7 @@ own entry (MIN-FLOAT-1).
 | Command | Args | Result |
 |---|---|---|
 | `os_shell_win_main` | `id` | The main window row of app `id`: opened from its `ui.window`, or the open one focused (a minimized one restored). Main only; as the OS, no `window` permission is asked. |
-| `os_shell_win` | `id`, `cmd`, `args?` | The OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws): `cmd` one of `os_win_close`, `os_win_minimize`, `os_win_restore`, `os_win_maximize`, `os_win_focus`, `os_win_snap`, `os_win_list`; same answers. Main only; no `window` permission of the app is asked. |
+| `os_shell_win` | `id`, `cmd`, `args?` | The OS's own window call on a window of app `id` (the taskbar and the chrome the shell draws): `cmd` one of `os_win_close`, `os_win_minimize`, `os_win_restore`, `os_win_maximize`, `os_win_focus`, `os_win_snap`, `os_win_list`; same answers. Main, and (BOS-WINCHROME-1) the OS bar of a native window `win-<app>-<n>` for its own window only (`os_win_minimize`, `os_win_maximize`, `os_win_restore`, `os_win_close`, `os_win_focus`); no `window` permission of the app is asked. |
 
 Icons: every OS window (the OS window, an app's `app-<id>` window, its native windows and its sign-in window) is built by one builder
 (`src/os_window.rs`) that sets its icon: the app's own `icon` from app.json (png or ico; another format falls back) for an app's
@@ -168,37 +192,79 @@ path leaves the folder (symlink, junction), checks the `Host` header (rebinding)
 
 `capabilities/main.json` (label `main`): every command. `capabilities/app.json` (label `app-*`, remote
 URL `http://127.0.0.1:*/*`): `os_window_info`, `os_app_status`, `os_app_health`, `os_close_app_window`, `os_badge`, `os_show_desktop`.
-`capabilities/login.json` (label `login`): `os_window_info`, `os_login_done`.
+`capabilities/login.json` (label `login`): `os_window_info`, `os_platform`, `os_login_done`, `os_login_users`, `os_login_submit`, `os_login_guest`.
 Every command checks the label again in Rust: an `app-a` window cannot act on app `b`.
 
 ## Commands (all `async`; blocking work runs on a blocking thread; errors are strings)
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_window_info` | | any | `{label, app, dev, platform, groupWindows}` (`app` is the id or null; `platform` is the host OS, e.g. `windows`, `android`: the shell's layout; `groupWindows` is `bos.taskbar.groupWindows`, os.json `{"taskbar": {"groupWindows": false}}`, default true: the taskbar groups an app's windows under its button) |
+| `os_window_info` | | any | `{label, app}` (`app` is the id or null). UNIFY-2: the platform fields moved to `os_platform` |
+| `os_platform` | | main, login | `{platform, features, dev, groupWindows}`, answered by the host for every client (a shell table command, so a server answers it over `/v1/ws` too; UNIFY-2). `platform` is the host OS (`windows`, `linux`, `macos`, `android`, `ios`) or `server`: the shell's layout (a server's browsers pick theirs from the user agent); `features` is the host kind's list (`battalion_host::shell::platform`: desktop `osUpdate tray openWith localRepos pcLink nativeDialogs nativeWindows terminal`, plus `osLock` on Windows (the OS session lock locks the keystore and the session; WEB-FIX-10), phone `osUpdate openWith pcLink`, server none), a screen hides what is absent; `dev` is true in a developer build; `groupWindows` is `bos.taskbar.groupWindows`, os.json `{"taskbar": {"groupWindows": false}}`, default true: the taskbar groups an app's windows under its button |
 | `os_main_inset` | | main | `{top, right, bottom, left}` (BOS-LAYOUT-1: logical px the maximized OS window's client area reaches past its monitor's work area; the shell pads itself by this so its taskbar stays on screen above the Windows taskbar; all 0 when not maximized. BOS-TASKBAR-GAP-1: measured on the client area, which tao already fits to the work area, so normally all 0; the outer rect's resize frame is not counted, it left a strip under the taskbar) |
-| `os_list_apps` | | main | `[{id, version, state, channel, name, icon, available, previous, manager}]` (`manager`, BOS-ARMORY-APP-1: the app holds `armory.manage`): `name` from the installed manifest; `icon` its icon file as a `data:` URL (null when there is none, it is over 256 KiB or it is not a png, svg, jpg, webp, gif or ico); `available` the newer version the last feed read offered, or null (no network at this call); `previous` the version a rollback goes back to, or null |
+| `os_list_apps` | | main | `[{id, version, state, channel, name, icon, available, previous, manager}]` (`manager`, BOS-ARMORY-APP-1: the app holds `armory.manage`): `name` from the installed manifest; `icon` its icon file as a `data:` URL (null when there is none, it is over 256 KiB or it is not a png, svg, jpg, webp, gif or ico); `available` the newer version the last feed read offered, or null (no network at this call); `previous` the version a rollback goes back to, or null. APP-COMPAT-1: `compat` of the installed version (`legacy` = it declares no `requires`/`engines`: show a muted "no compatibility info"), `needs` ("Needs bos.net 2.0.0": a newer version is offered that this OS cannot run; `available` is then null), `origin` (where the installed version came from). OS-CLI-ONLY-1: `toolOnly` = tools only, no window or process (no desktop icon, nothing to open) |
 | `os_app_status` | `id` | main, `app-<id>` | `{id, state, pid, url, paused, restarts, lastError}` |
 | `os_app_health` | `id` | main, `app-<id>` | health, as text |
 | `os_start_app` | `id` | main | status |
 | `os_stop_app` | `id` | main | status |
 | `os_open_app_window` | `id` | main | nothing. Opens the app **inside the BattalionOS window** (BOS-17): checks the app is installed and has a page, brings `main` to the front and emits `os://app-open` (the app id); the shell then fills its app area with the app's page in a frame. It opens no window of its own (the per-app window code stays for the pop out). The name is frozen |
 | `os_close_app_window` | `id` | main, `app-<id>` | nothing; the app process keeps running |
-| `os_catalog` | | main | `{apps:[{id, source, compatible, name, publisher, summary, icon, version}], rejected, sourceErrors, fromCache}`: `icon` only when the catalog gives a `data:image/` or `https:` URL; `version` is what the app's stable feed offers (null when the feed cannot be read) |
+| `os_catalog` | | main | `{apps:[{id, source, compatible, name, publisher, summary, icon, version}], rejected, sourceErrors, fromCache}`: `icon` only when the catalog gives a `data:image/` or `https:` URL; `version` is what the app's stable feed offers (null when the feed cannot be read). BOS-CATALOG-TOOLS-1: each app's `toolOnly` and `cli` `[{name, kind: "cli"\|"mcp"}]` for this device's package, from that feed (local repos too; null when the feed does not say). KEY-MISMATCH-UPDATE-1: `switches`, `{id: [{source, fromLocalRepo, channel, version, newer, sameKey, fingerprint, unavailable}]}`: for each installed app, the sources signed by another publisher key than the one pinned at install (never an update; `os_switch_app_source` after a confirm that shows `fingerprint`). APP-COMPAT-1: each app's `compat` `{status: "ok"\|"legacy"\|"needs", needs: [..]}` of the offered version (null when its feed cannot be read; offer install only when not `needs`); `localBuilds` `{id: [{source, version, newer, sameKey, trusted, fingerprint, compat, ...}]}` (each installed app's newer builds in a linked local repo, `os_update_app_local`); `origins` `{id: {origin: {kind: catalog\|local\|pc\|file, source, version, integrity: "sha256-<hex>", fingerprint}, release: {source, version, fingerprint} \| null}}`; `os` `{version, apis: [{api, version, oldest}]}` |
 | `os_local_repos` | | main | LOCAL-REPO-1: `{repos:[{name, path, registered}], label}`: the private local repos (folders under `<home>/local-repos/`, plus os.json `armory.localRepos`). `os_catalog` entries from them carry `fromLocalRepo: true` and `label` "Local, built on this machine" |
 | `os_local_repo_add` | `name` | main | `{name, path, registered}`; makes an empty repo folder |
 | `os_local_repo_rename` | `name`, `newName` | main | `{name, path, registered}`; a repo set in os.json is refused |
 | `os_local_repo_remove` | `name` | main | `{ok}`; deletes the repo folder (apps installed from it stay); a repo set in os.json is refused |
-| `os_local_repo_link` | `name`, `path`? | main | ARMORY-LOCAL-2: `{name, path, registered, linked}` or `{cancelled}`; lists a folder kept elsewhere (a local checkout with catalog.json, e.g. shaped like battalionOS-apps; channel and package urls may be relative paths) as a local repo. No `path`: the folder picker. Its entries keep their own publisher key; removing the repo removes only the link, never the folder |
-| `os_install_from_folder` | `path`?, `file`?, `allowUnsigned`?, `replaceCatalog`? | main | ARMORY-LOCAL-2 "Install from folder…": installs the app in a folder (app.json, or a .bosapp in it or its dist/) or a .bosapp file. No `path`: the picker (a file with `file`). Same package, manifest and pages-only checks as a catalog install; a present signature must verify. `{ok, id, version, from, signing}`, `{cancelled}`, or `{confirm: "unsigned"\|"replacesCatalog", message, path}`: call again with that `path` and the flag once the person agreed. `os_list_apps` entries installed this way carry `local: {path, signing}` |
+| `os_local_repo_link` | `name`, `path`? | main | ARMORY-LOCAL-2: `{name, path, registered, linked}` or `{cancelled}`; lists a folder kept elsewhere (a local checkout with catalog.json, e.g. shaped like battalionOS-apps; channel and package urls may be relative paths) as a local repo. No `path`: the folder picker. Its entries keep their own publisher key; removing the repo removes only the link, never the folder. UNIFY-4: over the network `path` is a folder in the caller's own Files |
+| `os_pc_repo_status` | | main | PCREPO-1: `{enabled, lan, port, listening?, error?, certPin?, publisherKey?, devices, pairCodeUntil?}`: sharing "My apps" with paired phones (HTTPS, port `pcRepo.port`, 18994). Off by default: nothing listens. `error` says why an enabled share is not listening (port in use) |
+| `os_pc_repo_set` | `enabled`, `lan`?, `localRepos`? | main | PCREPO-1: the status after the change. DEV-INSTALL-1: `localRepos` sets "Share my local repos with my phone" (off by default; the status carries `localRepos`): the PC's other local repos, linked ones included, are served too at `/v1/repos/<slug>/...`. On: binds `127.0.0.1`; `lan: true` binds every interface and accepts only loopback, private, link-local and Tailscale peers (`pcRepo.allowPeers`). The firewall is never changed. Saved in `<home>/pc-repo/share.json` |
+| `os_pc_repo_pair` | | main | PCREPO-2: `{payload, code, expiresAt, endpoints, certPin, publisherKey, name}`; `payload` is the QR text, short since PCREPO-8: `battalion://pair?v=2&e=<host[:port]>,..&c=<cert pin, base64url>&k=<code>` (port left out when 18994; no name or key, the phone reads both from `/v1/hello` over the pinned TLS; well under 150 characters). Shown with medium error correction and a 4-module quiet zone. The code is one-time (spent by the first attempt) and lives `pcRepo.pairCodeTtlMs` (10 min). Refused while sharing is off |
+| `os_pc_repo_pair_cancel` | | main | PCREPO-2: `{ok}`; drops the live pairing code (the dialog closed) |
+| `os_pc_repo_devices` | | main | PCREPO-2: `{devices: [{id, name, pairedAt, lastSeen?}]}`, the paired phones (only `sha256(secret)` is stored) |
+| `os_pc_repo_revoke` | `deviceId` | main | PCREPO-2: `{removed}`; the device is deleted, its open connections closed, and its next request refused (401) |
+| `os_pc_repo_reset` | | main | PCREPO-2 "Reset phone sharing": the status; every device is removed and the TLS certificate re-made (new `certPin`), so every phone pairs again. The publisher key is untouched |
+| `os_pc_repo_notices` | `enabled` | main | PUSH-1: the status after the change (`notices`, `queuedNotices`); "Send notifications to my phone" (share.json `notices`, on by default). On, while sharing is on, every paired phone gets its own copy of: each desktop `os_notify` (route `app:<id>[#route]`), "New from your PC" when My apps gains an app or a version (route `pc:<appId>`, looked at every `pcRepo.noticeScanMs`), and the test. The phone fetches them over pinned TLS (`GET /v1/notices`, `POST /v1/notices/ack {ids}`), in the background even while BattalionOS is closed. Each phone keeps at most `pcRepo.noticesPerDevice`; an unfetched notice goes after `pcRepo.noticeTtlMs`; a revoke or reset drops them |
+| `os_pc_repo_test_notice` | | main | PUSH-1 "Send a test to your phone": `{phones}`, how many paired phones will get it; refused in a plain sentence when sharing or the notices switch is off, or no phone is paired |
+| `os_pc_collection_requests` | | main | COLL-SYNC-4: the paired phones' requests to sync a collection, waiting for Allow / Decline: `[{rid, deviceId, deviceName, slug, title, appId, records, at, prompt}]`, `prompt` = "<device> wants to sync your <title> (N records)". A phone asks with `POST /v1/collections/request {slug, appId}` (only a collection an installed app declares with `sync: true`); COLL-SYNC-12: `again: true` (the person asked again on the phone) turns an earlier decline into a new prompt, a plain request keeps the decline; the window comes forward on `os://collection-request {deviceId, slug}`. The same request goes to each phone whose "Approve app requests from this phone" is on, as a `collection.sync` request (`GET /v1/approvals`, signed fields: `appId` the app, `version` the slug, `sha256` a binding of device and slug) answered with its signed decision; first answer wins and `os://collection-answered {deviceId, slug, state, by}` closes the prompt. Consent lives in `<home>/sync/consent.json` per device and collection; the first allow turns share.json `collections` ("Sync app data with my phone") on |
+| `os_pc_collection_answer` | `deviceId`, `slug`, `allow` | main | COLL-SYNC-4: `{state}` (`granted` or `declined`); the person's click on a sync prompt, refused when nothing is pending (answered on a phone already). A granted collection is served at `/v1/collections/<slug>/{changes,heads,definition,push,keep,resolve}` to that device only, behind the pairing bearer; anything not granted answers `404`. Revoke drops every consent of that device; no record is ever deleted |
+| `os_pc_repo_device_approve` | `deviceId`, `enabled`, `kind?` | main | REMOTE-APPROVE-1 "Approve installs from this phone" for one paired phone (OS-APPROVE-REMOTE-1: on by default, also for a phone paired before, until the owner turns it off), or with `kind: "requests"` OS-APPROVE-REMOTE-1's "Approve app requests from this phone" (on by default, also for a phone paired before: agents' app actions, Services plans, capability grants, any later kind; os.json `pcRepo.remoteApprovals: false` turns every phone approval off): `{devices}` (each with `approveInstalls`, `approveRequests`, `hasKey`). On, every personal app prompt is also offered to that phone (`GET /v1/approvals`, a `pc.approval` notice with route `approve:<rid>`); the phone answers with a decision signed by its own device key (`POST /v1/approvals/answer`), which the PC checks (paired, switch on, key registered at pairing or by `POST /v1/approvals/key`, signature, request pending, app/version/package sha256 match, inside `pcRepo.approvalWindowMs`, nonce new) before it installs exactly as its own Install does. First answer wins; the other side's prompt closes (`os://personal-answered {rid, id, state, by, message}` on the PC, a `pc.approvalClosed` notice on the phones). Off, or a revoke, rejects that phone's answers not yet acted on |
+| `os_pc_repo_approvals` | | main | REMOTE-APPROVE-1: `{pending: [request], audit: [{at, rid, appId, version, decision, by: "phone"\|"pc", deviceId, deviceName, outcome, detail?}]}`: the requests waiting for a phone and the newest 50 lines of `<home>/pc-repo/approvals-audit.jsonl` (offered, accepted, installed, handed, declined, failed, expired, refused:<why>, dropped:<why>) |
+| `os_pc_approvals` | | main | REMOTE-APPROVE-1 (phone): `{enabled: [pcId], requests: [{pc, pcName, rid, appId, name, agent, version, kind, from?, permissions, addedPermissions, removedPermissions, sha256, at, expiresAt, title?, args?, plan?, planError?, planPending?}]}`: each paired PC's requests for this phone, of the kinds whose switch is on, unexpired (a new app lists its permissions; an update only the difference; OS-APPROVE-REMOTE-1 `kind` `action` / `grant`: `version` is the action or capability, `args` the exact arguments, `plan` the app's plan, `sha256` their hash). Registers the phone's key with a PC that has the switch on and no key yet |
+| `os_pc_approval_answer` | `pc`, `rid`, `approve` | main | REMOTE-APPROVE-1 (phone): the Approve / Decline tap. Reads the request again from the PC, hashes the shown arguments again (an action or grant whose arguments do not match its hash is not signed), signs `{rid, appId, version, sha256, decision, at, nonce}` with the phone's own OS device key (the phone never holds a key of the PC's) and sends it over the pinned TLS: `{state: "sent", approve, name, pcName}`, or the PC's refusal in one sentence |
+| `os_pc_sources` | | main | PCREPO-4: `{sources:[{id, name, source, online, unpaired, lastSeenMs, error, stale}], autoUpdate, pollMinutes, developerInstalls}`: the paired PCs ("Your PC") as last seen, no network. `os_catalog` carries the same per PC in `pc` (with `stale`: the last saved list is shown) and marks their entries `fromPc: true`; DEV-INSTALL-1: a test app from one of the PC's local repos also carries `testKey`, the fingerprint of its own publisher key |
+| `os_pc_pair_check` | `payload` | main | PCREPO-5: the same checks as `os_pc_pair` on an untrusted `battalion://pair` text (v=2 short or v=1 long; a deep link or a scanned QR), without contacting the PC: `{name, endpoints}` for the confirm. Nothing pairs; a bad payload is refused with the reason |
+| `os_pc_pair` | `payload`, `deviceName`? | main | PCREPO-4: pairs with the PC of a `battalion://pair` text (the QR, pasted; v=2 short or v=1 long): TLS 1.3 pinned to the `cert`/`c` SHA-256 (nothing is sent to another certificate), then `POST /v1/pair` with the one-time code; for v=2 then `GET /v1/hello` over the same pinned TLS, whose `pub` is pinned. PCREPO-8 errors, one sentence each: `Code expired: click Pair a phone again on your PC` (code used or expired), `Can't reach your PC. On the PC, turn on Allow on my home network; on the go, check Tailscale is on`, `This isn't the PC that made the code` (another certificate). `{id, name, source}`. The source goes into os.json `armory.pcSources`; the device secret into `<home>/keys/pc-sources/<id>.secret`, never os.json. Its entries are listed only when signed by the paired `pub` key |
+| `os_pc_unpair` | `id` | main | PCREPO-4: `{ok}`; the source and its secret go; apps installed from it stay (pinned to the PC key) |
+| `os_pc_auto_update` | | main | PCREPO-4: with os.json `pcRepo.autoUpdate` on, updates the apps from a paired PC that have a newer version there: `{updated:[{id, ok, error}]}`. Off (the default): `{updated: []}`; the phone asks (Update) |
+| `os_developer_installs` | `on`? | main | DEV-INSTALL-1: "Developer installs" on this device (os.json `armory.developerInstalls`, off by default): `on` given sets it, then `{on}`. On: the test apps a paired PC shares from its local repos (signed by their own keys) are listed; each install confirms the key's fingerprint (`testKey`) first and pins it. Off: they are not listed and get no updates; installed ones stay |
+| `os_install_from_folder` | `path`?, `file`?, `allowUnsigned`?, `replaceCatalog`? | main | ARMORY-LOCAL-2 "Install from folder…": installs the app in a folder (app.json, or a .bosapp in it or its dist/) or a .bosapp file. No `path`: the picker (a file with `file`). Same package, manifest and pages-only checks as a catalog install; a present signature must verify. `{ok, id, version, from, signing}`, `{cancelled}`, or `{confirm: "unsigned"\|"replacesCatalog", message, path}`: call again with that `path` and the flag once the person agreed. `os_list_apps` entries installed this way carry `local: {path, signing}`. UNIFY-4: the picker is the host's (`ShellHooks::pick`); over the network `path` is a file or folder in the caller's own Files (an upload, WEB-6), checked there, and a `confirm` gives that path back |
 | `os_personal_requests` | | main | PERSONAL-APPS-1: the personal apps waiting for the person, `[{rid, id, name, version, builtVersion, agent, permissions, kind: "new"\|"update", from?, previousAgent?, summary?, icon?, sha256}]` (an agent's request read from `<home>/inbox/`, snapshot staged). See [apps/personal-apps.md](apps/personal-apps.md) |
 | `os_personal_answer` | `rid`, `approve` | main | PERSONAL-APPS-1: the person's Install (`approve: true`) or Decline on that prompt. Install signs the snapshot with this device's key, publishes it into the local repo "My apps" and installs it (or updates it) from there like any catalog app; Decline installs nothing. `{schema, rid, state: "approved"\|"declined", id, version?, from?, message}`; the agent reads the same answer from `<home>/inbox/<rid>.result.json`. The only way a personal app is installed. `os_list_apps` entries of personal apps carry `personal: {agent, repo}` |
+| `os_action_requests` | | main | CAL-AGENT-1: the write actions agents asked apps for, waiting for the person, `[{rid, id, name, icon?, action, title, write, agent, args}]` (`args` exactly as the agent sent them). See [apps/app-actions.md](apps/app-actions.md) |
+| `os_action_answer` | `rid`, `approve` | main | CAL-AGENT-1: the person's Allow (`approve: true`) or Decline on that prompt. Allow hands the call to the app (its view opens, its page is told); Decline means the app is never asked. `{schema, rid, state: "waiting"\|"declined", id, message}`; the agent reads the final answer from `<home>/inbox/<rid>.result.json`. The only way a write action runs |
 | `os_install_app` | `id`, `channel?` (default `stable`) | main | `{ok}` |
 | `os_open_login` | | main | nothing |
 | `os_login_done` | | login | nothing; closes the login window, emits `os://login-changed` |
+| `os_lock` | | main | UR-7: locks the BattalionOS session: the login window covers the desktop (cannot be closed) and every shell command is refused (`[locked]`) until a sign-in; apps keep running. Refused with login off. An OS lock (Win+L) does the same when login is on and `login.lockOnOsLock`; the OS unlocking does not unlock it. Emits `os://login-changed` `{locked: true}`. UNIFY-4: a shell table body (`ShellHooks::show_login` covers the shell). Over `/v1` it locks the calling browser session (the state of `POST /v1/lock`); with login off it is refused `[not_available]` |
+| `os_login_status` | | main | UR-7: `{enabled, locked, user, methods, providers, lockOnOsLock, minPasswordChars, guestEnabled}` (`etc/users.json` `login`; `methods` = the signed-in person's sign-in methods that are set up). Never a secret |
+| `os_login_set` | `enabled` | main, `os.login` | UR-7: turns login on or off (`etc/users.json` `login.enabled`, off by default). On is refused until the owner has a sign-in method, and on a home never migrated. `{enabled}`. With login on, each start opens the login window locked |
+| `os_users_list` | - | main, `os.users.manage` | UR-8A: everyone in `etc/users.json`, owner first: `[{id, name, role, hasPassword}]`. Never a secret |
+| `os_users_add` | `id`, `name`, `role` | main, `os.users.manage` | UR-8A: adds a person (`id` a valid slug, not taken; `name` 1 to 64 characters; `role` a role of `etc/roles.json`, never `owner`). Refused on a home never migrated. `{id, name, role, hasPassword}` |
+| `os_users_remove` | `id`, `wipe?` | main, `os.users.manage` | UR-8A: removes the record and their sign-in secrets. Their `users/<id>/` data is kept unless `wipe` is true. Never the owner, never yourself, never the last person holding `os.users.manage` |
+| `os_users_set_role` | `id`, `role` | main, `os.users.manage` | UR-8A: another role for a person. The owner's role is fixed and `owner` is not assignable; the last holder of `os.users.manage` cannot lose it |
+| `os_users_password_set` | `id`, `password` | main, `os.users.manage` | UR-FIX-1: an owner or admin sets or resets another person's password (argon2id through the password provider, `login.minPasswordChars` applies). Only the owner sets the owner's; a guest has none. Never logs or returns the secret. |
+| `os_login_guest` | none | login | UR-FIX-1: the Guest button: signs the guest in with no password. Only while `login.guestEnabled` is on and only on a local transport (the same rule as `auto`); the one `guest` record is made on first use. The guest's `users/<id>/` is wiped when another person signs in over them. `{user}`. UNIFY-4: never on a phone (refused as guest sign-in off, Q2), never over the network |
+| `os_guest_set` | `enabled` | main, `os.users.manage` | UR-8A: `login.guestEnabled`. `{guestEnabled}`. A guest's `users/<id>/` tree is wiped when they sign out (a sign-in of another person at the login window); the record stays |
+| `os_users_backups_list` | - | main, `os.users.manage` | UR-8B: the UR-2 migration backups under `backup/`, newest first: `[{name, timestamp, size}]` (`name` = `user-migration-<ms>`, `timestamp` ms, `size` bytes). Other folders are not listed |
+| `os_users_backup_delete` | `name` | main, `os.users.manage` | UR-8B: deletes one backup folder. Only `user-migration-<digits>` directly under `backup/`; a path, `..`, a link, a file or any other name is refused. Nothing deletes a backup by itself |
+| `os_login_password_set` | `password`, `current?` | main | UR-7: sets the signed-in person's own password (argon2id in `keys/auth/<uid>/password`, never in `users.json`); `current` must match when they already have one. Shorter than `login.minPasswordChars` (default 8) is refused |
+| `os_login_users` | | login | UR-7: `{enabled, locked, current, users: [{id, name, methods}]}` for the login page (guests only with `login.guestEnabled`). Never a secret. UNIFY-4: this device's sign-in screen only: over the network refused `[not_available]` (sign in at `POST /v1/login`; the list is never sent). No guests on a phone |
+| `os_login_submit` | `user`, `password` | login | UR-7: signs `user` in with the `password` provider. Success unlocks the session, switches to that person when it is another one (`login.stopAppsOnSwitch` decides the previous person's apps), emits `os://login-changed` `{user, locked: false}`, closes the window, `{user}`. Failure: "the password did not match", nothing changes. Recovery: `bos-app users reset-login <uid>` turns login off. UNIFY-4: this device's sign-in screen only (over the network: `POST /v1/login`) |
 
 | `os_update_app` | `id`, `now?` | main | `{id, from, to}`, or `{id, notReady: true, version, reason, etaMs}` when the running app did not get ready within `armory.prepareWaitMs` (UPDATE-LIVE-1: the new version is staged first, the app is asked to get ready and the update applies by itself once it is; `now: true` = "Update now", the app checkpoints at once). Refused: up to date, bad signature, other key. Stops and starts only this app; emits `os://app-updated` when it is done |
 | `os_set_app_channel` | `id`, `channel` | main | nothing. Moves an installed app to another channel its catalog entry lists (refused: not installed, or a channel the entry does not list). Installs nothing: only the app's channel is saved, then the channel's feed is read (a channel with no feed is no offer, not an error). An update from there still refuses a version not newer than the installed one |
+| `os_switch_app_source` | `id`, `source`, `fingerprint` | main | `{id, from, to}` (KEY-MISMATCH-UPDATE-1). Installs the version `source` offers in place of the installed one and pins that source's publisher key: "Test version X from <source>" (an `os_catalog` `switches` offer) and the way back to the release. `fingerprint` is the key fingerprint the person confirmed; another one is refused with the real one and changes nothing. Newer or older both go; the same version, or a lower state schema, is refused. The app's data is kept; a failed start rolls back to the installed version under its old key. An update (`os_update_app`) only ever comes from a source signed by the pinned key |
+| `os_update_app_local` | `id`, `source`, `fingerprint?` | main | `{id, from, to}`, or `{id, confirm: "trustsSource", source, fingerprint, keeps, message}` (APP-COMPAT-1). "Update x (local build: <repo>)": installs the newer version local repo `source` (an `os_catalog` `localBuilds` offer) offers, in place; data and permissions kept. A build signed by another key than the app's needs the repo trusted once as a developer source: without trust the answer is the confirm (that key's `fingerprint`, the privileged permissions the app `keeps`) and nothing changes; called again with `fingerprint`, the repo is trusted from then on (`<home>/armory-trust.json`) and later builds apply with no confirm. An incompatible build is refused before any download. The origin becomes the repo; the release it replaced is kept for `os_app_back_to_release`. A local repo has no channels |
+| `os_app_back_to_release` | `id` | main | `{id, from, to}` (APP-COMPAT-1). The app runs a local build: installs the version its release source (`os_catalog` `origins[id].release`) offers again, newer or older, under the release's key (no confirm: it was the app's key before); data and permissions kept |
 | `os_update_later` | `id` | main | `{id, pending}`: "Later". The app is told to carry on; the version applies by itself at the app's next `os_start_app` or the next moment it is idle (checked every `armory.pendingCheckMs`) |
 | `os_rollback_app` | `id` | main | `{id, from, to}`; refused when there is no previous version or the state schema changed |
 | `os_remove_app` | `id` | main | `{ok}`; closes the app's window, stops it, deletes its versions; its state folder stays |
@@ -264,13 +330,14 @@ the permission's name. Nothing else is added: files and the clipboard are the fr
 
 | Page message `cmd` | Args | Permission | Result |
 |---|---|---|---|
-| `os_pick_folder` | `title?` | `files.user` | the chosen folder path, or null when cancelled |
+| `os_pick_folder` | `title?` | `files.user` | the chosen folder path, or null when cancelled. The app-api client waits as long as the dialog is open (no call timeout, like `os_pick_file` and `os_phone_call`; OS-LOCAL-CHANNEL-2) |
 | `os_pick_file` | `title?` | `files.user` | the chosen file path, or null when cancelled |
 | `os_open_external` | `url` | `network` | nothing; opens the system browser. Only `http`, `https` and `mailto` (no spaces or control characters, up to 2048 bytes); any other is refused |
 | `os_login_window_open` | `url` | `login.window` | nothing; the OS opens a window (no capability, its own data folder `webview/<id>-login`) showing `url` (`http`/`https` only). A second call replaces it |
 | `os_login_window_close` | | `login.window` | nothing; closes it (none open is not an error) |
-| `os_notify` | `title`, `text?` (or `body?`), `tag?`, `route?` | `notifications` | nothing; a notice for the app. Phone: on the app's own channel (AND-4). Desktop (BOS-NOTIFY-1): a Windows toast naming the app, shown without taking the focus; a repeat with the same `tag` replaces the shown one; at most 10 a minute per app. A click restores BattalionOS, brings the app forward and sends its frame `{bos: 1, event: "os_notify_click", tag, route}`. `title` up to 80 characters, `text` up to 400, `tag` up to 64 of `A-Za-z0-9_.:-`, `route` up to 512 |
+| `os_notify` | `title`, `text?` (or `body?`), `tag?`, `route?` | `notifications` | nothing; a notice for the app. Phone: on the app's own channel (AND-4). Desktop (OS-NOTIFY-1): a notice inside BattalionOS naming the app (a toast on its desktop and a row in the tray list), never a host OS toast (PUSH-1: also queued for the paired phones while "Send notifications to my phone" is on, `os_pc_repo_notices`); a repeat with the same `tag` replaces the shown one; at most 10 a minute per app. A click restores BattalionOS, brings the app forward and sends its frame `{bos: 1, event: "os_notify_click", tag, route}`. `title` up to 80 characters, `text` up to 400, `tag` up to 64 of `A-Za-z0-9_.:-`, `route` up to 512 |
 | `os_scan_code` | | `scan.code` | the text of the QR code the OS scanned, or null when cancelled (AND-4, phone only); the page never gets the camera |
+| `os_phone_call` | `number`, `label?`, `onBehalfOf?` | `phone.call` | `{placed, how: "call" \| "dialer" \| "cancelled"}` (PHONE-1, phone only). The OS shows its own confirm sheet first, always: "<app> (for <onBehalfOf>) wants to call <label> (<number>)", Call / Cancel. `number`: an optional leading `+` and 3 to 15 digits; spaces and `-.()/` and a `tel:` prefix are dropped; letters, `*`, `#`, `,`, `;` are refused (`bad_args`). `label` and `onBehalfOf` up to 60 characters; any other argument is dropped. Desktop: refused, "calls are only on the phone" (`not_available`) |
 
 The shell serves them with these commands (the app id is the frame's). WINDOW-MODEL-2: a native window `win-<id>-<n>` (a pop-out,
 or an app opened in its own window) serves its frame with the same commands for its own app `id` only (`access::authorize_frame`),
@@ -280,17 +347,24 @@ native window an `os_open_with` that needs the person's choice opens nothing (`{
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_frame_pick_folder` | `id`, `title?` | main, `win-<id>-<n>` | path or null |
-| `os_frame_pick_file` | `id`, `title?` | main, `win-<id>-<n>` | path or null |
-| `os_frame_open_external` | `id`, `url` | main, `win-<id>-<n>` | nothing |
+| `os_frame_pick_folder` | `id`, `title?` | main, `win-<id>-<n>` | path or null. UNIFY-4: a shell table body; the picker is the host's (`ShellHooks::pick`): a server answers `[client_picks]` (the browser's in-app picker), a phone `[not_available]` (no general folder pick) |
+| `os_frame_pick_file` | `id`, `title?` | main, `win-<id>-<n>` | path or null (a phone: the system picker's file, which may be a `content://` URI). UNIFY-4: a server answers `[client_picks]` |
+| `os_frame_open_external` | `id`, `url` | main, `win-<id>-<n>` | null when the host opened it (desktop, phone); UNIFY-4: a server answers `{client_opens: url}` and the browser opens it |
 | `os_frame_login_open` | `id`, `url` | main, `win-<id>-<n>` | nothing |
 | `os_frame_login_close` | `id` | main, `win-<id>-<n>` | nothing |
-| `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main, `win-<id>-<n>` | nothing; the desktop toast (BOS-NOTIFY-1). A click emits `os://app-open` and `os://frame-notify-click` |
+| `os_frame_notify` | `id`, `args` (the page's `os_notify` args) | main, `win-<id>-<n>` | nothing; emits `os://os-notice` to the shell, which shows the notice inside BattalionOS (OS-NOTIFY-1; never a host OS toast) |
+| `os_notice_click` | `id`, `tag?`, `route?` | main | nothing; the person clicked an in-OS notice: emits `os://app-open` and `os://frame-notify-click` (OS-NOTIFY-1) |
+| `os_take_os_notices` | | main | the OS's own waiting notices ("BattalionOS recovered"), once, shaped as `os://os-notice` with an empty `id` (OS-NOTIFY-2) |
 | `os_frame_phone_call` | `id`, `cmd`, `args?` | main | `{call, args}` checked for the app's slot (AND-4) |
+| `os_telemetry_get` | | main | the telemetry settings, the live minute and the histogram bounds (WEB-7; right `os.telemetry.read`) |
+| `os_telemetry_range` | `from?`, `to?` (seconds), `group?` (`minute`, `hour`, `day`) | main | the written minutes of `[from, to)`, grouped (WEB-7; right `os.telemetry.read`) |
+| `os_telemetry_set` | `enabled?`, `retainDays?`, `maxMb?`, `prometheus?` | main | the stored settings; switches the sampler or changes its retention (WEB-7; right `os.settings`) |
+| `os_telemetry_clear` | | main | nothing; deletes the telemetry folder (WEB-7 "Clear telemetry"; right `os.settings`) |
 
 Events to the shell: `os://frame-login-url` `{id, url}` (the sign-in window reached a web address) and `os://frame-login-closed` `{id}`.
 The shell sends them on to that app's frame only, as `{bos: 1, event: "os_login_url", url}` and `{bos: 1, event: "os_login_closed"}`.
-`os://frame-notify-click` `{id, tag, route}` (BOS-NOTIFY-1, a desktop notice was clicked) goes to that app's frame only as
+`os://os-notice` `{id, app, title, text, tag, route}` (OS-NOTIFY-1, to the main window only): app `id` showed a notice; the shell draws a
+toast on its desktop and a row in the tray's notice list. `os://frame-notify-click` `{id, tag, route}` (BOS-NOTIFY-1, a desktop notice was clicked) goes to that app's frame only as
 `{bos: 1, event: "os_notify_click", tag, route}`.
 
 #### On a phone (AND-4)
@@ -305,13 +379,30 @@ own slot, which runs it with Android and answers through the hub:
 | `os_open_external` | an intent (`ACTION_VIEW`; `mailto` = `ACTION_SENDTO`) | nothing; "No app on this phone opens that link" when none does |
 | `os_notify` | a notification channel per app (`bos-app-<id>`, named after the app); `POST_NOTIFICATIONS` is asked at the first notice | nothing; refused with a plain sentence when the person says no |
 | `os_scan_code` | the Google code scanner (QR only); BattalionOS asks for no camera permission and the page gets only the text | the text, or null |
+| `os_phone_call` | the OS's own confirm sheet (a Material dialog in the app's slot; the app's name comes from the hub, never the page). Call: `ACTION_CALL` with `CALL_PHONE`, asked once at the first confirmed call; when it is denied (now or before), `ACTION_DIAL` opens the phone's dialer with the number filled in. Cancel or Back: nothing | `{placed: true, how: "call"}`, `{placed: false, how: "dialer"}`, `{placed: false, how: "cancelled"}` |
 
 `process.spawn` is never granted on a phone, even when `app.json` declares it: any call that would start a program is refused
 ("starting a program is never allowed on a phone"). The sign-in window calls are not served on a phone yet.
 ### File calls of a page in a frame (FS-API-1)
 
-BattalionOS has ONE root folder: the setting `fs.root` (os.json `{"fs": {"root": "D:\\Data"}}`), by default `BattalionOS` in the
-user's home folder (`%USERPROFILE%\BattalionOS`, `$HOME/BattalionOS`), created when missing and shown in Settings (Start menu).
+BattalionOS has ONE root folder: the setting `fs.root` (os.json `{"fs": {"root": "D:\\Data"}}`), by default the OS's own
+`BattalionOS Files` folder in the user's home folder (`%USERPROFILE%\BattalionOS Files`, `$HOME/BattalionOS Files`), created when
+missing and shown in Settings (Start menu).
+
+**The default root (BOS-FSROOT-1).** An explicit `fs.root` is used as is, whatever it holds. With `fs.root` unset the OS picks the
+first of these, every time it opens the root, and never moves or deletes a file:
+
+1. `<home>/BattalionOS` (the default before BOS-FSROOT-1) when it holds the OS marker `.battalionos-root` and no `.git`: an OS that
+   made it keeps its files. A `BattalionOS` folder without the marker (a source checkout, or anyone's own folder) or with a `.git`
+   (a repo folder, or a worktree's `.git` file) is passed over and left untouched.
+2. `<home>/BattalionOS Files`, then `BattalionOS Files 2` ... up to `fs.defaultRootTries` names: the first that is missing or empty
+   (the OS creates it and writes the marker) or already has the marker and no `.git`. A non-empty folder without the marker, or any
+   folder with a `.git`, is passed over.
+
+Each folder passed over is logged once (`battalion-fs: default root: not using <path> (<why>)`). When every name is taken the root
+answers `no_root` (set `fs.root`). The marker is the OS's: it is left out of the root's listing and every call that names it is
+refused (`leaves_root`). A folder the OS made before BOS-FSROOT-1 has no marker, so it is passed over like any other: its files stay
+where they are; set `fs.root` to it to keep using it. On a phone the default is unchanged (below).
 An app with `files.read` in its installed `app.json` may reach anything under it, nothing outside it. Same message form and identity
 rule as BOS-25. `files.user` (the pickers) is unchanged and does not grant these calls. The write side is FS-API-2.
 
@@ -335,7 +426,7 @@ An error is a string ending in its code in brackets, e.g. `path leaves the OS ro
 `not_found`, `not_a_folder`, `not_a_file`, `not_text`, `too_many_watches`, `no_such_watch`, `bad_args`, `no_root`, `io`. No error
 names an OS path.
 
-Settings (os.json `fs`, each with a default): `root` (`<home>/BattalionOS`), `readMaxBytes` (4194304), `listMax` (1000),
+Settings (os.json `fs`, each with a default): `root` (the default root above), `defaultRootTries` (9), `readMaxBytes` (4194304), `maxUploadMb` (512; WEB-6, the most one `POST /v1/upload` takes), `listMax` (1000),
 `watchMax` (32), `watchPollMs` (1000), `maxPathChars` (1024).
 
 The shell serves them with these main-only commands:
@@ -353,7 +444,7 @@ same main-only commands (`os_frame_fs`, `os_frame_fs_close`, `os_fs_info`, `os_f
 
 | Call | Desktop | Android |
 |---|---|---|
-| default root (`fs.root` unset) | `<user home>/BattalionOS` | `<app data>/BattalionOS`: the OS app's own private storage, beside the OS home (`<app data>/os`), never under it. Removed with the app. `fs.root` in os.json still overrides it |
+| default root (`fs.root` unset) | `<user home>/BattalionOS Files` (the default root rules above) | `<app data>/BattalionOS`: the OS app's own private storage, beside the OS home (`<app data>/os`), never under it. Removed with the app. `fs.root` in os.json still overrides it |
 | `os_fs_list` / `stat` / `read` / `write` / `mkdir` / `rename` / `copy` / `delete` | yes | yes, same |
 | `os_fs_watch` / `unwatch` | poll every `fs.watchPollMs` | the same poll |
 | `os_fs_trash` | the recycle bin | refused `[io]` ("no recycle bin ... use os_fs_delete"): delete only |
@@ -503,6 +594,102 @@ Schema: `crates/battalion-app-api/schemas/open.schema.json`. Not on a phone yet 
 | `os_open_with_defaults` | `clear?` (an extension) | main | `{ext: appId}`, the remembered defaults, after forgetting `clear` |
 | `os_frame_open_file_take` | `id` | main, `win-<id>-<n>` | the paths handed to app `id` (`os_open_file_take`) |
 
+### App actions agents call (CAL-AGENT-1)
+
+An app declares the actions it offers in `app.json` `actions` (`{"events.add": {"title": "Add events", "write": true}}`). An
+agent asks through the inbox (`bos-app action <app> <action> --args <json> --agent <name>`, or the Infantry tool
+`infantry_app_action`). A `write` action waits for the person's Allow / Decline (`os_action_requests`, `os_action_answer`),
+showing the exact arguments; a list in the arguments is still one request, so one approval. A read runs at once. The OS opens
+the app's view (`os://app-open`) and tells its frame (`{bos: 1, event: "os_app_action"}`); the page takes the calls and
+answers each one, so the app's own rules and store apply and its open window shows the change. Generic: the OS knows no action
+by name. Details: [apps/app-actions.md](apps/app-actions.md).
+
+| Page message `cmd` | Args | Permission | Result |
+|---|---|---|---|
+| `os_app_action_take` | | none | `[{rid, action, args}]`: the calls handed to this app and not answered yet, oldest first (given again until answered) |
+| `os_app_action_done` | `rid`, `ok`, `result?`, `error?` | none | `{state: "done"\|"failed"}`; only for a call handed to this app (`wrong_state` otherwise) |
+
+Schema: `crates/battalion-app-api/schemas/actions.schema.json`. Not on a phone yet.
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_frame_action_take` | `id` | main, `win-<id>-<n>` | the calls handed to app `id` (`os_app_action_take`) |
+| `os_frame_action_done` | `id`, `args: {rid, ok, result?, error?}` | main, `win-<id>-<n>` | app `id`'s answer (`os_app_action_done`) |
+
+### Services (SVC-APP-1)
+
+The OS serves no Services or server-relay call any more: `os_frame_services` and the `os_services_*` calls
+(CM-A7), `os_services_resolve` / `_fetch` / `_credentials` (CM-A9) and `os_pc_services*` (CM-B8) left with the Services app,
+which ships its engine as its own process part
+([battalionos-services](https://github.com/SuperiorSoft-LLC/battalionos-services), `docs/engine-api.md` there). The
+manifest permission `services.manage` is retired: an app that still names it loads, and it grants nothing.
+
+### The OS keystore (SVC-APP-2)
+
+The keystore is an OS tool, not an app's (owner rule #1): one vault per BattalionOS folder at `<root>/vault/`, one passphrase,
+created and unlocked only in the shell's own sheet. Each app reaches only its own keys and values, from its process part, through
+the OS capabilities `keystore.*` and `ssh.*` (docs/app-abi.md "OS capabilities"; manifest permissions `keystore`, `ssh`). An app
+asks the person to unlock with `keystore.unlock_prompt`: the OS window comes forward and the shell shows the sheet naming the app
+(`os://keystore-request`). Settings: os.json `keystore` (`lockAfterMs`, `lockOnOsLock`, the KDF cost, `minPassphraseChars`).
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_keystore_status` | | main | `{exists, unlocked, lockAfterMs, minPassphraseChars, lockOnOsLock}`; never a secret |
+| `os_keystore_create` | `passphrase` | main | the status: a new, empty vault, left unlocked; `already-exists: ...` when there is one |
+| `os_keystore_unlock` | `passphrase` | main | the status; errors start with their code (`wrong-passphrase`, `no-vault`) |
+| `os_keystore_lock` | | main | nothing: the keys leave memory ("Lock now", also the tray's "Lock keystore now") |
+| `os_keystore_settings` | `lockAfterMs?` (1 minute to 1 day), `lockOnOsLock?` | main | the status, after writing os.json `keystore` |
+
+### OS capabilities of a page: keystore, network, schedule (OS-GAP-NET-1)
+
+A page reaches three of the OS capabilities its process part has (docs/app-abi.md "OS capabilities"), through one frame call,
+with the same manifest permission and the same per-app scope: `keystore.*` (`keystore`: the app's own records in the OS
+keystore, `app/<id>/...`; unlock only in the OS sheet), `net.*` (`net.user-origins`: HTTP(S) requests the OS makes for the app
+to origins the person allowed at run time) and `schedule.*` (`schedule`: the OS's one timer wakes the app). `ssh.*` stays the
+process part's. The calls, arguments and codes are app-abi.md's; a refusal ends with its code (`... [permission]`).
+
+| Page message `cmd` | Args | Result |
+|---|---|---|
+| `os_cap_call` | `cmd` (`keystore.*`, `net.*`, `schedule.*` or `tools.*`), `args?` | the capability's `value`; a refusal `<sentence> [<code>]` |
+
+**The origin prompt.** `net.request_origin` brings the OS window forward and the shell shows its own sheet: "<app> wants to
+connect to <origin>", the app's reason, and for a local network address (loopback, a private range, `localhost`, a one-label
+name) or a plain `http` origin a warning the person must tick before Allow works. The page's call waits for the answer (no
+timeout on the page side); no answer within os.json `net.promptTimeoutMs` is a refusal, and after a refusal the same app may not
+ask for that origin again for `net.denyCooldownMs`. Settings lists every app's origins and revokes any of them.
+
+**Events to the page.** `{bos: 1, event: "os_schedule", name}` to that app's frames only when its schedule is due
+(`os://app-wake`); `{bos: 1, event: "os_network", changed: true}` to every app frame when the network changed (`os://network`).
+
+**On a phone** (BattalionOS Android) a page has the same three capabilities, calls and sheets (origin, keystore unlock, Settings >
+Connections): its slot's requests reach the shell, which calls `os_frame_cap` as on the desktop. The phone has no process parts,
+so no capability server: the OS keeps a page-only dispatch (`keystore.*`, `net.*`, `schedule.*`; never `ssh.*`). The phone does
+not watch the network, so `os_network` is not sent there.
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_frame_cap` | `id` (the calling frame's app), `cmd`, `args?` | main, `win-<id>-<n>` | the capability's value for app `id` (its installed manifest's permissions) |
+| `os_net_origin_answer` | `rid`, `allow` | main | true when prompt `rid` was still waiting; the sheet's Allow / Don't allow. OS-APPROVE-REMOTE-1: the prompt also goes to the paired phones as a `grant` request that expires with the prompt; whichever answers first wins |
+| `os_net_grants` | | main | `[{id, name, origins: [{origin, localNet, insecure, grantedAt}]}]` (Settings) |
+| `os_net_grant_revoke` | `id`, `origin` | main | true when it was granted; the app's next `net.fetch` there is refused (`origin`) |
+
+### The BattalionOS Path (OS-BIN-1)
+
+The OS's own search path for command-line tools ([apps/path.md](apps/path.md)): the OS tools folder `<home>/bin` first (it
+cannot be removed or moved; its entries link into `<home>/lib/<app>/`), then the person's folders (os.json `path.folders`). Every
+process the OS starts gets it as `BOS_PATH` and in front of its `PATH`; a change applies to the next one, with no restart. Apps reach it as `tools.*` (`bos.tools`, no permission; a page
+through `os_cap_call`). Settings > Path shows each folder with its tools and the app that placed each.
+
+| Command | Args | Who | Returns |
+|---|---|---|---|
+| `os_path_get` | | main | `{folders: [{path, os, exists, tools: [{name, path, dir, app?, target?, shadowed, kind, ...}]}], outsideTerminals, userPath}` (`userPath`: where the outside-terminals entry lives (the profile.d snippet, the registry value), `null` where there is none) |
+| `os_path_set_folders` | `folders` (the person's folders in order; never the OS tools folder) | main | the page as `os_path_get`; a folder that is not absolute or does not exist is refused |
+| `os_path_outside_terminals` | `on` | main | the page as `os_path_get`, after adding (on) or taking out (off) the ONE entry `<home>/bin`: a profile.d snippet on Linux and macOS, the user PATH on Windows |
+| `os_terminal_open` | `command`, `args?`, `title?` | main | BOS-TERM-1: `{terminal, title}`; runs a command-line tool (a bare tool name on the BattalionOS Path) on the OS's pseudo terminal in a BattalionOS terminal window `term-<id>` (never an outside console). BOS-TERM-2: from the person's command shell (`%ComSpec% /d /k <tool>`; elsewhere `sh`, then an interactive `$SHELL`), which stays open: a CLI that needs arguments prints its usage and the person types the next command |
+| `os_term_attach` | (none) | `term-*` | BOS-TERM-1: `{terminal, title, command, backlog (base64), exited, exitCode}` of the window's own session (the id is the label's); from then on the window hears `os://term` `{data}` (base64) / `{exit}` |
+| `os_term_write` | `data` | `term-*` | BOS-TERM-1: keys typed or pasted, to the window's own session |
+| `os_term_resize` | `cols`, `rows` | `term-*` | BOS-TERM-1: the window's size in character cells (os.json `terminal.maxCols` / `maxRows`) |
+
 ### The Armory app's calls (BOS-ARMORY-APP-1)
 
 The Armory is an app of its own (its repo: battalionos-armory), preinstalled with the OS. The OS keeps the engine (catalog,
@@ -527,6 +714,9 @@ not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_
 | `os_armory_rollback` | `app` | `os_rollback_app` | `{id, from, to}` |
 | `os_armory_remove` | `app` | `os_remove_app` | `{ok}` |
 | `os_armory_set_channel` | `app`, `channel` | `os_set_app_channel` | nothing |
+| `os_armory_switch_source` | `app`, `source`, `fingerprint` | `os_switch_app_source` | `{id, from, to}` |
+| `os_armory_update_local` | `app`, `source`, `fingerprint?` | `os_update_app_local` | `{id, from, to}` or the `trustsSource` confirm |
+| `os_armory_back_to_release` | `app` | `os_app_back_to_release` | `{id, from, to}` |
 | `os_armory_install_from_folder` | `path`, `allowUnsigned?`, `replaceCatalog?` | `os_install_from_folder` | `{ok, ...}` or `{confirm, message, path}` |
 | `os_armory_local_repos` | | `os_local_repos` | `{repos, label}` |
 | `os_armory_local_repo_add` | `name` | `os_local_repo_add` | the repo |
@@ -538,10 +728,38 @@ not an Armory call: the OS asks the person itself (`os_personal_requests` / `os_
 | `os_armory_os_set_channel` | `channel` | `os_update_set_channel` | the OS update state |
 | `os_armory_os_install` | | `os_update_install` | `{ok}`; the OS stops its apps and hands over to the installer |
 | `os_armory_open` | `app` | (`--open`, BOS-19) | nothing; the shell opens app `app` as from its icon |
+| `os_armory_pc_sources` | | `os_pc_sources` | `{sources, autoUpdate, pollMinutes, developerInstalls}` (ARMORY-PC-1, needs `armory.pc`) |
+| `os_armory_pc_pair_check` | `payload` | `os_pc_pair_check` | `{name, endpoints}`; never pairs |
+| `os_armory_pc_pair` | `payload`, `deviceName?` | `os_pc_pair` | `{id, name, source}` |
+| `os_armory_pc_unpair` | `id` | `os_pc_unpair` | `{ok}` |
+| `os_armory_pc_auto_update` | | `os_pc_auto_update` | `{updated}` |
+| `os_armory_developer_installs` | `on?` | `os_developer_installs` | `{on}` |
+
+**Your PC in the Armory app (ARMORY-PC-1).** The `os_armory_pc_*` calls and `os_armory_developer_installs` also need the
+privileged permission **`armory.pc`** (bos.armory 1.1; declare it in `optionalPermissions` so the app still installs on an OS
+before it). `os_list_apps` then marks the app `armoryPc: true`, and the shell hands it what only the shell can catch (the
+Android host's channels) as ROUTES instead of opening its built-in panel: a `battalion://pair` deep link or camera scan, a .bosapp
+opened with BattalionOS, shared or picked, a tapped PC notice, and "Connect to PC" (Start and the phone's home screen). The page
+takes them with `os_armory_route_take`, at its start and on the `os_armory_route` event. An Armory app without `armory.pc`, or
+a broken one, keeps the built-in panel for these. The shell keeps polling each PC (PCREPO-6). These calls the shell answers
+itself, for the Armory app holding `armory.pc` only (refused otherwise, `[permission]`; `[unavailable]` on a device without the
+channel):
+
+| Page message `cmd` | Args | Result |
+|---|---|---|
+| `os_armory_route_take` | | `[route]`, oldest first, each handed over once: `{kind: "pc"}` (open Your PC), `{kind: "pair", text}` (untrusted: check it with `os_armory_pc_pair_check`, pair only after the person taps Pair), `{kind: "pcApp", app}` (open that app's entry), `{kind: "package", path, name}` (install it with `os_armory_install_from_folder`), `{kind: "packageError", error}` |
+| `os_armory_pc_device` | | `{scan, notices, pick}`: what this device has of the three below (an Android OS has all three; a desktop none) |
+| `os_armory_pc_scan` | | the scanned text, or null when cancelled (the Android code scanner) |
+| `os_armory_pc_notices` | | the PC notices state `{fast, permitted, ...}` (PUSH-1), or null where the device has none |
+| `os_armory_pc_notices_fast` | `on` | nothing; "Check every minute" |
+| `os_armory_pc_notices_permission` | | nothing; asks for the notification permission |
+| `os_armory_package_pick` | | nothing; the phone's file picker opens and the file arrives as a `package` route |
 
 Events to the page (only to the frame of an app whose `os_armory_*` call was answered): `{bos: 1, event: "os_armory_progress",
 ...}` (the `os://armory-progress` payload), `{bos: 1, event: "os_armory_changed", id, state}` (`os://app-state`) and
-`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`).
+`{bos: 1, event: "os_armory_os_update", ...}` (`os://os-update`), `{bos: 1, event: "os_armory_route", n}` (ARMORY-PC-1: a route waits) and `{bos: 1, event: "os_armory_pc_notices", state}` (the PC notices state changed; to an app holding `armory.pc`). A change in where apps come from is not an Armory event: every
+app page hears the generic `os_sources_changed` (`os://sources-changed` below, SOURCES-LIVE-1; it replaces SVC-APP-2's link-only
+`os_armory_catalog_changed`).
 
 | Command | Args | Who | Returns |
 |---|---|---|---|
@@ -553,6 +771,15 @@ with the OS publisher key. At every start (first instance, before the first-run 
 broken (failed, its files gone or unreadable) or older than the bundled copy; a newer one (updated from the catalog) is kept.
 It is installed on the `stable` channel, so it updates from its own catalog entry like any app (that entry's `publicKey` must
 be the OS key: the key is pinned at the first install).
+
+On Android (PHONE-ARMORY-1) the APK carries the same apps as their `android-aarch64` packages, compiled into the OS
+(`android-release.yml` gathers them with `packaging/fetch-bundled.ps1 -Platform android-aarch64` into `BOS_BUNDLED_DIR`, which
+`crates/battalion-android/build.rs` reads). At each start they are written to `<home>/bundled` (`stage_carried`: unchanged
+files are left alone, a package the build no longer carries is deleted), then the same rules apply, and `os_armory_repair`
+reads that folder. With the Armory app installed the phone's "Open Armory" opens it; the built-in panel is the fallback
+without it (and still serves pairing, package files and PC notices).
+The Armory app's page runs in its phone slot; its `os_armory_*` calls reach `os_frame_armory` as on the desktop, and the
+Armory events (`os_armory_progress`, `os_armory_changed`, `os_armory_os_update`) reach that slot (PHONE-ARMORY-2).
 
 ## Events (emitted to all windows)
 
@@ -568,8 +795,18 @@ be the OS key: the key is pinned at the first install).
 | `os://frame-login-url` | `{id, url}` (BOS-25) |
 | `os://frame-login-closed` | `{id}` (BOS-25) |
 | `os://badge` | `{id, badge}` when an app sets or clears its badge (`badge` is the text or null) |
+| `os://action-request` | `{rid, id}` (CAL-AGENT-1): an agent asked app `id` for a write action; the OS window comes forward and the shell shows the prompt (`os_action_requests`) |
+| `os://app-action` | `{id}` (CAL-AGENT-1): an action call waits for app `id`; the shell tells that app's frame only (`os_app_action`) |
 | `os://personal-request` | `{rid, id}` (PERSONAL-APPS-1): an agent asked to install a personal app; the OS window comes forward and the shell shows the prompt (`os_personal_requests`) |
 | `os://win` | `{bos: 1, event: "os_win", id, wid, change, ...}` (WM-2): to the owning app's windows only, not to all windows (see Window calls) |
+| `os://sources-changed` | `{what, sources, updates}` (SOURCES-LIVE-1, [sources.md](sources.md)): where apps come from changed, however it changed (a local repo or linked folder written, os.json edited, a remote catalog or an installed app's feed updated); the OS notices it by itself. `what` holds `settings`, `local`, `remote`, `updates`; `sources` the catalog urls, `local:<name>` or `os.json`; `updates` `[{id, installed, available}]`. The shell reads its lists again; every app frame hears `{bos: 1, event: "os_sources_changed", what, sources, updates}` and every app's process part the `sources` event |
+| `os://keystore` | the `os_keystore_status` answer (SVC-APP-2) after a create, unlock, lock (Lock now, the idle lock, the OS session locking) or a settings change |
+| `os://keystore-request` | `{id, name, reason}` (SVC-APP-2): app `id` asked for the keystore (`keystore.unlock_prompt`); the shell shows its sheet |
+| `os://session` | `{locked}` (SVC-APP-2): the OS session locked or unlocked; every app frame hears `{bos: 1, event: "os_session", locked}` and every app's process part the `session` event |
+| `os://net-origin-request` | `{rid, id, name, origin, localNet, insecure, reason}` (OS-GAP-NET-1): app `id` asked to connect to `origin` (`net.request_origin`); the OS window comes forward and the shell shows its sheet, answered with `os_net_origin_answer` |
+| `os://net-origin-answered` | `{rid}` (OS-GAP-NET-1): origin prompt `rid` timed out; the shell closes it |
+| `os://app-wake` | `{id, name}` (OS-GAP-NET-1): app `id`'s schedule `name` is due; the shell tells that app's frames only (`os_schedule`); its process part hears the `schedule` event |
+| `os://network` | `{changed: true}` (OS-GAP-NET-1): an address came or went; every app frame hears `os_network`, every process part the `network` event |
 
 ## Lifetime
 
@@ -611,20 +848,59 @@ Event `os://open-request`: a second start asked for an app; the shell calls `os_
 The OS has its own signed feed (`latest.json`, address and key as data in `tauri.conf.json`, `plugins.updater`). It is not an app:
 the Armory shows it as one row in Installed, with no Open and no Remove, and it is never an argument of an app command.
 
+UNIFY-7: the five `os_update_*` commands are rows of the shell table (`battalion-host/src/shell/cmds.rs`), each checked with
+`authorize_os` (the phone checked only the window before), and answered by the host's updater through `ShellHooks::os_update_call`
+over ONE state machine (`battalion_host::osupdate`). A server answers `os_update_state` / `os_update_check` with `managed: "image"`
+and the other three with `not_available`. `latest.json` platform keys are additive (`packaging/latest-feed.ps1`): `windows-x86_64`
+as before, plus `windows-x86_64-msi`, `darwin-universal`, `linux-x86_64`, `android-aarch64`, each with `url` and `signature`.
+
 | Command | Args | Who | Returns |
 |---|---|---|---|
-| `os_update_state` | | main | `{current, available: {version, notes} \| null, installing, busy: [{id, name, busy}], running: [id]}`; no network |
+| `os_update_state` | | main | `{current, available: {version, notes} \| null, installing, busy: [{id, name, busy}], running: [id], error, refused}` (desktop also `channel`, `channels`; phone also `confirmNote`); no network. UNIFY-7: on a server (no updater of its own) `{managed: "image", note, available: null, installing: false, ...}` |
 | `os_update_check` | | main | the same, after reading the feed. No feed, 404 or offline: `available` stays as it was, no error |
 | `os_update_set_channel` | `channel` | main | BOS-NIGHTLY-CHANNEL-1: put the OS on `stable` (default) or `prerelease`, drop the old offer and check again; answers the state, now with `channel` and `channels`. `prerelease` also reads the newest pre-release (`plugins.updater.prereleaseList`, the GitHub releases API, no token) and offers the higher of it and stable; same pinned key |
+| `os_auto_update_get` | | main | AUTO-UPDATE-1: this device's "Install updates automatically" choice `{os, apps, quietStart, quietEnd, idleOnly, realHome}` |
+| `os_auto_update_set` | `os?`, `apps?`, `quietStart?`, `quietEnd?`, `idleOnly?` | main | AUTO-UPDATE-1: change any of the fields (quiet hours are local hours 0..23, both or neither); answers the stored choice. The OS is off by default in a sandbox or test home |
 | `os_update_install` | | main | downloads and verifies the signature first; only then stops every app, starts the installer (per user, no admin) and ends the OS. The installer starts the OS again; the apps that ran start again. A bad signature, a broken download or a failed stop is an error and nothing was stopped |
-| `os_update_abort` | | main | Android only (BOS-AND-SELFUPDATE-1): Android did not install the update (cancelled, wrong signing certificate, no permission to install): the apps the update stopped start again and the downloaded APK is removed. On Android `os_update_install` answers `{apk, sha256, version}` after the sha256 check and the app stop; the shell hands it to Android's PackageInstaller (`bosSlots` op `osInstall`) |
+| `os_browser_access_get` | | main | right `os.settings`. UNIFY-WEB-1: Settings > Browser access: `{enabled, port, lan, running, url, urls, loginOn, webShell, error, defaultPort}` (os.json `browserAccess`). The desktop serves the browser version of itself (the bos-server gateway in its process); a server or a phone answers `not_available` |
+| `os_browser_access_set` | `enabled?`, `port?`, `lan?` | main | right `os.settings`, at the desktop only (a browser is refused `denied`). UNIFY-WEB-1: starts or stops the gateway (127.0.0.1, or every address with `lan`; sign-in always required, refused `login_off` while login is off; `port_in_use`); saved only when it starts. Answers the state |
+| `os_update_abort` | | main | right `os.update`. UNIFY-7: every host. Takes back an update handed to an installer that answers later; while the update is still being prepared it answers `update_busy`; with nothing pending it answers the state. On the desktop the MSI hand-over ends the OS, so there is never one to take back. On Android (BOS-AND-SELFUPDATE-1): Android did not install the update (cancelled, wrong signing certificate, no permission to install): the apps the update stopped start again and the downloaded APK is removed. On Android `os_update_install` answers `{apk, sha256, version}` after the sha256 check and the app stop; the shell hands it to Android's PackageInstaller (`bosSlots` op `osInstall`) |
 
 Event `os://os-update` (`{current, available}`): a check finished (when the Armory opens, and once a day). Progress of the install is
 `os://armory-progress` with `id` `battalionos`, `op` `update`. Test builds only (cargo feature `test-update`): `BATTALION_OS_UPDATE_FEED`
 and `BATTALION_OS_UPDATE_PUBKEY` replace the feed address and the key.
 
+## It always opens again (BOS-P0-1)
+
+No commands; what a start, an update and a crash do, so nobody ever needs a reinstall.
+
+- **A second start checks the answer.** It hands its command line to the running OS and waits for a named event that says the
+  desktop window is shown and its page answered a script. No answer within `launch.handoffTimeoutMs` (plus
+  `launch.handoffRebuildMs` once the running OS said it is alive and is building its window again): the running OS is stale; every
+  process of the same program file and what it started (its WebView2, app workers) is ended, never by image name, and this start
+  goes on as the first. A lock held by a BattalionOS in another folder is reported in a message, not ended.
+- **The update helper** is the OS's own program run from a copy in `<home>/staging` (`--bos-os-update`, inputs in `BOS_UPD_*`).
+  It ends what is left of the old OS before the installer runs, copies the installed folder to `<home>/staging/rollback`, runs
+  the installer (`/passive /norestart MSIRESTARTMANAGERCONTROL=Disable MSIDISABLERMRESTART=1 REBOOT=ReallySuppress`) and starts
+  the new version. Restart Manager is off, so the installer never closes or restarts other programs (the user's Explorer); the
+  helper ends BattalionOS's own processes itself, and the package declares no CloseApplication / MsiRMFilesInUse entries. A new version that does not start healthy within
+  `launch.updateHealthMs` is rolled back (its tree ended, the folder put back, the old version started) and the next start shows
+  a notice. Test builds only (`test-update`): `BATTALION_OS_UPDATE_INSTALLER` names a stand-in installer.
+- **Startup crash guard** (`<home>/boot.json`): a start counts as failed until its desktop page loaded and it ran on for
+  `launch.healthyAfterMs`, or it ended cleanly. After `launch.safeModeAfter` failed starts in a row the next start is **safe
+  mode**: no app is started, updated or installed on its own (the update's resume list is dropped; pending updates, the agent
+  inbox, bundled and first-run installs are skipped), the app installed or updated last (the journal) is held for that run
+  (`os_start_app` refuses it), and a "BattalionOS recovered" notice inside BattalionOS says so. A healthy safe-mode start makes the next
+  start normal.
+- **The OS log** is `<home>/logs/os.log` (capped with the `logs` settings): start steps, hand-offs, takeovers, safe mode,
+  notices, exit, and every panic with a backtrace. A GUI start has no stderr, so stderr goes there too.
+
+`launch` in os.json (defaults): `handoffTimeoutMs` 5000 (0 = no check, the single-instance plugin alone), `handoffRebuildMs`
+20000, `takeoverWaitMs` 10000, `safeModeAfter` 2 (0 = never), `healthyAfterMs` 10000, `updateWaitOsMs` 60000,
+`updateHealthMs` 120000. End to end in a sandbox: `scripts/bos-p0-1-e2e.ps1`.
+
 ## Developer builds (BOS-31)
 
-A build with the cargo feature `dev` (never a release build) adds: `os_window_info` answers `dev: true`; the event `os://dev-app` (`{id, status: started|restarted|failed, ms?, error?}`); and
+A build with the cargo feature `dev` (never a release build) adds: `os_platform` answers `dev: true`; the event `os://dev-app` (`{id, status: started|restarted|failed, ms?, error?}`); and
 the command line `--dev-app <folder> [--dev-url <loopback url>]`. No command is added. See [apps/create.md](apps/create.md#develop-with-live-reload).
 PERSONAL-APPS-1: a developer build also runs the inbox's dev ops (`install`, `update`, `rollback`, `uninstall`, `open`; `bos-app`, `scripts/bos-dev.ps1 -Install`) with no prompt; a release build refuses them. See [apps/personal-apps.md](apps/personal-apps.md).

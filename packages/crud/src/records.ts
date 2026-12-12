@@ -2,7 +2,8 @@
 // Records: what a collection holds, and the check every write goes through. A value comes from a form, an agent or a
 // file on disk; none of them is trusted. `checkValues` keeps only the collection's own fields, runs each field type's
 // check, and says per field what is wrong. No framework here: the views, a script and a test all use the same check.
-import { fieldLabel, type Collection, type FieldDef, type TextField } from "./schema";
+import { fieldLabel, TEXT_FORMATS, type Collection, type FieldDef, type TextField } from "./schema";
+import { KIND_CHECKS } from "./kinds";
 
 export interface RecordMeta {
   /** Unique in its collection. Sortable by creation time (see `newId`). */
@@ -35,12 +36,24 @@ export const textCheck: FieldCheck = {
     if (v === "") return {};
     if (f.minLength !== undefined && v.length < f.minLength) return { error: `${fieldLabel(f)} needs at least ${f.minLength} characters` };
     if (f.maxLength !== undefined && v.length > f.maxLength) return { error: `${fieldLabel(f)} takes at most ${f.maxLength} characters` };
+    const fmt = f.format !== undefined ? TEXT_FORMATS[f.format] : undefined;
+    if (fmt && !fmt.pattern.test(v)) return { error: f.patternMessage ?? `${fieldLabel(f)} ${fmt.message}` };
+    if (f.pattern !== undefined && !wholeMatch(f.pattern, v)) return { error: f.patternMessage ?? `${fieldLabel(f)} is not in the right form` };
     return { value: v };
   },
 };
 
+/** The whole value matches `pattern` (anchored here, so `[0-9]+` does not pass "a1"). A pattern that does not compile refuses. */
+function wholeMatch(pattern: string, v: string): boolean {
+  try {
+    return new RegExp(`^(?:${pattern})$`, "u").test(v);
+  } catch {
+    return false;
+  }
+}
+
 /** The checks of the built-in field types. An app adds its own beside these (`{...BUILTIN_CHECKS, rating: myCheck}`). */
-export const BUILTIN_CHECKS: Readonly<Record<string, FieldCheck>> = { text: textCheck };
+export const BUILTIN_CHECKS: Readonly<Record<string, FieldCheck>> = { text: textCheck, ...KIND_CHECKS };
 
 export type Checked = { ok: true; values: Values } | { ok: false; errors: Record<string, string> };
 
@@ -58,7 +71,12 @@ export function checkValues(c: Collection, input: unknown, checks: Readonly<Reco
       errors[f.name] = `no check for field type "${f.type}"`;
       continue;
     }
-    const r = check.check(f, raw[f.name]);
+    let given = raw[f.name];
+    // BLOG-1 `slugFrom`: an empty value is made from the other field.
+    const from = (f as TextField).slugFrom;
+    if (f.type === "text" && typeof from === "string" && (given === undefined || given === null || (typeof given === "string" && given.trim() === "")) && typeof raw[from] === "string")
+      given = slugify(raw[from] as string) || undefined;
+    const r = check.check(f, given);
     if (r.error) errors[f.name] = r.error;
     else if (r.value === undefined) {
       if (f.required) errors[f.name] = `${fieldLabel(f)} is required`;
@@ -94,6 +112,32 @@ export function newId(now: number = Date.now(), random: () => number = Math.rand
   let tail = "";
   for (let i = 0; i < 8; i++) tail += Math.floor(random() * 36).toString(36);
   return now.toString(36).padStart(9, "0") + "-" + tail;
+}
+
+/** BLOG-1: a url-safe name made from text: lowercase letters and digits, words joined by "-", accents dropped, at most 80. */
+export function slugify(text: string): string {
+  return text
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80)
+    .replace(/-+$/, "");
+}
+
+/** BLOG-1: per `unique` field, why `values` may not be saved beside `records` (the record `exceptId` itself is skipped).
+ *  Text is compared without case; an empty value is never compared. Empty object = no clash. */
+export function uniqueErrors(c: Collection, records: readonly CrudRecord[], values: Values, exceptId?: string): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const norm = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : JSON.stringify(v));
+  for (const f of c.fields) {
+    const v = values[f.name];
+    if (!f.unique || v === undefined || v === null || v === "") continue;
+    if (records.some((r) => r.id !== exceptId && r[f.name] !== undefined && norm(r[f.name]) === norm(v)))
+      errors[f.name] = `${fieldLabel(f)} "${String(v)}" is already used`;
+  }
+  return errors;
 }
 
 /** The title a list row shows. */

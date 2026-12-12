@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // REF-UI-2: the one notice card the shell shows above the desktop (close, first-run, OS-ready): a line of text and its actions.
 // Whether a dismissed card comes back is the caller's state; this block only draws it.

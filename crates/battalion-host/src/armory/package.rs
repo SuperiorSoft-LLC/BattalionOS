@@ -50,9 +50,10 @@ impl Armory {
         Ok(())
     }
 
-    /// Minisign over the package bytes, streamed. `key` is the pinned key.
-    pub(crate) fn verify_signature(&self, file: &Path, signature: &str, key: &str) -> Result<()> {
-        sig::verify_stream(file, signature, key)
+    /// Minisign over the package bytes, streamed, plus the ML-DSA signature when the key has a post-quantum key
+    /// (PQ-SIG-1, [`sig::verify_dual`]). `key` is the pinned key.
+    pub(crate) fn verify_signature(&self, file: &Path, sigs: &sig::PackageSigs, key: &str) -> Result<()> {
+        sig::verify_dual(&self.paths, file, sigs, key)
     }
 
     /// Unzip `zip_path` into the empty-or-new folder `dest`. Refuses a path that leaves the
@@ -108,7 +109,13 @@ impl Armory {
             if let Some(p) = target.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create_new(true);
+            // BOS-LINUX-EXEC-1: of the entry's mode only "is a program" is taken, so no setuid and no group or world write.
+            // The umask still applies.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut open, if entry.unix_mode().is_some_and(|m| m & 0o111 != 0) { 0o755 } else { 0o644 });
+            let mut out = open.open(&target)?;
             let wrote = std::io::copy(&mut (&mut entry).take(declared + 1), &mut out).map_err(|e| ArmoryError::Zip(format!("{name}: {e}")))?;
             if wrote > declared {
                 return Err(ArmoryError::ZipLimit(format!("{name} is larger than its header says")));
@@ -146,6 +153,10 @@ impl Armory {
                 return Err(ArmoryError::OsTooOld { need: need.clone(), have: format!("{}.{}.{}", p[0], p[1], p[2]) });
             }
         }
+        // APP-COMPAT-1: the manifest is the last word (a feed may not say, or say wrong).
+        if let Some(needs) = m.compat(&self.os_version, battalion_app_api::OS_APIS).text() {
+            return Err(ArmoryError::Incompatible { id: id.into(), needs });
+        }
         if let Some(spec) = m.process_for(&platform_key()) {
             if !dir.join(&spec.library).is_file() {
                 return Err(ArmoryError::Manifest(format!("process library '{}' is not in the package", spec.library)));
@@ -156,7 +167,11 @@ impl Armory {
 
     /// The whole check for one package: download, verify, unpack, manifest. Returns the unpacked
     /// folder inside staging and its manifest. Cleans its staging files on failure.
-    pub(crate) fn fetch_and_check(&self, app: &CatalogApp, feed: &Feed, plat: &FeedPlatform, key: &str, op: &str, steps: &mut dyn FnMut(&str) -> Result<()>) -> Result<(PathBuf, Manifest)> {
+    /// `carry`: privileged permissions the app keeps across this change ([`Armory::check_privileged`]).
+    /// SIG-ROT-ED-1: `ed_from`, the Ed25519 key the device pins when `key` is another one: `key` must then be the end of the
+    /// entry's `publicKeyRotations` chain from it ([`sig::verify_rotated`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_and_check(&self, app: &CatalogApp, feed: &Feed, plat: &FeedPlatform, key: &str, ed_from: Option<&str>, op: &str, carry: &[String], steps: &mut dyn FnMut(&str) -> Result<()>) -> Result<(PathBuf, Manifest)> {
         let tag = format!("{}-{}", app.id, feed.version);
         let part = self.paths.staging().join(format!("{tag}.zip.part"));
         let dir = self.paths.staging().join(format!("{tag}.dir"));
@@ -165,11 +180,13 @@ impl Armory {
             steps("download")?;
             self.download(plat, &part, (&app.id, op))?;
             steps("verify")?;
-            self.verify_signature(&part, &plat.signature, key)?;
+            let sigs = sig::PackageSigs { sig_alg: plat.sig_alg.as_deref(), signature: &plat.signature, signature_pq: plat.signature_pq.as_deref(), intro: app.public_key_pq.as_ref(), rotations: &app.public_key_pq_rotations };
+            let ed = ed_from.map(|from| sig::EdRotation { from, rotations: &app.public_key_rotations });
+            sig::verify_rotated(&self.paths, &part, &sigs, key, ed)?;
             steps("unpack")?;
             self.unpack(&part, &dir)?;
             let m = self.check_manifest(&dir, &app.id, &feed.version)?;
-            self.check_privileged(&m, Some(key))?;
+            self.check_privileged(&m, Some(key), carry)?;
             if self.settings.pages_only {
                 pages_only_check(&dir, &m)?;
             }

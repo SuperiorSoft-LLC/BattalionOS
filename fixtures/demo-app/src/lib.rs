@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! Fixture app for contract v1, as a library (app ABI 1). BattalionOS runs it on its own worker:
 //! `battalion_app_run` blocks until `battalion_app_stop` is called.
 //!

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-login-users"
+description = "Enables the os_login_users command without any pre-configured scope."
+commands.allow = ["os_login_users"]
+
+[[permission]]
+identifier = "deny-os-login-users"
+description = "Denies the os_login_users command without any pre-configured scope."
+commands.deny = ["os_login_users"]

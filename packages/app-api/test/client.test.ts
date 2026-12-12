@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // APP-API-1: the client against a fake bridge (the frame protocol), typed errors, chunked reads, and the local backend.
 import { describe, expect, it } from "vitest";
 import {
@@ -54,6 +54,43 @@ describe("the frame bridge", () => {
       { cmd: "os_store_get", args: { key: "k" } },
       { cmd: "os_notify", args: { title: "Hi", text: "there", tag: "t" } },
     ]);
+  });
+  it("PHONE-1: phoneCall sends os_phone_call with number, label and onBehalfOf; a desktop refusal is not_available", async () => {
+    const s = fakeShell((cmd) => (cmd === "os_phone_call" ? { placed: true, how: "call" } : null));
+    const bos = createBos(frameTransport(s.parent, s.self));
+    expect(await bos.phoneCall("555-0100", { label: "Cota" })).toEqual({ placed: true, how: "call" });
+    expect(s.seen).toEqual([{ cmd: "os_phone_call", args: { number: "555-0100", label: "Cota" } }]);
+    const local = createBos(localTransport());
+    await expect(local.phoneCall("5550100")).rejects.toMatchObject({ code: "not_available" });
+  });
+  it("PHONE-1: os_phone_call waits for the person (no timeout); other calls still time out", async () => {
+    const parent = { postMessage: () => undefined };
+    const self = { addEventListener: () => undefined, removeEventListener: () => undefined };
+    const t = frameTransport(parent, self, { timeoutMs: 5 });
+    let settled = false;
+    void t.send("os_phone_call", { number: "5550100" }).then(() => (settled = true), () => (settled = true));
+    await expect(t.send("os_store_get", { key: "k" })).rejects.toThrow(/no answer from the OS/);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+  });
+  it("OS-LOCAL-CHANNEL-2: a folder or file pick waits as long as its dialog is open, and a late pick still answers", async () => {
+    let onMessage: ((e: { source?: unknown; data: unknown }) => void) | null = null;
+    const sent: { id: string; cmd: string }[] = [];
+    const parent = { postMessage: (m: unknown) => void sent.push(m as { id: string; cmd: string }) };
+    const self = { addEventListener: (_: "message", fn: (e: { source?: unknown; data: unknown }) => void) => void (onMessage = fn), removeEventListener: () => undefined };
+    const t = frameTransport(parent, self, { timeoutMs: 5 });
+    const folder = t.send("os_pick_folder", { title: "Choose a local repo folder" });
+    const file = t.send("os_pick_file", {});
+    let settled = false;
+    void Promise.allSettled([folder, file]).then(() => (settled = true));
+    // Well past the timeout, the dialogs are still open: no "no answer from the OS".
+    await new Promise((r) => setTimeout(r, 30));
+    expect(settled).toBe(false);
+    // The person picks late: the answers still arrive.
+    onMessage!({ source: parent, data: { bos: 1, id: sent[0]!.id, ok: true, result: "C:\repos\local" } });
+    onMessage!({ source: parent, data: { bos: 1, id: sent[1]!.id, ok: true, result: null } });
+    await expect(folder).resolves.toBe("C:\repos\local");
+    await expect(file).resolves.toBeNull();
   });
   it("ignores messages from any window but the parent, and times out", async () => {
     const s = fakeShell(() => {
@@ -266,6 +303,40 @@ describe("OPEN-WITH-1: open with", () => {
     expect(got).toEqual(["notes/a.md"]);
     await expect(bos.openWith("gone.md")).rejects.toBeInstanceOf(NotFoundError);
     await expect(bos.openWith("../x.md")).rejects.toBeInstanceOf(BadPathError);
+  });
+});
+
+describe("CAL-AGENT-1: app actions", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  it("onAction runs each call taken, oldest first, and answers it once; an unknown action answers an error", async () => {
+    let waiting: unknown[] = [{ rid: "r1", action: "items.add", args: { n: 2 } }];
+    const done: unknown[] = [];
+    const s = fakeShell((cmd, args) => {
+      if (cmd === "os_app_action_take") return waiting.splice(0);
+      if (cmd === "os_app_action_done") done.push(args);
+      return null;
+    });
+    const bos = createBos(frameTransport(s.parent, s.self));
+    const off = bos.onAction({ "items.add": async (a) => ({ added: (a as { n: number }).n }), "items.fail": () => { throw new Error("no room"); } });
+    await tick();
+    await tick();
+    expect(done).toEqual([{ rid: "r1", ok: true, result: { added: 2 } }]);
+    waiting = [{ rid: "r2", action: "items.fail", args: null }, { rid: "r3", action: "nope", args: null }];
+    s.emit({ bos: 1, event: "os_app_action" });
+    for (let i = 0; i < 6; i++) await tick();
+    expect(done.slice(1)).toEqual([{ rid: "r2", ok: false, error: "no room" }, { rid: "r3", ok: false, error: "this app has no handler for 'nope'" }]);
+    off();
+    waiting = [{ rid: "r4", action: "items.add", args: { n: 1 } }];
+    s.emit({ bos: 1, event: "os_app_action" });
+    await tick();
+    expect(done).toHaveLength(3);
+  });
+  it("the local backend hands out the queued calls and reports each answer", async () => {
+    const answers: unknown[] = [];
+    const bos = createBos(localTransport({ actions: [{ rid: "a", action: "list", args: {} }], onActionDone: (d) => answers.push(d) }), "local");
+    bos.onAction({ list: () => [1, 2] });
+    for (let i = 0; i < 6; i++) await tick();
+    expect(answers).toEqual([{ rid: "a", ok: true, result: [1, 2] }]);
   });
 });
 

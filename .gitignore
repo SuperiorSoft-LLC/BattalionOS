@@ -12,3 +12,6 @@ Thumbs.db
 crates/battalion-desktop/gen/
 crates/battalion-desktop/permissions/
 packaging/.bundled/
+target-mod/
+packaging/server/bundled/*
+!packaging/server/bundled/.gitkeep

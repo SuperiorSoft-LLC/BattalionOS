@@ -16,11 +16,8 @@ mod common;
 
 const MANAGE: &str = "armory.manage";
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bos-armory-app-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(name: &str) -> common::TestDir {
+    common::TestDir::new(&format!("bos-armory-app-{name}"))
 }
 fn file_url(p: &Path) -> String {
     let s = p.display().to_string().replace('\\', "/");

@@ -17,7 +17,7 @@ pub fn port_for(paths: &Paths, id: &str) -> io::Result<u16> {
     if let Some(p) = kept(&file) {
         return Ok(p);
     }
-    let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    let port = free_port_not_kept(paths)?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -32,6 +32,35 @@ pub fn port_for(paths: &Paths, id: &str) -> io::Result<u16> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => kept(&file).ok_or(e),
         Err(e) => Err(e),
     }
+}
+
+/// UR-4: how many free ports are tried before giving up on one no other user keeps.
+const PICK_TRIES: usize = 32;
+
+/// A free loopback port that no app of any user keeps (the legacy `ui-ports/` and every `users/<uid>/ui-ports/`), so two
+/// people's pages never share an origin. The listeners of refused tries stay bound until the choice, so each try is new.
+fn free_port_not_kept(paths: &Paths) -> io::Result<u16> {
+    let system = paths.system();
+    let mut dirs = vec![system.legacy_row("ui-ports")];
+    if let Ok(rd) = std::fs::read_dir(system.users_dir()) {
+        dirs.extend(rd.flatten().map(|d| d.path().join("ui-ports")));
+    }
+    let kept: std::collections::HashSet<u16> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten())
+        .filter_map(|f| std::fs::read_to_string(f.path()).ok()?.trim().parse::<u16>().ok())
+        .collect();
+    let mut held = Vec::new();
+    for _ in 0..PICK_TRIES {
+        let l = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = l.local_addr()?.port();
+        if !kept.contains(&port) {
+            return Ok(port);
+        }
+        held.push(l);
+    }
+    Err(io::Error::other("no free page port that another app does not keep"))
 }
 
 /// `http://127.0.0.1:<port>`, no trailing slash.

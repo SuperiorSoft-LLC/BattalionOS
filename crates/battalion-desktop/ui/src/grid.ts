@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // DESKTOP-GRID-1: where the desktop icons sit. Pure, so it is tested without a screen. Icons live in cells of a grid. By default
 // they fill a column top to bottom from the top left, then the next column. A saved position (app id -> column,row) is kept

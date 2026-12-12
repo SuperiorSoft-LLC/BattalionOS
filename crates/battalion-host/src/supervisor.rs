@@ -22,7 +22,7 @@
 //! Numbers live in `os.json` under `"supervisor"` ([`Settings`]); every one has a default.
 
 use crate::lock::{Lock, LockError};
-use crate::paths::{BadAppId, Paths};
+use crate::paths::{BadAppId, Paths, UserId};
 use crate::process::{self, ProcId, Worker, WorkerSpec};
 use crate::state::{AppState, Current};
 use crate::store;
@@ -107,7 +107,7 @@ impl std::fmt::Display for SupError {
             SupError::WrongState(s) => write!(f, "{s}"),
             SupError::Busy => write!(f, "the app is busy with another action"),
             SupError::Foreign { pid } => write!(f, "process {pid} is using this app's run files and was not started by the OS; not touched"),
-            SupError::NoProcessPart => write!(f, "the app has no process part for this platform"),
+            SupError::NoProcessPart => write!(f, "{}", not_available(&platform_key())),
             SupError::NotReady(m) => write!(f, "the app did not become ready: {m}"),
             SupError::Io(m) => write!(f, "{m}"),
         }
@@ -213,6 +213,10 @@ struct Inner {
     /// The OS's own program, started with the worker argument. Tests name their fixture OS here.
     worker_exe: PathBuf,
     apps: Mutex<HashMap<String, Arc<Entry>>>,
+    /// BOS-P0-1: apps safe mode turned off for this run: `start` refuses them (the next normal start forgets the list).
+    held: Mutex<std::collections::HashSet<String>>,
+    /// SVC-APP-2: the OS capabilities url handed to each app started after it is set (`crate::caps`).
+    os_url: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -220,10 +224,16 @@ pub struct Supervisor {
     inner: Arc<Inner>,
 }
 
+/// WEB-9: what an app with no process part for this host says. On a server (Linux) it is "not available on this server".
+pub fn not_available(platform: &str) -> String {
+    let place = if platform.starts_with("linux-") { "this server" } else { "this platform" };
+    format!("not available on {place}: the app has no process part for {platform}")
+}
+
 pub fn platform_key() -> String {
     // AND-1: an Android OS runs pages only (no native app content), so every Android device (the x86_64
     // emulator too) takes the feed's one `android-aarch64` package.
-    if cfg!(target_os = "android") {
+    if cfg!(bos_mobile) {
         return "android-aarch64".into();
     }
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
@@ -241,10 +251,23 @@ impl Supervisor {
     }
     /// `worker_exe` is the program that answers to the worker argument (the OS itself).
     pub fn with_worker_exe(paths: Paths, settings: Settings, worker_exe: PathBuf) -> Supervisor {
-        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()) }) }
+        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()), os_url: Mutex::new(None) }) }
+    }
+
+    /// BOS-P0-1: safe mode turns app `id` off for this run: every later `start` of it is refused with a plain reason.
+    pub fn hold(&self, id: &str) {
+        self.inner.held.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string());
+    }
+    pub fn is_held(&self, id: &str) -> bool {
+        self.inner.held.lock().unwrap_or_else(|p| p.into_inner()).contains(id)
     }
     pub fn settings(&self) -> &Settings {
         &self.inner.settings
+    }
+    /// SVC-APP-2: the OS capabilities server's url (`crate::caps::CapsServer::url`): every app started from now on gets it as
+    /// `osUrl` / `BATTALION_OS_URL`.
+    pub fn set_os_url(&self, url: Option<String>) {
+        *self.inner.os_url.lock().unwrap_or_else(|p| p.into_inner()) = url;
     }
 
     fn entry(&self, id: &str) -> Arc<Entry> {
@@ -252,13 +275,34 @@ impl Supervisor {
     }
     fn run_dir(&self, id: &str) -> Result<PathBuf, SupError> {
         self.inner.paths.app_dir(id)?; // validates the id
-        Ok(self.inner.paths.root().join("run").join(id))
+        Ok(self.inner.paths.run_dir(id))
+    }
+    /// UR-4: app `id`'s `current.json` as this supervisor's user sees it, and the file its run transitions go to. The owner:
+    /// `apps/<id>/current.json`, unchanged. Another user: the install record (version, key) from `current.json` with that
+    /// user's own run state (`users/<uid>/run/<id>/state.json`, `stopped` until they first start it), so the owner's state and
+    /// theirs never mix. While the install engine holds the app (downloading, updating, removing ...) its state shows through
+    /// and a start is refused.
+    fn load_current(&self, id: &str) -> Result<Option<(Current, PathBuf)>, SupError> {
+        let paths = &self.inner.paths;
+        let sys_path = paths.current_json(id)?;
+        let Some(mut cur) = Current::load(&sys_path).map_err(io_err)? else { return Ok(None) };
+        let own = paths.run_state_json(id)?;
+        if own == sys_path {
+            return Ok(Some((cur, sys_path)));
+        }
+        if matches!(cur.state, AppState::Stopped | AppState::Starting | AppState::Running | AppState::Stopping | AppState::Failed(_)) {
+            cur.state = Current::load(&own).map_err(io_err)?.map(|c| c.state).unwrap_or(AppState::Stopped);
+        }
+        Ok(Some((cur, own)))
     }
 
     // ---- public API -------------------------------------------------------------------------
 
     /// Start an installed, stopped app and return once it is ready and healthy.
     pub fn start(&self, id: &str) -> Result<AppStatus, SupError> {
+        if self.is_held(id) {
+            return Err(SupError::WrongState(format!("app '{id}' was turned off by safe mode for this run (BattalionOS did not start twice in a row); it starts again after the next normal start")));
+        }
         let e = self.entry(id);
         let _op = e.op.lock().unwrap();
         e.restarts.store(0, Ordering::SeqCst);
@@ -286,8 +330,7 @@ impl Supervisor {
     }
 
     pub fn status(&self, id: &str) -> Result<AppStatus, SupError> {
-        let cur_path = self.inner.paths.current_json(id)?;
-        let state = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?.state;
+        let state = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?.0.state;
         let e = self.entry(id);
         let live = e.live.lock().unwrap().clone();
         let last_error = e.last_error.lock().unwrap().clone();
@@ -344,8 +387,7 @@ impl Supervisor {
     pub fn recover(&self, id: &str) -> Result<bool, SupError> {
         let e = self.entry(id);
         let _op = e.op.lock().unwrap();
-        let cur_path = self.inner.paths.current_json(id)?;
-        let Some(mut cur) = Current::load(&cur_path).map_err(io_err)? else { return Ok(false) };
+        let Some((mut cur, cur_path)) = self.load_current(id)? else { return Ok(false) };
         if e.live.lock().unwrap().is_some() || e.page.load(Ordering::SeqCst) {
             return Ok(false); // ours, this run
         }
@@ -393,8 +435,7 @@ impl Supervisor {
     fn start_locked(&self, id: &str, e: &Arc<Entry>) -> Result<(), SupError> {
         let paths = &self.inner.paths;
         let st = &self.inner.settings;
-        let cur_path = paths.current_json(id)?;
-        let mut cur = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
+        let (mut cur, cur_path) = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
         if e.live.lock().unwrap().is_some() || e.page.load(Ordering::SeqCst) {
             return Err(SupError::WrongState(format!("app '{id}' is already running")));
         }
@@ -460,7 +501,7 @@ impl Supervisor {
             None => None,
         };
         let library = crate::dev::library_to_load(paths, id, &vdir.join(&spec.library)).map_err(SupError::Io)?;
-        let token = process::random_token();
+        let token = process::random_token().map_err(io_err)?;
         store::write_atomic(&run.join("token"), token.as_bytes()).map_err(io_err)?;
         let log = paths.logs().join(format!("{id}.log"));
         cur.transition(&cur_path, AppState::Starting).map_err(io_err)?;
@@ -485,6 +526,14 @@ impl Supervisor {
         if let Some(o) = &ui_origin {
             envs.push((env::UI_ORIGIN.into(), o.clone()));
         }
+        let os_url = self.inner.os_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(u) = &os_url {
+            envs.push((env::OS_URL.into(), u.clone()));
+        }
+        // OS-BIN-1: the BattalionOS Path in front of its PATH (read now, so a Settings change applies to the next start).
+        crate::tools::apply_to_env(paths, &mut envs);
+        // OS-ENV-1: BOS_APP_DATA (its state folder), XDG_* under it, and the installed apps' exports.
+        crate::appenv::apply(paths, &state_dir, &mut envs);
         let context = battalion_app_api::abi::Context {
             contract: CONTRACT,
             abi: battalion_app_api::abi::ABI_VERSION,
@@ -496,6 +545,7 @@ impl Supervisor {
             token_file: run.join("token").display().to_string(),
             args: spec.args.clone(),
             ui_origin: ui_origin.clone(),
+            os_url,
         };
         let spawn = process::spawn_worker(&WorkerSpec {
             exe: self.inner.worker_exe.clone(),
@@ -574,8 +624,7 @@ impl Supervisor {
     // ---- stop -------------------------------------------------------------------------------
 
     fn stop_locked(&self, id: &str, e: &Arc<Entry>) -> Result<(), SupError> {
-        let cur_path = self.inner.paths.current_json(id)?;
-        let mut cur = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
+        let (mut cur, cur_path) = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
         let run = self.run_dir(id)?;
         if e.page.swap(false, Ordering::SeqCst) {
             // A page-only app: nothing to end but its state.
@@ -707,9 +756,9 @@ impl Supervisor {
             live.worker.kill();
             process::wait_gone(&live.rec.id, Settings::ms(self.inner.settings.kill_wait_ms));
             live.worker.try_exit();
-            if let (Ok(run), Ok(cp)) = (self.run_dir(id), self.inner.paths.current_json(id)) {
+            if let Ok(run) = self.run_dir(id) {
                 self.cleanup(&run);
-                if let Ok(Some(mut cur)) = Current::load(&cp) {
+                if let Ok(Some((mut cur, cp))) = self.load_current(id) {
                     self.mark_dead(&mut cur, &cp, &reason);
                 }
             }
@@ -728,10 +777,8 @@ impl Supervisor {
             if n >= st.max_restarts {
                 let msg = format!("{}; gave up after {n} restarts", e.last_error.lock().unwrap().clone().unwrap_or_default());
                 *e.last_error.lock().unwrap() = Some(msg.clone());
-                if let Ok(cp) = self.inner.paths.current_json(id) {
-                    if let Ok(Some(mut cur)) = Current::load(&cp) {
-                        let _ = cur.transition(&cp, AppState::Failed(msg));
-                    }
+                if let Ok(Some((mut cur, cp))) = self.load_current(id) {
+                    let _ = cur.transition(&cp, AppState::Failed(msg));
                 }
                 return;
             }
@@ -764,6 +811,82 @@ impl Supervisor {
     fn mark_dead(&self, cur: &mut Current, path: &std::path::Path, why: &str) {
         let _ = cur.transition(path, AppState::Failed(why.into()));
         let _ = cur.transition(path, AppState::Stopped);
+    }
+}
+
+/// UR-4: the supervisors of one home, one per user, so apps are keyed `(user, app)`: each person's app process has its own
+/// run folder, token, page port and state, and two people can run the same app at once. The owner's supervisor is the one the
+/// OS always had (unscoped paths, `apps/<id>/current.json`), so a login-off start is unchanged. Another user's supervisor is
+/// made on first use, with the same settings, worker program, capabilities url and safe-mode holds.
+#[derive(Clone)]
+pub struct Supervisors {
+    owner: Supervisor,
+    others: Arc<Mutex<HashMap<UserId, Supervisor>>>,
+}
+
+impl Supervisors {
+    pub fn new(owner: Supervisor) -> Supervisors {
+        Supervisors { owner, others: Arc::new(Mutex::new(HashMap::new())) }
+    }
+    pub fn owner(&self) -> &Supervisor {
+        &self.owner
+    }
+    /// The supervisor of `uid`'s app processes.
+    pub fn for_user(&self, uid: &UserId) -> Supervisor {
+        if uid.is_owner() {
+            return self.owner.clone();
+        }
+        let mut m = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        m.entry(uid.clone())
+            .or_insert_with(|| {
+                let o = &self.owner.inner;
+                let sup = Supervisor::with_worker_exe(o.paths.system().as_user(uid), o.settings.clone(), o.worker_exe.clone());
+                sup.set_os_url(o.os_url.lock().unwrap_or_else(|p| p.into_inner()).clone());
+                *sup.inner.held.lock().unwrap_or_else(|p| p.into_inner()) = o.held.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                sup
+            })
+            .clone()
+    }
+    /// Every user's supervisor gets the url (and every one made later).
+    pub fn set_os_url(&self, url: Option<String>) {
+        self.owner.set_os_url(url.clone());
+        for s in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.set_os_url(url.clone());
+        }
+    }
+    /// Safe mode holds app `id` for every user.
+    pub fn hold(&self, id: &str) {
+        self.owner.hold(id);
+        for s in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.hold(id);
+        }
+    }
+    /// Stop one user's apps (a switch with `login.stopAppsOnSwitch`, a sign-out). Returns (app, error) of those that failed.
+    pub fn stop_user(&self, uid: &UserId) -> Vec<(String, String)> {
+        if uid.is_owner() {
+            return self.owner.stop_all();
+        }
+        let sup = self.others.lock().unwrap_or_else(|p| p.into_inner()).get(uid).cloned();
+        sup.map(|s| s.stop_all()).unwrap_or_default()
+    }
+    /// WEB-7: every app process of every user that is running now: (user, app, pid, restarts since stable). For the sampler.
+    pub fn running(&self) -> Vec<(UserId, String, u32, u32)> {
+        let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
+        users.push((UserId::owner(), self.owner.clone()));
+        users
+            .into_iter()
+            .flat_map(|(u, s)| {
+                let ids: Vec<String> = s.inner.apps.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(_, e)| e.live.lock().unwrap_or_else(|p| p.into_inner()).is_some()).map(|(k, _)| k.clone()).collect();
+                ids.into_iter().filter_map(move |id| s.status(&id).ok().and_then(|st| st.pid.map(|pid| (u.clone(), id, pid, st.restarts))))
+            })
+            .collect()
+    }
+
+    /// The OS exits: every user's apps stop.
+    pub fn stop_all(&self) -> Vec<(UserId, String, String)> {
+        let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
+        users.push((UserId::owner(), self.owner.clone()));
+        users.into_iter().flat_map(|(u, s)| s.stop_all().into_iter().map(move |(a, e)| (u.clone(), a, e))).collect()
     }
 }
 
@@ -811,5 +934,24 @@ fn probe(rec: &Record, st: &Settings) -> Result<Health, String> {
         Ok(h)
     } else {
         Err(h.detail.unwrap_or_else(|| "app says it is not ok".into()))
+    }
+}
+
+#[cfg(test)]
+mod web9_tests {
+    use super::*;
+
+    #[test]
+    fn a_server_refusal_says_not_available_on_this_server() {
+        assert!(not_available("linux-x86_64").starts_with("not available on this server"));
+        assert!(not_available("windows-x86_64").contains("this platform"));
+    }
+
+    #[test]
+    fn the_demo_app_picks_its_linux_part_and_a_windows_only_app_has_none() {
+        let text = include_str!("../../../fixtures/demo-app/app.json");
+        let m = Manifest::parse(text, "linux-x86_64", CONTRACT).unwrap();
+        assert!(format!("{:?}", m.process_for("linux-x86_64").unwrap().library).contains("libdemo_app.so"));
+        assert!(m.process_for("linux-aarch64").is_none());
     }
 }

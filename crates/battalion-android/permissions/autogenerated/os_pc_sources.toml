@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-pc-sources"
+description = "Enables the os_pc_sources command without any pre-configured scope."
+commands.allow = ["os_pc_sources"]
+
+[[permission]]
+identifier = "deny-os-pc-sources"
+description = "Denies the os_pc_sources command without any pre-configured scope."
+commands.deny = ["os_pc_sources"]

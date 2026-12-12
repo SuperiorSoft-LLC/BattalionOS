@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // REF-UI-4: the one confirm block: an inline card that asks before an action, with the action button and Cancel.
 // It sits in the row it asks about (not a modal: the modal is AppDialog), so the row's context stays in view.

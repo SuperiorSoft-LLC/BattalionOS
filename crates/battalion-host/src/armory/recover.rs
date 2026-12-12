@@ -28,6 +28,10 @@ impl Armory {
         let j = crate::journal::Journal::open(self.paths.journal())?;
         let mut out = Vec::new();
         for p in j.pending()? {
+            // UR-2: a user-data migration or revert in flight is `usermigrate`'s to finish (it runs first at every start).
+            if p.op == crate::usermigrate::OP_MIGRATE || p.op == crate::usermigrate::OP_REVERT {
+                continue;
+            }
             let done = |outcome: &str| Recovered { tx: p.tx, app: p.app.clone(), op: p.op.clone(), outcome: outcome.into() };
             let Ok(_lock) = self.lock_app(&p.app) else {
                 out.push(done("skipped (busy)"));
@@ -39,6 +43,7 @@ impl Armory {
                 "remove" => self.recover_remove(&p.app, p.detail == "purge"),
                 other => Err(ArmoryError::WrongState(format!("unknown journal action '{other}'"))),
             };
+            self.sync_tools(&p.app); // OS-BIN-1: the OS tools folder follows what recovery left current
             match outcome {
                 Ok(what) => {
                     if what == "committed" || what == "rolled forward" {
@@ -108,7 +113,7 @@ impl Armory {
         // A process of the new version may be up; stop it before its files go.
         let _ = self.sup.stop(id);
         let restored_meta = meta.map(|m| Meta { state_schema: m.previous_state_schema.unwrap_or(m.state_schema), previous_state_schema: None, ..m });
-        let back = crate::state::Current { version: old.to_string(), previous: None, state: AppState::Stopped, public_key: cur.public_key.clone() };
+        let back = crate::state::Current { version: old.to_string(), previous: None, state: AppState::Stopped, public_key: cur.public_key.clone(), owner: None };
         store::write_json(&cur_path, &back)?;
         if let Some(m) = restored_meta {
             store::write_json(&meta_path(&self.paths, id)?, &m)?;

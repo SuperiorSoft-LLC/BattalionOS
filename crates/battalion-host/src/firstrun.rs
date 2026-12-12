@@ -83,7 +83,7 @@ pub fn plan_path_beside_exe() -> Option<PathBuf> {
 }
 
 pub fn state_path(paths: &Paths) -> PathBuf {
-    paths.root().join(STATE_FILE)
+    paths.system_file(STATE_FILE)
 }
 
 pub fn load_state(paths: &Paths) -> State {

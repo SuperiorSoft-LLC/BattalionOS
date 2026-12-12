@@ -6,6 +6,7 @@
 #   PERSONAL-APPS-1, headless, against the RUNNING dev OS of -DevRoot (no clicks; the OS does the work, bos-app only asks):
 #   scripts/bos-dev.ps1 -Install <folder|.bosapp> | -Update <folder|.bosapp> | -Rollback <id> | -Uninstall <id> | -Run <id>
 #   scripts/bos-dev.ps1 -Personal <folder> [-Agent <name>]                    the personal-app flow: the dev window shows the approval prompt
+#   scripts/bos-dev.ps1 -LocalRepo [-App <folder>]                            BOS-LOCALREPO-1: OS feed + catalog from the local repo (docs/local-repo.md)
 #
 # - Builds the OS with the `dev` feature (never a release build) into its OWN target folder (default %LOCALAPPDATA%\bos-dev-target\os, stated
 #   at the end; a second start reuses it), never the checkout's normal target. Own identity (single-instance id org.battalionos.desktop.dev),
@@ -23,6 +24,7 @@ param(
   [string]$InstanceId = 'org.battalionos.desktop.dev',  # its own single-instance id, so two dev OSes (two -DevRoot) run side by side; use with its own -OsTargetDir
   [string]$OsTargetDir = '',  # default: %LOCALAPPDATA%\bos-dev-target\os (its own folder, outside every checkout)
   [string]$Open = '',          # an app id the OS window opens at start (its `--open <id>`)
+  [string]$OsVersion = '',     # BOS-TERM-2: the version this dev OS reports (e.g. 0.2.18, so an app with that minOs installs); default tauri.conf.json's
   [int]$MinFreeGb = 8,         # a debug OS build needs room: below this the start stops with one line
   [switch]$OsWatch,
   [switch]$Stop,
@@ -41,7 +43,13 @@ param(
   # BOS-ARMORY-APP-1: a folder of bundled app packages (<id>-<v>-windows-x86_64.bosapp + .minisig), laid beside the dev OS's exe as
   # bundled\ (what the MSI lays down). Sign them with a throwaway key and pass its .pub, base64, as
   # -TestUpdateEnv BATTALION_OS_UPDATE_PUBKEY=<...> so this test build trusts it as the OS key.
-  [string]$Bundled = ''
+  [string]$Bundled = '',
+  # BOS-LOCALREPO-1: point this dev OS at the LOCAL repo (scripts/local-os-repo.ps1, docs/local-repo.md): its OS feed and key
+  # (as -TestUpdateEnv, so the build has the `test-update` feature) and its catalog (armory.sources in <DevRoot>\os\os.json,
+  # with loopback http allowed). The local test key is trusted by this dev build only; a release build reads none of it.
+  [switch]$LocalRepo,
+  [string]$LocalRepoRoot = (Join-Path $env:USERPROFILE 'BattalionOS Files\Dev\local-repo'),
+  [int]$LocalRepoPort = 18981
 )
 $ErrorActionPreference = 'Stop'
 # Everything started below inherits this: no installed-app, daemon or OS variable reaches cargo, pnpm, vite, the OS or the app.
@@ -109,6 +117,21 @@ $drive = (Get-Item $OsTargetDir).PSDrive
 $freeGb = [math]::Floor($drive.Free / 1GB)
 if ($freeGb -lt $MinFreeGb) { Fail "only $freeGb GB free on $($drive.Name):, a dev build needs $MinFreeGb GB. Free some space (or delete $OsTargetDir) and run this again." }
 foreach ($d in 'os', 'home', 'roaming', 'local', 'logs', 'run') { New-Item -ItemType Directory -Force (Join-Path $DevRoot $d) | Out-Null }
+if ($LocalRepo) {
+  $lrPub = Join-Path $LocalRepoRoot 'keys\local-test.key.pub'
+  if (-not (Test-Path $lrPub)) { Fail "no local repo key at $lrPub. Make it first: scripts/local-os-repo.ps1 keys" }
+  $lrBase = "http://127.0.0.1:$LocalRepoPort"
+  $TestUpdateEnv += @("BATTALION_OS_UPDATE_FEED=$lrBase/os/latest-http.json", "BATTALION_OS_UPDATE_PUBKEY=$([Convert]::ToBase64String([IO.File]::ReadAllBytes($lrPub)))", "BATTALION_OS_UPDATE_PRERELEASE_LIST=$lrBase/os/releases.json")
+  # The catalog: armory.sources and the loopback-http developer setting, every other key of os.json kept.
+  $osJson = Join-Path $DevRoot 'os\os.json'
+  $cfg = if (Test-Path $osJson) { Get-Content $osJson -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+  if (-not $cfg.armory) { $cfg | Add-Member -NotePropertyName armory -NotePropertyValue ([pscustomobject]@{}) -Force }
+  $cfg.armory | Add-Member -NotePropertyName sources -NotePropertyValue @("$lrBase/catalog.json") -Force
+  $cfg.armory | Add-Member -NotePropertyName devAllowLoopbackHttp -NotePropertyValue $true -Force
+  [IO.File]::WriteAllText($osJson, ($cfg | ConvertTo-Json -Depth 10))   # UTF-8 without a BOM (Windows PowerShell's utf8 adds one)
+  $served = try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $LocalRepoPort); $c.Close(); $true } catch { $false }
+  if (-not $served) { Write-Host "bos-dev: the local repo is not served yet; start it with: scripts/local-os-repo.ps1 serve" -ForegroundColor Yellow }
+}
 function Free-Port { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop(); $p }
 $uiPort = Free-Port
 $t0 = Get-Date
@@ -117,6 +140,11 @@ $t0 = Get-Date
 if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
   Write-Host 'Installing the OS screens packages (first start only)...'
   if ((Invoke-Logged (Join-Path $logs 'pnpm-install.log') pnpm --dir $ui install --frozen-lockfile) -ne 0) { Fail "pnpm install failed (no network?). See $(Join-Path $logs 'pnpm-install.log'), fix it, and run this again." }
+}
+# UNIFY-WEB-2: the browser shell Settings > Browser access serves (a debug build finds ui\dist-web); built once when missing.
+if (-not (Test-Path (Join-Path $ui 'dist-web\index.html'))) {
+  Write-Host 'Building the browser shell for Browser access (first start only)...'
+  if ((Invoke-Logged (Join-Path $logs 'ui-web.log') pnpm --dir $ui build:web) -ne 0) { Write-Host "bos-dev: the browser shell did not build (Browser access will answer 404 at /); see $(Join-Path $logs 'ui-web.log')" -ForegroundColor Yellow }
 }
 $psi = [Diagnostics.ProcessStartInfo]::new('cmd.exe', "/c pnpm exec vite --host 127.0.0.1 --port $uiPort --strictPort > `"$(Join-Path $logs 'ui.log')`" 2>&1")
 $psi.WorkingDirectory = $ui; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
@@ -128,7 +156,10 @@ for ($i = 0; $i -lt 150 -and -not $up -and -not $vite.HasExited; $i++) { try { $
 if (-not $up) { Stop-Tree $vite.Id; Fail "the screens' dev server did not start on port $uiPort (taken, or a build error). Run this again; details: $(Join-Path $logs 'ui.log')" }
 
 # 2. The OS: dev feature, its own identity and target folder; the window loads the dev server.
-$env:TAURI_CONFIG = (@{ identifier = $InstanceId; build = @{ devUrl = "http://127.0.0.1:$uiPort" } } | ConvertTo-Json -Compress -Depth 5)
+if ($OsVersion -and $OsVersion -notmatch '^\d+\.\d+\.\d+$') { Stop-Tree $vite.Id; Fail "-OsVersion '$OsVersion': a version like 0.2.18" }
+$tauriCfg = @{ identifier = $InstanceId; build = @{ devUrl = "http://127.0.0.1:$uiPort" } }
+if ($OsVersion) { $tauriCfg.version = $OsVersion }
+$env:TAURI_CONFIG = ($tauriCfg | ConvertTo-Json -Compress -Depth 5)
 $env:CARGO_TARGET_DIR = $OsTargetDir
 $built = Test-Path (Join-Path $OsTargetDir 'debug\battalion-desktop.exe')
 function Build-Os {

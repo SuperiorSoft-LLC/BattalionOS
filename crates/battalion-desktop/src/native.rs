@@ -43,7 +43,7 @@ pub trait MemoryLevel: Send + Sync {
     fn memory_mb(&self, id: &NativeId, reply: Box<dyn FnOnce(Option<u64>) + Send>);
 }
 
-/// The engine seam for native windows. Every call is made from a tokio task; an implementation does its window work on the
+/// The engine seam for native windows. Every call is made off the main thread (the shell table's blocking pool); an implementation does its window work on the
 /// engine's main-thread event loop and never blocks it.
 pub trait NativeWindows: Send + Sync {
     /// Make the window, or show and focus it when `spec.id` is already open (focus instead of a duplicate).
@@ -62,17 +62,12 @@ pub trait NativeWindows: Send + Sync {
 
 /// `w-<app>-<n>` → `win-<app>-<n>`.
 pub fn label_of(wid: &str) -> Option<NativeId> {
-    let app = crate::windows::wid_app(wid)?;
-    let n = &wid[2 + app.len() + 1..];
-    Some(NativeId(format!("{}{app}-{n}", crate::access::WIN_PREFIX)))
+    crate::win_calls::label_of(wid).map(NativeId)
 }
 
 /// `win-<app>-<n>` → (`app`, `w-<app>-<n>`): the wid a native window's frame speaks for is known from its label.
 pub fn wid_of_label(label: &str) -> Option<(String, String)> {
-    let rest = label.strip_prefix(crate::access::WIN_PREFIX)?;
-    let wid = format!("w-{rest}");
-    let app = crate::windows::wid_app(&wid)?.to_string();
-    Some((app, wid))
+    crate::win_calls::wid_of_label(label)
 }
 
 /// The engine step one `os_win_*` call takes for a native window, from the call and its answer.
@@ -173,7 +168,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn native(wid: &str) -> Window {
-        Window { wid: wid.into(), app: "demo-app".into(), key: "k".into(), kind: Kind::Native, title: "T".into(), icon: None, badge: None, attention: false, state: WinState::Normal, bounds: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, z: 1, route: Some("/s".into()), main: false, chrome: crate::windows::chrome_resolved(None, true), resizable: true, min_size: None, taskbar: true }
+        Window { wid: wid.into(), app: "demo-app".into(), key: "k".into(), kind: Kind::Native, title: "T".into(), icon: None, badge: None, attention: false, state: WinState::Normal, bounds: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, z: 1, route: Some("/s".into()), main: false, chrome: crate::windows::chrome_resolved(None, true), resizable: true, min_size: None, taskbar: true, presentation: Default::default(), edge: None, parent: None, presentations: Vec::new() }
     }
 
     #[test]
@@ -237,7 +232,7 @@ mod tests {
     #[test]
     fn the_native_frame_url_carries_the_os_frame_flag_once() {
         assert_eq!(with_frame_flag("/", "aa"), "/?bos-app=aa");
-        assert_eq!(with_frame_flag("/shell/dist/index.html", "infantry-ai"), "/shell/dist/index.html?bos-app=infantry-ai");
+        assert_eq!(with_frame_flag("/shell/dist/index.html", "sample-app"), "/shell/dist/index.html?bos-app=sample-app");
         assert_eq!(with_frame_flag("/?bos-app=aa&popout=session:1", "aa"), "/?bos-app=aa&popout=session:1");
         assert_eq!(with_frame_flag("/x?popout=1&bos-app=aa#top", "aa"), "/x?popout=1&bos-app=aa#top");
         assert_eq!(with_frame_flag("/x#a?b", "aa"), "/x?bos-app=aa#a?b");
@@ -269,43 +264,41 @@ mod tests {
     }
 
     fn start(p: &Paths) -> Windows {
-        let (w, fut) = Windows::start(p.clone(), WindowSettings { save_debounce_ms: 10_000, ..Default::default() });
-        tokio::spawn(fut);
-        w
+        Windows::start(p.clone(), WindowSettings { save_debounce_ms: 10_000, ..Default::default() })
     }
     fn spec(key: &str) -> OpenSpec {
         OpenSpec { key: key.into(), kind: Some(Kind::Native), route: Some("/s".into()), title: "S".into(), ..Default::default() }
     }
     const BIG: Surface = Surface { x: 0.0, y: 0.0, w: 2000.0, h: 1200.0 };
 
-    #[tokio::test]
-    async fn focus_instead_of_a_duplicate_by_key() {
+    #[test]
+    fn focus_instead_of_a_duplicate_by_key() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        let a = wm.open("demo-app", spec("session.1"), BIG).await.unwrap();
-        let b = wm.open("demo-app", spec("session.1"), BIG).await.unwrap();
+        let a = wm.open("demo-app", spec("session.1"), BIG).unwrap();
+        let b = wm.open("demo-app", spec("session.1"), BIG).unwrap();
         // The same wid, so the same label: the engine's create shows the open window instead of a second one.
         assert_eq!(label_of(&a.wid), label_of(&b.wid));
-        assert_eq!(wm.list(Some("demo-app")).await.unwrap().len(), 1);
+        assert_eq!(wm.list(Some("demo-app")).unwrap().len(), 1);
     }
 
-    #[tokio::test]
-    async fn native_windows_close_when_their_app_stops() {
+    #[test]
+    fn native_windows_close_when_their_app_stops() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        let n = wm.open("demo-app", spec("session.1"), BIG).await.unwrap();
-        wm.open("demo-app", OpenSpec { key: "inline".into(), ..Default::default() }, BIG).await.unwrap();
-        let other = wm.open("other", spec("x"), BIG).await.unwrap();
+        let n = wm.open("demo-app", spec("session.1"), BIG).unwrap();
+        wm.open("demo-app", OpenSpec { key: "inline".into(), ..Default::default() }, BIG).unwrap();
+        let other = wm.open("other", spec("x"), BIG).unwrap();
         let engine = Fake::default();
-        for w in wm.app_stopped("demo-app").await.unwrap() {
+        for w in wm.app_stopped("demo-app").unwrap() {
             engine.close(&label_of(&w.wid).unwrap());
         }
         assert_eq!(*engine.0.lock().unwrap(), vec![format!("close win-demo-app-{}", &n.wid["w-demo-app-".len()..])]);
-        let left: Vec<String> = wm.list(None).await.unwrap().into_iter().map(|w| w.wid).collect();
+        let left: Vec<String> = wm.list(None).unwrap().into_iter().map(|w| w.wid).collect();
         assert!(left.contains(&other.wid) && !left.contains(&n.wid) && left.len() == 2, "{left:?}");
         // Its geometry and route stay saved for the next start.
-        wm.flush().await.unwrap();
-        let saved = wm.saved("demo-app").await.unwrap();
+        wm.flush().unwrap();
+        let saved = wm.saved("demo-app").unwrap();
         assert_eq!(saved["session.1"].route.as_deref(), Some("/s"));
     }
 

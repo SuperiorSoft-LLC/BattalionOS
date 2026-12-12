@@ -6,7 +6,7 @@ use battalion_host::armory::osupdate::ApkFeed;
 use battalion_host::armory::{sha256_hex, Armory, ArmoryError, Settings};
 use battalion_host::supervisor::Settings as SupSettings;
 use battalion_host::Paths;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 mod common;
@@ -16,9 +16,8 @@ fn file_url(p: &Path) -> String {
     if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
-fn world(name: &str) -> (PathBuf, Armory) {
-    let root = std::env::temp_dir().join(format!("bos-apkupd-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn world(name: &str) -> (common::TestDir, Armory) {
+    let root = common::TestDir::new(&format!("bos-apkupd-{name}"));
     let paths = Paths::new(root.join("home"));
     paths.ensure().unwrap();
     let sup = common::sup(paths.clone(), SupSettings { kill_wait_ms: 5_000, auto_restart: false, ..Default::default() });
@@ -72,4 +71,13 @@ fn a_feed_without_a_real_sha256_or_offline_is_an_error() {
     assert!(a.os_check_apk(&gone, "0.1.5").is_err());
     let http = ApkFeed { url: "http://example.com/bos-android.json".into(), allow_loopback_http: false };
     assert!(a.os_check_apk(&http, "0.1.5").is_err(), "a release build never reads plain http");
+}
+
+/// BOS-AND-UPD-OLDER-1: a feed whose versionCode is not above the installed one is never offered, whatever its version text says.
+#[test]
+fn a_feed_versioncode_not_above_the_installed_one_is_not_offered() {
+    let (root, a) = world("code");
+    // The fixture feed carries versionCode 106 (= 0.1.6): offered to 0.1.5, not to 0.1.6.
+    assert!(a.os_check_apk(&feed(&root, "0.1.7", b"x", None), "0.1.6").unwrap().is_none());
+    assert!(a.os_check_apk(&feed(&root, "0.1.7", b"x", None), "0.1.5").unwrap().is_some());
 }

@@ -12,6 +12,10 @@
 #   3. The feed is bos-android.json on this repo's own prerelease bos-android-stable. It is never infantry-ai's
 #      android-stable / android.json.
 #   4. The app id is what tauri.conf.json says (org.battalionos.os).
+#   5. PHONE-LOCAL-UPD-2: workflow_dispatch input publish=false builds and signs exactly the same way (same release keystore
+#      secrets) but publishes NOTHING: no GitHub release, no feed upload. The signed APK, its .sha256 and an android.json for a
+#      local repo (url relative: android/<apk>, the layout of <repo>/os/android.json) are a workflow artifact only, for
+#      `gh run download`. A tag push always publishes.
 name: android-release
 
 on:
@@ -25,9 +29,29 @@ on:
       version_code:
         description: 'versionCode (integer, higher than the last release)'
         required: true
+      publish:
+        description: 'Publish a GitHub release and update the feed. false = build and sign only; the APK is a workflow artifact.'
+        type: boolean
+        required: false
+        default: true
+      wasm:
+        description: 'OS-MODULES-1: build with the wasm module runtime (cargo feature wasm of battalion-android)'
+        type: boolean
+        required: false
+        default: false
+      modules_run:
+        description: 'OS-MODULES-1 (with wasm): run id of a finished os-modules workflow run; its signed modules are embedded, not rebuilt'
+        required: false
+        default: ''
+      debuggable:
+        description: 'QA test APK: build the release APK debuggable so adb shell run-as works. Refused with publish=true.'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: android-release
@@ -40,6 +64,10 @@ jobs:
     env:
       IN_VERSION: ${{ inputs.version }}
       IN_VERSION_CODE: ${{ inputs.version_code }}
+      IN_PUBLISH: ${{ inputs.publish }}
+      IN_WASM: ${{ inputs.wasm }}
+      IN_MODULES_RUN: ${{ inputs.modules_run }}
+      IN_DEBUGGABLE: ${{ inputs.debuggable }}
       KS_B64: ${{ secrets.BOS_ANDROID_KEYSTORE_B64 }}
       KS_PASS: ${{ secrets.BOS_ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.BOS_ANDROID_KEY_ALIAS }}
@@ -58,8 +86,13 @@ jobs:
           else
             v="$IN_VERSION"; vc="$IN_VERSION_CODE"
           fi
-          echo "VERSION=$v" >> "$GITHUB_ENV"; echo "VERSION_CODE=$vc" >> "$GITHUB_ENV"
-          echo "version $v, versionCode $vc"
+          # A tag push has no inputs: it publishes. Only an explicit publish=false from workflow_dispatch builds without publishing.
+          pub=true
+          if [ "$GITHUB_EVENT_NAME" != push ] && [ "${IN_PUBLISH:-true}" = false ]; then pub=false; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"; echo "VERSION_CODE=$vc" >> "$GITHUB_ENV"; echo "PUBLISH=$pub" >> "$GITHUB_ENV"
+          echo "version $v, versionCode $vc, publish $pub"
+          if [ "${IN_DEBUGGABLE:-false}" = true ] && [ "$pub" = true ]; then echo "::error::debuggable=true is a QA build and is never published: run it with publish=false"; exit 1; fi
+          if [ "${IN_DEBUGGABLE:-false}" = true ]; then echo "ORG_GRADLE_PROJECT_bosDebuggable=true" >> "$GITHUB_ENV"; echo "BOS_DEBUGGABLE=true" >> "$GITHUB_ENV"; fi
       - name: Require the signing secrets and a plain version
         run: |
           set -euo pipefail
@@ -100,6 +133,45 @@ jobs:
           yes | "$sdkm" --licenses >/dev/null || true
           "$sdkm" --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      # PHONE-ARMORY-1: the APK carries the same preinstalled apps as the desktop MSI (packaging/bundled-apps.json: the Armory and
+      # Files), as their android-aarch64 packages, gathered and verified with the OS key exactly like os-desktop-release.yml
+      # (each repo's latest release, or its pinned commit built and signed with the OS updater key). build.rs compiles the folder
+      # named by BOS_BUNDLED_DIR into the OS; at start the phone installs them like the desktop's bundled/ folder. One missing
+      # or unverified app fails the run: no APK ships without them.
+      - name: Gather the preinstalled apps for the phone (packaging/fetch-bundled.ps1 -Platform android-aarch64)
+        shell: pwsh
+        env:
+          BOS_APP_SIGNING_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+          BOS_APP_SIGNING_KEY_PASSWORD: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'bundled'
+          & ./packaging/fetch-bundled.ps1 -OutDir $out -Platform android-aarch64
+          & ./packaging/check-carried.ps1 -Dir $out -Platform android-aarch64
+          "BOS_BUNDLED_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # OS-MODULES-1: the phone embeds the SAME signed modules as the desktop: built once by the os-modules workflow, downloaded here
+      # (modules_run = its run id), checked against its hashes; build.rs compiles the folder named by BOS_MODULES_DIR in.
+      - name: Download the shared signed OS modules (os-modules run ${{ inputs.modules_run }})
+        if: ${{ inputs.wasm }}
+        uses: actions/download-artifact@v4
+        with:
+          name: os-modules
+          path: ${{ runner.temp }}/os-modules
+          run-id: ${{ inputs.modules_run }}
+          github-token: ${{ github.token }}
+      - name: Check the embedded modules are the shared bytes (packaging/check-modules-equal.ps1)
+        if: ${{ inputs.wasm }}
+        shell: pwsh
+        run: |
+          if (-not $env:IN_MODULES_RUN) { throw 'wasm needs modules_run: the run id of the os-modules workflow' }
+          $out = Join-Path $env:RUNNER_TEMP 'os-modules'
+          & ./packaging/check-modules-equal.ps1 -A (Join-Path $out 'modules.sha256') -Dir (Join-Path $out 'modules')
+          "BOS_MODULES_DIR=$(Join-Path $out 'modules')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Keep the module hashes
+        if: ${{ inputs.wasm }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-modules-sha256-android
+          path: ${{ runner.temp }}/os-modules/modules.sha256
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build the APK (arm64)
@@ -111,11 +183,16 @@ jobs:
           # package.json, so CI runs the Tauri CLI through cargo (cargo-tauri, installed above), not pnpm.
           sed -i 's/val executable = """pnpm"""/val executable = """cargo"""/' gen/android/buildSrc/src/main/java/org/battalionos/os/kotlin/BuildTask.kt
           grep -q 'val executable = """cargo"""' gen/android/buildSrc/src/main/java/org/battalionos/os/kotlin/BuildTask.kt
+          # 216582d4 (version string): package_info() is compiled from tauri.conf.json; --config only reached Gradle's versionName,
+          # so the OS called itself 0.1.0 (X-Battalion-Client, the PC's Connections, app compat). Stamp the file itself.
+          jq --arg v "$VERSION" '.version = $v' tauri.conf.json > "$RUNNER_TEMP/tauri.conf.json" && mv "$RUNNER_TEMP/tauri.conf.json" tauri.conf.json
+          grep -q "\"version\": \"$VERSION\"" tauri.conf.json
           cfg="{\"version\":\"$VERSION\",\"bundle\":{\"android\":{\"versionCode\":$VERSION_CODE}}}"
           # ANDROID-CI-CACHE-1: up to 3 tries, 60 s apart, retried ONLY when the log shows a Maven 429.
           for try in 1 2 3; do
             set +e
-            cargo tauri android build --apk --target aarch64 --config "$cfg" 2>&1 | tee "$RUNNER_TEMP/apk-build.log"
+            feat=(); [ "${IN_WASM:-false}" = true ] && feat=(--features wasm)
+            cargo tauri android build --apk --target aarch64 --config "$cfg" "${feat[@]}" 2>&1 | tee "$RUNNER_TEMP/apk-build.log"
             rc=${PIPESTATUS[0]}
             set -e
             [ "$rc" -eq 0 ] && break
@@ -146,13 +223,35 @@ jobs:
           "$bt/apksigner" verify --print-certs "$out" | grep -i "SHA-256 digest"
           "$bt/aapt2" dump badging "$out" | grep -E "^package:|sdkVersion"
           (cd dist && sha256sum "BattalionOS_${VERSION}_arm64.apk" > "BattalionOS_${VERSION}_arm64.apk.sha256")
+      - name: Build only (publish=false) - the signed APK as a workflow artifact, nothing published
+        if: env.PUBLISH != 'true'
+        run: |
+          set -euo pipefail
+          name="BattalionOS_${VERSION}_arm64.apk"
+          sha="$(cut -d' ' -f1 "dist/$name.sha256")"
+          printf '{"version":"%s","versionCode":%s,"url":"android/%s","sha256":"%s","commit":"%s"}\n' \
+            "$VERSION" "$VERSION_CODE" "$name" "$sha" "$GITHUB_SHA" > dist/android.json
+          cat dist/android.json
+      - name: Upload the signed APK (artifact only)
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BattalionOS_${{ env.VERSION }}_arm64
+          path: |
+            dist/BattalionOS_${{ env.VERSION }}_arm64.apk
+            dist/BattalionOS_${{ env.VERSION }}_arm64.apk.sha256
+            dist/android.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Release (prerelease, never latest)
+        if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
           gh release create "bos-android-v$VERSION" "dist/BattalionOS_${VERSION}_arm64.apk" "dist/BattalionOS_${VERSION}_arm64.apk.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "BattalionOS $VERSION for Android (test build)" --notes "BattalionOS Android test build $VERSION (versionCode $VERSION_CODE), built from $GITHUB_SHA."
       - name: This repo's own feed (bos-android.json on bos-android-stable)
+        if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
           name="BattalionOS_${VERSION}_arm64.apk"

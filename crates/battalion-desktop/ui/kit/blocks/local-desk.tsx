@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // WM-5: what the local window backend draws when there is no BattalionOS: each open window in the OS chrome
 // (WindowFrame), in z order, and a dock strip along the bottom edge as the taskbar (one button per window; a click

@@ -91,24 +91,25 @@ struct Pkg {
     root_manifest: &'static str,
     /// A manifest that names a program (`exec`) instead of a library.
     use_exec: bool,
+    /// FIX-TOOL-UPDATE-1: a tool-only package (no process part, no page) whose one `cli` tool of this name prints the version.
+    tool: Option<&'static str>,
 }
 
 impl Pkg {
     fn new(id: &'static str, version: &'static str) -> Pkg {
-        Pkg { id, version, mode: "normal", schema: 1, init: false, contract: (1, 1), min_os: None, manifest_id: None, extra: vec![], signer: 7, sha_wrong: false, ready_ms: 5000, display: None, icon: None, on_exit: None, root_manifest: "app.json", use_exec: false }
+        Pkg { id, version, mode: "normal", schema: 1, init: false, contract: (1, 1), min_os: None, manifest_id: None, extra: vec![], signer: 7, sha_wrong: false, ready_ms: 5000, display: None, icon: None, on_exit: None, root_manifest: "app.json", use_exec: false, tool: None }
     }
 }
 
 struct World {
-    root: PathBuf,
+    root: common::TestDir,
     paths: Paths,
     catalog_key: std::cell::RefCell<u8>,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-armory-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-armory-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         std::fs::create_dir_all(root.join("pkgs")).unwrap();
@@ -137,6 +138,13 @@ impl World {
         if p.init {
             manifest["init"] = serde_json::json!({ "exec": exec, "args": ["--init"] });
         }
+        let mut tool_file: Option<(String, String)> = None;
+        if let Some(t) = p.tool {
+            let (file, body) = if cfg!(windows) { (format!("tools/{t}.cmd"), format!("@echo off\r\necho {}\r\n", p.version)) } else { (format!("tools/{t}"), format!("#!/bin/sh\necho {}\n", p.version)) };
+            manifest.as_object_mut().unwrap().remove("process");
+            manifest["cli"] = serde_json::json!([{ "name": t, "files": { platform_key(): file } }]);
+            tool_file = Some((file, body));
+        }
         if let Some(i) = p.icon {
             manifest["icon"] = serde_json::json!(i);
         }
@@ -152,8 +160,12 @@ impl World {
         w.write_all(manifest.to_string().as_bytes()).unwrap();
         w.start_file(lib, opts).unwrap();
         w.write_all(&std::fs::read(common::demo_lib()).unwrap()).unwrap();
-        w.start_file(exec, opts).unwrap();
+        w.start_file(exec, opts.unix_permissions(0o755)).unwrap(); // as a Unix packer records a program
         w.write_all(&std::fs::read(common::demo_helper()).unwrap()).unwrap();
+        if let Some((file, body)) = &tool_file {
+            w.start_file(file.as_str(), opts.unix_permissions(0o755)).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
         for (name, data) in &p.extra {
             w.start_file(name.as_str(), opts).unwrap();
             w.write_all(data).unwrap();
@@ -493,6 +505,49 @@ fn update_to_a_good_version_keeps_the_state_and_the_previous_version() {
     a.rollback("upd-one").unwrap();
     assert_eq!(w.current("upd-one").unwrap().version, "1.0.0");
     assert_eq!(version_answering(&w, "upd-one"), "1.0.0");
+}
+
+/// FIX-TOOL-UPDATE-1 (QA-E2E-1 item 2: starbase-cli 0.1.0 -> 0.1.1 failed with "no process part"): a tool-only app updates from
+/// its catalog. The version switches, the OS tools folder points at the new version's tool, nothing is started, the journal
+/// holds nothing open, and a manual rollback takes the tool back.
+#[test]
+fn a_tool_only_app_updates_from_the_catalog_and_its_tool_follows() {
+    let w = World::new("tool-update");
+    w.publish(&Pkg { tool: Some("bos-lone"), ..Pkg::new("tool-one", "1.0.0") });
+    let a = w.armory();
+    a.install("tool-one", "stable").unwrap();
+    let tool_text = || std::fs::read_to_string(battalion_host::tools::find(&w.paths, "bos-lone").expect("on the BattalionOS Path").target.unwrap()).unwrap();
+    assert!(tool_text().contains("1.0.0"));
+
+    w.publish(&Pkg { tool: Some("bos-lone"), ..Pkg::new("tool-one", "1.1.0") });
+    assert!(a.check_update("tool-one", None).unwrap().newer);
+    let up = a.update("tool-one", &UpdateOptions::default()).expect("a tool-only update succeeds");
+    assert_eq!((up.from.as_str(), up.to.as_str()), ("1.0.0", "1.1.0"));
+    let cur = w.current("tool-one").unwrap();
+    assert_eq!((cur.version.as_str(), cur.previous.as_deref(), cur.state.clone()), ("1.1.0", Some("1.0.0"), AppState::Stopped));
+    assert_eq!(battalion_host::tools::records(&w.paths)["bos-lone"].version, "1.1.0");
+    assert!(tool_text().contains("1.1.0"), "the bin entry runs the new version");
+    assert!(battalion_host::Journal::open(w.paths.journal()).unwrap().pending().unwrap().is_empty());
+    assert!(matches!(a.update("tool-one", &UpdateOptions::default()), Err(ArmoryError::UpToDate(_))));
+
+    a.rollback("tool-one").unwrap();
+    assert!(tool_text().contains("1.0.0"));
+}
+
+/// FIX-TOOL-UPDATE-1: the rollback stays for an app that does have a process part: a stopped app whose new version does not
+/// start goes back to the old version (files and state), and the new files go.
+#[test]
+fn a_stopped_process_app_whose_new_version_does_not_start_rolls_back() {
+    let w = World::new("stopped-rb");
+    w.publish(&Pkg::new("srb-one", "1.0.0"));
+    let a = w.armory();
+    a.install("srb-one", "stable").unwrap();
+    w.publish(&Pkg { mode: "never-ready", ready_ms: 1000, ..Pkg::new("srb-one", "2.0.0") });
+    let err = a.update("srb-one", &UpdateOptions::default()).unwrap_err();
+    assert!(matches!(err, ArmoryError::UpdateFailed { rolled_back: true, .. }), "{err:?}");
+    let cur = w.current("srb-one").unwrap();
+    assert_eq!((cur.version.as_str(), cur.state.clone()), ("1.0.0", AppState::Stopped));
+    assert!(!w.paths.version_dir("srb-one", "2.0.0").unwrap().exists());
 }
 
 fn process_pid(w: &World, id: &str) -> Option<u32> {
@@ -844,6 +899,15 @@ fn an_app_without_a_package_for_this_device_is_listed_with_the_plain_reason_and_
     let e = a.find("demo-one").unwrap();
     let o = a.offer(&e, "stable");
     assert_eq!((o.version.as_deref(), o.unavailable), (Some("1.0.0"), None), "a feed with this device's package is offered");
+    // CATALOG-FIELDS-1: the offer carries the size of this device's package (the feed's own number).
+    let feed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(w.root.join("feeds").join("demo-one-stable.json")).unwrap()).unwrap();
+    assert_eq!(o.size, feed["platforms"][platform_key()]["size"].as_u64());
+    assert!(o.size.is_some());
+    assert_eq!(o.notes, None);
+    let mut with_notes = feed.clone();
+    with_notes["notes"] = serde_json::json!("Faster search.");
+    std::fs::write(w.root.join("feeds").join("demo-one-stable.json"), with_notes.to_string()).unwrap();
+    assert_eq!(a.offer(&a.find("demo-one").unwrap(), "stable").notes.as_deref(), Some("Faster search."), "and the feed's notes");
 
     // The feed carries only another platform's package.
     let fp = w.root.join("feeds").join("demo-one-stable.json");
@@ -868,7 +932,7 @@ fn the_catalog_platforms_list_decides_without_the_feed() {
     set(serde_json::json!(["other-platform"]));
     let a = w.armory();
     let o = a.offer(&a.find("demo-one").unwrap(), "stable");
-    assert_eq!(o, battalion_host::armory::Offer { version: None, unavailable: Some(not_available_here()) });
+    assert_eq!(o, battalion_host::armory::Offer { version: None, unavailable: Some(not_available_here()), ..Default::default() });
     assert!(matches!(a.install("demo-one", "stable"), Err(ArmoryError::NoPlatform(_))));
     set(serde_json::json!(["other-platform", platform_key()]));
     let o = a.offer(&a.find("demo-one").unwrap(), "stable");
@@ -1103,4 +1167,111 @@ fn a_channel_feed_that_is_missing_is_no_offer_not_an_error() {
     assert_eq!(a.offer(&e, "nightly").version, None);
     let app = &a.installed().unwrap()[0];
     assert_eq!((app.available.as_deref(), app.channel_version.as_deref()), (None, None));
+}
+
+/// UPDATE-LOCK-1: a process the OS did not start (an agent's MCP bridge) runs from the installed version's `bin`.
+/// Windows will not delete a running program, so the update must not depend on removing that folder.
+#[test]
+fn an_update_succeeds_while_an_outside_process_runs_from_the_old_version() {
+    let w = World::new("updlock");
+    let a = running_v1(&w, "upd-lock");
+    let exe = w.paths.version_dir("upd-lock", "1.0.0").unwrap().join(common::HELPER_IN_PACKAGE);
+    let mut bridge = std::process::Command::new(&exe).args(["--sleep", "60"]).spawn().unwrap();
+    w.publish(&Pkg::new("upd-lock", "2.0.0"));
+    let up = a.update("upd-lock", &UpdateOptions::default());
+    eprintln!("update 1->2: {up:?}");
+    w.publish(&Pkg::new("upd-lock", "3.0.0"));
+    let up3 = a.update("upd-lock", &UpdateOptions::default());
+    eprintln!("update 2->3: {up3:?}; 1.0.0 still on disk: {}", w.paths.version_dir("upd-lock", "1.0.0").unwrap().exists());
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+    up.unwrap();
+    up3.unwrap();
+    assert_eq!(w.current("upd-lock").unwrap().version, "3.0.0");
+}
+
+// ---- UR-5: install scopes -----------------------------------------------------------------
+
+fn who(role: &str) -> battalion_host::Principal {
+    use battalion_host::userreg::{Roles, UserRecord, Users};
+    let mut users = Users::default();
+    users.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: role.into(), created: 0, login: None, auth: vec![] });
+    battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("sam").unwrap(), "test").unwrap()
+}
+
+#[test]
+fn an_admin_installs_system_wide_and_current_json_has_no_owner() {
+    let w = World::new("ur5-admin");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.install_scoped("demo-one", "stable", &who("admin")).unwrap();
+    assert_eq!(w.current("demo-one").unwrap().owner, None);
+}
+
+#[test]
+fn a_plain_user_installs_privately_from_a_trusted_source_and_current_json_records_them() {
+    let w = World::new("ur5-user-trusted");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.trust_os_key(&pub_b64(&key(7)));
+    a.install_scoped("demo-one", "stable", &who("user")).unwrap();
+    assert_eq!(w.current("demo-one").unwrap().owner.as_deref(), Some("sam"));
+}
+
+#[test]
+fn a_plain_user_cannot_install_from_an_untrusted_source_and_nothing_is_downloaded() {
+    let w = World::new("ur5-user-untrusted");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    let e = a.install_scoped("demo-one", "stable", &who("user")).unwrap_err();
+    assert!(matches!(e, ArmoryError::Denied(_)), "{e}");
+    assert!(w.current("demo-one").is_none(), "refused before any install");
+}
+
+#[test]
+fn a_guest_cannot_install_at_all() {
+    let w = World::new("ur5-guest");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.trust_os_key(&pub_b64(&key(7)));
+    use battalion_host::userreg::{Roles, UserRecord, Users};
+    let mut users = Users::default();
+    users.login.guest_enabled = true;
+    users.users.push(UserRecord { id: "g1".into(), name: "G".into(), role: "guest".into(), created: 0, login: None, auth: vec![] });
+    let g = battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("g1").unwrap(), "test").unwrap();
+    assert!(matches!(a.install_scoped("demo-one", "stable", &g), Err(ArmoryError::Denied(_))));
+}
+
+// ---- UR-5B: private installs are visible only to their owner -------------------------------
+
+fn who_as(uid: &str, role: &str) -> battalion_host::Principal {
+    use battalion_host::userreg::{Roles, UserRecord, Users};
+    let mut users = Users::default();
+    users.users.push(UserRecord { id: uid.into(), name: uid.into(), role: role.into(), created: 0, login: None, auth: vec![] });
+    battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new(uid).unwrap(), "test").unwrap()
+}
+
+#[test]
+fn a_private_install_is_listed_only_for_its_owner_and_refused_to_others() {
+    let w = World::new("ur5b-private");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.trust_os_key(&pub_b64(&key(7)));
+    let (ann, bob, admin) = (who_as("ann", "user"), who_as("bob", "user"), who_as("adm", "admin"));
+    a.install_scoped("demo-one", "stable", &ann).unwrap();
+    assert_eq!(a.installed_for(&ann).unwrap().len(), 1);
+    assert!(a.installed_for(&bob).unwrap().is_empty());
+    assert!(matches!(a.ensure_visible("demo-one", &bob), Err(ArmoryError::NotInstalled(_))), "B's launch/uninstall is refused");
+    assert_eq!(a.installed_for(&admin).unwrap().len(), 1, "an admin manages it");
+    assert_eq!(a.installed_for(&battalion_host::Principal::owner()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_system_install_is_visible_to_everyone_and_the_owner_list_is_unchanged() {
+    let w = World::new("ur5b-system");
+    w.publish(&Pkg::new("demo-one", "1.0.0"));
+    let a = w.armory();
+    a.install_scoped("demo-one", "stable", &who_as("adm", "admin")).unwrap();
+    assert_eq!(a.installed_for(&who_as("bob", "user")).unwrap().len(), 1);
+    assert_eq!(a.installed_for(&battalion_host::Principal::owner()).unwrap(), a.installed().unwrap());
 }

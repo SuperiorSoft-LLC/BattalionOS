@@ -27,8 +27,11 @@
             <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" AllowSameVersionUpgrades="yes" />
         {{/if}}
 
+        <!-- OS-BIN-1: on uninstall (not an upgrade) the OS takes its tools folder out of the user PATH, if it put it there. -->
+        <CustomAction Id="RemoveUserPath" Impersonate="yes" FileKey="Path" ExeCommand="--remove-user-path" Execute="immediate" Return="ignore" />
         <InstallExecuteSequence>
             <RemoveShortcuts>Installed AND NOT UPGRADINGPRODUCTCODE</RemoveShortcuts>
+            <Custom Action="RemoveUserPath" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
         </InstallExecuteSequence>
 
         <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />

@@ -132,7 +132,7 @@ pub fn os_env_remove(scrub: &[String]) -> Vec<String> {
 /// own job from before it reads its first line (it does nothing until the handshake below), with
 /// its stdin held by us.
 pub fn spawn_worker(spec: &WorkerSpec) -> io::Result<Worker> {
-    let nonce = random_token();
+    let nonce = random_token()?;
     let mut env = spec.env.clone();
     env.push((crate::worker::NONCE_ENV.to_string(), nonce.clone()));
     let Spawned { mut child, job } = spawn(&Spec {
@@ -199,10 +199,13 @@ mod sys {
     extern "system" {
         pub fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
         pub fn GetProcessTimes(h: *mut c_void, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
+        pub fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
     }
     pub use crate::win32::{CloseHandle, OpenProcess};
     pub const QUERY_LIMITED: u32 = 0x1000;
     pub const STILL_ACTIVE: u32 = 259;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const WAIT_TIMEOUT: u32 = 258;
 }
 
 /// `None` when the process does not exist (or cannot be queried).
@@ -271,18 +274,138 @@ pub fn kill_tree(id: &ProcId) {
     }
 }
 
-/// Wait until the process is gone or `timeout` passed. True = gone.
+/// BOS-P0-1: one row of the process table: the pid, its parent's pid (which may have ended) and its program, when readable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub exe: Option<PathBuf>,
+}
+
+/// BOS-P0-1: the full path of the program process `pid` runs. `None` when it is gone or cannot be queried.
+#[cfg(windows)]
+pub fn exe_of(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        ok.then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+    }
+}
+
+#[cfg(unix)]
+pub fn exe_of(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+/// BOS-P0-1: every process now, with its parent pid. Empty when the table cannot be read.
+#[cfg(windows)]
+pub fn processes() -> Vec<ProcRow> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more {
+            out.push(ProcRow { pid: e.th32ProcessID, ppid: e.th32ParentProcessID, exe: None });
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    for r in &mut out {
+        r.exe = exe_of(r.pid);
+    }
+    out
+}
+
+#[cfg(unix)]
+pub fn processes() -> Vec<ProcRow> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|d| {
+            let pid: u32 = d.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(d.path().join("stat")).ok()?;
+            let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+            Some(ProcRow { pid, ppid, exe: exe_of(pid) })
+        })
+        .collect()
+}
+
+/// BOS-P0-1: two program paths name the same file (case-insensitive on Windows, `\\?\` and separators ignored).
+pub fn same_exe(a: &Path, b: &Path) -> bool {
+    fn norm(p: &Path) -> String {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    }
+    norm(a) == norm(b)
+}
+
+/// BOS-P0-1: the processes of one program and everything they started: every process whose program is `exe`, plus each
+/// descendant of one of them (a WebView2 of the OS window, a tool an app worker started), by the parent pids in `rows`. Never
+/// by image name: a copy of the same program in another folder (a developer build, another install) is not in the set.
+pub fn tree_of_exe(rows: &[ProcRow], exe: &Path) -> Vec<u32> {
+    let mut set: Vec<u32> = rows.iter().filter(|r| r.exe.as_deref().is_some_and(|e| same_exe(e, exe))).map(|r| r.pid).collect();
+    loop {
+        let more: Vec<u32> = rows.iter().filter(|r| !set.contains(&r.pid) && set.contains(&r.ppid) && r.pid != r.ppid).map(|r| r.pid).collect();
+        if more.is_empty() {
+            return set;
+        }
+        set.extend(more);
+    }
+}
+
+/// Waits up to `timeout` for the process to be gone: not running, and (Windows) done tearing down, so the files it held (its
+/// loaded libraries, its working folder) can be removed. `false` when the time passes first.
 pub fn wait_gone(id: &ProcId, timeout: Duration) -> bool {
     let end = Instant::now() + timeout;
     loop {
         if !is_alive(id) {
-            return true;
+            return torn_down(id, end.saturating_duration_since(Instant::now()));
         }
         if Instant::now() >= end {
             return false;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// FIX-ARMORY-FLAKE-1: Windows gives a process its exit code before it has let go of its images and handles; only the
+/// signalled process object says that is done. `true` when there is no such process (any more).
+#[cfg(windows)]
+fn torn_down(id: &ProcId, timeout: Duration) -> bool {
+    use sys::*;
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE | QUERY_LIMITED, 0, id.pid);
+        if h.is_null() {
+            return true;
+        }
+        let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        let reused = !id.start.is_empty() && GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0 && (((c.hi as u64) << 32) | c.lo as u64).to_string() != id.start;
+        let done = reused || WaitForSingleObject(h, timeout.as_millis().min(u32::MAX as u128 - 1) as u32) != WAIT_TIMEOUT;
+        CloseHandle(h);
+        done
+    }
+}
+
+#[cfg(unix)]
+fn torn_down(_id: &ProcId, _timeout: Duration) -> bool {
+    true
 }
 
 /// One loopback HTTP/1.1 call. Returns (status, body). `base` is the ready file's `url`.
@@ -368,6 +491,50 @@ pub fn exit_reason(path: &Path) -> String {
 }
 
 #[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    fn row(pid: u32, ppid: u32, exe: Option<&str>) -> ProcRow {
+        ProcRow { pid, ppid, exe: exe.map(PathBuf::from) }
+    }
+
+    #[cfg(windows)] // Windows paths and its case-insensitive file names
+    #[test]
+    fn the_tree_is_the_program_file_and_its_descendants_never_the_image_name() {
+        let os = r"D:\Apps\BattalionOS\battalion-desktop.exe";
+        let rows = vec![
+            row(10, 1, Some(os)),                                                                // the OS window process
+            row(11, 10, Some(os)),                                                               // an app worker (same program)
+            row(12, 10, Some(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")), // its WebView2
+            row(13, 12, Some(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")), // a renderer
+            row(20, 99, Some(r"D:\Apps\BattalionOS\BATTALION-DESKTOP.EXE")), // same file, other case: an orphan worker
+            row(30, 1, Some(r"C:\dev\target\debug\battalion-desktop.exe")),                     // a developer build: same image name, not ours
+            row(31, 30, Some(r"C:\x\msedgewebview2.exe")),                                       // its WebView2: not ours
+            row(40, 1, None),                                                                    // unreadable
+        ];
+        let mut t = tree_of_exe(&rows, Path::new(os));
+        t.sort();
+        assert_eq!(t, vec![10, 11, 12, 13, 20]);
+    }
+
+    #[test]
+    fn a_self_parented_row_does_not_loop() {
+        let rows = vec![row(5, 5, Some("a.exe")), row(6, 6, None)];
+        assert_eq!(tree_of_exe(&rows, Path::new("a.exe")), vec![5]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_process_is_in_the_table_with_its_own_program() {
+        let me = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        assert!(same_exe(&exe_of(me).unwrap(), &exe));
+        assert!(processes().iter().any(|r| r.pid == me && r.exe.as_deref().is_some_and(|e| same_exe(e, &exe))));
+        assert!(tree_of_exe(&processes(), &exe).contains(&me));
+    }
+}
+
+#[cfg(test)]
 mod reason_tests {
     use super::reason_line;
     #[test]
@@ -385,15 +552,49 @@ The app is already running with this data. End it, then press Retry.
     }
 }
 
-/// 32 hex characters from the OS-seeded hasher: a per-start secret for the stop call.
-pub fn random_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for i in 0..2u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i ^ std::process::id() as u64);
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        out.push_str(&format!("{:016x}", h.finish()));
+/// 32 hex characters (128 bits) from the OS random source: a per-start secret for the stop call and (SVC-APP-2) the app's
+/// credential at the OS capabilities. CRYPTO-HYGIENE-1 R3: fails
+/// closed. There is no fallback to a hasher seeded from the pid and the clock: no random source means no token.
+pub fn random_token() -> io::Result<String> {
+    random_token_from(|b| getrandom::getrandom(b).map_err(|e| io::Error::other(format!("no OS random source for a token: {e}"))))
+}
+
+fn random_token_from(fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<String> {
+    let mut b = [0u8; 16];
+    fill(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::{random_token, random_token_from};
+
+    /// CRYPTO-HYGIENE-1 R3: 128 random bits as hex, and no token at all when the random source fails (no pid/clock fallback).
+    #[test]
+    fn the_token_is_random_and_fails_closed() {
+        let (a, b) = (random_token().unwrap(), random_token().unwrap());
+        assert!(a.len() == 32 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a != b);
+        let failed = random_token_from(|_| Err(std::io::Error::other("no random source")));
+        assert!(failed.is_err());
+        assert_eq!(random_token_from(|b| { b.fill(0xab); Ok(()) }).unwrap(), "ab".repeat(16));
     }
-    out
+}
+
+#[cfg(all(test, windows))]
+mod wait_gone_tests {
+    use super::*;
+
+    /// FIX-ARMORY-FLAKE-1: once `wait_gone` says gone, the process has finished tearing down (its handle is signalled).
+    #[test]
+    fn a_gone_process_has_finished_exiting() {
+        for _ in 0..20 {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "pause"]).stdin(Stdio::piped()).stdout(Stdio::null());
+            let mut child = quiet(&mut c).spawn().unwrap();
+            let id = ProcId { pid: child.id(), start: start_token_of(child.id()).unwrap() };
+            child.kill().unwrap();
+            assert!(wait_gone(&id, Duration::from_secs(10)));
+            assert!(child.try_wait().unwrap().is_some());
+        }
+    }
 }

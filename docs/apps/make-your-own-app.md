@@ -30,6 +30,7 @@ and `version`. Ask only for the permissions you use:
 | `window` | `bos.windows.*` (more windows of your own) |
 | `files.user` | `bos.pickFolder/pickFile` |
 | `network` | `bos.openExternal` |
+| `phone.call` | `bos.phoneCall` (phone only; the OS asks the person to confirm each call) |
 | (none) | `bos.store.*`, your app's own key/value store; `bos.badge` |
 
 ## 2. Write the page
@@ -121,10 +122,10 @@ pnpm package -- --base-url https://example.org/my-app/releases/0.1.0/
 
 | File | What it is |
 |---|---|
-| `<id>-<version>-windows-x86_64.bosapp`, `...-android-aarch64.bosapp` | the zip of `dist-app/` (the same page for both) |
+| `<id>-<version>-windows-x86_64.bosapp`, `...-android-aarch64.bosapp`, `...-linux-x86_64.bosapp` | the zip of `dist-app/` (the same page for all) |
 | `*.bosapp.minisig` | the minisign signature of each package |
 | `feed.json` | version, contract, and for each platform `url`, `signature`, `sha256`, `size` |
-| `catalog-entry.json` | your app's entry for a catalog: `publicKey`, `channels`, `platforms` |
+| `catalog-entry.json` | your app's entry for a catalog: `publicKey`, `channels`, `platforms` (+ `category`, `description`, `screenshots` when `app.json` has them) |
 | `public.key` | the base64 line of your public key |
 
 **The key comes from the environment only.** The script never opens a key file:
@@ -227,3 +228,13 @@ An agent building an app for a person uses two paths ([personal-apps.md](persona
   (relative paths; list, install, update, rollback).
 - `crates/battalion-host/tests/appstore.rs`: two apps never see each other's store.
 - `crates/battalion-host/tests/personal_apps.rs`: personal apps and the headless dev ops ([personal-apps.md](personal-apps.md#what-is-checked-here)).
+
+## Scrollbars
+
+The OS gives every app page a default scrollbar: thin, no arrow buttons, a rounded thumb on a transparent track. The
+thumb is mixed from the page's own text colour, so it suits a light or a dark app with no setup. The page server puts it
+first in the page's `<head>` as `<style data-bos="scrollbars">`, inside the cascade layer `bos-default` and `:where()`.
+
+- **Your own style wins.** Any scrollbar CSS the app writes (`scrollbar-color`, `scrollbar-width`, `::-webkit-scrollbar`)
+  overrides it, whatever its specificity.
+- **Opt out** with `<html data-bos-scrollbars="native">`: the page gets the browser's own scrollbar.

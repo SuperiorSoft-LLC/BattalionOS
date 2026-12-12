@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // The ONE modal. Every dialog in the app renders through this wrapper around shadcn Dialog.
 import type { ReactNode } from "react";

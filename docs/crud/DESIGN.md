@@ -154,7 +154,7 @@ the `[code]` that ends the OS's text. Messages are one line and never carry a st
 
 const { collection, records, invalid, status, error, reload, create, inputOf, displayOf } = useCollection();
 
-await mount(element, { collection, os, storage: "files" | "app" | "memory", view: "page" | "create" | "read" });
+await mount(element, { collection, os, storage: "files" | "app" | "memory", view: "page" | "create" | "read" | "manage" | "table", onEvent });
 ```
 
 All the views under one provider share one record list. A record made by `<CreateView>` shows in `<ReadView>` and in
@@ -164,9 +164,63 @@ anything built on `useCollection()` at once (Workbench's "at a glance" card).
 |---|---|---|
 | List / Read | `ReadView`, `RecordDetail`, `store.list/get` | Paging for large collections (`limit`/`cursor` on `list`), search |
 | Create | `CreateView`, `store.create` | |
-| Edit | | `EditView` (the same form with `initial`), `store.update(id, values, {expectUpdatedAt})`: refused with `conflict` when the file changed since it was read (optimistic concurrency) |
-| Delete | | `DeleteAction` with the shared confirm pattern, `store.remove(id)` (`os_fs_trash` where there is a trash, otherwise `os_fs_delete`) |
-| Live | Reload button | `fsStore` watch (`os_fs_watch`): another app's write shows without Reload |
+| Edit | CRUD-3: `useEditRecord`, `EditView`, `store.update(id, values, {expectUpdatedAt})`: refused with `conflict` when the record changed since it was read (optimistic concurrency) | |
+| Delete | CRUD-3: `useDeleteRecord`, `DeleteView` (the confirm step), `store.remove(id)` (`os_fs_trash`; `os_fs_delete` on a root with no trash) | |
+| Live | Reload button | Built (CRUD-4): `store.watch` (`fsStore` with `onEvent`: `os_fs_watch` on the records folder), else polling; see "The list view" |
+
+## 6a. The list view (CRUD-4)
+
+Headless first, each part usable alone (`src/list.tsx`):
+
+| Part | What it is |
+|---|---|
+| `queryRecords(c, records, {sort, dir, filter, filterFields, page, pageSize})` | Pure: filter (case-insensitive text in any field), sort by any field or meta key (numeric-aware, missing values last both ways, ties in id order), page (clamped). No React. |
+| `useLiveRecords(store, reload, {live, pollMs, debounceMs})` | Keeps a list fresh: `store.watch` when the store has it (a burst of changes reloads once), else polls every `pollMs` (default 10000, 0 = never). A watch the OS refuses falls back to polling. |
+| `useRecordList(opts)` | The state of one list over the provider's records: `rows`, `matched`, `total`, `page`, `pages`, `sortBy`, `setFilter`, `setPage`, `setPageSize`, `live`. `records` lists your own subset. |
+| `<TableView>` (alias `<ListView>`) | The thin default skin: columns from the schema (`columnsOf(c)`: title field first, then the others, then Created), sortable headers, a filter box, a pager, empty and no-match states. |
+| `<Pager list>` | Previous / page n of m / next, for any `RecordList`. |
+
+Store: `RecordStore.watch?(onChange)` is optional (additive). `fsStore(os, c, {onEvent})` has it when given the page's
+OS events (`bos.onEvent`, or `listen` of `bos-frame.js`); `memoryStore` has it; `appStore` has none, so lists poll it:
+the OS key/value store (`battalion-host` `appstore.rs`) sends no change event, its only writers are the app's own pages,
+and writes through one provider show at once anyway (CRUD-8 checked; add `watch` there when the OS gains a store event).
+
+One watch per store (CRUD-8): `sharedWatch(store)` wraps `store.watch` ref-counted (a `WeakMap` per store). The first
+subscriber starts the store's watch, the last stop ends it. `useLiveRecords` and the relation picker use it, so any number
+of tables over one collection (in one provider or several sharing the store) cost one OS watch.
+
+Overrides, lightest first: `--bcrud-*` / `.bcrud-table*` classes; props (`pageSize`, `initialSort`, `initialDir`,
+`filterFields`, `heading`, `empty`, `onSelect`); one cell (`cells={{title: r => ...}}`); the columns (`columns={[...columnsOf(c), extra]}`);
+the field display (`displays` / `kinds` on the provider, which the table uses too); your own skin on `useRecordList()`;
+or only `queryRecords`. `ReadView` is unchanged.
+
+### Edit and Delete (CRUD-3, `src/edit.tsx`)
+
+Two layers per operation, each usable alone under a provider:
+
+```tsx
+const e = useEditRecord(recordOrId);   // {record, values, setValue, errors, failure, failureCode, busy, dirty, validate, save, reset}
+const d = useDeleteRecord(recordOrId); // {record, busy, failure, failureCode, remove}
+<EditView record onSaved onCancel submitLabel heading />
+<DeleteView record onDeleted onCancel confirmLabel renderMessage />
+<ManageView edit={MyEdit} remove={MyDelete} create />   {/* Create + Read, Edit/Delete on the selected record */}
+mount(el, { ..., view: "manage" })
+```
+
+The store interface gained two **optional** methods, `update?` and `remove?` (no existing signature changed), so a
+read-only or create-only store stays valid; the hooks refuse with code `unsupported` when one is missing, and
+`ManageView` hides the button. All three stores implement both. Refusals keep their store code (`invalid` with
+`fields`, `conflict`, `not_found`, `permission`, ...): a form keeps the typed values; a conflict offers Reload; a delete
+of a record that is already gone counts as done. After a save or delete the hooks call the provider's `reload()`, so
+every view under the provider follows without any change to `CollectionProvider`.
+
+### Together (CRUD-INT-1)
+
+The three slices meet only through the provider: `TableView` cells and `EditView` inputs both go through
+`displayOf` / `inputOf`, so every kind (number, boolean, date, select, multiline, relation, and any an app adds) draws the
+same in Create, Read, Edit and the table. `memoryStore` update and remove notify its watchers like create does.
+`mount` gained `view: "table"` and `onEvent` (passed to `fsStore`, so a mounted files collection is live). In a table
+cell a multiline value is one line with an ellipsis, like every other cell.
 
 ## 7. Field components
 
@@ -177,10 +231,39 @@ interface FieldKind { check: FieldCheck; Input: ComponentType<FieldInputProps>; 
 ```
 
 `check` is framework-free (`records.ts`), so a script, a store and a test all use the same rule. `text` is built in:
-it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`. A
-required field with no value is refused. Keys that are not fields are dropped. The next kinds are number, boolean,
-select, date, relation (a record id of another collection), and rich text. Each adds one `FieldKind` and its options to
-the definition check.
+it keeps text only, drops NUL, folds line breaks unless `multiline`, trims, and applies `minLength`/`maxLength`.
+CRUD-8 added `pattern` (a JS regular expression, `u` flag, matched against the whole value), `patternMessage` (the
+error shown instead of "<label> is not in the right form") and `format: "email"` (a named pattern, `TEXT_FORMATS`; the
+input becomes `type="email"`). A pattern that does not compile is refused in the definition by both `parseCollection` and
+`bos-pack bake` (schema key `x-regex`); keep patterns to the syntax JS and Rust `regex` share (no look-around). A
+required field with no value is refused. Keys that are not fields are dropped. 
+
+**The registry (CRUD-5).** `BUILTIN_KINDS` is the registry: type -> `{check, Input, Display, options?}`. `options` is the
+rule for the kind's own keys in a definition; `rulesOf(kinds)` hands them to `parseCollection(doc, types, rules)`, so a
+registered kind checks its own options (`mount()` does this). `text` is the first entry and is unchanged. Native
+controls only, no date or picker library.
+
+| Type | Options | Value kept | Check refuses |
+|---|---|---|---|
+| `number` | `min`, `max`, `integer`, `step`, `placeholder` | a JSON number (a numeric string from the form is converted) | not a number, not whole, out of range |
+| `boolean` | | `true` / `false` (`false` is a value; `required` only refuses a missing one) | not a boolean |
+| `date` | `min`, `max` (`YYYY-MM-DD`) | `YYYY-MM-DD`, a calendar day shown in UTC | not a real day, out of range |
+| `select` | `options`: strings or `{value, label}` (required, unique) | the value | not one of the options |
+| `multiline` | `minLength`, `maxLength`, `rows`, `placeholder` | text with its line breaks (as `text` + `multiline: true`) | lengths |
+| `relation` | `collection`: the other collection's slug (required) | a record id | not an id |
+
+A relation's picker reads the other collection through a `RelationSource` (`slug -> [{id, title}]`), given with
+`<RelationSourceProvider>`; `mount()` gives `filesRelationSource` (the other collection's kept definition and records,
+cached per slug, `refresh()`), and `storesRelationSource` / `memoryRelationSource` cover stores the app already holds.
+CRUD-8: a source may also have `watch(slug, onChange)`; the stores sources have it, and `filesRelationSource` has it when
+given `onEvent` (`mount()` passes it). The picker then follows the other collection: a record added on the same page or by
+another app appears without a reopen (the cache for that slug is dropped on each change, so it is still read once per
+change, not per picker). A source without `watch` re-reads when the picker gets focus.
+Without a source the input is an id box. A missing record shows its id (`(not found)` in the picker), never an error:
+the check does not look across collections. Rich text is still to come.
+
+Override levels are those of section 9: per field (`inputs` / `displays`), per kind (`kinds={{date: myDate}}`), or a new
+kind (`kinds={{rating}}` with its own `options` rule).
 
 ## 8. Standalone and embedded
 
@@ -194,18 +277,40 @@ the definition check.
 - Two providers on one page (two collections) keep separate records and separate element ids (`useId`). This is
   tested.
 
+## 8b. The skin follows the OS theme (CRUD-9)
+
+The OS already pushes its window tokens (`--bos-win-*`, `kit/lib/win-tokens.ts`, WM-4) to every app frame as
+`{bos:1, event:"os_theme", tokens}` at start and on a light/dark change. `theme.ts` (`followOsTheme`, called once by
+`mount`, exported for apps that render the components themselves) puts those tokens on the page root and sets
+`data-bos-scheme="light|dark"` from the window background. `styles.css` maps the skin onto them:
+
+| `--bcrud-*` | OS token | | `--bcrud-*` | OS token |
+|---|---|---|---|---|
+| `fg` | `--bos-win-fg` | | `accent` | `--bos-win-focus-ring` |
+| `bg` | `--bos-win-bg` | | `row-on` | `--bos-win-btn-hover` |
+| `border` | `--bos-win-border` | | `danger` | `--bos-win-btn-danger` |
+| `radius` | `--bos-win-radius` | | | |
+
+The rest (`muted`, `card`, `accent-fg`, `danger-bg`) come from the skin's light or dark palette, picked by the OS
+scheme. Every mapping falls back to the pre-CRUD-9 value, so outside the OS (no event) the look is unchanged and the
+scheme follows `prefers-color-scheme`. No new token names, no runtime dependency, no OS change: the skin reuses the
+event the window chrome already gets. Trade-off: the OS has no general UI token set yet (only window chrome tokens), so
+`card` and `muted` are not OS-driven; when the OS gains such tokens, map them here with the same fallback pattern.
+
 ## 9. Override or replace
 
 These run from the lightest change to the heaviest. None of them edits a package file, so none of them puts the app
 under MPL-2.0 (section 3).
 
-1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes.
+1. **Style:** set `--bcrud-*` variables, or leave `styles.css` out and style the `bcrud-*` classes. The skin's own
+   rules sit at zero specificity (`:where(:root)`), so any app rule on `:root` or a parent wins, in either OS theme.
 2. **Props:** `submitLabel`, `heading`, `order`, `initial`, `renderDetail`.
 3. **One field:** `inputs={{title: MyTitleInput}}` and `displays={{...}}`, keyed by field name.
 4. **One type, everywhere:** `kinds={{text: myText}}`, or add a type (`kinds={{rating: ratingKind}}`, then pass
    `checksOf(kinds)` to the store and the type to `parseCollection`).
 5. **One view:** use your own component instead of `<ReadView>`, built on `useCollection()`.
-6. **The store:** any object with `where`, `list`, `get` and `create` (`RecordStore`), for example a remote API later.
+6. **The store:** any object with `where`, `list`, `get` and `create` (`RecordStore`), plus `update` / `remove` for
+   Edit and Delete, for example a remote API later. Per view: `<ManageView edit={...} remove={...}>`, or the hooks.
 7. **Everything:** use only `parseCollection`, `checkValues` and a store, with your own UI.
 
 ## 10. The no-Node path
@@ -241,3 +346,100 @@ app's own JSON.
   `notes-0-open.png`, `notes-1-created.png` (a note created and read back; the file on disk held the same values),
   `workbench-0-open.png` (the embed reads the note made in Notes), `workbench-1-created.png` (a note added from the
   embed; the headless card follows), `notes-2-reads-workbench-note.png`.
+
+## 12. The OS serves the library (CRUD-7)
+
+Before CRUD-7, every plain app copied `dist/battalion-crud.(js|css)` into its own `lib/` (and `bos-pack bake` wrote the
+copy too): about 235 KB per app, and an app never got a library fix. Now the OS carries the bundle and every app page
+can load it from its own origin. A copy in the app still works, and it wins.
+
+### Options weighed
+
+| Option | For | Against | Chosen |
+|---|---|---|---|
+| A. Same origin path, `/_bos/sdk/<lib>/<major>/<file>`, answered by the page server of each app | No CSP change (`script-src 'self'` already covers it), no new permission, works for module `import` and `<link>` alike, one line per file to add a library | The path inside every app origin is reserved (an app may still put its own file there, and then its own file is served) | **Yes** |
+| B. One OS origin (a separate loopback port or `bos://sdk/`) that every app may load from | One cache for every app | Every page CSP gains a host; a second server to run and keep alive; on Android another scheme to intercept | No |
+| C. Inject the library into each page (the shell adds a `<script>`) | Nothing for the app to write | Changes how existing apps load; the app can no longer choose a version or leave the library out | No |
+| D. Keep copying, and let Armory refresh copies | No OS change | Still 235 KB per app; it rewrites signed packages, so it cannot work | No |
+
+### The contract
+
+- **Url:** `/_bos/sdk/<lib>/<major>/<file>`, today `/_bos/sdk/crud/1/battalion-crud.js` and `/_bos/sdk/crud/1/battalion-crud.css`.
+  The major is the library's API major (what apps import: `mount`, the exports), not its package version (`0.1.0`). A
+  compatible fix ships under the same major and reaches every app at the next OS update. A breaking change ships under
+  `2` beside `1`, so an app keeps the one it was written for. Dropping a major is a decision for an OS major.
+- **Who answers:** the page server of each app (`crates/battalion-desktop/src/serve.rs`). It looks in the app's files
+  first (the root, then the folder of the entry page, as before), and only a request that is still missing is matched
+  against `battalion_host::sdk::FILES`. Only an exact path matches: no listing, no decoding, no `..` (a `..` is refused
+  before the table is asked). The reply has the same CSP, `nosniff` and `no-store` as the app's own files.
+- **The table:** `crates/battalion-host/src/sdk.rs`. The bundle is built into the OS binary with `include_bytes!`
+  from the committed `packages/crud/dist`, so the MSI, the dev OS and the tests carry exactly the same bytes, and no
+  file has to be found at run time. Adding a library or a second major is one entry. The module names libraries,
+  never apps.
+- **app.json `sdk`** (optional): `{"crud": "1"}` says which major the page loads; `{"crud": "own"}` says the app ships
+  its own copy. The page's url is what loads the file; the declaration is the readable record of it. At page start the OS
+  logs any declared `lib@major` it does not serve, and still opens the page (its own copy may cover it). Older OS builds
+  ignore the field (unknown fields are ignored by `Manifest`).
+
+### Override
+
+1. **Ship your own copy and import it** (`./lib/battalion-crud.js`). The page never asks the OS. This is what every
+   app did before CRUD-7, so existing apps load exactly as before.
+2. **Replace the OS copy in place:** put a file at `_bos/sdk/crud/1/battalion-crud.js` inside the app. The app's file is
+   served instead of the OS one, for that app only.
+3. **Your own library entirely:** import anything else; the OS copy costs nothing when it is not asked for.
+
+### bake
+
+`bos-pack bake` now writes a page that loads the OS copy (`import { mount } from "/_bos/sdk/crud/1/battalion-crud.js"`
+and the matching `<link>`), with no `lib/` and `"sdk": {"crud": "1"}`. `--embed` keeps the old output: the copy in
+`lib/` (the same bytes the OS serves), a relative import, and `"sdk": {"crud": "own"}`. A re-bake into a folder baked
+with the copy switches `app.js` and `index.html` if you did not edit them, and leaves `lib/` in place (unused).
+Use `--embed` for a page you also open outside the OS (a plain browser or a plain file server has no `/_bos/`).
+
+### Expensive to reverse
+
+- **The path `/_bos/sdk/` inside every app origin.** Once apps import it, it is a public contract: moving it breaks
+  every app that references it. It is namespaced (`_bos`) to make a clash with an app's own folder unlikely, and an
+  app's own file still wins.
+- **A major, once shipped.** Apps pin it in their code, so an OS has to keep serving it.
+
+The table and the server code are cheap to change.
+
+### Phone (Android): not built
+
+On Android the page is not served by a loopback server; the host intercepts the page's requests
+(`PAGES_BY_INTERCEPTION`, `PageFiles` in `crates/battalion-android/gen/android/.../PageFiles.kt`), reading files under
+the app's version folder. The same thing there needs:
+1. the bundle laid down with the Android OS (an asset in the APK, or written by the Rust side into the OS data folder at
+   first start from the same `include_bytes!` table);
+2. `PageFiles` asked for a missing `/_bos/sdk/...` path to answer from that copy, with the same CSP header;
+3. a test that a page with no copy loads it.
+The url and the override rules stay as they are, so an app needs no change. Until then a phone app ships its copy
+(`bake --embed`).
+
+### What was checked
+
+- `battalion-host` `sdk`: the bundle is in the table at its path; nothing else matches (another major, a folder, `..`,
+  an encoded name, a longer path); a declared major the OS lacks is named, `own` is not.
+- `battalion-desktop` `serve`: a page with no copy gets the exact OS bytes with the JS and CSS types and the unchanged
+  CSP (`default-src 'self'; script-src 'self'; ...`); an unknown major is 404; `..` is 403; an app with its own file
+  at the path gets its own file.
+- `bos-pack bake`: the default writes no `lib/`, references the OS url (one the table serves) and declares `crud: 1`;
+  `--embed` writes the same bytes the OS serves and declares `own`; both modes pass `bos-pack` for the three starters.
+- A dev BattalionOS: see the ticket report for the screenshots of a baked app with no copy, and of an app that ships
+  its own (marked) copy.
+
+## 13. Access, unique, slugs, Markdown, tags, `where`, `beforeWrite` (BLOG-1)
+
+A blog built on the package found the gaps listed in [GAPS.md](GAPS.md); each was filled additively (nothing changes
+until an app sets the new option):
+
+- **Access** (`access.ts`): `Can = (action, record?, values?) => boolean`; `guardStore(store, can)` filters reads and
+  refuses writes with `forbidden`; `<CollectionProvider can>` / `mount({can})` applies it and the default views hide what
+  is not allowed (`useCollection().can`). The package knows no users or roles.
+- **Field options:** `unique` (any type; every store refuses a repeat with `invalid` on the field), text `slugFrom`
+  (an empty value is `slugify(<other field>)`), text `format: "url"`.
+- **Opt-in kinds** `EXTRA_KINDS`: `markdown` (safe subset renderer, `markdown.ts`) and `tags` (a JSON array of labels).
+- **Lists:** `where` (field equality) on `queryRecords`, `useRecordList`, `TableView`.
+- **Stores:** `beforeWrite(values, current)` changes values before the check (set a date on publish, default a field).

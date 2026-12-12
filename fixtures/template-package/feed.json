@@ -5,15 +5,27 @@
   "platforms": {
     "windows-x86_64": {
       "url": "https://example.invalid/page-app/page-app-1.0.0-windows-x86_64.bosapp",
-      "signature": "untrusted comment: signature from minisign secret key\nRURvwVEXdAwdtUvog+RYDnQ7IalMbBgyJrhzKWFnzdfIcFzbRH/xyrYHNkr8PXm/qvhSOOcquLjsOx0dOp4DT7pvNVylj4Kd3g8=\ntrusted comment: timestamp:1795882095\tfile:page-app-1.0.0-windows-x86_64.bosapp\thashed\nkjjewvAqf0GLyZkIVPTeO8AfGrmlSIAWu7mlSLZMXOPv00Udt52ac4o+bzUlsDvzFBbo4x/Lkr0XWBCSpyWoDw==\n",
-      "sha256": "f9c7c9bcafc4d62f52127e263f4714da399101e64b91a78bbfabfede688d5bf3",
-      "size": 1356
+      "signature": "untrusted comment: signature from minisign secret key\nRUSSZQ9OYiTq/kYRp0zY0iZlutQXjVvzNXeeDyeJDG2WgegBP034Ng0g4gNSbUfZObOFuRlr760f777cJ2S65kCpvHDH9yPKjgQ=\ntrusted comment: timestamp:1796637011\tfile:page-app-1.0.0-windows-x86_64.bosapp\thashed\nNeIjDEYgZ3dasyvUnN42CuYAV9iEbRcs3vZaNubwIHjPKkMgjbwx1l5WdP3tLMDjdY36nGRA5/l/iMWKGyhxBA==\n",
+      "sha256": "e63386ba5d1e2b79fa1a5372045b91d7705ebf3ad87b2c3add5c0ea273823122",
+      "size": 1342,
+      "toolOnly": false,
+      "cli": []
     },
     "android-aarch64": {
       "url": "https://example.invalid/page-app/page-app-1.0.0-android-aarch64.bosapp",
-      "signature": "untrusted comment: signature from minisign secret key\nRURvwVEXdAwdtUvog+RYDnQ7IalMbBgyJrhzKWFnzdfIcFzbRH/xyrYHNkr8PXm/qvhSOOcquLjsOx0dOp4DT7pvNVylj4Kd3g8=\ntrusted comment: timestamp:1795882095\tfile:page-app-1.0.0-android-aarch64.bosapp\thashed\nI93fdDR4SO5kK24gWRUbIWJ9OmWq6cVVMxI8U2kmKeH5U8C2zJ8s3KMY3RvvSlqxLP+8BgHiGszDLGoyI38lDQ==\n",
-      "sha256": "f9c7c9bcafc4d62f52127e263f4714da399101e64b91a78bbfabfede688d5bf3",
-      "size": 1356
+      "signature": "untrusted comment: signature from minisign secret key\nRUSSZQ9OYiTq/kYRp0zY0iZlutQXjVvzNXeeDyeJDG2WgegBP034Ng0g4gNSbUfZObOFuRlr760f777cJ2S65kCpvHDH9yPKjgQ=\ntrusted comment: timestamp:1796637011\tfile:page-app-1.0.0-android-aarch64.bosapp\thashed\nzHcj2+JdLuW70Yx6JWtY0Vt8OrRleZFdSJ1qC+M3lakRFfoqva8p81B7tIbmxHxBKzX0RSAzlQ+nvy7aJn9QAw==\n",
+      "sha256": "e63386ba5d1e2b79fa1a5372045b91d7705ebf3ad87b2c3add5c0ea273823122",
+      "size": 1342,
+      "toolOnly": false,
+      "cli": []
+    },
+    "linux-x86_64": {
+      "url": "https://example.invalid/page-app/page-app-1.0.0-linux-x86_64.bosapp",
+      "signature": "untrusted comment: signature from minisign secret key\nRUSSZQ9OYiTq/kYRp0zY0iZlutQXjVvzNXeeDyeJDG2WgegBP034Ng0g4gNSbUfZObOFuRlr760f777cJ2S65kCpvHDH9yPKjgQ=\ntrusted comment: timestamp:1796637011\tfile:page-app-1.0.0-linux-x86_64.bosapp\thashed\nc6WhQxs8FgAczfnlykv3lr/kY/cTAtrl0Aruk6Ziu4Lm7LpvLLgXHDiB8MUFNrSrbScD3FofNXdxeFc0QGYTBA==\n",
+      "sha256": "e63386ba5d1e2b79fa1a5372045b91d7705ebf3ad87b2c3add5c0ea273823122",
+      "size": 1342,
+      "toolOnly": false,
+      "cli": []
     }
   }
 }

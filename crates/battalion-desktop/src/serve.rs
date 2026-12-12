@@ -1,71 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One loopback file server per app window (the origin fallback, see docs/commands.md "Origin").
 //! Each app gets its own port, so its web origin (`http://127.0.0.1:<port>`) is its own; the window's
-//! data_directory separates the rest. It serves only files under the app's version folder, GET/HEAD only.
+//! data_directory separates the rest. It serves only files under the app's version folder, GET/HEAD only, and the OS libraries
+//! (`battalion_host::sdk`, CRUD-7) at `/_bos/sdk/...` when the app ships nothing at that path.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+// WEB-5: the page-file rules are shared with bos-server's app hosts (one copy, in battalion-host).
+pub use battalion_host::pagefiles::{csp_for, resolve, with_os_scrollbars, Refused, OS_SCROLLBARS_CSS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    BadEncoding,
-    Traversal,
-    Missing,
-    Outside,
-}
-
-fn pct_decode(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let h = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// Map a request path to a file under `root`, or refuse. Refuses `..`, backslashes, drive letters,
-/// NUL, double-encoding and anything whose real path leaves `root` (symlinks, junctions).
-pub fn resolve(root: &Path, request_path: &str) -> Result<PathBuf, Refused> {
-    let path = request_path.split(['?', '#']).next().unwrap_or("");
-    let dec = pct_decode(path).ok_or(Refused::BadEncoding)?;
-    // Decoding again must change nothing: no %252e%252e tricks.
-    if dec.contains('%') {
-        return Err(Refused::BadEncoding);
-    }
-    if dec.contains('\\') || dec.contains('\0') || dec.contains(':') {
-        return Err(Refused::Traversal);
-    }
-    let rel = dec.trim_start_matches('/');
-    let mut p = root.to_path_buf();
-    for c in Path::new(rel).components() {
-        match c {
-            Component::Normal(n) => p.push(n),
-            Component::CurDir => {}
-            _ => return Err(Refused::Traversal),
-        }
-    }
-    let real = p.canonicalize().map_err(|_| Refused::Missing)?;
-    let real_root = root.canonicalize().map_err(|_| Refused::Missing)?;
-    if !real.starts_with(&real_root) {
-        return Err(Refused::Outside);
-    }
-    if real.is_dir() {
-        return Err(Refused::Missing);
-    }
-    Ok(real)
-}
 
 fn mime(p: &Path) -> &'static str {
     match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
@@ -138,36 +85,6 @@ impl AppServer {
     }
 }
 
-/// The page's Content-Security-Policy: its own origin, plus (when given) the app's own url for everything the app serves to its
-/// page (its scripts, which is how code the app serves reaches the page; styles; images; fonts; fetch; its socket).
-pub fn csp_for(connect: &[String], app_url: Option<&str>) -> String {
-    let clean = |u: &str| !u.contains([';', '\r', '\n', ',', ' ']);
-    let app = app_url.map(|u| u.trim_end_matches('/')).filter(|u| clean(u));
-    let list = |base: &str, extra: &[&str]| {
-        let mut s = String::from(base);
-        for e in app.iter().copied().chain(extra.iter().copied()) {
-            s.push(' ');
-            s.push_str(e);
-        }
-        s
-    };
-    let ws = app.map(|u| u.replacen("http", "ws", 1));
-    let mut connect_src = list("connect-src 'self'", &ws.iter().map(String::as_str).collect::<Vec<_>>());
-    for u in connect.iter().filter(|u| !u.contains([';', '\r', '\n', ','])) {
-        connect_src.push(' ');
-        connect_src.push_str(u);
-    }
-    [
-        "default-src 'self'".to_string(),
-        list("script-src 'self'", &[]),
-        list("style-src 'self' 'unsafe-inline'", &[]),
-        list("img-src 'self' data:", &[]),
-        list("font-src 'self' data:", &[]),
-        connect_src,
-    ]
-    .join("; ")
-}
-
 /// A kept port may still be held for a moment by the server this one replaces (an update): try again for about a second.
 fn bind_with_retry(port: u16) -> std::io::Result<TcpListener> {
     let mut last = None;
@@ -231,13 +148,20 @@ fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp
             Err(Refused::Missing) => page_dir.map(|d| resolve(&root.join(d), target)).unwrap_or(Err(Refused::Missing)),
             other => other,
         };
-        match found {
-            Ok(p) => match std::fs::read(&p) {
+        // CRUD-7: an OS library (`/_bos/sdk/<lib>/<major>/<file>`) when the app ships nothing at that path: the app always wins.
+        let sdk = match &found {
+            Err(Refused::Missing) => battalion_host::sdk::lookup(target),
+            _ => None,
+        };
+        match (found, sdk) {
+            (_, Some(f)) => reply(&mut s, 200, "OK", mime(Path::new(f.name)), csp, f.bytes, head),
+            (Ok(p), None) => match std::fs::read(&p) {
+                Ok(b) if mime(&p).starts_with("text/html") => reply(&mut s, 200, "OK", mime(&p), csp, &with_os_scrollbars(&b), head),
                 Ok(b) => reply(&mut s, 200, "OK", mime(&p), csp, &b, head),
                 Err(_) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
             },
-            Err(Refused::Missing) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
-            Err(_) => reply(&mut s, 403, "Forbidden", "text/plain", csp, b"refused", head),
+            (Err(Refused::Missing), None) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
+            (Err(_), None) => reply(&mut s, 403, "Forbidden", "text/plain", csp, b"refused", head),
         }
     };
     let _ = s.shutdown(Shutdown::Both);
@@ -276,6 +200,34 @@ mod tests {
         assert!(get("/shared.txt").ends_with("root"), "a file at the root wins");
         assert!(get("/nope.js").starts_with("HTTP/1.1 404"));
         assert!(get("/../secret.txt").starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn app_pages_get_the_os_scrollbars_first_in_head() {
+        let out = String::from_utf8(with_os_scrollbars(b"<!doctype html><html><head><link rel=x></head><body></body></html>")).unwrap();
+        assert!(out.starts_with("<!doctype html><html><head><style data-bos=\"scrollbars\">@") || out.contains("<head><style data-bos=\"scrollbars\">"));
+        assert!(out.find("data-bos=\"scrollbars\"").unwrap() < out.find("<link").unwrap(), "app styles come after, so they win");
+        assert!(out.contains("@layer bos-default"));
+        let bare = String::from_utf8(with_os_scrollbars(b"<p>hi</p>")).unwrap();
+        assert!(bare.starts_with("<style data-bos=\"scrollbars\">") && bare.ends_with("<p>hi</p>"));
+        let nohead = String::from_utf8(with_os_scrollbars(b"<!DOCTYPE html><header>x</header>")).unwrap();
+        assert!(nohead.starts_with("<!DOCTYPE html><style"), "<header> is not <head>");
+    }
+
+    #[test]
+    fn served_html_carries_the_style_and_other_files_do_not() {
+        let d = tree();
+        std::fs::write(d.path().join("app/ui/a.css"), "p{}").unwrap();
+        let srv = AppServer::start(d.path().join("app"), vec![]).unwrap();
+        let get = |path: &str| {
+            let mut c = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+            write!(c, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", srv.port()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out
+        };
+        assert!(get("/ui/index.html").contains("data-bos=\"scrollbars\""));
+        assert!(get("/ui/a.css").ends_with("\r\n\r\np{}"));
     }
 
     #[test]
@@ -350,6 +302,43 @@ mod tests {
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.1 200"));
+    }
+
+    /// CRUD-7: an app with no copy of its own gets the OS library at its versioned path, under the same policy as its own files
+    /// (`'self'`: no new permission); an app that ships a file at that path gets its own; traversal is still refused.
+    #[test]
+    fn os_libraries_are_served_in_the_app_origin_and_the_app_overrides_them() {
+        let get = |srv: &AppServer, path: &str| {
+            let mut c = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+            write!(c, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", srv.port()).unwrap();
+            let mut out = Vec::new();
+            c.read_to_end(&mut out).unwrap();
+            out
+        };
+        let split = |r: &[u8]| {
+            let at = r.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            (String::from_utf8_lossy(&r[..at]).to_string(), r[at + 4..].to_vec())
+        };
+        let os = battalion_host::sdk::lookup("/_bos/sdk/crud/1/battalion-crud.js").unwrap();
+
+        let plain = tree();
+        let srv = AppServer::start_on(plain.path().join("app"), Some(PathBuf::from("ui")), vec![], 0, None).unwrap();
+        let (h, body) = split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.js"));
+        assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+        assert!(h.contains("Content-Type: text/javascript"), "{h}");
+        assert!(h.contains("Content-Security-Policy: default-src 'self'; script-src 'self';"), "the same policy as the app's own files: {h}");
+        assert_eq!(body, os.bytes);
+        let (h, _) = split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.css"));
+        assert!(h.contains("Content-Type: text/css"), "{h}");
+        assert!(split(&get(&srv, "/_bos/sdk/crud/9/battalion-crud.js")).0.starts_with("HTTP/1.1 404"), "an unknown major is not served");
+        assert!(split(&get(&srv, "/_bos/sdk/crud/1/../../../secret.txt")).0.starts_with("HTTP/1.1 403"));
+
+        let own = tree();
+        std::fs::create_dir_all(own.path().join("app/_bos/sdk/crud/1")).unwrap();
+        std::fs::write(own.path().join("app/_bos/sdk/crud/1/battalion-crud.js"), "export const mine = 1;").unwrap();
+        let srv = AppServer::start(own.path().join("app"), vec![]).unwrap();
+        assert_eq!(split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.js")).1, b"export const mine = 1;", "the app's own copy wins");
+        assert_eq!(split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.css")).1, battalion_host::sdk::lookup("/_bos/sdk/crud/1/battalion-crud.css").unwrap().bytes);
     }
 
     #[test]

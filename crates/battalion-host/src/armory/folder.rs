@@ -43,6 +43,11 @@ pub enum Confirm {
     Unsigned { id: String, version: String, signing: Signing },
     /// The app is installed from a catalog; the local one would replace it.
     ReplacesCatalog { id: String, installed: String },
+    /// KEY-MISMATCH-UPDATE-1: a switch to another source replaces the app's publisher key with the one of this fingerprint.
+    ReplacesPublisher { id: String, source: String, fingerprint: String },
+    /// APP-COMPAT-1: the first update from a local repo whose key is not the app's: trust that repo (this fingerprint) as a
+    /// developer source, once. Later builds from it apply like any update. `keeps`: the privileged permissions the app keeps.
+    TrustsSource { id: String, source: String, fingerprint: String, keeps: Vec<String> },
 }
 
 impl std::fmt::Display for Confirm {
@@ -51,6 +56,9 @@ impl std::fmt::Display for Confirm {
             Confirm::Unsigned { id, version, signing: Signing::OwnKey } => write!(f, "unsigned local app: '{id}' {version} is signed with a key this OS does not know; install it only if you built it"),
             Confirm::Unsigned { id, version, .. } => write!(f, "unsigned local app: '{id}' {version} has no signature; install it only if you built it"),
             Confirm::ReplacesCatalog { id, installed } => write!(f, "'{id}' {installed} is installed from the catalog; installing the local one replaces it"),
+            Confirm::ReplacesPublisher { id, source, fingerprint } => write!(f, "'{id}' from {source} is signed by another publisher (key {fingerprint}); switching replaces the installed app's publisher, confirm that fingerprint"),
+            Confirm::TrustsSource { id, source, fingerprint, keeps } if keeps.is_empty() => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once), then its builds update like any update"),
+            Confirm::TrustsSource { id, source, fingerprint, keeps } => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once). The app keeps its {} permission", keeps.join(", ")),
         }
     }
 }
@@ -215,7 +223,9 @@ impl Armory {
         // A signature that is there must hold, whatever the key.
         let key = match (&picked.signature, &picked.key) {
             (Some(sig), Some(key)) => {
-                self.verify_signature(&picked.package, sig, key)?;
+                // PQ-SIG-1: a folder package carries the minisign signature only; a key with a pinned post-quantum key
+                // refuses it as a downgrade.
+                self.verify_signature(&picked.package, &sig::PackageSigs { signature: sig, ..Default::default() }, key)?;
                 // A whole .pub file holds a comment line; the key is its base64 line (what catalogs and pins carry).
                 let line = localrepo::device_key_line(key).unwrap_or_else(|| key.trim().to_string());
                 Some(line)
@@ -231,7 +241,7 @@ impl Armory {
         let (id, version) = (v.get("id").and_then(|x| x.as_str()).unwrap_or(""), v.get("version").and_then(|x| x.as_str()).unwrap_or(""));
         self.paths.app_dir(id)?;
         let manifest = self.check_manifest(dir, id, version)?;
-        self.check_privileged(&manifest, key.as_deref())?;
+        self.check_privileged(&manifest, key.as_deref(), &[])?;
         if self.settings.pages_only {
             package::pages_only_check(dir, &manifest)?;
         }
@@ -282,7 +292,7 @@ impl Armory {
         let (j, tx): (Journal, u64) = self.begin_tx(id, "install", &m.version)?;
         let r = (|| -> Result<()> {
             let cur_path = self.paths.current_json(id)?;
-            let mut cur = Current { version: m.version.clone(), previous: None, state: AppState::Absent, public_key: key };
+            let mut cur = Current { version: m.version.clone(), previous: None, state: AppState::Absent, public_key: key, owner: None };
             // Downloaded and verified already (the picked file was checked before this): same states as a catalog install.
             cur.transition(&cur_path, AppState::Downloading)?;
             cur.transition(&cur_path, AppState::Verifying)?;

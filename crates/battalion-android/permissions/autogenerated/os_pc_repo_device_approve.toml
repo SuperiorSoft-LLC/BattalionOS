@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-pc-repo-device-approve"
+description = "Enables the os_pc_repo_device_approve command without any pre-configured scope."
+commands.allow = ["os_pc_repo_device_approve"]
+
+[[permission]]
+identifier = "deny-os-pc-repo-device-approve"
+description = "Denies the os_pc_repo_device_approve command without any pre-configured scope."
+commands.deny = ["os_pc_repo_device_approve"]

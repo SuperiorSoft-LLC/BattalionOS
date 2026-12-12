@@ -6,6 +6,8 @@
 //! <out>/<id>-<version>-<platform>.bosapp (+ .minisig)   one per platform; the same zip for each (a page app is the same everywhere)
 //! <out>/feed.json                                        version, contract, stateSchema, per platform: url, signature, sha256, size
 //! <out>/catalog-entry.json                               id, name, publisher, publicKey, contract, channels, platforms
+//!                                                        (+ category, description, screenshots, keywords, docs when app.json has them)
+//! <out>/<screenshot path>                                each screenshot file app.json names, served beside the feed
 //! <out>/public.key                                       the base64 line of the signing key's .pub
 //! ```
 //!
@@ -18,12 +20,12 @@
 
 use super::devicekey::DeviceKey;
 use super::*;
-use battalion_app_api::manifest::safe_rel_path;
+use battalion_app_api::manifest::{safe_rel_path, ManifestError};
 use battalion_app_api::{Feed, Manifest, CONTRACT};
 use std::io::Write;
 
 /// The platforms packed when none are named (what package.mjs packs).
-pub const DEFAULT_PLATFORMS: &[&str] = &["windows-x86_64", "android-aarch64"];
+pub const DEFAULT_PLATFORMS: &[&str] = &["windows-x86_64", "android-aarch64", "linux-x86_64"];
 
 #[derive(Debug, Clone)]
 pub struct PackOptions {
@@ -76,6 +78,11 @@ struct FeedOut<'a> {
     contract: u32,
     state_schema: u32,
     platforms: serde_json::Map<String, serde_json::Value>,
+    /// APP-COMPAT-1: copied from app.json so a device judges the version before it downloads it.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    requires: &'a [battalion_app_api::ApiRequire],
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    engines: &'a std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -89,6 +96,62 @@ struct EntryOut<'a> {
     contract: &'a battalion_app_api::manifest::ContractRange,
     channels: serde_json::Map<String, serde_json::Value>,
     platforms: &'a [String],
+    /// CATALOG-FIELDS-1: from app.json when it has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    screenshots: Vec<String>,
+    /// OS-CATALOG-META-1: from app.json when it has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keywords: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    docs: Option<String>,
+}
+
+/// OS-CATALOG-META-1: app.json's optional `keywords` (an array of strings) and `docs` (a string), as written. Their rules
+/// (count, length, https) are the catalog's own [`battalion_app_api::CatalogApp::check_meta`], which the written entry is
+/// parsed with, so a pack that breaks them is refused with that reason.
+fn meta_fields(text: &str) -> Result<(Option<Vec<String>>, Option<String>)> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
+    let keywords = match v.get("keywords") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(k) => Some(serde_json::from_value::<Vec<String>>(k.clone()).map_err(|_| ArmoryError::Manifest("keywords: an array of strings".into()))?),
+    };
+    let docs = match v.get("docs") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(d) => Some(d.as_str().ok_or_else(|| ArmoryError::Manifest("docs: an https url".into()))?.to_string()),
+    };
+    Ok((keywords, docs))
+}
+
+/// CATALOG-FIELDS-1: app.json's optional store fields: `category`, `description` and `screenshots` (each an https url, or an
+/// image file of the app folder by a plain relative path). A file is copied to the same path under `out_dir` and named by its
+/// url under `base`, so it is served beside the feed. A path that is not a safe image file of the folder is refused.
+fn store_fields(text: &str, app: &Path, out_dir: &Path, base: &str) -> Result<(Option<String>, Option<String>, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+    let mut shots = Vec::new();
+    for x in v.get("screenshots").and_then(|x| x.as_array()).map(Vec::as_slice).unwrap_or_default() {
+        let Some(rel) = x.as_str().map(str::trim) else { return Err(ArmoryError::Manifest("screenshots: each is a string".into())) };
+        if rel.starts_with("https://") {
+            shots.push(rel.to_string());
+            continue;
+        }
+        let image = matches!(rel.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"));
+        let src = app.join(rel);
+        if !safe_rel_path(rel) || !image || !src.is_file() {
+            return Err(ArmoryError::Manifest(format!("screenshot '{rel}' is not an https url or an image file in {}", app.display())));
+        }
+        let dest = out_dir.join(rel);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(&src, &dest)?;
+        shots.push(format!("{base}{rel}"));
+    }
+    Ok((s("category"), s("description"), shots))
 }
 
 /// The files of `dir` as package names, in package.mjs's order (sorted names, depth first). `skip` (the out folder) is left
@@ -150,6 +213,18 @@ fn zip_time(ms: u64) -> zip::DateTime {
     zip::DateTime::from_date_and_time(year, month, day, (rem / 3600) as u8, (rem % 3600 / 60) as u8, (rem % 60) as u8).unwrap_or_default()
 }
 
+/// BOS-LINUX-EXEC-1: whether the zip records `src` as a program: any execute bit. Windows has none, so never there.
+#[cfg(unix)]
+fn is_program(src: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::metadata(src)?.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(_: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 /// Write `files` (package name, source) into the zip `dest`: deflate, one fixed time, in the order given.
 pub fn write_zip(files: &[(String, PathBuf)], dest: &Path, now_ms: u64) -> Result<()> {
     if let Some(p) = dest.parent() {
@@ -158,7 +233,7 @@ pub fn write_zip(files: &[(String, PathBuf)], dest: &Path, now_ms: u64) -> Resul
     let mut w = zip::ZipWriter::new(std::fs::File::create(dest)?);
     let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).last_modified_time(zip_time(now_ms));
     for (name, src) in files {
-        w.start_file(name.as_str(), o).map_err(|e| ArmoryError::Zip(e.to_string()))?;
+        w.start_file(name.as_str(), o.unix_permissions(if is_program(src)? { 0o755 } else { 0o644 })).map_err(|e| ArmoryError::Zip(e.to_string()))?;
         w.write_all(&std::fs::read(src)?)?;
     }
     w.finish().map_err(|e| ArmoryError::Zip(e.to_string()))?.sync_all()?;
@@ -177,7 +252,16 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
     let has = |rel: &str| files.iter().any(|(n, _)| n == rel);
     let mut manifest = None;
     for plat in &o.platforms {
-        let m = Manifest::parse(&text, plat, CONTRACT).map_err(|e| ArmoryError::Manifest(format!("app.json ({plat}): {e}")))?;
+        let m = Manifest::parse(&text, plat, CONTRACT).map_err(|e| {
+            let mut why = format!("app.json ({plat}): {e}");
+            if e == ManifestError::NothingToRun {
+                let fits: Vec<&str> = o.platforms.iter().map(String::as_str).filter(|p| Manifest::parse(&text, p, CONTRACT).is_ok()).collect();
+                if !fits.is_empty() {
+                    why += &format!("; to leave {plat} out, pass --platforms {}", fits.join(","));
+                }
+            }
+            ArmoryError::Manifest(why)
+        })?;
         if let Some(ui) = &m.ui {
             if !has(&ui.entry) {
                 return Err(ArmoryError::Manifest(format!("ui.entry '{}' is not in {}", ui.entry, o.app.display())));
@@ -227,15 +311,18 @@ pub fn pack(o: &PackOptions, key: &DeviceKey) -> Result<Packed> {
         let signature = key.sign_with(&bytes, &format!("timestamp:{}\tfile:{name}\thashed", o.now_ms / 1000), "signature from minisign secret key");
         store::write_atomic(&out_dir.join(&name), &bytes)?;
         store::write_atomic(&out_dir.join(format!("{name}.minisig")), signature.as_bytes())?;
-        platforms.insert(plat.clone(), serde_json::json!({"url": format!("{base}{name}"), "signature": signature, "sha256": sha, "size": bytes.len()}));
+        platforms.insert(plat.clone(), serde_json::json!({"url": format!("{base}{name}"), "signature": signature, "sha256": sha, "size": bytes.len(),
+            "toolOnly": manifest.tool_only(plat), "cli": manifest.feed_tools(plat)}));
         packages.push(out_dir.join(name));
     }
-    let feed = FeedOut { version: &manifest.version, contract: manifest.contract.max, state_schema: install::schema_of(&manifest), platforms };
+    let feed = FeedOut { version: &manifest.version, contract: manifest.contract.max, state_schema: install::schema_of(&manifest), platforms, requires: &manifest.requires, engines: &manifest.engines };
     let feed_text = serde_json::to_string_pretty(&feed).map_err(|e| ArmoryError::Io(e.to_string()))? + "\n";
     let pub_line = key.public_line();
     let mut channels = serde_json::Map::new();
     channels.insert(o.channel.clone(), format!("{base}feed.json").into());
-    let entry = EntryOut { id: &manifest.id, name: &manifest.name, publisher: manifest.publisher.as_deref(), public_key: &pub_line, contract: &manifest.contract, channels, platforms: &o.platforms };
+    let (category, description, screenshots) = store_fields(&text, &o.app, &out_dir, &base)?;
+    let (keywords, docs) = meta_fields(&text)?;
+    let entry = EntryOut { id: &manifest.id, name: &manifest.name, publisher: manifest.publisher.as_deref(), public_key: &pub_line, contract: &manifest.contract, channels, platforms: &o.platforms, category, description, screenshots, keywords, docs };
     let entry_text = serde_json::to_string_pretty(&entry).map_err(|e| ArmoryError::Io(e.to_string()))? + "\n";
     // The reader checks the writer: what the Armory would refuse is never written.
     let parsed = Feed::parse(&feed_text).map_err(|e| ArmoryError::Io(format!("the written feed does not parse: {e}")))?;

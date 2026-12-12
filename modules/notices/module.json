@@ -1,0 +1,1 @@
+{"id":"notices","version":"1.1.0","category":"notifications","prefix":"notices.","provides":[{"api":"bos.notices","version":"1.0.0"}],"runtime":"wasm","entry":"module.wasm"}

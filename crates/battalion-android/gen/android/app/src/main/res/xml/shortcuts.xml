@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BOS-AND-SAFE-1: long-press the BattalionOS icon > Recovery: the recovery screen (RecoveryActivity, process :recovery). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="recovery"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/recovery_short"
+        android:shortcutLongLabel="@string/recovery_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.battalionos.os"
+            android:targetClass="org.battalionos.os.RecoveryActivity" />
+    </shortcut>
+</shortcuts>

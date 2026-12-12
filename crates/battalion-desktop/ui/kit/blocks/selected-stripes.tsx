@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // RUST-UI-2: slowly drifting plaid (crossing bands, accent at 10%, 28px period, 3s) behind a selected card. Pure CSS transform on the compositor; static under reduced motion.
 import { useEffect } from "react";

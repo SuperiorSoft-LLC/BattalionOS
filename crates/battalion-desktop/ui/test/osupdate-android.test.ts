@@ -53,3 +53,22 @@ describe("BattalionOS on Android updates itself", () => {
     }
   });
 });
+
+// AND-UPD-1: the Armory app's OS install answer (os_armory_os_install) takes the same hand-off as the shell's own.
+import { handAndroidApk } from "../src/osUpdate";
+describe("AND-UPD-1: the Armory app's OS install on Android", () => {
+  it("passes a desktop answer on untouched", async () => {
+    expect(await handAndroidApk(null, async () => {}, { postMessage() {}, onmessage: null })).toBeNull();
+    expect(await handAndroidApk({ apk: "/x.apk" }, async () => {}, null)).toEqual({ apk: "/x.apk" });
+  });
+  it("hands the APK to Android's installer, and aborts when Android does not install it", async () => {
+    const sent: string[] = [];
+    const c: UpdateChannel = { postMessage: (m) => sent.push(m), onmessage: null };
+    let aborted = 0;
+    const p = handAndroidApk({ apk: "/data/x.apk", sha256: "ab" }, async () => { aborted++; }, c);
+    expect(JSON.parse(sent[0]!)).toMatchObject({ op: "osInstall", apk: "/data/x.apk" });
+    c.onmessage!({ data: JSON.stringify({ ev: "osInstall", ok: false, error: "no" }) });
+    await expect(p).rejects.toThrow("no");
+    expect(aborted).toBe(1);
+  });
+});

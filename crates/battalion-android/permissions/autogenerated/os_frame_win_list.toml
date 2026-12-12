@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-frame-win-list"
+description = "Enables the os_frame_win_list command without any pre-configured scope."
+commands.allow = ["os_frame_win_list"]
+
+[[permission]]
+identifier = "deny-os-frame-win-list"
+description = "Denies the os_frame_win_list command without any pre-configured scope."
+commands.deny = ["os_frame_win_list"]

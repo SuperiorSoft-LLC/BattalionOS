@@ -71,7 +71,7 @@ pub fn library_to_load(paths: &Paths, id: &str, original: &std::path::Path) -> R
     if load(paths, id).is_none() {
         return Ok(original.to_path_buf());
     }
-    let dir = paths.root().join("run").join(id).join("dev-lib");
+    let dir = paths.run_dir(id).join("dev-lib");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     // Copies of earlier starts: one a running worker still holds cannot be deleted yet (ignored), the rest go.
     if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -111,10 +111,8 @@ mod dev_only {
         let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
         let text = std::fs::read_to_string(dir.join("app.json")).map_err(|e| format!("no app.json in {}: {e}", dir.display()))?;
         let m = Manifest::parse(&text, &platform_key(), CONTRACT).map_err(|e| format!("app.json: {e:?}"))?;
-        // A page-only app (a page, no process part) runs as its page, like an installed one; it has no library to watch.
-        if m.process_for(&platform_key()).is_none() && m.ui.is_none() {
-            return Err(format!("app.json has no process part for {} and no page", platform_key()));
-        }
+        // The manifest check is the one rule for "something to run", as at install: a process part, a page or a tool for this
+        // platform. A page-only or tool-only app has no library to watch.
         let url = match dev_url {
             Some(u) => {
                 dev_url_origin(u)?;
@@ -134,10 +132,14 @@ mod dev_only {
         if existing.is_some() && load(paths, &id).is_none() {
             return Err(format!("app '{id}' is installed the normal way in this data folder; dev mode does not replace it"));
         }
+        // BOS-DEV-TOOLS-1: as at install, a command another app ships refuses the app before anything is written.
+        crate::tools::check_clash(paths, &m, &platform_key()).map_err(|e| e.to_string())?;
         crate::store::write_json(&app_dir.join("dev.json"), &DevApp { dir: dir.display().to_string(), dev_url: url, env: env.clone() }).map_err(|e| e.to_string())?;
         // A registration is always stopped: the OS of this run starts it.
-        let cur = Current { version: m.version.clone(), previous: None, state: AppState::Stopped, public_key: String::new() };
+        let cur = Current { version: m.version.clone(), previous: None, state: AppState::Stopped, public_key: String::new(), owner: None };
         crate::store::write_json(&cur_path, &cur).map_err(|e| e.to_string())?;
+        // BOS-DEV-TOOLS-1: its commands go onto the BattalionOS Path, the way install puts them there.
+        crate::tools::sync(paths, &id, &platform_key()).map_err(|e| e.to_string())?;
         Ok(id)
     }
 

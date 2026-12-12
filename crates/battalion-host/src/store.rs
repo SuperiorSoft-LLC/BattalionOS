@@ -16,13 +16,29 @@ fn temp_sibling(path: &Path) -> io::Result<std::path::PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
+/// Create `tmp` as a new file. A leftover at that name (a crashed writer's file, or a symlink someone planted to make
+/// the write land elsewhere) is removed first, and the create is exclusive (`O_CREAT|O_EXCL`): it never follows a
+/// symlink, so the bytes only ever go into a file this call made (CM-SEC3).
+pub fn create_fresh(tmp: &Path) -> io::Result<std::fs::File> {
+    create_fresh_with(tmp, &mut std::fs::OpenOptions::new())
+}
+
+/// [`create_fresh`] with the caller's options (a unix mode, say); `write` and `create_new` are set here.
+pub fn create_fresh_with(tmp: &Path, opts: &mut std::fs::OpenOptions) -> io::Result<std::fs::File> {
+    match std::fs::remove_file(tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    opts.write(true).create_new(true).open(tmp)
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = temp_sibling(path)?;
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = create_fresh(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);

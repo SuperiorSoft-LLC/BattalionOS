@@ -2,11 +2,19 @@
 // PERSONAL-APPS-1: the approval prompt names the app, the agent and every manifest permission; My apps lists personal apps only.
 import { describe, expect, it } from "vitest";
 import type { InstalledApp, PersonalOffer } from "../src/os";
-import { answerTone, installLabel, otherAgentNote, permissionLines, personalIds, promptLine, promptTitle, SHARE_URL } from "../src/personal";
+import { answerTone, exportLines, installLabel, otherAgentNote, permissionLines, personalIds, promptLine, promptTitle, SHARE_URL } from "../src/personal";
 
 const offer = (o: Partial<PersonalOffer> = {}): PersonalOffer => ({ rid: "r1", id: "todo-me", name: "My Todo", version: "1.0.0", builtVersion: "1.0.0", agent: "fullstack agent", permissions: [], kind: "new", sha256: "x", ...o });
 
 describe("the personal app prompt", () => {
+  it("OS-ENV-1: lists the variables the app exports, with where each points", () => {
+    expect(exportLines(offer())).toEqual([]);
+    expect(exportLines(offer({ envExports: { BOS_TODO_ME_HOME: ".", BOS_TODO_ME_DB: "db/x.sqlite" } }))).toEqual([
+      { name: "BOS_TODO_ME_DB", text: "db/x.sqlite in its data folder" },
+      { name: "BOS_TODO_ME_HOME", text: "its data folder" },
+    ]);
+  });
+
   it("lists exactly the manifest permissions, each with what it allows", () => {
     const lines = permissionLines(offer({ permissions: ["files.read", "notifications", "future.thing"] }));
     expect(lines.map((l) => l.name)).toEqual(["files.read", "notifications", "future.thing"]);

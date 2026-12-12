@@ -1,0 +1,12 @@
+{
+  "_comment": "WEB-APPS-1: the apps build-linux-apps.sh builds and packs for linux-x86_64 (the browser version, bos-server). repo: the app's checkout (~ = your home folder), read only: its commit `ref` (default HEAD) is exported with git archive and built in a container, never in the checkout. dir: the app's folder inside the repo (a monorepo), default the root. dist: the built app folder (app.json at its root), relative to dir. with: folders of another repo the app links to (see the script).",
+  "apps": [
+    { "repo": "~/battalionos-armory", "dist": "dist-app" },
+    { "repo": "~/battalionos-files", "dist": "dist-app" },
+    { "repo": "~/battalion-calendar", "dist": "dist-app" },
+    { "repo": "~/battalionos-writer", "dist": "dist-app" },
+    { "repo": "~/battalion-blog", "dist": "dist-app" },
+    { "repo": "~/battalion-crud", "dir": "apps/workbench", "dist": "dist-app",
+      "with": [{ "repo": "@os", "at": "BattalionOS", "paths": ["packages/crud", "packages/app-api"], "install": ["packages/crud"] }] }
+  ]
+}

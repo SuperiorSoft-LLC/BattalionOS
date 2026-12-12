@@ -1,11 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: the promise client. Every method is one documented OS call (docs/commands.md); errors are typed (errors.ts).
 import { toError } from "./errors";
 import type { FsChangedEvent, FsCopy, FsEncoding, FsProgressEvent, FsEntry, FsList, FsRead, FsRoot, FsRootId, FsStat, FsWatch, FsWrite } from "./fs.gen";
+import type { ActionCall } from "./actions.gen";
 import type { OpenWithResult } from "./open.gen";
 import type { Transport } from "./transport";
-import type { Opened, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
+import type { Opened, Presentation, SheetEdge, SnapZone, WinEvent, WindowInfo, WindowPatch, WindowSpec } from "./window.gen";
 
 /** Which backend a client runs on. */
 export type BackendKind = "os" | "local" | "remote";
@@ -23,6 +24,10 @@ export interface Bos {
   windows: WindowsApi;
   /** A notice on the app's own channel (`notifications`). */
   notify(title: string, text?: string, opts?: { tag?: string; route?: string }): Promise<void>;
+  /** PHONE-1: ask the phone to call `number` (`phone.call`). The OS always shows its own confirm sheet ("<app> wants to call
+   *  <label> (<number>)"); `onBehalfOf` names who asked (e.g. an agent). `how`: `call` (placed), `dialer` (no call permission:
+   *  the phone's dialer opened with the number), `cancelled`. Not on a desktop: refused with `not_available`. */
+  phoneCall(number: string, opts?: { label?: string; onBehalfOf?: string }): Promise<PhoneCallResult>;
   /** The app's badge (a count, a short text, or neither to clear it). */
   badge(count?: number, text?: string): Promise<void>;
   /** The person chooses a folder / a file (`files.user`): the path, or null when cancelled. */
@@ -37,7 +42,131 @@ export interface Bos {
   /** OPEN-WITH-1: `fn` gets each file handed to this app (a path under the OS root): the ones handed before the page loaded,
    *  then each new one. Without `files.read` the app may read and stat that one file only. Returns the unsubscribe. */
   onOpenFile(fn: (path: string) => void): () => void;
+  /** CAL-AGENT-1: run the actions agents ask this app for (declared in app.json `actions`). Each handler gets the call's
+   *  arguments; what it returns (or throws) is the agent's answer. The OS has already asked the person for a `write` action,
+   *  and opens the app when it is not open. Calls run one at a time, oldest first. Returns the unsubscribe. */
+  onAction(handlers: ActionHandlers): () => void;
+  /** OS-GAP-NET-1: the app's own records in the OS keystore (`keystore`), the same ones its process part reaches. The page never
+   *  sees the passphrase; unlocking happens only in the OS's own sheet. */
+  keystore: KeystoreApi;
+  /** OS-GAP-NET-1: HTTP(S) requests the OS makes for the app, to origins the person allowed at run time (`net.user-origins`). */
+  net: NetApi;
+  /** OS-GAP-NET-1: the OS wakes the app every N minutes (`schedule`). */
+  schedule: ScheduleApi;
+  /** OS-BIN-1: the BattalionOS Path (bos.tools): find a command-line tool by its bare name, or list them all. Every app. */
+  tools: ToolsApi;
 }
+
+/** OS-GAP-NET-1: the keystore's public state. */
+export interface KeystoreStatus { exists: boolean; unlocked: boolean }
+
+export interface KeystoreApi {
+  status(): Promise<KeystoreStatus>;
+  /** A text value by name (1 to 128 of `A-Z a-z 0-9 . _ - /`), or `undefined` when there is none. Locked: a `locked` error. */
+  getText(name: string): Promise<string | undefined>;
+  putText(name: string, text: string): Promise<void>;
+  get(name: string): Promise<Uint8Array | undefined>;
+  put(name: string, bytes: Uint8Array): Promise<void>;
+  /** True when it was there. */
+  remove(name: string): Promise<boolean>;
+  list(): Promise<{ name: string; kind: string }[]>;
+  /** Ask the person to unlock (or create) the keystore: the OS shows its own sheet naming the app and `reason`. */
+  unlockPrompt(reason?: string): Promise<{ asked: boolean; exists: boolean; unlocked: boolean }>;
+  /** Unlocked now, or after asking the person (resolves false when it is still locked after `waitMs`, default 120000). */
+  ensureUnlocked(reason?: string, waitMs?: number): Promise<boolean>;
+  /** The keystore was created, unlocked or locked (`os_keystore`). Returns the unsubscribe. */
+  onChange(fn: (s: KeystoreStatus) => void): () => void;
+}
+
+/** OS-GAP-NET-1: one origin the person allowed this app. */
+export interface NetGrant { origin: string; localNet: boolean; insecure: boolean; grantedAt: number }
+/** OS-GAP-NET-1: the answer of `net.request_origin`. `asked`: the OS showed its prompt (false when already granted, or when
+ *  the person refused it a moment ago). */
+export interface NetOriginResult { origin: string; granted: boolean; localNet: boolean; insecure: boolean; asked: boolean }
+export interface NetRequest {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  /** A text body; or `bodyBase64` for bytes (up to net.maxRequestBytes, 32 MiB); or `bodyFile` (bos.net 1.2). */
+  body?: string;
+  bodyBase64?: string;
+  /** bos.net 1.2: a file in the app's own folder (relative path), streamed as the body (up to net.maxFileBytes). */
+  bodyFile?: string;
+  timeoutMs?: number;
+  /** `text` (default) or `base64` for the response body. */
+  as?: "text" | "base64";
+  /** bos.net 1.2: write a 2xx answer's body to this file in the app's own folder instead of returning it. */
+  saveTo?: string;
+}
+export interface NetResponse {
+  status: number;
+  statusText: string;
+  /** Lowercase names. */
+  headers: Record<string, string>;
+  body?: string;
+  bodyBase64?: string;
+  /** bos.net 1.2: with `saveTo`, the file written and its size; no body then. */
+  file?: string;
+  size?: number;
+  url: string;
+}
+export interface NetApi {
+  /** Ask the person (the OS's own prompt) to let this app reach the origin of `url`. Already granted: answers at once. */
+  requestOrigin(url: string, reason?: string): Promise<NetOriginResult>;
+  origins(): Promise<NetGrant[]>;
+  /** Drop this app's grant for `origin` (or a url on it). */
+  forgetOrigin(origin: string): Promise<boolean>;
+  /** One request through the OS (no CORS involved). Any status is an answer; a refused origin is an `origin` error. */
+  fetch(req: NetRequest): Promise<NetResponse>;
+  /** A `fetch`-shaped function over `net.fetch` (text bodies; no redirects followed), for code written against `fetch`. */
+  fetcher(): typeof fetch;
+  /** The network changed (`os_network`): a good moment to try a sync. Returns the unsubscribe. */
+  onNetworkChange(fn: () => void): () => void;
+}
+export interface ScheduleApi {
+  /** Wake this app every `minutes` (os.json `schedule.minMinutes` to `maxMinutes`) as `name` (default `default`). */
+  every(minutes: number, name?: string): Promise<void>;
+  cancel(name?: string): Promise<boolean>;
+  list(): Promise<{ name: string; minutes: number; nextInMs: number }[]>;
+  /** `fn` gets the name of each wake (`os_schedule`). Returns the unsubscribe. */
+  onWake(fn: (name: string) => void): () => void;
+}
+
+/** OS-BIN-1: one tool on the BattalionOS Path. `app`: the app that placed it (tools of the OS tools folder only). `shadowed`:
+ *  an earlier folder has one of the same name, so this one never runs by its bare name. */
+export interface Tool {
+  name: string;
+  path: string;
+  dir: string;
+  app?: string;
+  /** The real file a tool of the OS tools folder runs (`<home>/lib/<app>/...`); its entry is a link (a `.cmd` shim on Windows). */
+  target?: string;
+  shadowed: boolean;
+  /** `cli` (a command) or `mcp` (an MCP server an app ships). */
+  kind: "cli" | "mcp";
+  /** `mcp` only: the transport (`stdio`). */
+  transport?: string;
+  /** `mcp` only: what starts the server: the resolved program, its arguments, and the variables to set on top of the host's
+   *  (`BOS_PATH`, and the BattalionOS Path in front of `PATH`). */
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+export interface ToolsApi {
+  /** The tool a process the OS starts runs for `name` (the first match on the BattalionOS Path); `null` when there is none. */
+  find(name: string): Promise<Tool | null>;
+  /** The BattalionOS Path (folders in order) and every tool on it; `{kind: "mcp"}` lists the MCP servers with what starts each. */
+  list(opts?: { kind?: "cli" | "mcp" }): Promise<{ path: string[]; tools: Tool[] }>;
+}
+
+/** PHONE-1: the answer of `os_phone_call`. */
+export interface PhoneCallResult {
+  placed: boolean;
+  how: "call" | "dialer" | "cancelled";
+}
+
+/** CAL-AGENT-1: the page's handler of each action it declares, by name. */
+export type ActionHandlers = Record<string, (args: unknown, call: ActionCall) => unknown | Promise<unknown>>;
 
 export interface FsApi {
   /** FS-REMOTE-5: the root this api's calls name (`undefined` = the OS's own root, "local"). */
@@ -107,6 +236,9 @@ export interface WindowsApi {
   focus(wid: string): Promise<void>;
   snap(wid: string, zone: SnapZone): Promise<void>;
   set(wid: string, patch: WindowPatch): Promise<void>;
+  /** OS-WINMODE-1 (bos.window 1.1): switch window `wid` to `presentation` (`edge` for a sheet). The OS refuses one the app's
+   *  `ui.window.presentations` does not list, or one this device cannot draw, with the reason (docs/apps/windows.md). */
+  present(wid: string, presentation: Presentation, opts?: { edge?: SheetEdge }): Promise<void>;
   list(): Promise<WindowInfo[]>;
   /** WINDOW-MODEL-1: this app's main window (opened by the OS from app.json `ui.window`), or undefined while it has none. Minimize,
    *  restore and close it with its wid like any window. */
@@ -252,6 +384,7 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
     focus: (wid) => nothing("os_win_focus", { wid }),
     snap: (wid, zone) => nothing("os_win_snap", { wid, zone }),
     set: (wid, patch) => nothing("os_win_set", { wid, ...patch }),
+    present: (wid, presentation, opts = {}) => nothing("os_win_set", opt({ wid, presentation, edge: opts.edge })),
     list: () => call<WindowInfo[]>("os_win_list", {}),
     main: async () => (await call<WindowInfo[]>("os_win_list", {})).find((w) => w.main === true),
     onEvent: (fn) =>
@@ -262,15 +395,109 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
       }),
   };
 
+  // OS-GAP-NET-1: the OS capabilities a page reaches (`os_cap_call`).
+  const cap = <T = unknown>(cmd: string, args: Record<string, unknown> = {}) => call<T>("os_cap_call", { cmd, args });
+  const text = new TextDecoder();
+  const enc = new TextEncoder();
+  const isNotFound = (e: unknown) => (e as { code?: string } | null)?.code === "not_found";
+  const keystore: KeystoreApi = {
+    status: () => cap<KeystoreStatus>("keystore.status"),
+    async get(name) {
+      try {
+        return fromBase64((await cap<{ value: string }>("keystore.value_get", { name })).value);
+      } catch (e) {
+        if (isNotFound(e)) return undefined;
+        throw e;
+      }
+    },
+    put: async (name, bytes) => void (await cap("keystore.value_put", { name, value: toBase64(bytes) })),
+    getText: async (name) => {
+      const b = await keystore.get(name);
+      return b === undefined ? undefined : text.decode(b);
+    },
+    putText: (name, t) => keystore.put(name, enc.encode(t)),
+    remove: async (name) => (await cap<{ removed: boolean }>("keystore.remove", { name })).removed,
+    list: async () => (await cap<{ names: { name: string; kind: string }[] }>("keystore.list")).names,
+    unlockPrompt: (reason) => cap("keystore.unlock_prompt", opt({ reason })),
+    async ensureUnlocked(reason, waitMs = 120000) {
+      if ((await keystore.status()).unlocked) return true;
+      return new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (v: boolean) => {
+          if (done) return;
+          done = true;
+          off();
+          clearTimeout(timer);
+          resolve(v);
+        };
+        const off = keystore.onChange((s) => s.unlocked && finish(true));
+        const timer = setTimeout(() => void keystore.status().then((s) => finish(s.unlocked), () => finish(false)), waitMs);
+        keystore.unlockPrompt(reason).then((r) => r.unlocked && finish(true), () => finish(false));
+      });
+    },
+    onChange: (fn) =>
+      transport.listen((m) => {
+        if (m.event === "os_keystore") fn({ exists: m.exists === true, unlocked: m.unlocked === true });
+      }),
+  };
+  const net: NetApi = {
+    requestOrigin: (url, reason) => cap<NetOriginResult>("net.request_origin", opt({ url, reason })),
+    origins: async () => (await cap<{ origins: NetGrant[] }>("net.origins")).origins,
+    forgetOrigin: async (origin) => (await cap<{ removed: boolean }>("net.forget_origin", { origin })).removed,
+    fetch: (req) => cap<NetResponse>("net.fetch", opt({ ...req })),
+    fetcher() {
+      return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const headers: Record<string, string> = {};
+        new Headers(init.headers ?? (typeof input === "object" && "headers" in input ? input.headers : undefined)).forEach((v, k) => (headers[k] = v));
+        if (init.body != null && typeof init.body !== "string") throw new TypeError("net.fetcher sends text bodies only");
+        const r = await net.fetch(opt({ url, method: init.method ?? (typeof input === "object" && "method" in input ? input.method : undefined), headers, body: init.body ?? undefined }) as unknown as NetRequest);
+        // A Response with these statuses may not carry a body.
+        const empty = [101, 103, 204, 205, 304].includes(r.status) || (init.method ?? "GET").toUpperCase() === "HEAD";
+        return new Response(empty ? null : (r.body ?? ""), { status: r.status < 200 || r.status > 599 ? 502 : r.status, statusText: r.statusText, headers: r.headers });
+      }) as typeof fetch;
+    },
+    onNetworkChange: (fn) =>
+      transport.listen((m) => {
+        if (m.event === "os_network") fn();
+      }),
+  };
+  const schedule: ScheduleApi = {
+    every: async (minutes, name) => void (await cap("schedule.every", opt({ minutes, name }))),
+    cancel: async (name) => (await cap<{ cancelled: boolean }>("schedule.cancel", opt({ name }))).cancelled,
+    list: async () => (await cap<{ schedules: { name: string; minutes: number; nextInMs: number }[] }>("schedule.list")).schedules,
+    onWake: (fn) =>
+      transport.listen((m) => {
+        if (m.event === "os_schedule" && typeof m.name === "string") fn(m.name);
+      }),
+  };
+
+  const tools: ToolsApi = {
+    async find(name) {
+      try {
+        return await cap<Tool>("tools.find", { name });
+      } catch (e) {
+        if (isNotFound(e)) return null;
+        throw e;
+      }
+    },
+    list: (opts) => cap<{ path: string[]; tools: Tool[] }>("tools.list", opts?.kind ? { kind: opts.kind } : {}),
+  };
+
   return {
     backend,
     call,
+    keystore,
+    net,
+    schedule,
+    tools,
     onEvent: (fn) => transport.listen(fn),
     fs,
     store,
     windows,
     notify: (title, text, o = {}) => nothing("os_notify", opt({ title, text, tag: o.tag, route: o.route })),
     badge: (count, text) => nothing("os_badge", opt({ count, text })),
+    phoneCall: (number, o = {}) => call<PhoneCallResult>("os_phone_call", opt({ number, label: o.label, onBehalfOf: o.onBehalfOf })),
     pickFolder: (title) => call<string | null>("os_pick_folder", opt({ title })),
     pickFile: (title) => call<string | null>("os_pick_file", opt({ title })),
     openExternal: (url) => nothing("os_open_external", { url }),
@@ -289,6 +516,41 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
         if (m.event === "os_open_file") void take();
       });
       void take();
+      return () => {
+        live = false;
+        off();
+      };
+    },
+    onAction(handlers) {
+      let live = true;
+      // The event only says "there is a call": the calls come from os_app_action_take, each handed over once; one at a time.
+      let chain: Promise<unknown> = Promise.resolve();
+      const run = async (c: ActionCall) => {
+        const h = Object.prototype.hasOwnProperty.call(handlers, c.action) ? handlers[c.action] : undefined;
+        let done: Record<string, unknown>;
+        try {
+          if (!h) throw new Error(`this app has no handler for '${c.action}'`);
+          const result = await h(c.args, c);
+          done = { rid: c.rid, ok: true, result: result === undefined ? null : result };
+        } catch (e) {
+          done = { rid: c.rid, ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+        await nothing("os_app_action_done", done).catch(() => undefined);
+      };
+      const take = () => {
+        chain = chain.then(() =>
+          call<ActionCall[]>("os_app_action_take", {}).then(
+            async (calls) => {
+              for (const c of calls) if (live) await run(c);
+            },
+            () => undefined,
+          ),
+        );
+      };
+      const off = transport.listen((m) => {
+        if (m.event === "os_app_action") take();
+      });
+      take();
       return () => {
         live = false;
         off();

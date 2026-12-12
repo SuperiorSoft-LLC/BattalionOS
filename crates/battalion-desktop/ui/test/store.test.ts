@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeCatalog, type AppStateName, type Catalog, type InstalledApp } from "../src/os";
 import { place } from "../src/grid";
-import { appLabel, runAppOp, folderProgressId, appView, availableOf, browseIds, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, type Model, offline, previousOf, progressOf, reduce, runInstall, runOp, showFirstRun, taskItems, needsStart, waitText, aboutText, pendingOf } from "../src/store";
+import { appLabel, runAppOp, folderProgressId, appView, availableOf, browseIds, desktopIds, ARMORY_ICON, iconIds, iconOf, initial, labelOf, type Model, offline, previousOf, progressOf, reduce, runInstall, runOp, showFirstRun, taskItems, needsStart, openableIds, waitText, aboutText, pendingOf } from "../src/store";
 
 const app = (id: string, state: AppStateName): InstalledApp => ({ id, version: "1.0.0", state, channel: "stable" });
 const cat = (over: Partial<Catalog> = {}): Catalog => ({ apps: [{ id: "notes", source: "s", compatible: true }, { id: "old-one", source: "s", compatible: false }], rejected: [], sourceErrors: [], fromCache: false, ...over });
@@ -256,5 +256,14 @@ describe("REF-UI-5 folderProgressId", () => {
   it("op-done (the host answered) clears it", () => {
     const m = reduce(reduce(initial, p("mine", "install")), { type: "op-done", id: "mine" });
     expect(folderProgressId(m)).toBe(null);
+  });
+});
+
+describe("OS-CLI-ONLY-1: a tool-only package", () => {
+  it("is installed but gets no desktop icon or Start entry", () => {
+    const m = withInstalled(app("a", "installed"), { ...app("tools", "installed"), toolOnly: true });
+    expect(desktopIds(m)).toEqual(["a", "tools"]);
+    expect(openableIds(m)).toEqual(["a"]);
+    expect(iconIds(m)).toEqual([ARMORY_ICON, "a"]);
   });
 });

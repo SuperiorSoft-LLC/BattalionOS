@@ -1,29 +1,64 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Armory catalog, schema 2 (catalog.json)",
-  "type": "object",
-  "required": ["schema", "apps"],
-  "properties": {
-    "schema": { "const": 2 },
-    "apps": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["id", "name", "publicKey", "contract", "channels"],
-        "properties": {
-          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
-          "name": { "type": "string" },
-          "publisher": { "type": "string" },
-          "summary": { "type": "string" },
-          "license": { "type": "string" },
-          "icon": { "type": "string" },
-          "homepage": { "type": "string" },
-          "publicKey": { "type": "string", "minLength": 1 },
-          "contract": { "type": "object", "required": ["min", "max"], "properties": { "min": { "type": "integer" }, "max": { "type": "integer" } } },
-          "permissions": { "type": "array", "items": { "type": "string" } },
-          "channels": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } }
-        }
+  "$ref": "#/$defs/Catalog",
+  "$defs": {
+    "Catalog": {
+      "type": "object",
+      "required": ["schema", "apps"],
+      "properties": {
+        "schema": { "const": 2 },
+        "apps": { "type": "array", "items": { "$ref": "#/$defs/CatalogApp" } }
       }
+    },
+    "CatalogApp": {
+      "type": "object",
+      "required": ["id", "name", "publicKey", "contract", "channels"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+        "name": { "type": "string" },
+        "publisher": { "type": "string" },
+        "summary": { "type": "string" },
+        "license": { "type": "string" },
+        "icon": { "type": "string" },
+        "homepage": { "type": "string" },
+        "publicKey": { "type": "string", "minLength": 1 },
+        "contract": { "$ref": "#/$defs/CatalogContract" },
+        "permissions": { "type": "array", "items": { "type": "string" } },
+        "channels": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } },
+        "platforms": { "type": "array", "items": { "type": "string" } },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "screenshots": { "type": "array", "items": { "type": "string" } },
+        "keywords": { "description": "OS-CATALOG-META-1, optional: search words a store matches besides the name and summary.", "type": "array", "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 40 } },
+        "docs": { "description": "OS-CATALOG-META-1, optional: the app's documentation page, https only.", "type": "string", "pattern": "^https://[^/ ]" },
+        "publicKeyPq": { "$ref": "#/$defs/KeyIntro" },
+        "publicKeyPqRotations": { "type": "array", "items": { "$ref": "#/$defs/KeyRotation" } },
+        "publicKeyRotations": { "type": "array", "items": { "$ref": "#/$defs/EdKeyRotation" } }
+      }
+    },
+    "KeyIntro": {
+      "description": "PQ-SIG-1: a post-quantum key introduced by (minisign-signed with) the entry's publicKey.",
+      "type": "object",
+      "required": ["alg", "key", "version", "signature"],
+      "properties": { "alg": { "const": "ml-dsa-65" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "signature": { "type": "string" } }
+    },
+    "KeyRotation": {
+      "description": "PQ-SIG-1b: replaces the pinned post-quantum key prevKey with key. Signed by BOTH prevKey (signaturePq, context battalionos-key-rotate:1) and the entry's publicKey (signature, minisign); version above the pinned one.",
+      "type": "object",
+      "required": ["alg", "key", "version", "prevAlg", "prevKey", "signature", "signaturePq"],
+      "properties": { "alg": { "const": "ml-dsa-65" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 2 }, "prevAlg": { "type": "string" }, "prevKey": { "type": "string" }, "signature": { "type": "string" }, "signaturePq": { "type": "string" } }
+    },
+    "EdKeyRotation": {
+      "description": "SIG-ROT-ED-1: replaces the pinned Ed25519 key prevKey (minisign base64 line) with key (the entry's publicKey at the chain's end). Signed by prevKey (signature, minisign) and, when the device pins an ML-DSA key for prevKey, by that key too (signaturePq, context battalionos-key-rotate:1); version above the pinned one.",
+      "type": "object",
+      "required": ["alg", "key", "version", "prevAlg", "prevKey", "signature"],
+      "properties": { "alg": { "const": "minisign-ed25519" }, "key": { "type": "string" }, "version": { "type": "integer", "minimum": 2 }, "prevAlg": { "const": "minisign-ed25519" }, "prevKey": { "type": "string" }, "signature": { "type": "string" }, "signaturePq": { "type": "string" } }
+    },
+    "CatalogContract": {
+      "type": "object",
+      "required": ["min", "max"],
+      "properties": { "min": { "type": "integer" }, "max": { "type": "integer" } }
     }
   }
 }

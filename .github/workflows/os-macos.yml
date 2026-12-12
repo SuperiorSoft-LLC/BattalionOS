@@ -1,0 +1,92 @@
+# UNIFY-8: BattalionOS macOS desktop build (universal .app + .dmg + the updater's .app.tar.gz). docs/unify.md section 5.
+# Build only: the files are a workflow artifact; nothing is published here (the release feed step of os-desktop-release picks the
+# artifact up by run id). Secrets are optional and checked by NAME in the shell; a missing one skips that signing step, never fails:
+#   BOS_UPDATER_PRIVATE_KEY, BOS_UPDATER_KEY_PASSWORD   minisign key of the updater bundle (.app.tar.gz + .sig); absent = no updater files
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+#                                                       Developer ID signing and notarization; absent = an unsigned build (Gatekeeper: right-click Open)
+name: os-macos
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'version, e.g. 0.2.0 (stamped into tauri.conf.json; the feed entry names release v<version>)'
+        required: true
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: os-macos-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ inputs.version }}
+      UPDATER_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+      UPDATER_PASS: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]] || { echo "::error::version '$VERSION' is not <major>.<minor>.<patch>[-dev.<N>]"; exit 1; }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+      - name: Build the universal app and dmg
+        working-directory: crates/battalion-desktop
+        run: |
+          set -euo pipefail
+          # Stamp the version into the file package_info() is compiled from (same as android-release.yml).
+          jq --arg v "$VERSION" '.version = $v' tauri.conf.json > "$RUNNER_TEMP/tauri.conf.json" && mv "$RUNNER_TEMP/tauri.conf.json" tauri.conf.json
+          bundle='{"active":true,"targets":["app","dmg"],"publisher":"SuperiorSoft LLC","icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.png"],"category":"public.app-category.productivity"}'
+          if [ -n "$UPDATER_KEY" ]; then
+            bundle="$(jq -c '. + {createUpdaterArtifacts:true}' <<<"$bundle")"
+            export TAURI_SIGNING_PRIVATE_KEY="$UPDATER_KEY" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$UPDATER_PASS"
+          else
+            echo "::notice::BOS_UPDATER_PRIVATE_KEY is not set: no updater bundle is signed (the .dmg and .app are still built)"
+          fi
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "::notice::Apple signing secrets are not set: the build is unsigned and not notarized"
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          cargo tauri build --target universal-apple-darwin --bundles app,dmg --config "$(jq -nc --argjson b "$bundle" '{bundle:$b}')"
+      - name: Collect the files and the feed entry (darwin-universal)
+        run: |
+          set -euo pipefail
+          b=target/universal-apple-darwin/release/bundle
+          out="$RUNNER_TEMP/os-macos"; mkdir -p "$out"
+          dmg="$(find "$b/dmg" -name '*.dmg' | head -n1)"; test -n "$dmg"
+          cp "$dmg" "$out/BattalionOS_${VERSION}_universal.dmg"
+          tgz="$(find "$b/macos" -name '*.app.tar.gz' | head -n1 || true)"
+          if [ -n "$tgz" ] && [ -f "$tgz.sig" ]; then
+            cp "$tgz" "$out/BattalionOS_${VERSION}_universal.app.tar.gz"; cp "$tgz.sig" "$out/BattalionOS_${VERSION}_universal.app.tar.gz.sig"
+            # entry.json: what os-desktop-release turns into platforms.darwin-universal (url is set there, from the release tag).
+            jq -nc --arg f "BattalionOS_${VERSION}_universal.app.tar.gz" --rawfile s "$tgz.sig" '{key:"darwin-universal",file:$f,signature:($s|rtrimstr("\n"))}' > "$out/entry.json"
+          else
+            echo "::notice::no signed updater bundle: no feed entry for darwin-universal"
+          fi
+          ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os-platform-darwin-universal
+          path: ${{ runner.temp }}/os-macos
+          if-no-files-found: error
+          retention-days: 14

@@ -70,6 +70,23 @@ pub(crate) fn fetch_small(fetcher: &dyn Fetcher, url: &str, max: u64, what: &'st
     Ok(buf)
 }
 
+/// SOURCES-LIVE-1: [`fetch_small`] with the validators of the copy the OS holds: `None` = the server says that copy is still
+/// current. The validators to keep come back with a fresh body.
+pub(crate) fn fetch_small_if(fetcher: &dyn Fetcher, url: &str, max: u64, what: &'static str, known: &Validator) -> Result<Option<(Vec<u8>, Validator)>> {
+    let fetch_err = |e: io::Error| ArmoryError::Fetch { url: url.into(), reason: e.to_string() };
+    match fetcher.open_if(url, known).map_err(fetch_err)? {
+        Conditional::NotModified => Ok(None),
+        Conditional::Fresh(rd, v) => {
+            let mut buf = Vec::new();
+            rd.take(max + 1).read_to_end(&mut buf).map_err(fetch_err)?;
+            if buf.len() as u64 > max {
+                return Err(ArmoryError::TooLarge { what, limit: max });
+            }
+            Ok(Some((buf, v)))
+        }
+    }
+}
+
 /// Is the OS feed's `latest` newer than the running `current`? Both must be major.minor.patch.
 pub(crate) fn os_newer(latest: &str, current: &str) -> Result<bool> {
     match (Version::parse(latest), Version::parse(current)) {
@@ -102,5 +119,27 @@ mod tests {
         assert!(os_newer("0.2.5-rc.2", "0.2.5-rc.1").unwrap());
         assert!(os_newer("0.2.5-rc.10", "0.2.5-rc.9").unwrap(), "numeric dot parts compare as numbers");
         assert!(os_newer("0.2.5", "0.2.x").is_err());
+    }
+
+    /// INTEG-13: local QA builds are <next release>-dev.<N> (docs/local-repo.md): dev builds come after the last release,
+    /// in number order (dev.10 after dev.9), and the release itself comes after all of them.
+    #[test]
+    fn dev_builds_order_between_the_last_release_and_the_next() {
+        assert!(os_newer("0.2.20-dev.1", "0.2.19").unwrap());
+        assert!(os_newer("0.2.20-dev.2", "0.2.20-dev.1").unwrap());
+        assert!(os_newer("0.2.20-dev.10", "0.2.20-dev.9").unwrap(), "numeric, not text, order");
+        assert!(!os_newer("0.2.20-dev.1", "0.2.20-dev.2").unwrap());
+        assert!(!os_newer("0.2.20-dev.1", "0.2.20-dev.1").unwrap());
+        assert!(os_newer("0.2.20", "0.2.20-dev.98").unwrap());
+        assert!(!os_newer("0.2.20-dev.5", "0.2.20").unwrap(), "a release is never offered its own dev build");
+    }
+
+    /// BOS-AND-UPD-OLDER-1: an installed build is never offered an equal or older version.
+    #[test]
+    fn an_equal_or_older_feed_is_never_offered() {
+        assert!(!os_newer("0.1.14", "0.1.14").unwrap());
+        assert!(!os_newer("0.1.14", "0.1.15").unwrap());
+        assert!(!os_newer("0.1.9", "0.1.14").unwrap(), "numeric, not text, order");
+        assert!(!os_newer("0.1.14", "0.2.0").unwrap());
     }
 }

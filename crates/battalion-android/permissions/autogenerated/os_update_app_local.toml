@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-update-app-local"
+description = "Enables the os_update_app_local command without any pre-configured scope."
+commands.allow = ["os_update_app_local"]
+
+[[permission]]
+identifier = "deny-os-update-app-local"
+description = "Denies the os_update_app_local command without any pre-configured scope."
+commands.deny = ["os_update_app_local"]

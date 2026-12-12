@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! JSON schemas (draft 2020-12) of the contract files, for editors and CI of catalog repos.
 
 pub const APP_JSON: &str = include_str!("../schemas/app.schema.json");
@@ -12,6 +12,8 @@ pub const FS_JSON: &str = include_str!("../schemas/fs.schema.json");
 pub const STORE_JSON: &str = include_str!("../schemas/store.schema.json");
 /// OPEN-WITH-1: the open-with calls, the `os_open_file` event and `fileTypes`.
 pub const OPEN_JSON: &str = include_str!("../schemas/open.schema.json");
+/// CAL-AGENT-1: the app action calls, the `os_app_action` event and `actions`.
+pub const ACTIONS_JSON: &str = include_str!("../schemas/actions.schema.json");
 
 pub const ALL: &[(&str, &str)] = &[
     ("app", APP_JSON),
@@ -23,4 +25,5 @@ pub const ALL: &[(&str, &str)] = &[
     ("fs", FS_JSON),
     ("store", STORE_JSON),
     ("open", OPEN_JSON),
+    ("actions", ACTIONS_JSON),
 ];

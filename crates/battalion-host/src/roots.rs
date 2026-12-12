@@ -161,7 +161,7 @@ impl Remote {
 
     fn post(&self, route: &str, body: &Value, read_timeout: Option<Duration>) -> Result<(ureq::Response, String), RootError> {
         let token = self.token()?;
-        let mut agent = ureq::AgentBuilder::new().timeout_connect(self.timeout).redirects(0);
+        let mut agent = crate::tls::agent_builder().timeout_connect(self.timeout).redirects(0);
         if let Some(t) = read_timeout {
             agent = agent.timeout_read(t);
         }
@@ -271,7 +271,7 @@ impl Roots {
             roots: Vec<Value>,
         }
         let file = paths.os_json();
-        let list = battalion_app_api::settings::section::<Fs>(&file, "fs").roots;
+        let list = battalion_app_api::settings::section_for::<Fs>(&file, paths.user_json().as_deref(), "fs").roots;
         Roots::from_config(&list, file.parent().unwrap_or(Path::new(".")))
     }
 

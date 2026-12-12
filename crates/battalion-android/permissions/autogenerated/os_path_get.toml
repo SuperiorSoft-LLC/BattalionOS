@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-path-get"
+description = "Enables the os_path_get command without any pre-configured scope."
+commands.allow = ["os_path_get"]
+
+[[permission]]
+identifier = "deny-os-path-get"
+description = "Denies the os_path_get command without any pre-configured scope."
+commands.deny = ["os_path_get"]

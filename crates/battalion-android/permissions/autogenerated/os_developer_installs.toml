@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-developer-installs"
+description = "Enables the os_developer_installs command without any pre-configured scope."
+commands.allow = ["os_developer_installs"]
+
+[[permission]]
+identifier = "deny-os-developer-installs"
+description = "Denies the os_developer_installs command without any pre-configured scope."
+commands.deny = ["os_developer_installs"]

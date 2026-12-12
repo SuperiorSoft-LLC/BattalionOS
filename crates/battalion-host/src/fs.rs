@@ -7,11 +7,26 @@ pub use battalion_fs::*;
 use crate::paths::Paths;
 use std::path::{Path, PathBuf};
 
+/// UR-4: the Files root of the user `paths` is scoped to. The owner (and an unscoped home): `fs.root`, else the default
+/// (`~/BattalionOS Files`), exactly as before. Any other user: `users/<uid>/Files` inside the home (owner question 3), made
+/// when missing; the `fs` limits still come from the settings.
+pub fn open_for(paths: &Paths) -> Result<Fs, FsError> {
+    let uid = paths.user();
+    if uid.is_owner() {
+        return Fs::open(paths);
+    }
+    let dir = crate::paths::UserPaths::new(paths.system(), uid).files_dir();
+    Fs::with_root(&dir, None, Settings::load(paths))
+}
+
 impl OsPaths for Paths {
     fn os_json(&self) -> PathBuf {
         Paths::os_json(self)
     }
     fn os_home(&self) -> &Path {
         self.root()
+    }
+    fn user_json(&self) -> Option<PathBuf> {
+        Some(Paths::user_json(self))
     }
 }

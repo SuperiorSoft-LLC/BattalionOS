@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-local-repo-link"
+description = "Enables the os_local_repo_link command without any pre-configured scope."
+commands.allow = ["os_local_repo_link"]
+
+[[permission]]
+identifier = "deny-os-local-repo-link"
+description = "Denies the os_local_repo_link command without any pre-configured scope."
+commands.deny = ["os_local_repo_link"]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Outlined chip used for every status/provider/model label. Tone picks the colour; padding is built in
 // so a chip never touches neighbouring text (parents also lay chips out with gap).

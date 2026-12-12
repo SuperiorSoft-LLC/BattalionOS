@@ -53,32 +53,26 @@ impl TauriNative {
                     let hidden = win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true);
                     low_memory(&handle, &host.paths, win.label(), hidden);
                     if let Some((bounds, monitor)) = placed(&win) {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() }).await;
-                        });
+                        let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() });
                     }
                 }
                 WindowEvent::Moved(_) => {
                     if let Some((bounds, monitor)) = placed(&win) {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() }).await;
-                        });
+                        let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() });
                     }
                 }
                 WindowEvent::Destroyed => {
                     lowmem().lock().unwrap_or_else(|e| e.into_inner()).forget(win.label());
                     let h = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        // Already gone from the table when the OS closed it (os_win_close, the app stopped, a pop back in): nothing to tell.
-                        let before = wm.list(Some(&app)).await.ok().and_then(|v| v.into_iter().find(|w| w.wid == wid));
-                        if wm.close(&app, &wid).await.is_ok() {
-                            crate::commands::emit_win(&h, &app, serde_json::json!({"wid": wid, "change": "closed"}));
-                            // BOS-EXIT-TASKBAR-2: the person closed the app's main native window: the app exits.
-                            if crate::windows::closing_exits_app(crate::win_calls::CLOSE, before.as_ref()) {
-                                crate::commands::exit_app(&h, &app);
-                            }
+                    // Already gone from the table when the OS closed it (os_win_close, the app stopped, a pop back in): nothing to tell.
+                    let before = wm.list(Some(&app)).ok().and_then(|v| v.into_iter().find(|w| w.wid == wid));
+                    if wm.close(&app, &wid).is_ok() {
+                        crate::commands::emit_win(&h, &app, serde_json::json!({"wid": wid, "change": "closed"}));
+                        // BOS-EXIT-TASKBAR-2: the person closed the app's main native window: the app exits.
+                        if crate::windows::closing_exits_app(crate::win_calls::CLOSE, before.as_ref()) {
+                            crate::commands::exit_app(&h, &app);
                         }
-                    });
+                    }
                 }
                 _ => {}
             }

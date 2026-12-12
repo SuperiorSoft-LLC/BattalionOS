@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // The shell's state, pure so every app state, offline and failed install are tested without a window. One owner: the model; the views
 // only read it through the selectors below. Nothing here names an app.
-import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady } from "./os";
+import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady, SourceSwitch } from "./os";
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
@@ -42,7 +42,9 @@ export interface WinChrome { minimize?: boolean; maximize?: boolean; close?: boo
 /** WM-3: one window row as the WM lists it (the fields the taskbar reads). */
 export interface Win { wid: string; app: string; title: string; icon?: string | null; badge?: { count?: number; text?: string } | null; attention?: boolean; state: unknown; z?: number; /** WM-8: `inline` | `float` | `native` | `fill` (WINDOW-MODEL-1), the route and bounds the WM keeps. */ kind?: string; route?: string; bounds?: { x: number; y: number; w: number; h: number }; /** WM-7: a native window's own memory, when the runtime tells it. */ memoryMb?: number;
   /** WINDOW-MODEL-1: the app's main window (key `bos:main`), its controls, resize, minimum size and taskbar entry (default true). */
-  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean }
+  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean;
+  /** OS-WINMODE-1: how the shell draws it (absent: `window`), a sheet's edge, the window a modal or sheet blocks, what it may switch to. */
+  presentation?: string; edge?: string; parent?: string; presentations?: string[] }
 
 /** WINDOW-MODEL-1: app `id`'s main window, if it has one open. */
 export const mainOf = (m: Model, id: string): Win | undefined => (m.wins?.[id] ?? []).find((w) => w.main === true);
@@ -58,6 +60,18 @@ export function projectViews(m: Model): Model {
   const views = [...m.views.filter((id) => ids.has(id)), ...[...ids].filter((id) => !m.views.includes(id))];
   const top = mains.filter((w) => w.kind === "fill" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1);
   return { ...m, views, active: top?.app ?? null };
+}
+
+/** OS-WINDOWS-1: the active fill main window (the one the fill area shows), if any. */
+export const activeFill = (m: Model): Win | undefined => (m.active ? mainOf(m, m.active) : undefined);
+/** OS-WINDOWS-1: the fill area and the floats share one z-order (the WM's `z`); this is the wid of the window drawn on top of the desktop:
+ *  the highest z among the shown floats and the active fill main window. */
+export function topDrawn(m: Model): string | undefined {
+  const fill = activeFill(m);
+  const cands = Object.values(m.wins ?? {}).flat().filter((w) => w.kind === "float" && w.state !== "minimized");
+  if (fill?.kind === "fill" && fill.state !== "minimized") cands.push(fill);
+  // On a tie the float wins: it is drawn after the fill area.
+  return cands.sort((a, b) => (a.z ?? 0) - (b.z ?? 0) || (a.kind === "fill" ? -1 : b.kind === "fill" ? 1 : 0)).at(-1)?.wid;
 }
 
 export const initial: Model = { loaded: false, installed: [], listError: null, catalog: null, catalogError: null, catalogLoading: false, installs: {}, ops: {}, progress: {}, firstRunDismissed: false, views: [], active: null, ended: [] };
@@ -213,7 +227,10 @@ export function appView(m: Model, id: string): AppView {
  *  opened (`--open <id>`, the first start) holds an empty list until the first read, and would otherwise skip the start. */
 export const needsStart = (m: Model, id: string): boolean => { const v = appView(m, id); return v.kind === "installed" && !v.running; };
 
-/** The installed apps that get a desktop icon: any state but absent and being removed. */
+/** OS-CLI-ONLY-1: the installed apps there is something to open for: [`desktopIds`] without the tool-only packages. */
+export const openableIds = (m: Model): string[] => desktopIds(m).filter((id) => !m.installed.find((a) => a.id === id)?.toolOnly);
+
+/** The installed apps (the Armory's list): any state but absent and being removed. */
 export const desktopIds = (m: Model): string[] => m.installed.filter((a) => a.state !== "absent" && a.state !== "removing").map((a) => a.id);
 
 /** Taskbar entries: the apps with a live process (running dot), and a failed one (badge). */
@@ -222,6 +239,12 @@ export const taskItems = (m: Model): TaskItem[] =>
   m.installed
     .filter((a) => RUNNING.includes(a.state) || a.state === "failed")
     .map((a) => ({ id: a.id, running: a.state === "running", badge: a.state === "failed", mark: a.badge ?? null }));
+
+/** BG-REBUILD (2dcd348a): the apps whose window list the shell reads: every app with a view and every running app. A desktop rebuilt
+ *  after "Run OS in background" has no views yet, so a running app's open native windows are read here, not left to its next
+ *  window event (until then its button said "running in the background, no window"). */
+export const winListIds = (m: Model): string[] =>
+  [...m.views, ...taskItems(m).filter((t) => t.running).map((t) => t.id)].filter((id, i, all) => all.indexOf(id) === i);
 
 /** A taskbar button: a live or failed app (`taskItems`), and any app with a view, even one that stopped. `active` = it fills the app area. */
 /** `ended` (AND-6): the app's phone slot ended; the button stays, not running, and a tap opens the app fresh (as Windows shows a closed app). */
@@ -250,8 +273,9 @@ export const barItems = (m: Model): BarItem[] => {
   const windowed = Object.entries(m.wins ?? {}).filter(([, ws]) => ws.some((w) => w.taskbar !== false)).map(([id]) => id);
   const extra = [...m.views, ...(m.ended ?? []), ...windowed].filter((id, i, all) => all.indexOf(id) === i && !live.some((t) => t.id === id)).map((id) => ({ id, running: false, badge: false, mark: m.installed.find((a) => a.id === id)?.badge ?? null }));
   const group = m.groupWindows !== false;
-  // The float on top of the float layer (the one a click on its button minimizes, as on Windows). A windowed main window is one too.
-  const topFloat = Object.values(m.wins ?? {}).flat().filter((w) => w.kind === "float" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1)?.wid;
+  // The window on top of the desktop (the one a click on its button minimizes, as on Windows): a float (a windowed main window is one
+  // too) or the active fill main window, in one z-order (OS-WINDOWS-1). A covered window's button brings it forward instead.
+  const topFloat = topDrawn(m);
   return [...live, ...extra].flatMap((t): BarItem[] => {
     const ended = (m.ended ?? []).includes(t.id) && !m.views.includes(t.id);
     const all = ended ? [] : [...(m.wins?.[t.id] ?? [])].filter((w) => w.taskbar !== false).sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
@@ -268,7 +292,7 @@ export const barItems = (m: Model): BarItem[] => {
     // A main window that asked for no entry: the app's button goes unless something else keeps it (its process, its other windows).
     if (hiddenMain && wins.length === 0 && !live.some((x) => x.id === t.id)) return floats;
     const sum = winCountSum(wins);
-    const mainUp = main !== undefined && main.state !== "minimized" && (main.kind === "fill" ? m.active === t.id : main.wid === topFloat || main.kind === "native");
+    const mainUp = main !== undefined && main.state !== "minimized" && (main.kind === "fill" ? m.active === t.id && main.wid === topFloat : main.wid === topFloat || main.kind === "native");
     const open = m.views.includes(t.id) || main !== undefined;
     const base = { ...t, running: ended ? false : t.running, open, background: !ended && t.running && !open && all.length === 0, active: m.wm && main ? mainUp : m.active === t.id, ended, ...(main ? { main: { wid: main.wid, minimized: main.state === "minimized", kind: main.kind ?? "fill" } } : {}) };
     if (group || wins.length === 0) {
@@ -407,6 +431,23 @@ export const runOp = runAppOp;
 /** BOS-29: the Armory is part of the OS, not an app. Its desktop icon has this fixed id (a colon never occurs in an app id); nothing about it is stored in app.json or the catalog. */
 export const ARMORY_ICON = "os:armory";
 /** The desktop's icons: the Armory first, then one per installed app. It is always there (no app installed, offline) and is not in the installed list. */
-export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
+export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...openableIds(m)];
 /** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
 export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;
+/** PHONE-ARMORY-1: what "Open Armory" opens: the Armory app when one is installed (desktop and phone alike), else the phone's
+ *  built-in panel (its fallback), else on the desktop the "no Armory" notice with Repair Armory. */
+export const armoryTarget = (phone: boolean, manager: string | null): "app" | "panel" | "missing" => (manager ? "app" : phone ? "panel" : "missing");
+/** PHONE-ARMORY-1: the home screen's icons: the built-in Armory icon only on a phone without the Armory app (no duplicate). */
+export const homeIcons = (m: Model, phone: boolean): string[] => (phone && !managerOf(m) ? iconIds(m) : openableIds(m));
+
+/** KEY-MISMATCH-UPDATE-1: the sources offering installed app `id` under another publisher key (never an update). */
+export const switchesOf = (m: Model, id: string): SourceSwitch[] => m.catalog?.switches?.[id] ?? [];
+/** The newer version another publisher offers ("Test version X from <source>"), when this device can install it. */
+export const testOfferOf = (m: Model, id: string): SourceSwitch | null => switchesOf(m, id).find((s) => s.newer && !!s.fingerprint && !s.unavailable && !!s.version) ?? null;
+/** A source as a person reads it: a local repo by its name, a paired PC as "your PC", a catalog url as it is. */
+export const sourceLabel = (source: string): string => (source.startsWith("local:") ? source.slice(6) : source.startsWith("pc:") ? "your PC" : source);
+/** The confirm before a source switch: the new key's fingerprint, that it replaces the publisher, that data is kept, the way back. */
+export const switchConfirmText = (app: string, s: SourceSwitch): string =>
+  `Install ${app}${s.version ? ` ${s.version}` : ""} from ${sourceLabel(s.source)}? It is signed by another publisher, key fingerprint ${s.fingerprint}. ` +
+  `This replaces the installed app's publisher: from now on its updates come from ${sourceLabel(s.source)} only. Its data is kept. ` +
+  `To go back, open Details and switch to the release source.`;

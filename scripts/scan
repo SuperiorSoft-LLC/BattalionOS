@@ -23,11 +23,11 @@ USERPATH_OK='Users[\/]+(<[^>]*>|%[^%]*%|\$\{?[A-Za-z_]+\}?|you|user|username|pub
 # check_text <stream-file> : lines are "file<TAB>text"
 check_text() {
   local s=$1 l
-  while IFS= read -r l; do report secret "$l"; done < <(grep -E "$SECRET" "$s")
-  while IFS= read -r l; do report email "$l"; done < <(grep -Eo "$EMAIL" "$s" | grep -Eiv '@users\.noreply\.github\.com$|@example\.(com|org|net)$|^noreply@anthropic\.com$')
-  while IFS= read -r l; do report private-ip "$l"; done < <(grep -E "$PRIVIP" "$s")
-  while IFS= read -r l; do report private-host "$l"; done < <(grep -Ei "$PRIVHOST" "$s")
-  while IFS= read -r l; do report user-path "$l"; done < <(grep -E "$USERPATH" "$s" | grep -Eiv "$USERPATH_OK")
+  while IFS= read -r l; do report secret "$l"; done < <(grep -aE "$SECRET" "$s")
+  while IFS= read -r l; do report email "$l"; done < <(grep -aEo "$EMAIL" "$s" | grep -aEiv '@users\.noreply\.github\.com$|@example\.(com|org|net)$|^noreply@anthropic\.com$')
+  while IFS= read -r l; do report private-ip "$l"; done < <(grep -aE "$PRIVIP" "$s")
+  while IFS= read -r l; do report private-host "$l"; done < <(grep -aEi "$PRIVHOST" "$s")
+  while IFS= read -r l; do report user-path "$l"; done < <(grep -aE "$USERPATH" "$s" | grep -aEiv "$USERPATH_OK")
 }
 
 scan_tree() {

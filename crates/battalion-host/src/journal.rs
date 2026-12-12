@@ -86,6 +86,14 @@ impl Journal {
         self.append(&JournalEntry::Abort { tx, reason: reason.into() })
     }
 
+    /// BOS-P0-1: the app of the newest install or update that began (committed or not): the startup crash guard's suspect.
+    pub fn last_change(&self) -> io::Result<Option<String>> {
+        Ok(read_entries(&self.path)?.into_iter().rev().find_map(|e| match e {
+            JournalEntry::Begin { app, op, .. } if op == "install" || op == "update" => Some(app),
+            _ => None,
+        }))
+    }
+
     /// Actions in flight, oldest first. Recovery: for each, finish or undo it, then commit or abort it.
     pub fn pending(&self) -> io::Result<Vec<Pending>> {
         let mut open: BTreeMap<u64, Pending> = BTreeMap::new();

@@ -12,14 +12,29 @@ name = "battalion_android_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-battalion-desktop = { path = "../battalion-desktop" }
-battalion-host = { path = "../battalion-host" }
+battalion-desktop = { path = "../battalion-desktop", default-features = false, features = ["gui"] }
+battalion-host = { path = "../battalion-host", default-features = false }
 tauri = { version = "2.12.6", features = [] }
 serde_json.workspace = true
 
+# PUSH-1: the background notice job (PcNotices.kt) calls the OS's own fetch over JNI (notices_jni.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [features]
+default = ["pq-tls"]
+# PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
+pq-tls = ["battalion-host/pq-tls", "battalion-desktop/pq-tls"]
+# OS-MODULES-1: load signed .wasm OS modules from <phone home>/modules (same module.wasm bytes as the desktop). Off = compiled-in only.
+wasm = ["battalion-host/wasm", "battalion-desktop/wasm"]
 # BOS-AND-SELFUPDATE-1 proof builds only: read the OS feed named at build time by BOS_ANDROID_TEST_FEED (loopback http).
 test-update = []
+# BOS-AND-SAFE-1 proof builds only: BOS_CRASH_TEST=rust at build time panics in the setup on every start (the crash guard's test).
+crash-test = []
+
+[dev-dependencies]
+# TEST-HYGIENE-1: test scratch folders that remove themselves.
+tempfile = "3"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

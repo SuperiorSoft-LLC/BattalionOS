@@ -87,6 +87,7 @@ if (-not $SkipMsiBuild) {
         try {
             pnpm --dir ui install --frozen-lockfile; if ($LASTEXITCODE) { throw 'ui install failed' }
             pnpm --dir ui build; if ($LASTEXITCODE) { throw 'ui build failed' }
+            pnpm --dir ui build:web; if ($LASTEXITCODE) { throw 'ui web build failed' }   # UNIFY-WEB-2: bundle.resources carries ui/dist-web as web\
             pnpm dlx '@tauri-apps/cli@2' build --config ../../packaging/tauri.msi.conf.json --bundles msi
             if ($LASTEXITCODE) { throw 'MSI build failed' }
         } finally { Pop-Location }

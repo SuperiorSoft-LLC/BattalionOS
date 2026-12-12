@@ -13,12 +13,19 @@ const PERMISSION_TEXT: Record<string, string> = {
   "scan.code": "scan codes with the camera",
   "files.read": "read files in the folders it is allowed",
   "files.write": "change files in the folders it is allowed",
+  "phone.call": "place phone calls (the phone asks you to confirm each one)",
   "armory.manage": "install, update and remove apps and BattalionOS itself (only the Armory, signed by BattalionOS, may have it)",
+  "armory.pc": "pair this phone with your PC and install its apps (only the Armory, signed by BattalionOS, may have it)",
 };
 
 /** Each permission exactly as the manifest names it, with what it lets the app do. */
 export function permissionLines(o: Pick<PersonalOffer, "permissions">): { name: string; text: string }[] {
   return o.permissions.map((name) => ({ name, text: PERMISSION_TEXT[name] ?? "a permission this OS checks like any other" }));
+}
+
+/** OS-ENV-1: each variable the app exports to every terminal and program the OS starts, with where it points. */
+export function exportLines(o: Pick<PersonalOffer, "envExports">): { name: string; text: string }[] {
+  return Object.entries(o.envExports ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, value]) => ({ name, text: value === "." ? "its data folder" : `${value} in its data folder` }));
 }
 
 export function promptTitle(o: PersonalOffer): string {

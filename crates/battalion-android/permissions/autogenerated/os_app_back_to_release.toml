@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-app-back-to-release"
+description = "Enables the os_app_back_to_release command without any pre-configured scope."
+commands.allow = ["os_app_back_to_release"]
+
+[[permission]]
+identifier = "deny-os-app-back-to-release"
+description = "Denies the os_app_back_to_release command without any pre-configured scope."
+commands.deny = ["os_app_back_to_release"]

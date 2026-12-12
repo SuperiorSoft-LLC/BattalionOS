@@ -43,6 +43,10 @@ pub(crate) enum KeyPolicy {
     Pinned,
     /// The new version's key replaces it (the folder path asks its own confirm first).
     Replace,
+    /// SIG-ROT-ED-1: the new key is the end of a recorded Ed25519 rotation chain from the installed key
+    /// ([`Armory::key_rotates_to`]); it replaces the installed key once the package verified under it (the package check
+    /// follows the chain again, [`sig::verify_rotated`]).
+    Rotated,
 }
 
 /// REF-UPD-1: how [Armory::apply_version] treats one source. The catalog and a folder differ only here.
@@ -86,43 +90,84 @@ pub struct Available {
     pub newer: bool,
     /// The feed came from the cache (offline).
     pub stale: bool,
+    /// APP-COMPAT-1: the offered version cannot run on this OS ("Needs BattalionOS ≥ 0.3.0"); `newer` is then false.
+    pub needs: Option<String>,
 }
 
 impl Armory {
     /// Is a newer version offered? Downloads nothing.
     pub fn check_update(&self, id: &str, channel: Option<&str>) -> Result<Available> {
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        let entry = self.find(id)?;
+        let entry = self.update_entry_of(id, &cur, &self.load_meta(id).unwrap_or(Meta::default_for("stable")))?;
+        // KEY-MISMATCH-UPDATE-1: a version under another key than the pinned one is no update (the update would refuse it),
+        // unless (SIG-ROT-ED-1) a recorded rotation chain leads from the pinned key to it.
+        if !cur.public_key.trim().is_empty() && entry.app.public_key.trim() != cur.public_key.trim() && !self.key_rotates_to(&cur.public_key, &entry.app) {
+            return Ok(Available { id: id.into(), installed: cur.version.clone(), available: cur.version, newer: false, stale: false, needs: None });
+        }
         let channel = channel.map(str::to_string).or_else(|| self.load_meta(id).map(|m| m.channel)).unwrap_or_else(|| "stable".into());
         let (feed, stale) = self.feed(&entry.app, &channel)?;
-        let newer = match (Version::parse(&feed.version), Version::parse(&cur.version)) {
-            (Some(n), Some(o)) => n > o,
-            _ => false,
-        };
-        Ok(Available { id: id.into(), installed: cur.version, available: feed.version, newer, stale })
+        let needs = feed.compat(&self.os_version, battalion_app_api::OS_APIS).text();
+        let newer = needs.is_none()
+            && match (Version::parse(&feed.version), Version::parse(&cur.version)) {
+                (Some(n), Some(o)) => n > o,
+                _ => false,
+            };
+        Ok(Available { id: id.into(), installed: cur.version, available: feed.version, newer, stale, needs })
+    }
+
+    /// APP-COMPAT-1: the entry an installed app updates from: its origin's source when that still lists it under the pinned
+    /// key (a remote catalog updates from its origin only), else the entry signed by the pinned key (KEY-MISMATCH-UPDATE-1).
+    pub(crate) fn update_entry_of(&self, id: &str, cur: &Current, meta: &Meta) -> Result<CatalogEntry> {
+        if let Some(o) = &meta.origin {
+            let pinned = cur.public_key.trim();
+            if let Some(e) = self.entries_of(id)?.into_iter().find(|e| e.source == o.source && (pinned.is_empty() || e.app.public_key.trim() == pinned || self.key_rotates_to(pinned, &e.app))) {
+                return Ok(e);
+            }
+        }
+        self.find_pinned(id, &cur.public_key)
     }
 
     pub fn update(&self, id: &str, opts: &UpdateOptions) -> Result<Updated> {
         self.paths.app_dir(id)?;
         let _lock = self.lock_app(id)?;
         let cur = self.load_current(id)?.ok_or_else(|| ArmoryError::NotInstalled(id.into()))?;
-        let meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
-        let channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
-        let entry = self.find(id)?;
+        let mut meta = self.load_meta(id).unwrap_or(Meta::default_for("stable"));
+        let mut channel = opts.channel.clone().unwrap_or_else(|| meta.channel.clone());
+        // KEY-MISMATCH-UPDATE-1: the entry signed by the pinned key, wherever it is listed; APP-COMPAT-1: its origin's first.
+        let entry = self.update_entry_of(id, &cur, &meta)?;
+        // COLL-SYNC-12: an app installed from a folder (channel `local`) that a source offers under its pinned key: the person's
+        // Update takes the entry's default channel, in place, and the app follows that channel from then on. Only this explicit
+        // update does it; the automatic check ([`Armory::check_update`]) still leaves a folder install alone.
+        if channel == LOCAL_CHANNEL && opts.channel.is_none() && !entry.app.channels.contains_key(LOCAL_CHANNEL) {
+            channel = super::switch::default_channel(&entry.app).to_string();
+            meta.channel = channel.clone();
+        }
         let key = entry.app.public_key.trim().to_string();
-        let aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
+        let mut aopts = ApplyOptions::catalog(opts.clone(), self.settings.check_busy && !opts.force);
+        // SIG-ROT-ED-1: another key than the pinned one only through a recorded rotation; anything else stays `KeyChanged`.
+        let rotated = !cur.public_key.trim().is_empty() && cur.public_key.trim() != key && self.key_rotates_to(&cur.public_key, &entry.app);
+        if rotated {
+            aopts.key_policy = KeyPolicy::Rotated;
+        }
+        let ed_from = rotated.then(|| cur.public_key.clone());
         // The state and key are refused before anything is downloaded.
         self.check_apply(id, &cur, &key, None, &aopts)?;
         let (feed, _stale) = self.feed(&entry.app, &channel)?;
         let new = feed.version.clone();
         self.check_apply(id, &cur, &key, Some(&new), &aopts)?;
+        // APP-COMPAT-1: never a download this OS would refuse.
+        self.check_feed_compat(id, &feed)?;
         let plat = self.plan(&entry.app, &feed)?;
-        self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
+        // An OS-owned app on a trusted developer source keeps what it kept; under the OS key the key decides.
+        let carry = if meta.os_owned && !self.is_os_key(&key) { meta.kept_privileges.clone() } else { Vec::new() };
+        let meta = Meta { origin: Some(self.origin_of(&entry, &feed, &plat)), ..meta };
+        let left_folder = meta.channel != LOCAL_CHANNEL && self.local_install(id).is_some();
+        let r = self.apply_version(id, cur, key.clone(), &new, meta, &aopts, &mut |j, tx, vdir| {
             // Everything up to `prepare` leaves the running app alone. A version placed by an earlier try is used as it is.
             if let Some(m) = self.staged_manifest(id, &new) {
                 return Ok(m);
             }
-            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, "update", &mut |s| self.step(j, tx, s))?;
+            let (dir, manifest) = self.fetch_and_check(&entry.app, &feed, &plat, &key, ed_from.as_deref(), "update", &carry, &mut |s| self.step(j, tx, s))?;
             let placed = (|| -> Result<()> {
                 self.step(j, tx, "place")?;
                 remove_tree(vdir)?;
@@ -134,7 +179,14 @@ impl Armory {
                 return Err(e);
             }
             Ok(manifest)
-        })
+        });
+        // COLL-SYNC-12: no longer "Local" once a folder install took its catalog entry's version (as a bundled copy does).
+        if r.is_ok() && left_folder {
+            if let Ok(d) = self.paths.app_dir(id) {
+                let _ = std::fs::remove_file(d.join(super::remove::LOCAL_MARKER));
+            }
+        }
+        r
     }
 
     /// REF-UPD-1: the state, key and version rules of [Armory::apply_version], also asked before anything is fetched.
@@ -167,7 +219,11 @@ impl Armory {
         let was_running = cur.state == AppState::Running;
         let (j, tx) = self.begin_tx(id, "update", &format!("{old}|{new}"))?;
         let vdir = self.paths.version_dir(id, new)?;
-        let manifest = match place(&j, tx, &vdir) {
+        let manifest = match place(&j, tx, &vdir).and_then(|m| {
+            // OS-BIN-1: the new version's tools clash with no other app's and are all in the package.
+            crate::tools::check_package(&self.paths, &m, &crate::supervisor::platform_key(), &self.paths.content_dir(id, new)?)?;
+            Ok(m)
+        }) {
             Ok(m) => m,
             Err(e) => {
                 let _ = j.abort(tx, &e.to_string());
@@ -175,6 +231,9 @@ impl Armory {
             }
         };
         let new_schema = schema_of(&manifest);
+        // FIX-TOOL-UPDATE-1: a tool-only version (no process part, no page) has nothing to start; its update is the switch and
+        // the OS tools folder (`sync_tools` below).
+        let tool_only = manifest.tool_only(&crate::supervisor::platform_key());
         if was_running && o.wait_ready {
             if let Err(e) = self.wait_ready(id, new, &o.update) {
                 // The staged version is kept for the next try; the journal holds nothing open for it.
@@ -182,10 +241,12 @@ impl Armory {
                 return Err(e);
             }
         }
-        if o.key_policy == KeyPolicy::Replace {
+        if matches!(o.key_policy, KeyPolicy::Replace | KeyPolicy::Rotated) {
             cur.public_key = key;
         }
-        match self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema) {
+        let switched = self.switch_and_start(&j, tx, id, &mut cur, &cur_path, &old, new, was_running, &meta, new_schema, tool_only);
+        self.sync_tools(id); // OS-BIN-1: the version that is current now (the new one, or the old one after a roll back)
+        match switched {
             Ok(()) => {
                 self.point("commit");
                 j.commit(tx)?;
@@ -199,8 +260,10 @@ impl Armory {
         }
     }
 
+    /// `tool_only`: the new version ships tools only ([`battalion_app_api::Manifest::tool_only`]): it is switched to and not
+    /// started (the supervisor would refuse it with "no process part"); the caller points the OS tools folder at it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn switch_and_start(&self, j: &crate::journal::Journal, tx: u64, id: &str, cur: &mut Current, cur_path: &Path, old: &str, new: &str, was_running: bool, meta: &Meta, new_schema: u32) -> Result<()> {
+    pub(crate) fn switch_and_start(&self, j: &crate::journal::Journal, tx: u64, id: &str, cur: &mut Current, cur_path: &Path, old: &str, new: &str, was_running: bool, meta: &Meta, new_schema: u32, tool_only: bool) -> Result<()> {
         let vdir_new = self.paths.version_dir(id, new)?;
         let give_up = |e: ArmoryError| {
             // Nothing switched yet: the old version is intact.
@@ -225,6 +288,10 @@ impl Armory {
         store::write_json(&meta_path(&self.paths, id)?, &new_meta)?;
         cur.transition(cur_path, AppState::Stopped)?;
 
+        if tool_only {
+            self.step(j, tx, "done")?;
+            return Ok(());
+        }
         self.step(j, tx, "start")?;
         match self.sup.start(id) {
             Ok(_) => {
@@ -359,7 +426,7 @@ impl Armory {
     /// `current.json` and the sidecar go back to `old`, stopped.
     pub(crate) fn roll_back_files(&self, id: &str, cur_path: &Path, old: &str, previous: Option<String>, meta: &Meta) -> Result<()> {
         let key = self.load_current(id)?.map(|c| c.public_key).unwrap_or_default();
-        let back = Current { version: old.to_string(), previous, state: AppState::Stopped, public_key: key };
+        let back = Current { version: old.to_string(), previous, state: AppState::Stopped, public_key: key, owner: None };
         store::write_json(cur_path, &back)?;
         store::write_json(&meta_path(&self.paths, id)?, meta)?;
         Ok(())
@@ -390,9 +457,10 @@ impl Armory {
             self.sup.stop(id).map_err(|e| ArmoryError::WrongState(e.to_string()))?;
         }
         self.report(Progress::stage(id, "rollback", "switch"));
-        let back = Current { version: prev.clone(), previous: Some(cur.version.clone()), state: AppState::Stopped, public_key: cur.public_key.clone() };
+        let back = Current { version: prev.clone(), previous: Some(cur.version.clone()), state: AppState::Stopped, public_key: cur.public_key.clone(), owner: None };
         store::write_json(&cur_path, &back)?;
         store::write_json(&meta_path(&self.paths, id)?, &Meta { previous_state_schema: Some(meta.state_schema), ..meta })?;
+        self.sync_tools(id); // OS-BIN-1: the previous version's tools back in the OS tools folder
         if was_running {
             self.report(Progress::stage(id, "rollback", "start"));
             self.sup.start(id).map_err(|e| ArmoryError::UpdateFailed { reason: e.to_string(), rolled_back: false })?;

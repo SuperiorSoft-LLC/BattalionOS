@@ -53,6 +53,11 @@ pub struct InboxRequest {
     /// uninstall: also delete the app's default state folders.
     #[serde(default)]
     pub purge_state: bool,
+    /// CAL-AGENT-1 (`op: "action"`): the app is `id`, the action's name, and its arguments (any JSON the app's action takes).
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub args: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +74,9 @@ pub struct InboxResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     pub message: String,
+    /// CAL-AGENT-1: what an app action answered (`done`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
 }
 
 /// What the approval prompt shows.
@@ -98,6 +106,25 @@ pub struct PersonalOffer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub sha256: String,
+    /// REMOTE-APPROVE-1: an update: the installed version's permissions (the phone is shown only the difference).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_permissions: Option<Vec<String>>,
+    /// OS-ENV-1: the variables the app exports to every terminal and process (`exports.env`: name -> path in its data folder).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env_exports: std::collections::BTreeMap<String, String>,
+    /// COLL-SYNC-2: the titles of the collections the app declares ("Uses: <title>").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+}
+
+impl PersonalOffer {
+    /// REMOTE-APPROVE-1: what a paired phone's approval sheet shows for this prompt.
+    pub fn approval_request(&self, now: u64) -> super::pcrepo::approvals::ApprovalRequest {
+        let before = if self.kind == "update" { Some(self.previous_permissions.clone().unwrap_or_default()) } else { None };
+        let mut req = super::pcrepo::approvals::ApprovalRequest::of(&self.rid, &self.id, &self.name, &self.agent, &self.version, self.from.as_deref(), &self.permissions, before.as_deref(), &self.sha256, now);
+        req.uses = self.uses.clone(); // COLL-SYNC-2: the phone's sheet says it too
+        req
+    }
 }
 
 /// `apps/<id>/personal.json`.
@@ -118,6 +145,25 @@ pub enum InboxEvent {
     Answered(InboxResult),
     /// Dev build: show app `id` (the shell opens it); finish with [`Armory::inbox_finish`].
     Open { rid: String, id: String },
+    /// CAL-AGENT-1: an app action was asked; the caller reads the app's manifest and calls [`Armory::action_request`].
+    ActionAsked(InboxRequest),
+    /// CAL-AGENT-1: a write action waits for the person: show its prompt.
+    ActionOffer(super::actions::ActionOffer),
+    /// CAL-AGENT-1: an action may run (a read, or an approved write): open the app and hand it the call.
+    ActionRun(super::actions::ActionOffer),
+}
+
+impl InboxEvent {
+    /// OS-APPROVE-REMOTE-1: the ONE place that says which inbox events ask the person for an approval. The host offers what
+    /// this returns to the paired phones (the same queue, signing, expiry and audit for every kind). The match names every
+    /// variant on purpose: a new event kind does not compile until its author decides whether it is an approval.
+    pub fn approval_request(&self, now: u64) -> Option<super::pcrepo::approvals::ApprovalRequest> {
+        match self {
+            InboxEvent::Offer(o) => Some(o.approval_request(now)),
+            InboxEvent::ActionOffer(o) => Some(o.approval_request(now)),
+            InboxEvent::Answered(_) | InboxEvent::Open { .. } | InboxEvent::ActionAsked(_) | InboxEvent::ActionRun(_) => None,
+        }
+    }
 }
 
 pub fn valid_rid(rid: &str) -> bool {
@@ -141,7 +187,7 @@ pub fn next_version(manifest: &str, taken: &[String]) -> Option<String> {
 
 /// REF-WR-2: the app-request inbox under the OS root (shared with `bos-app`, which writes into it).
 pub fn inbox_dir(paths: &Paths) -> PathBuf {
-    paths.root().join("inbox")
+    paths.inbox_dir()
 }
 
 /// REF-WR-2: where the answer to request `rid` is written.
@@ -153,7 +199,7 @@ impl Armory {
     pub fn inbox_dir(&self) -> PathBuf {
         inbox_dir(&self.paths)
     }
-    fn staged_dir(&self, rid: &str) -> PathBuf {
+    pub(super) fn staged_dir(&self, rid: &str) -> PathBuf {
         self.inbox_dir().join("staged").join(rid)
     }
     fn result_path(&self, rid: &str) -> PathBuf {
@@ -180,7 +226,7 @@ impl Armory {
     }
 
     fn answer(&self, rid: &str, state: &str, id: Option<&str>, version: Option<&str>, from: Option<String>, message: String) -> InboxResult {
-        let r = InboxResult { schema: 1, rid: rid.into(), state: state.into(), id: id.map(str::to_string), version: version.map(str::to_string), from, message };
+        let r = InboxResult { schema: 1, rid: rid.into(), state: state.into(), id: id.map(str::to_string), version: version.map(str::to_string), from, message, result: None };
         let _ = self.inbox_finish(&r);
         r
     }
@@ -241,6 +287,10 @@ impl Armory {
                         out.push(InboxEvent::Answered(self.answer(&rid, state, req.id.as_deref(), None, None, e.to_string())));
                     }
                 }
+                continue;
+            }
+            if req.op == super::actions::ACTION_OP {
+                out.push(InboxEvent::ActionAsked(req));
                 continue;
             }
             if !DEV_OPS.contains(&req.op.as_str()) {
@@ -398,6 +448,10 @@ impl Armory {
         let sha = sha256_hex(&std::fs::read(&pkg)?);
         let previous_agent = self.personal_app(&id).map(|p| p.agent).filter(|a| a != agent);
         let icon = m.icon.as_deref().and_then(|i| info::icon_data_url(&app, i));
+        let previous_permissions = match &cur {
+            Some(c) => self.paths.content_dir(&id, &c.version).ok().and_then(|d| std::fs::read_to_string(d.join("app.json")).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| v.get("permissions").and_then(|p| serde_json::from_value::<Vec<String>>(p.clone()).ok()).unwrap_or_default()),
+            None => None,
+        };
         let offer = PersonalOffer {
             rid: req.rid.clone(),
             id: id.clone(),
@@ -412,10 +466,13 @@ impl Armory {
             summary: raw.get("summary").and_then(|s| s.as_str()).map(str::to_string),
             icon,
             sha256: sha,
+            previous_permissions,
+            env_exports: m.exports.env.clone(),
+            uses: m.collections.values().map(|c| c.title.clone()).collect(),
         };
         store::write_json(&staged.join("offer.json"), &offer)?;
         let what = if offer.kind == "update" { "update" } else { "install" };
-        self.inbox_finish(&InboxResult { schema: 1, rid: req.rid.clone(), state: "waiting".into(), id: Some(id), version: Some(version), from: offer.from.clone(), message: format!("waiting for the user's approval to {what} '{}'", offer.name) })?;
+        self.inbox_finish(&InboxResult { schema: 1, rid: req.rid.clone(), state: "waiting".into(), id: Some(id), version: Some(version), from: offer.from.clone(), message: format!("waiting for the user's approval to {what} '{}'", offer.name), result: None })?;
         Ok(offer)
     }
 
@@ -475,14 +532,36 @@ impl Armory {
         let contract = manifest.get("contract").cloned().unwrap_or(serde_json::json!({"min": 1, "max": 1}));
         let cmax = contract.get("max").and_then(|v| v.as_u64()).unwrap_or(1);
         let feed_path = app_dir.join("stable.json");
+        // PCREPO-7: a pages-only app (no `process` part) is the same package on every platform, so it is listed for the
+        // default platforms too (what bos-pack packs), not only this PC's: a phone paired to this PC's "My apps" takes
+        // `android-aarch64`. An app with a native part stays on this PC's platform alone.
+        let pages_only = manifest.get("process").and_then(|p| p.as_object()).is_none_or(|p| p.is_empty());
+        let mut plats = vec![plat.clone()];
+        if pages_only {
+            plats.extend(super::pack::DEFAULT_PLATFORMS.iter().map(|p| p.to_string()).filter(|p| *p != plat));
+        }
+        let entry_of_plat = serde_json::json!({"url": file_url(&dest), "signature": sig, "sha256": offer.sha256, "size": data.len() as u64});
+        // BOS-CATALOG-TOOLS-1: what each platform's entry says before an install (a manifest this OS cannot read says nothing).
+        let manifest_text = manifest.to_string();
+        let platforms: serde_json::Map<String, serde_json::Value> = plats
+            .iter()
+            .map(|p| {
+                let mut e = entry_of_plat.clone();
+                if let Ok(m) = battalion_app_api::Manifest::parse(&manifest_text, p, battalion_app_api::CONTRACT) {
+                    e["toolOnly"] = m.tool_only(p).into();
+                    e["cli"] = serde_json::json!(m.feed_tools(p));
+                }
+                (p.clone(), e)
+            })
+            .collect();
         let feed = serde_json::json!({"version": offer.version, "contract": cmax, "stateSchema": schema, "notes": format!("made by {}", offer.agent),
-            "platforms": {plat.clone(): {"url": file_url(&dest), "signature": sig, "sha256": offer.sha256, "size": data.len() as u64}}});
+            "platforms": platforms});
         store::write_atomic(&feed_path, (serde_json::to_string_pretty(&feed).unwrap() + "\n").as_bytes())?;
         let cat_path = repo.dir.join("catalog.json");
         let mut catalog: serde_json::Value = std::fs::read_to_string(&cat_path).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(|c: &serde_json::Value| c.get("schema").and_then(|s| s.as_u64()) == Some(2)).unwrap_or(serde_json::json!({"schema": 2, "apps": []}));
         let mut apps: Vec<serde_json::Value> = catalog["apps"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| e.get("id").and_then(|i| i.as_str()) != Some(id)).collect();
         let mut entry = serde_json::json!({"id": id, "name": offer.name, "publisher": manifest.get("publisher").and_then(|p| p.as_str()).map(str::to_string).unwrap_or_else(|| format!("made by {}", offer.agent)),
-            "publicKey": key.public_line(), "contract": contract, "permissions": offer.permissions, "channels": {"stable": file_url(&feed_path)}, "platforms": [plat]});
+            "publicKey": key.public_line(), "contract": contract, "permissions": offer.permissions, "channels": {"stable": file_url(&feed_path)}, "platforms": plats});
         if let Some(s) = &offer.summary {
             entry["summary"] = s.clone().into();
         }

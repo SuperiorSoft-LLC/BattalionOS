@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-pc-repo-test-notice"
+description = "Enables the os_pc_repo_test_notice command without any pre-configured scope."
+commands.allow = ["os_pc_repo_test_notice"]
+
+[[permission]]
+identifier = "deny-os-pc-repo-test-notice"
+description = "Denies the os_pc_repo_test_notice command without any pre-configured scope."
+commands.deny = ["os_pc_repo_test_notice"]

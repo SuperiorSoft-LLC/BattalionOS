@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-path-outside-terminals"
+description = "Enables the os_path_outside_terminals command without any pre-configured scope."
+commands.allow = ["os_path_outside_terminals"]
+
+[[permission]]
+identifier = "deny-os-path-outside-terminals"
+description = "Denies the os_path_outside_terminals command without any pre-configured scope."
+commands.deny = ["os_path_outside_terminals"]

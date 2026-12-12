@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-frame-win-open"
+description = "Enables the os_frame_win_open command without any pre-configured scope."
+commands.allow = ["os_frame_win_open"]
+
+[[permission]]
+identifier = "deny-os-frame-win-open"
+description = "Denies the os_frame_win_open command without any pre-configured scope."
+commands.deny = ["os_frame_win_open"]

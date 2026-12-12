@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Shared shell for every non-CLI tab: title row with actions, then a scrolling body. In the kit so every
 // tab built on it is framed alike.

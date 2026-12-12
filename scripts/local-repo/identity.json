@@ -1,0 +1,5 @@
+{
+  "productName": "BattalionOS-LocalTest",
+  "identifier": "org.battalionos.desktop.localtest",
+  "bundle": { "windows": { "wix": { "upgradeCode": "9EBCA182-7886-40C5-87AD-34ABD62B3F03" } } }
+}

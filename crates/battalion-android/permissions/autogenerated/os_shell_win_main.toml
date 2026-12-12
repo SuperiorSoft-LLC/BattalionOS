@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-shell-win-main"
+description = "Enables the os_shell_win_main command without any pre-configured scope."
+commands.allow = ["os_shell_win_main"]
+
+[[permission]]
+identifier = "deny-os-shell-win-main"
+description = "Denies the os_shell_win_main command without any pre-configured scope."
+commands.deny = ["os_shell_win_main"]

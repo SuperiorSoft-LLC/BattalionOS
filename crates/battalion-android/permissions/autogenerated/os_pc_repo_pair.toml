@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-pc-repo-pair"
+description = "Enables the os_pc_repo_pair command without any pre-configured scope."
+commands.allow = ["os_pc_repo_pair"]
+
+[[permission]]
+identifier = "deny-os-pc-repo-pair"
+description = "Denies the os_pc_repo_pair command without any pre-configured scope."
+commands.deny = ["os_pc_repo_pair"]

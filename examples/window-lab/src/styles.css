@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; }
+main { display: flex; flex-direction: column; gap: 10px; padding: 12px; box-sizing: border-box; min-height: 100vh; }
+header { display: flex; align-items: baseline; gap: 12px; }
+h1 { font-size: 1.15rem; margin: 0; }
+h2 { font-size: 0.95rem; margin: 0 0 6px; }
+.muted { opacity: 0.65; }
+.error { color: #d33; margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
+.grid.small { grid-template-columns: repeat(3, 1fr); }
+button { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(127, 127, 127, 0.5); background: transparent; color: inherit; }
+button[aria-pressed="true"] { background: rgba(127, 127, 255, 0.25); }
+/* D-pad: the focus is always visible (a TV has no pointer). */
+button:focus, button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+ul, ol.log { margin: 0; padding-left: 18px; }
+ol.log { font-family: ui-monospace, monospace; font-size: 0.8rem; max-height: 140px; overflow: auto; }
+.child-overlay h1 { font-size: 0.95rem; }

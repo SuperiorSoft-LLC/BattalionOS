@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-sync-deleted"
+description = "Enables the os_sync_deleted command without any pre-configured scope."
+commands.allow = ["os_sync_deleted"]
+
+[[permission]]
+identifier = "deny-os-sync-deleted"
+description = "Denies the os_sync_deleted command without any pre-configured scope."
+commands.deny = ["os_sync_deleted"]

@@ -45,12 +45,12 @@ pub struct LocalRepo {
 }
 
 fn repos_root(paths: &Paths) -> PathBuf {
-    paths.root().join("local-repos")
+    paths.local_repos_dir()
 }
 
 /// This device's local public key (the base64 line), if one was made.
 pub fn device_key(paths: &Paths) -> Option<String> {
-    device_key_line(&std::fs::read_to_string(paths.root().join("keys").join("local-repo.pub")).ok()?)
+    device_key_line(&std::fs::read_to_string(paths.local_repo_pub_file()).ok()?)
 }
 
 /// The base64 key line of a `.pub` file's text.
@@ -94,7 +94,8 @@ impl Armory {
                 }
             }
         }
-        for r in &self.settings.local_repos {
+        let registered = self.lists.read().unwrap_or_else(|p| p.into_inner()).local_repos.clone();
+        for r in &registered {
             if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&r.name)) && !r.path.trim().is_empty() {
                 out.push(LocalRepo { name: r.name.clone(), dir: PathBuf::from(&r.path), registered: true, link: None });
             }
@@ -170,8 +171,15 @@ impl Armory {
         Ok(LocalRepo { name: new_name, ..r })
     }
 
-    /// Deletes the repo's folder (its packages). Apps installed from it stay installed.
+    /// Deletes the repo's folder (its packages). Apps installed from it stay installed. OS-LOCAL-CHANNEL-2: when it was the last
+    /// local repo, an OS left on the `local` channel is put back on its fallback channel ([`Armory::os_channel_settle`]).
     pub fn remove_local_repo(&self, name: &str) -> Result<()> {
+        let r = self.remove_local_repo_dir(name);
+        self.os_channel_settle();
+        r
+    }
+
+    fn remove_local_repo_dir(&self, name: &str) -> Result<()> {
         let r = self.local_repo(name)?;
         if r.registered {
             return Err(ArmoryError::LocalRepo(format!("\"{}\" is listed in os.json (armory.localRepos); remove it there", r.name)));
@@ -219,7 +227,15 @@ impl Armory {
                 }
             };
             out.rejected.extend(bad.into_iter().map(|(id, e)| (id, e.to_string())));
-            for app in apps {
+            for mut app in apps {
+                // CATALOG-FIELDS-1: a screenshot named by a path relative to catalog.json is a file in the repo; the page cannot
+                // load a file, so it is inlined (an image under the cap only). An absolute url stays for the page's own filter.
+                if let Some(shots) = app.screenshots.take() {
+                    let (max, bytes) = (self.settings.max_screenshots, self.settings.max_screenshot_bytes);
+                    let rel = |s: &str| !s.contains(':') && !s.starts_with('/') && !s.starts_with('\\');
+                    let kept: Vec<String> = shots.iter().take(max).filter_map(|s| if rel(s) { super::info::image_data_url(&r.dir, s, bytes) } else { Some(s.clone()) }).collect();
+                    app.screenshots = Some(kept);
+                }
                 // A linked repo's entries carry their publisher's key; the install pins it like any catalog's.
                 if r.link.is_none() && key.as_deref().map(str::trim) != Some(app.public_key.trim()) {
                     out.rejected.push((app.id.clone(), format!("{source}: not signed with this device's local key")));
@@ -229,11 +245,12 @@ impl Armory {
                     out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file in the repo")));
                     continue;
                 }
+                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 if !seen.insert(app.id.clone()) {
                     out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
+                    out.others.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: true });
                     continue;
                 }
-                let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
                 out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: true });
             }
         }

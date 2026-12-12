@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it } from "vitest";
-import { answer, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
+import { answer, appActionEventFor, ARMORY_COMMANDS, closedFrames, eventFor, FRAME_COMMANDS, fsEventFor, openFileEventFor, PHONE_ONLY, slotReplies, winEventFor, type FrameBackend, type FrameEntry } from "../src/frames";
+import { ARMORY_SHELL_COMMANDS } from "../src/armoryRoutes";
 
 const winA = { name: "frame-a" };
 const winB = { name: "frame-b" };
@@ -77,7 +78,7 @@ describe("identity: the app is the frame that sent the message", () => {
 
 describe("only today's app commands", () => {
   it("lists exactly the six app commands", () => {
-    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_health", "os_app_status", "os_badge", "os_close_app_window", "os_fs_cancel", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info", ...ARMORY_COMMANDS].sort());
+    expect([...FRAME_COMMANDS].sort()).toEqual(["os_app_action_done", "os_app_action_take", "os_app_health", "os_app_status", "os_badge", "os_cap_call", "os_close_app_window", "os_fs_cancel", "os_fs_copy", "os_fs_delete", "os_fs_list", "os_fs_mkdir", "os_fs_read", "os_fs_rename", "os_fs_roots", "os_fs_stat", "os_fs_trash", "os_fs_unwatch", "os_fs_watch", "os_fs_write", "os_login_window_close", "os_login_window_open", "os_notify", "os_open_external", "os_open_file_take", "os_open_with", "os_phone_call", "os_pick_file", "os_pick_folder", "os_scan_code", "os_show_desktop", "os_store_delete", "os_store_get", "os_store_list", "os_store_set", "os_win_close", "os_win_focus", "os_win_list", "os_win_maximize", "os_win_minimize", "os_win_open", "os_win_restore", "os_win_set", "os_win_snap", "os_window_info", ...ARMORY_COMMANDS, ...ARMORY_SHELL_COMMANDS].sort());
   });
   for (const cmd of ["os_frame_win_open", "os_win_exit", "os_list_apps", "os_start_app", "os_stop_app", "os_install_app", "os_remove_app", "os_update_app", "os_rollback_app", "os_open_app_window", "os_exit", "os_catalog", "os_open_login", "os_app_page", "os_frame_badge", "core:window:close", "__proto__", ""]) {
     it(`refuses ${JSON.stringify(cmd)}`, async () => {
@@ -196,6 +197,31 @@ describe("AND-4: notices and code scans go through the same answer()", () => {
   });
 });
 
+describe("PHONE-1: os_phone_call", () => {
+  it("on a phone: the frame's own app, only number, label and onBehalfOf go on", async () => {
+    const { be, calls } = backend();
+    be.phoneCall = async (id, args) => (calls.push(`call ${id} ${JSON.stringify(args)}`), { placed: false, how: "cancelled" });
+    const r = await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_phone_call", { number: "555-0100", label: "Cota", onBehalfOf: "Agent", confirm: false })), be);
+    expect(r?.message).toEqual({ bos: 1, id: "r1", ok: true, result: { placed: false, how: "cancelled" } });
+    expect(calls).toEqual([`call app-a {"number":"555-0100","label":"Cota","onBehalfOf":"Agent"}`]);
+  });
+  it("on the desktop (no phoneCall): calls are only on the phone", async () => {
+    const { be, calls } = backend();
+    delete be.phoneCall;
+    const r = await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_phone_call", { number: "5550100" })), be);
+    expect(r?.message).toMatchObject({ ok: false, error: PHONE_ONLY });
+    expect(PHONE_ONLY).toMatch(/^calls are only on the phone/);
+    expect(calls).toEqual([]);
+  });
+  it("refuses a call without a number, and a call for another app", async () => {
+    const { be, calls } = backend();
+    be.phoneCall = async () => (calls.push("call"), null);
+    expect((await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_phone_call", {})), be))?.message).toMatchObject({ ok: false, error: expect.stringContaining("needs a number") });
+    expect((await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_phone_call", { number: "5550100", id: "app-b" })), be))?.message).toMatchObject({ ok: false });
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("window calls (WM-2)", () => {
   it("serve the frame's app, with the page's arguments", async () => {
     const { be, calls } = backend();
@@ -217,6 +243,13 @@ describe("window calls (WM-2)", () => {
     expect(winEventFor(frames, { bos: 1, event: "os_win", id: "nobody", wid: "w-nobody-1", change: "closed" })).toBeNull();
     expect(winEventFor(frames, { bos: 1, event: "os_login_url", id: "app-a", wid: "x" })).toBeNull();
     expect(winEventFor(frames, null)).toBeNull();
+  });
+  it("FIX-ARMORY-REFRESH-2: the shell raising an app's window (os_win_focus: taskbar, title bar, a click into its frame) tells that app's frame", () => {
+    // The frame is cross-origin inside a window the shell draws: the raise moves no focus into it and changes no visibility, so this
+    // event is what an app that refreshes on being looked at (the Armory's update list) hears.
+    const e = winEventFor(frames, { bos: 1, event: "os_win", id: "app-a", wid: "w-app-a-1", change: "focus", z: 9, state: "normal" });
+    expect(e).toEqual({ to: winA, origin: "http://127.0.0.1:5001", message: { bos: 1, event: "os_win", wid: "w-app-a-1", change: "focus", z: 9, state: "normal" } });
+    expect(e!.to).not.toBe(winB);
   });
   it("BOS-NOTIFY-1: os_notify carries tag and route, and a click is told to that app's frame only", async () => {
     const { be, calls } = backend();
@@ -337,10 +370,38 @@ describe("OPEN-WITH-1: open with", () => {
     const r = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_open_file_take")), be);
     expect(r?.message).toMatchObject({ ok: true, result: ["docs/a.md"] });
   });
+  it("CAL-AGENT-1: os_app_action_take and os_app_action_done act for the frame's own app only", async () => {
+    const { be } = backend();
+    const seen: [string, unknown][] = [];
+    be.actionTake = async (id) => (id === "app-b" ? [{ rid: "r1", action: "items.add", args: {} }] : []);
+    be.actionDone = async (id, args) => void seen.push([id, args]);
+    const t = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_app_action_take")), be);
+    expect(t?.message).toMatchObject({ ok: true, result: [{ rid: "r1", action: "items.add" }] });
+    const d = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_app_action_done", { rid: "r1", ok: true, result: 3 })), be);
+    expect(d?.message).toMatchObject({ ok: true });
+    expect(seen).toEqual([["app-b", { rid: "r1", ok: true, result: 3 }]]);
+    const bad = await answer(frames, from(winB, "http://127.0.0.1:5002", msg("os_app_action_done", { ok: true })), be);
+    expect(bad?.message).toMatchObject({ ok: false });
+  });
+  it("CAL-AGENT-1: the app-action event goes to that app's frame only", () => {
+    expect(appActionEventFor(frames, { id: "app-b" })).toEqual({ to: winB, origin: "http://127.0.0.1:5002", message: { bos: 1, event: "os_app_action" } });
+    expect(appActionEventFor(frames, { id: "app-z" })).toBeNull();
+    expect(appActionEventFor(frames, null)).toBeNull();
+  });
   it("the open-file event goes to that app's frame only", () => {
     const r = openFileEventFor(frames, { id: "app-b", path: "docs/a.md" });
     expect(r).toEqual({ to: winB, origin: "http://127.0.0.1:5002", message: { bos: 1, event: "os_open_file", path: "docs/a.md" } });
     expect(openFileEventFor(frames, { id: "app-z", path: "x" })).toBeNull();
     expect(openFileEventFor(frames, { id: "app-a" })).toBeNull();
+  });
+});
+
+// 216582d4: on a phone the app's "window" is its slot token; a watched change reaches THAT slot (the shell sends it as a reply).
+describe("fs changes on a phone slot", () => {
+  it("routes os_fs_changed to the slot of the app that watches", () => {
+    const a = { slot: "cal" }, b = { slot: "notes" };
+    const frames: FrameEntry[] = [{ id: "cal", origin: "http://cal.bos.localhost", window: a }, { id: "notes", origin: "http://notes.bos.localhost", window: b }];
+    const r = fsEventFor(frames, { id: "cal", watch: "w-1", path: "Collections/events/records/e1.json", change: "created" });
+    expect(slotReplies(frames, r ? [r] : [])).toEqual([{ id: "cal", message: { bos: 1, event: "os_fs_changed", watch: "w-1", path: "Collections/events/records/e1.json", change: "created" } }]);
   });
 });

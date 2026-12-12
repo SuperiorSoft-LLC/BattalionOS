@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! `app.json`: the manifest at the root of a `.bosapp` package.
 
 use crate::version::Version;
@@ -23,6 +23,13 @@ pub struct Manifest {
     pub contract: ContractRange,
     #[serde(default, rename = "minOs")]
     pub min_os: Option<String>,
+    /// APP-COMPAT-1: the OS APIs the app was built against (`[{"api": "bos.keystore", "version": "1.0.0"}]`, see
+    /// [`crate::compat`]). Empty = legacy: treated as compatible, shown with "no compatibility info".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::compat::ApiRequire>,
+    /// APP-COMPAT-1: npm-style engine ranges; `battalionos` is read (`">=0.2.16 <0.4"`), any other key is ignored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engines: BTreeMap<String, String>,
     /// Per platform key (`windows-x86_64`). Empty = no process part (UI-only app).
     #[serde(default)]
     pub process: BTreeMap<String, ProcessSpec>,
@@ -36,9 +43,127 @@ pub struct Manifest {
     pub cli: Vec<CliSpec>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// SVC-APP-2: permissions the app uses when the OS offers them and runs without otherwise. An OS grants the ones it knows
+    /// (asked for like `permissions`) and ignores the rest, so one package installs on an OS from before a permission existed:
+    /// an older OS never reads this field. A name here is never refused as unknown.
+    #[serde(default, rename = "optionalPermissions", skip_serializing_if = "Vec::is_empty")]
+    pub optional_permissions: Vec<String>,
     /// OPEN-WITH-1: the file types the app opens (`os_open_with` offers it for them). Empty = it opens none.
     #[serde(default, rename = "fileTypes")]
     pub file_types: Vec<FileType>,
+    /// CRUD-7: the OS libraries the app's page loads and the API major it wants (`{"crud": "1"}`, served at
+    /// `/_bos/sdk/crud/1/...`), or `"own"` when the app ships its own copy. Empty = none declared (a page may still load one).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sdk: BTreeMap<String, String>,
+    /// CAL-AGENT-1: the actions an agent may ask the app to run (`{"events.add": {"title": "Add events", "write": true}}`).
+    /// The app's own page runs each one (`os_app_action_take` / `os_app_action_done`); a `write` action runs only after the
+    /// person approves the exact request. Empty = the app offers none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<String, ActionSpec>,
+    /// OS-ENV-1: what the app gives every BattalionOS terminal and every tool the OS starts (`{"env": {"BOS_<ID>_HOME": "."}}`).
+    /// Empty = it exports nothing. See [`Exports`].
+    #[serde(default, skip_serializing_if = "Exports::is_empty")]
+    pub exports: Exports,
+    /// COLL-SYNC-2: the shared collections the app uses (`{"<slug>": {"title", "access", "sync", "definition"}}`). The page
+    /// may use the file calls under `Collections/<slug>/` for these, without `files.read`/`files.write`. Empty = none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub collections: BTreeMap<String, CollectionSpec>,
+}
+
+/// COLL-SYNC-2: one declared collection. Unknown keys are refused, so keys can be added later without guessing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionSpec {
+    /// What the person reads ("Uses: <title>"). Required.
+    #[serde(default)]
+    pub title: String,
+    pub access: CollectionAccess,
+    /// The app would like the collection on the person's other devices. It only lets the OS offer it.
+    #[serde(default)]
+    pub sync: bool,
+    /// The package file the OS writes as `Collections/<slug>/collection.json` when none is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+}
+
+/// COLL-SYNC-2: what the app may do in a declared collection.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CollectionAccess {
+    Read,
+    ReadWrite,
+}
+
+/// COLL-SYNC-2: a collection slug: 1 to 64 of `a-z`, `0-9`, `-`.
+pub fn valid_collection_slug(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// OS-ENV-1: a package's exports. `env`: variable name -> a path relative to the app's own OS-given data folder (its state
+/// folder, `BOS_APP_DATA`; `.` is the folder itself). The OS sets each one, as an absolute path, in every BattalionOS terminal
+/// session and every process it starts, while the app is installed. A name is scoped to the app ([`export_env_prefix`]), never
+/// one the OS reserves ([`reserved_env`]); a name another installed app exports refuses the install.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Exports {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl Exports {
+    pub fn is_empty(&self) -> bool {
+        self.env.is_empty()
+    }
+}
+
+/// OS-ENV-1: the prefix every variable app `id` exports starts with: `BOS_`, the id upper case with `-` as `_`, then `_`
+/// (`my-app` -> `BOS_MY_APP_`).
+pub fn export_env_prefix(id: &str) -> String {
+    format!("BOS_{}_", id.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// OS-ENV-1: names the OS sets itself, so no app may export them: `BATTALION_*`, `BOS_PATH`, `BOS_APP_*` (`BOS_APP_DATA` and
+/// what follows it), `BOS_OS_*`, `PATH` and `XDG_*`. Case-insensitive, as Windows reads names.
+pub fn reserved_env(name: &str) -> bool {
+    let u = name.to_ascii_uppercase();
+    u == "PATH" || u == crate::env::BOS_PATH || u.starts_with("BATTALION_") || u.starts_with("BOS_APP_") || u.starts_with("BOS_OS_") || u.starts_with("XDG_")
+}
+
+/// OS-ENV-1: why export `name = value` of app `id` is refused, or `None` when it is fine.
+pub fn export_env_problem(id: &str, name: &str, value: &str) -> Option<String> {
+    let prefix = export_env_prefix(id);
+    if reserved_env(name) {
+        return Some(format!("'{name}' is a name the OS sets itself (BATTALION_*, BOS_PATH, BOS_APP_*, BOS_OS_*, PATH, XDG_*)"));
+    }
+    let tail_ok = name.len() > prefix.len() && name.starts_with(&prefix) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if !tail_ok {
+        return Some(format!("'{name}' is not a name of this app: it must be {prefix}<NAME> (upper case A-Z, 0-9, '_')"));
+    }
+    if value != "." && !safe_rel_path(value) {
+        return Some(format!("the value of '{name}' ('{value}') must be a path inside the app's data folder ('.' or a relative path, no '..')"));
+    }
+    None
+}
+
+/// CAL-AGENT-1: one action an app offers to agents. `title` is what the person reads on the approval ("Add events");
+/// `write` = it changes something, so the OS asks the person first. A read (`write: false`) runs without asking.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActionSpec {
+    pub title: String,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// CM-UI2: on a `write` action, the name of a read action of the same app that answers the plan of the same arguments
+    /// (what will change, warnings, a refusal). The OS runs it on the app's page before it asks the person, and the Allow
+    /// prompt shows that plan. Left out = the prompt shows the arguments only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// CAL-AGENT-1: an action name: 1 to 64 of `a-z`, `0-9`, `.`, `-`, `_`, starting with a letter (`events.add`).
+pub fn valid_action_name(n: &str) -> bool {
+    let mut c = n.chars();
+    matches!(c.next(), Some('a'..='z')) && n.len() <= 64 && n.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '.' | '-' | '_'))
 }
 
 /// OPEN-WITH-1: one kind of file an app opens: extensions (`"md"`, no dot) and/or MIME types (`"text/markdown"`, `"text/*"`),
@@ -108,6 +233,11 @@ pub struct UiSpec {
     pub window: Option<WindowSpec>,
     #[serde(default)]
     pub connect: Vec<String>,
+    /// WEB-5: the page keeps data in the browser (localStorage, IndexedDB, cookies). A browser OS that can only give pages an
+    /// opaque origin (`web.appOrigins: sandbox`, no storage) refuses to open such an app, with a message, rather than run it
+    /// with its data silently lost. Default false: the app keeps its data through the OS (`os_store_*`, collections).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub storage: bool,
 }
 
 /// `ui.window`: how the app's main window opens (WINDOW-MODEL-1). Every field is optional; an app that sets nothing opens `fill`
@@ -139,6 +269,13 @@ pub struct WindowSpec {
     /// The main window has a taskbar entry (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar: Option<bool>,
+    /// OS-WINMODE-1: the presentations every window of the app allows (`window`, `modal`, `sheet`, `fullscreen`, `overlay`).
+    /// Absent = `["window"]` (every app before). Kept as text so an unknown one is refused by name (`BadWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentations: Option<Vec<String>>,
+    /// OS-WINMODE-1: the one a window opens in when the call names none (must be in `presentations`; absent: `window`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
 }
 
 /// WINDOW-MODEL-1: how an app's main window launches (`ui.window.mode`).
@@ -173,7 +310,36 @@ impl WindowSpec {
         self.mode.as_deref().and_then(LaunchMode::parse).unwrap_or_default()
     }
 
+    /// OS-WINMODE-1: what the app allows and prefers (unknown names never get here: refused at validation).
+    pub fn app_presentations(&self) -> crate::presentation::AppPresentations {
+        use crate::presentation::Presentation;
+        crate::presentation::AppPresentations {
+            allowed: self.presentations.iter().flatten().filter_map(|p| Presentation::parse(p)).collect(),
+            preferred: self.presentation.as_deref().and_then(Presentation::parse),
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
+        use crate::presentation::Presentation;
+        if let Some(list) = &self.presentations {
+            if list.is_empty() {
+                return Err("presentations is empty (leave it out for a plain window)".into());
+            }
+            for p in list {
+                if Presentation::parse(p).is_none() {
+                    return Err(format!("presentation '{p}' is not window, modal, sheet, fullscreen or overlay"));
+                }
+            }
+        }
+        if let Some(p) = &self.presentation {
+            if Presentation::parse(p).is_none() {
+                return Err(format!("presentation '{p}' is not window, modal, sheet, fullscreen or overlay"));
+            }
+            let allowed = self.presentations.as_ref().map_or(p == "window", |l| l.iter().any(|x| x == p));
+            if !allowed {
+                return Err(format!("presentation '{p}' is not in presentations"));
+            }
+        }
         if let Some(m) = &self.mode {
             if LaunchMode::parse(m).is_none() {
                 return Err(format!("mode '{m}' is not fill, windowed or external"));
@@ -226,10 +392,67 @@ fn default_schema() -> u32 {
     1
 }
 
+/// OS-BIN-1: one command-line tool the app ships. Linux first: `exec` is the primary file (an ELF binary or a shebang script,
+/// executable), used on every platform that has no override; `files` holds the optional overrides, keyed by platform key
+/// (`windows-x86_64`) or by OS alone (`windows`, `macos`). The Armory puts the file under `<home>/lib/<app id>/` and links it as
+/// `<home>/bin/<name>` (on Windows `<name>.exe`, a hard link, or `<name>.cmd`, a shim) on install, update and rollback, and takes it out on remove; the OS never starts
+/// it on its own. `name` follows the `id` rule and is the command people type. A platform with neither carries no such tool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CliSpec {
     pub name: String,
-    pub exec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+    /// OS-BIN-1: what the program is: a command people and programs run (`cli`, the default) or an MCP server that hosts and
+    /// agents start (`mcp`).
+    #[serde(default, skip_serializing_if = "CliKind::is_cli")]
+    pub kind: CliKind,
+    /// `mcp` only: how a host talks to the server. `stdio` (the default, and the only one today): the host starts the program and
+    /// speaks MCP over its stdin and stdout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// `mcp` only: the arguments the server is started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+/// OS-BIN-1: the kind of a `cli` entry.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum CliKind {
+    #[default]
+    Cli,
+    Mcp,
+}
+
+impl CliKind {
+    pub fn is_cli(&self) -> bool {
+        *self == CliKind::Cli
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CliKind::Cli => "cli",
+            CliKind::Mcp => "mcp",
+        }
+    }
+}
+
+/// The MCP transports this OS starts servers with.
+pub const MCP_TRANSPORTS: &[&str] = &["stdio"];
+
+impl CliSpec {
+    /// `mcp` only: the transport, `stdio` when the manifest names none.
+    pub fn mcp_transport(&self) -> Option<&str> {
+        (self.kind == CliKind::Mcp).then(|| self.transport.as_deref().unwrap_or("stdio"))
+    }
+
+    /// The file of this tool in the package for platform `platform` (`linux-x86_64`): `files.<platform>`, else `files.<os>`, else
+    /// the primary `exec`.
+    pub fn file_for(&self, platform: &str) -> Option<&str> {
+        let os = platform.split('-').next().unwrap_or(platform);
+        self.files.get(platform).or_else(|| self.files.get(os)).or(self.exec.as_ref()).map(String::as_str).filter(|f| !f.trim().is_empty())
+    }
 }
 
 /// Why a manifest was refused. One variant per reason, so callers and tests can match on it.
@@ -244,6 +467,8 @@ pub enum ManifestError {
     /// The OS speaks a contract outside the app's range.
     ContractNotSupported { os: u32, min: u32, max: u32 },
     BadMinOs(String),
+    /// APP-COMPAT-1: a `requires` entry or `engines.battalionos` does not read; the reason says which.
+    BadCompat(String),
     /// `process.<target>.exec`: an app is a library; BattalionOS never starts a program for it.
     ExecRefused(String),
     /// The library's extension does not fit the target (`.dll` windows, `.dylib` macos, `.so` linux).
@@ -252,12 +477,20 @@ pub enum ManifestError {
     UnsafePath { field: &'static str, path: String },
     EmptyExec(&'static str),
     BadCliName(String),
+    /// OS-BIN-1: a `cli` entry's MCP fields do not hold together (the text says which).
+    BadCli(String),
     UnknownPermission(String),
     /// OPEN-WITH-1: a `fileTypes` entry with no label, no extension and no MIME type, or a malformed one; the reason says which.
     BadFileType(String),
+    /// CAL-AGENT-1: an `actions` entry with a bad name or title; the reason says which.
+    BadAction(String),
     /// WINDOW-MODEL-1: `ui.window` asks for something the OS cannot do; the reason says which field.
     BadWindow(String),
-    /// No process part for this platform and no UI part either: nothing to run or show.
+    /// OS-ENV-1: an `exports.env` entry is not the app's to export, or its value leaves the app's data folder; the reason says which.
+    BadExport(String),
+    /// COLL-SYNC-2: a `collections` entry with a bad slug or title; the reason says which.
+    BadCollection(String),
+    /// No process part for this platform, no UI part and no `cli` tool for this platform: nothing to run or show.
     NothingToRun,
 }
 
@@ -273,15 +506,20 @@ impl std::fmt::Display for ManifestError {
             BadContractRange { min, max } => write!(f, "contract range {min}..{max} is empty or starts at 0"),
             ContractNotSupported { os, min, max } => write!(f, "app needs contract {min}..{max}, this OS speaks {os}"),
             BadMinOs(v) => write!(f, "minOs '{v}' is not major.minor.patch"),
+            BadCompat(m) => write!(f, "{m}"),
             ExecRefused(t) => write!(f, "process.{t}.exec is not allowed: an app ships a library (process.{t}.library), not a program; BattalionOS runs it on its own worker"),
             WrongLibraryKind { target, library } => write!(f, "process.{target}.library '{library}' is not a library for that target (windows .dll, macos .dylib, linux .so)"),
             UnsafePath { field, path } => write!(f, "{field} path '{path}' leaves the package"),
             EmptyExec(w) => write!(f, "{w} has no library (or exec)"),
             BadCliName(n) => write!(f, "cli name '{n}' is not allowed"),
+            BadCli(m) => write!(f, "cli: {m}"),
             UnknownPermission(p) => write!(f, "permission '{p}' is not known"),
             BadFileType(r) => write!(f, "fileTypes: {r}"),
+            BadAction(r) => write!(f, "actions: {r}"),
             BadWindow(r) => write!(f, "ui.window: {r}"),
-            NothingToRun => write!(f, "app has neither a process part for this platform nor a UI part"),
+            BadExport(r) => write!(f, "exports.env: {r}"),
+            BadCollection(r) => write!(f, "collections: {r}"),
+            NothingToRun => write!(f, "app has no UI part, and no process part or command-line tool for this platform"),
         }
     }
 }
@@ -293,11 +531,24 @@ impl std::error::Error for ManifestError {}
 /// AND-4 adds `notifications` (an app posts notices on its own channel) and `scan.code` (the OS scans a QR code for the page).
 /// BOS-ARMORY-APP-1 adds `armory.manage` (install, update and remove apps and the OS: the Armory app); it is privileged
 /// ([`PRIVILEGED_PERMISSIONS`]).
-pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE];
+/// PHONE-1 adds `phone.call` (the page asks the OS to place a phone call; the OS always shows its own confirm first).
+/// SVC-APP-2 adds `keystore` (the app's own keys and values in the OS keystore, `keystore.*`) and `ssh` (the OS's SSH transport
+/// with the app's own key, `ssh.*`), both for the app's process part (`crate::abi::Context::os_url`).
+/// OS-GAP-NET-1: `keystore` is served to the app's page too; `net.user-origins` (`net.*`: the OS makes HTTP(S) requests for the
+/// app, to origins the person approved at run time) and `schedule` (`schedule.*`: the OS wakes the app every N minutes), for the
+/// page and the process part.
+/// ARMORY-PC-1 adds `armory.pc` (the Armory app's "Your PC": `os_armory_pc_*` and the shell's Armory routes); privileged.
+pub const PERMISSIONS: &[&str] = &[PERM_PROCESS_SPAWN, PERM_NETWORK, PERM_FILES_USER, PERM_WINDOW, PERM_LOGIN_WINDOW, PERM_NOTIFICATIONS, PERM_SCAN_CODE, PERM_FILES_READ, PERM_FILES_WRITE, PERM_ARMORY_MANAGE, PERM_PHONE_CALL, PERM_KEYSTORE, PERM_SSH, PERM_NET_USER_ORIGINS, PERM_SCHEDULE, PERM_ARMORY_PC, PERM_TERMINAL];
+
+/// SVC-APP-1: permissions an older OS knew and this one no longer serves. A manifest that still names one loads (so an app
+/// installed before keeps starting, updating and removing), and the permission grants nothing. A new app should not ask
+/// for one; nothing checks for it any more. `services.manage` was the Services app's while the OS carried its engine (CM-A7);
+/// the Services app now ships its engine as its own process part.
+pub const RETIRED_PERMISSIONS: &[&str] = &["services.manage"];
 
 /// BOS-ARMORY-APP-1: permissions only an app signed by the OS publisher (the BattalionOS updater key) may hold. The manifest
 /// accepts them like any other; the Armory refuses to install an app that asks for one with any other signature.
-pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE];
+pub const PRIVILEGED_PERMISSIONS: &[&str] = &[PERM_ARMORY_MANAGE, PERM_ARMORY_PC];
 
 // REF-PERM-2: each permission's name, once; the hosts name these constants instead of writing the text.
 pub const PERM_PROCESS_SPAWN: &str = "process.spawn";
@@ -310,6 +561,23 @@ pub const PERM_SCAN_CODE: &str = "scan.code";
 pub const PERM_FILES_READ: &str = "files.read";
 pub const PERM_FILES_WRITE: &str = "files.write";
 pub const PERM_ARMORY_MANAGE: &str = "armory.manage";
+pub const PERM_PHONE_CALL: &str = "phone.call";
+pub const PERM_KEYSTORE: &str = "keystore";
+pub const PERM_SSH: &str = "ssh";
+pub const PERM_NET_USER_ORIGINS: &str = "net.user-origins";
+pub const PERM_SCHEDULE: &str = "schedule";
+/// ARMORY-PC-1: the Armory app serves "Your PC" itself (pairing, the PC's apps, PC notices): its `os_armory_pc_*` calls, and
+/// the shell hands it the pairing links, package files and PC notices. Privileged, like `armory.manage`.
+pub const PERM_ARMORY_PC: &str = "armory.pc";
+/// BOS-TERM-1: open a BattalionOS terminal window running a command-line program (`terminal.*`, bos.terminal).
+pub const PERM_TERMINAL: &str = "terminal";
+
+/// A permission a manifest may name: one of [`PERMISSIONS`], or a retired one ([`RETIRED_PERMISSIONS`], which grants nothing).
+/// SVC-APP-1: CM-A9's `services.connect:<name>` / `services.credentials:<name>` (a proxy to a Services app's services that no
+/// OS ever served) are gone with the Services engine; no app asked for them.
+pub fn known_permission(p: &str) -> bool {
+    PERMISSIONS.contains(&p) || RETIRED_PERMISSIONS.contains(&p)
+}
 
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
@@ -333,6 +601,23 @@ impl Manifest {
         let m: Manifest = serde_json::from_str(json).map_err(|e| ManifestError::NotJson(e.to_string()))?;
         m.validate(platform, os_contract)?;
         Ok(m)
+    }
+
+    /// SVC-APP-2: what this OS grants the app: every one of `permissions`, then each of `optionalPermissions` this OS knows
+    /// (an unknown one is ignored, as an older OS ignores the whole field). The hosts check calls against this list.
+    /// APP-COMPAT-1: this manifest judged against an OS of version `os` publishing `apis`.
+    pub fn compat(&self, os: &Version, apis: &[crate::compat::OsApi]) -> crate::compat::Compat {
+        crate::compat::check(&self.requires, &self.engines, os, apis)
+    }
+
+    pub fn granted_permissions(&self) -> Vec<String> {
+        let mut out = self.permissions.clone();
+        for p in &self.optional_permissions {
+            if PERMISSIONS.contains(&p.as_str()) && !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
     }
 
     pub fn validate(&self, platform: &str, os_contract: u32) -> Result<(), ManifestError> {
@@ -361,6 +646,7 @@ impl Manifest {
                 return Err(BadMinOs(v.clone()));
             }
         }
+        crate::compat::validate(&self.requires, &self.engines).map_err(BadCompat)?;
         let check = |field: &'static str, p: &str| {
             if safe_rel_path(p) {
                 Ok(())
@@ -409,14 +695,47 @@ impl Manifest {
             }
             check("init.exec", &init.exec)?;
         }
+        let mut cli_names = std::collections::BTreeSet::new();
         for cli in &self.cli {
-            if !valid_id(&cli.name) {
+            if !valid_id(&cli.name) || !cli_names.insert(cli.name.as_str()) {
                 return Err(BadCliName(cli.name.clone()));
             }
-            check("cli.exec", &cli.exec)?;
+            if cli.exec.is_none() && cli.files.is_empty() {
+                return Err(EmptyExec("cli"));
+            }
+            if let Some(e) = &cli.exec {
+                check("cli.exec", e)?;
+            }
+            for (target, f) in &cli.files {
+                if target.trim().is_empty() {
+                    return Err(UnsafePath { field: "cli.files", path: target.clone() });
+                }
+                check("cli.files", f)?;
+            }
+            match cli.kind {
+                CliKind::Cli if cli.transport.is_some() || !cli.args.is_empty() => {
+                    return Err(BadCli(format!("'{}' is a cli tool; transport and args belong to an mcp entry", cli.name)));
+                }
+                CliKind::Mcp => {
+                    let t = cli.mcp_transport().unwrap_or("stdio");
+                    if !MCP_TRANSPORTS.contains(&t) {
+                        return Err(BadCli(format!("'{}': transport '{t}' is not one this OS starts (it starts {})", cli.name, MCP_TRANSPORTS.join(", "))));
+                    }
+                    if cli.args.iter().any(|a| a.contains('\0')) {
+                        return Err(BadCli(format!("'{}': an argument holds a NUL character", cli.name)));
+                    }
+                }
+                _ => {}
+            }
         }
         for p in &self.permissions {
-            if !PERMISSIONS.contains(&p.as_str()) {
+            if !known_permission(p) {
+                return Err(UnknownPermission(p.clone()));
+            }
+        }
+        // SVC-APP-2: an optional permission may be one this OS does not know; it must still look like a permission name.
+        for p in &self.optional_permissions {
+            if p.is_empty() || p.len() > 64 || !p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_' | b':')) {
                 return Err(UnknownPermission(p.clone()));
             }
         }
@@ -434,14 +753,92 @@ impl Manifest {
                 return Err(BadFileType(format!("MIME type '{m}' is not type/subtype (lower case)")));
             }
         }
-        if !self.process.contains_key(platform) && self.ui.is_none() {
+        for (name, a) in &self.actions {
+            if !valid_action_name(name) {
+                return Err(BadAction(format!("'{name}' is not an action name (a-z first, then a-z, 0-9, '.', '-', '_'; at most 64)")));
+            }
+            if a.title.trim().is_empty() || a.title.chars().count() > 80 || a.title.chars().any(char::is_control) {
+                return Err(BadAction(format!("the title of '{name}' must be 1 to 80 characters, no control characters")));
+            }
+            if let Some(p) = &a.preview {
+                if !a.write {
+                    return Err(BadAction(format!("'{name}' has a preview but is not a write action (only a write is asked about)")));
+                }
+                match self.actions.get(p) {
+                    Some(r) if !r.write => {}
+                    Some(_) => return Err(BadAction(format!("the preview of '{name}' ('{p}') must be a read action, not a write"))),
+                    None => return Err(BadAction(format!("the preview of '{name}' names '{p}', which the app does not declare"))),
+                }
+            }
+        }
+        for (name, value) in &self.exports.env {
+            if let Some(why) = export_env_problem(&self.id, name, value) {
+                return Err(BadExport(why));
+            }
+        }
+        for (slug, c) in &self.collections {
+            if !valid_collection_slug(slug) {
+                return Err(BadCollection(format!("'{slug}' is not a collection name (a-z, 0-9, '-', at most 64)")));
+            }
+            if c.title.trim().is_empty() || c.title.chars().count() > 80 || c.title.chars().any(char::is_control) {
+                return Err(BadCollection(format!("the title of '{slug}' must be 1 to 80 characters, no control characters")));
+            }
+            if let Some(d) = &c.definition {
+                check("collections.definition", d)?;
+            }
+        }
+        if !self.actions.is_empty() && self.ui.is_none() {
+            return Err(BadAction("an app with actions needs a page (`ui`): its page runs them".into()));
+        }
+        // OS-CLI-ONLY-1: a tool for this platform is something to run (a tool-only package).
+        if !self.process.contains_key(platform) && self.ui.is_none() && !self.cli.iter().any(|c| c.file_for(platform).is_some()) {
             return Err(NothingToRun);
         }
         Ok(())
     }
 
+    /// OS-CLI-ONLY-1: a package with only tools on `platform`: no window and no process, so the shell offers nothing to open.
+    pub fn tool_only(&self, platform: &str) -> bool {
+        self.ui.is_none() && !self.process.contains_key(platform)
+    }
+
+    /// BOS-CATALOG-TOOLS-1: the tools `platform` gets, as a feed names them.
+    pub fn feed_tools(&self, platform: &str) -> Vec<crate::catalog::FeedTool> {
+        self.cli.iter().filter(|c| c.file_for(platform).is_some()).map(|c| crate::catalog::FeedTool { name: c.name.clone(), kind: c.kind.as_str().into() }).collect()
+    }
+
     /// The process part for a platform, if the app has one.
     pub fn process_for(&self, platform: &str) -> Option<&ProcessSpec> {
         self.process.get(platform)
+    }
+}
+
+#[cfg(test)]
+mod coll_sync_2_tests {
+    use super::*;
+
+    fn parse(collections: &str) -> Result<Manifest, ManifestError> {
+        let json = format!(r#"{{"manifest":1,"id":"aa","name":"A","version":"1.0.0","contract":{{"min":1,"max":1}},"ui":{{"entry":"i.html"}},"collections":{collections}}}"#);
+        Manifest::parse(&json, "windows-x86_64", 1)
+    }
+
+    #[test]
+    fn collections_are_validated() {
+        let m = parse(r#"{"my-things-2":{"title":"Things","access":"readwrite","sync":true,"definition":"d/c.json"},"b":{"title":"B","access":"read"}}"#).unwrap();
+        assert_eq!(m.collections["my-things-2"].access, CollectionAccess::ReadWrite);
+        assert!(!m.collections["b"].sync && m.collections["b"].definition.is_none());
+        let long = "a".repeat(65);
+        for slug in ["", "Events", "a_b", "a.b", "a/b", "..", long.as_str()] {
+            let e = parse(&format!(r#"{{"{slug}":{{"title":"T","access":"read"}}}}"#)).unwrap_err();
+            assert!(matches!(e, ManifestError::BadCollection(_)), "{slug}: {e}");
+        }
+        for bad in [r#"{"access":"read"}"#, r#"{"title":" ","access":"read"}"#] {
+            assert!(matches!(parse(&format!(r#"{{"a":{bad}}}"#)), Err(ManifestError::BadCollection(_))), "{bad}");
+        }
+        for bad in [r#"{"title":"T"}"#, r#"{"title":"T","access":"write"}"#, r#"{"title":"T","access":"read","extra":1}"#] {
+            assert!(matches!(parse(&format!(r#"{{"a":{bad}}}"#)), Err(ManifestError::NotJson(_))), "{bad}");
+        }
+        let out = parse(r#"{"a":{"title":"T","access":"read","definition":"../x.json"}}"#).unwrap_err();
+        assert!(matches!(out, ManifestError::UnsafePath { .. }), "{out}");
     }
 }

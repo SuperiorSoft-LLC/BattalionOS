@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // OS-WINDOW-1 window geometry (pure, no DOM): the twin of battalion-app-api `geometry.rs`. clampBox, dragBox and
 // resizeBox are moved from the first app's popout.ts (same rules), generalised to a surface with

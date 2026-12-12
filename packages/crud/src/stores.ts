@@ -7,7 +7,7 @@
 //               Any app with the permissions sees the same collection: this is how two apps share one.
 //   appStore    the app's own key/value store (os_store_*, no permission), private to the app, 1 MiB in all by default.
 //   memoryStore in the page only (a plain browser, a test).
-import { checkValues, newId, readRecord, BUILTIN_CHECKS, ID, type CrudRecord, type FieldCheck, type Values } from "./records";
+import { checkValues, newId, readRecord, uniqueErrors, BUILTIN_CHECKS, ID, type CrudRecord, type FieldCheck, type Values } from "./records";
 import type { Collection } from "./schema";
 
 /** One OS call: resolves with its result, rejects with the OS's refusal text (which ends in `[code]`). */
@@ -45,7 +45,8 @@ export interface ListResult {
   invalid: { key: string; reason: string }[];
 }
 
-/** The calls every view uses. Update and delete come with the next slice (docs/crud/DESIGN.md, "The view API"). */
+/** The calls every view uses (docs/crud/DESIGN.md, "The view API"). `update` and `remove` are optional so a read-only or
+ *  create-only store stays valid; the Edit and Delete views refuse with code `unsupported` when they are missing. */
 export interface RecordStore {
   /** Where the records are, for a person ("files: Collections/notes"). */
   readonly where: string;
@@ -54,21 +55,91 @@ export interface RecordStore {
   /** Checks `values` (`checkValues`), then writes one new record. A refusal of the check is a `StoreError` with
    *  code `invalid` and `fields`. */
   create(values: Values): Promise<CrudRecord>;
+  /** Checks `values`, then replaces the field values of record `id` (id and createdAt are kept, updatedAt is set).
+   *  `not_found` when there is no such record; `conflict` when `expectUpdatedAt` is given and the record changed since. */
+  update?(id: string, values: Values, opts?: UpdateOptions): Promise<CrudRecord>;
+  /** Removes record `id` (to the trash where the OS has one). `not_found` when there is no such record. */
+  remove?(id: string): Promise<void>;
+  /** Optional: call `onChange` when the records may have changed (another app, script or agent wrote). Resolves with
+   *  the stop function. A store without it is polled by the list views instead (`useLiveRecords`, DESIGN.md "Live"). */
+  watch?(onChange: () => void): Promise<() => void>;
 }
+
+/**
+ * One `watch` of `store` shared by every caller (ref-counted): the first subscriber starts the store's watch, the last
+ * one's stop ends it. Two lists over one collection then cost one OS watch. `undefined` for a store without `watch`.
+ * A watch that fails to start rejects for every subscriber waiting on it, and the next subscriber tries again.
+ */
+export function sharedWatch(store: RecordStore): ((onChange: () => void) => Promise<() => void>) | undefined {
+  if (!store.watch) return undefined;
+  return (onChange) => {
+    let e = shared.get(store);
+    if (!e) {
+      const listeners = new Set<() => void>();
+      const entry: SharedEntry = { listeners, start: store.watch!(() => [...listeners].forEach((l) => l())) };
+      entry.start.catch(() => shared.get(store) === entry && shared.delete(store));
+      shared.set(store, (e = entry));
+    }
+    const entry = e;
+    entry.listeners.add(onChange);
+    return entry.start.then(
+      () => () => {
+        if (!entry.listeners.delete(onChange) || entry.listeners.size) return;
+        if (shared.get(store) === entry) shared.delete(store);
+        void entry.start.then((stop) => stop());
+      },
+      (err) => {
+        entry.listeners.delete(onChange);
+        throw err;
+      },
+    );
+  };
+}
+interface SharedEntry { listeners: Set<() => void>; start: Promise<() => void> }
+const shared = new WeakMap<RecordStore, SharedEntry>();
+
+export interface UpdateOptions {
+  /** The `updatedAt` the caller read: a record changed since then is refused with `conflict` (optimistic concurrency). */
+  expectUpdatedAt?: string;
+}
+
+/** Every OS event of the page (`bos.onEvent` of app-api, or `listen` of `bos-frame.js`). Returns the unsubscribe. */
+export type OsEvents = (fn: (event: Record<string, unknown>) => void) => () => void;
 
 export interface StoreOptions {
   /** The checks of the field types (default: the built-in ones). */
   checks?: Readonly<Record<string, FieldCheck>>;
+  /** BLOG-1: change the values of every create and update before the check (`current` is the stored record on an
+   *  update): set a date when a status changes, fill a default, copy a field. A throw refuses the write. */
+  beforeWrite?(values: Values, current: CrudRecord | undefined): Values;
   /** For tests: the clock and the id maker. */
   now?: () => Date;
   makeId?: () => string;
 }
 
 function stamp(c: Collection, values: Values, opts: StoreOptions): CrudRecord {
-  const r = checkValues(c, values, opts.checks ?? BUILTIN_CHECKS);
+  const r = checkValues(c, opts.beforeWrite ? opts.beforeWrite(values, undefined) : values, opts.checks ?? BUILTIN_CHECKS);
   if (!r.ok) throw new StoreError("the record was not saved: " + Object.values(r.errors).join("; "), "invalid", r.errors);
   const at = (opts.now?.() ?? new Date()).toISOString();
   return { id: (opts.makeId ?? newId)(), createdAt: at, updatedAt: at, ...r.values };
+}
+
+/** The changed record, or a refusal: the shared rule of every store's `update`. */
+function restamp(c: Collection, cur: CrudRecord | undefined, id: string, values: Values, o: UpdateOptions | undefined, opts: StoreOptions): CrudRecord {
+  if (!cur) throw new StoreError(`no record "${id}"`, "not_found");
+  if (o?.expectUpdatedAt !== undefined && o.expectUpdatedAt !== cur.updatedAt)
+    throw new StoreError("the record was changed elsewhere since it was opened; reload it and try again", "conflict");
+  const r = checkValues(c, opts.beforeWrite ? opts.beforeWrite(values, cur) : values, opts.checks ?? BUILTIN_CHECKS);
+  if (!r.ok) throw new StoreError("the record was not saved: " + Object.values(r.errors).join("; "), "invalid", r.errors);
+  return { id: cur.id, createdAt: cur.createdAt, updatedAt: (opts.now?.() ?? new Date()).toISOString(), ...r.values };
+}
+
+/** BLOG-1: refuse `rec` when a `unique` field repeats another record's value. Lists only when the collection has one.
+ *  Not atomic across apps (two creates at the same moment can both pass); a store with an index can do better. */
+async function assertUnique(c: Collection, list: () => Promise<ListResult>, rec: CrudRecord): Promise<void> {
+  if (!c.fields.some((f) => f.unique)) return;
+  const errors = uniqueErrors(c, (await list()).records, rec, rec.id);
+  if (Object.keys(errors).length) throw new StoreError("the record was not saved: " + Object.values(errors).join("; "), "invalid", errors);
 }
 
 const byId = (a: CrudRecord, b: CrudRecord) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -82,6 +153,8 @@ export interface FsStoreOptions extends StoreOptions {
   readConcurrency?: number;
   /** A file root other than the OS's own (FS-REMOTE-2 `root` id). */
   fsRoot?: string;
+  /** The page's OS events. With it, the store has `watch` (`os_fs_watch` on the records folder); without, lists poll. */
+  onEvent?: OsEvents;
 }
 
 /** The folder of a collection: `<root>/<slug>`. */
@@ -196,6 +269,7 @@ export function fsStore(os: OsCall, c: Collection, opts: FsStoreOptions = {}): R
       // A taken id (a clash of the random part) is retried with a new one, never overwritten.
       for (let attempt = 0; ; attempt++) {
         const rec = stamp(c, values, opts);
+        if (attempt === 0) await assertUnique(c, () => this.list(), rec);
         try {
           await os("os_fs_write", { ...rootArg, path: fileOf(rec.id), data: JSON.stringify(rec, null, 2) + "\n", overwrite: false });
           return rec;
@@ -205,6 +279,65 @@ export function fsStore(os: OsCall, c: Collection, opts: FsStoreOptions = {}): R
         }
       }
     },
+    async update(id, values, o) {
+      const rec = restamp(c, await this.get(id), id, values, o, opts);
+      await assertUnique(c, () => this.list(), rec);
+      try {
+        // One atomic write over the old file: a reader sees the old record or the new one, never half of it.
+        await os("os_fs_write", { ...rootArg, path: fileOf(id), data: JSON.stringify(rec, null, 2) + "\n", overwrite: true });
+        return rec;
+      } catch (e) {
+        throw asStoreError(e, "the record was not saved");
+      }
+    },
+    async remove(id) {
+      if (!ID.test(id)) throw new StoreError(`no record "${id}"`, "not_found");
+      try {
+        await os("os_fs_trash", { ...rootArg, path: fileOf(id) });
+        return;
+      } catch (e) {
+        const code = refusalCode(e);
+        if (code === "not_found") throw new StoreError(`no record "${id}"`, "not_found");
+        // A root with no trash (a remote root: `unsupported`; a phone: the OS says "use os_fs_delete"): delete for good.
+        const noTrash = code === "unsupported" || /use os_fs_delete/.test(e instanceof Error ? e.message : String(e));
+        if (!noTrash) throw asStoreError(e, "the record was not deleted");
+      }
+      try {
+        await os("os_fs_delete", { ...rootArg, path: fileOf(id) });
+      } catch (e) {
+        if (refusalCode(e) === "not_found") throw new StoreError(`no record "${id}"`, "not_found");
+        throw asStoreError(e, "the record was not deleted");
+      }
+    },
+    ...(opts.onEvent ? { watch: (onChange: () => void) => fsWatch(os, opts.onEvent!, dir, rootArg, onChange) } : {}),
+  };
+}
+
+/** Watch the records folder (made first, so a new collection can be watched). Any change of the folder calls `onChange`. */
+async function fsWatch(os: OsCall, onEvent: OsEvents, dir: string, rootArg: Record<string, unknown>, onChange: () => void): Promise<() => void> {
+  try {
+    await mkdirs(os, dir, rootArg);
+  } catch (e) {
+    throw asStoreError(e, `cannot make ${dir}`);
+  }
+  let watch: string | undefined;
+  const early: Record<string, unknown>[] = [];
+  // Listen before the watch exists, so no change between the two is lost.
+  const off = onEvent((e) => {
+    if (e.event !== "os_fs_changed") return;
+    if (watch === undefined) early.push(e);
+    else if (e.watch === watch) onChange();
+  });
+  try {
+    ({ watch } = (await os("os_fs_watch", { ...rootArg, path: dir })) as { watch: string });
+  } catch (e) {
+    off();
+    throw asStoreError(e, `cannot watch ${dir}`);
+  }
+  if (early.some((e) => e.watch === watch)) onChange();
+  return () => {
+    off();
+    os("os_fs_unwatch", { ...rootArg, watch }).catch(() => {}); // the page may be closing; a lost unwatch ends with it
   };
 }
 
@@ -237,7 +370,9 @@ export async function writeDefinitionIfMissing(os: OsCall, c: Collection, opts: 
 
 // ---- the app's own store ----
 
-/** Records in the app's own store, key `crud/<slug>/<id>`. Private to the app; small collections only (`store.maxBytes`). */
+/** Records in the app's own store, key `crud/<slug>/<id>`. Private to the app; small collections only (`store.maxBytes`).
+ *  No `watch`: the OS store (`battalion-host` appstore.rs) sends no change event, so lists over it poll. Its writers
+ *  are the app's own pages, and writes through one <CollectionProvider> show at once anyway (DESIGN.md "Live"). */
 export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): RecordStore {
   const prefix = `crud/${c.slug}/`;
   const checks = opts.checks ?? BUILTIN_CHECKS;
@@ -269,12 +404,33 @@ export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): Re
     },
     async create(values) {
       const rec = stamp(c, values, opts);
+      await assertUnique(c, () => this.list(), rec);
       try {
         await os("os_store_set", { key: prefix + rec.id, value: rec });
         return rec;
       } catch (e) {
         throw asStoreError(e, "the record was not saved");
       }
+    },
+    async update(id, values, o) {
+      const rec = restamp(c, await this.get(id), id, values, o, opts);
+      await assertUnique(c, () => this.list(), rec);
+      try {
+        await os("os_store_set", { key: prefix + id, value: rec });
+        return rec;
+      } catch (e) {
+        throw asStoreError(e, "the record was not saved");
+      }
+    },
+    async remove(id) {
+      if (!ID.test(id)) throw new StoreError(`no record "${id}"`, "not_found");
+      let had: unknown;
+      try {
+        had = await os("os_store_delete", { key: prefix + id });
+      } catch (e) {
+        throw asStoreError(e, "the record was not deleted");
+      }
+      if (had === false) throw new StoreError(`no record "${id}"`, "not_found");
     },
   };
 }
@@ -284,6 +440,7 @@ export function appStore(os: OsCall, c: Collection, opts: StoreOptions = {}): Re
 /** Records in the page's memory only: a plain browser without the OS, and tests. */
 export function memoryStore(c: Collection, opts: StoreOptions & { records?: CrudRecord[] } = {}): RecordStore {
   const map = new Map<string, CrudRecord>((opts.records ?? []).map((r) => [r.id, r]));
+  const listeners = new Set<() => void>();
   return {
     where: "memory (not saved)",
     async list() {
@@ -294,8 +451,25 @@ export function memoryStore(c: Collection, opts: StoreOptions & { records?: Crud
     },
     async create(values) {
       const rec = stamp(c, values, opts);
+      await assertUnique(c, () => this.list(), rec);
       map.set(rec.id, rec);
+      for (const l of [...listeners]) l();
       return rec;
+    },
+    async update(id, values, o) {
+      const rec = restamp(c, map.get(id), id, values, o, opts);
+      await assertUnique(c, () => this.list(), rec);
+      map.set(id, rec);
+      for (const l of [...listeners]) l();
+      return rec;
+    },
+    async remove(id) {
+      if (!map.delete(id)) throw new StoreError(`no record "${id}"`, "not_found");
+      for (const l of [...listeners]) l();
+    },
+    async watch(onChange) {
+      listeners.add(onChange);
+      return () => void listeners.delete(onChange);
     },
   };
 }

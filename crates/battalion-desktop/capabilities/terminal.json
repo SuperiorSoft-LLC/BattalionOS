@@ -1,0 +1,20 @@
+{
+  "identifier": "terminal-windows",
+  "description": "BOS-TERM-1: a BattalionOS terminal window (label term-<session id>, bundled terminal.html): its own session only (os_term_*; the host takes the id from the label) and its own window bar (drag, resize, minimize, maximize, close; decorations are off). No os_* command of the shell or an app.",
+  "windows": [
+    "term-*"
+  ],
+  "permissions": [
+    "allow-os-term-attach",
+    "allow-os-term-write",
+    "allow-os-term-resize",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close"
+  ]
+}

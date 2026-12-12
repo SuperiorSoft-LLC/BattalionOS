@@ -52,18 +52,23 @@ else is refused ("<field> path '...' leaves the package").
 | `publisher` | string | no | Who makes the app. |
 | `license` | string | no | The app's licence (an SPDX id). |
 | `icon` | path | no | An image in the package, shown on the desktop. |
+| `category` | string | no | The store shelf the app is listed under (`Productivity`, `Developer`). Not read by the OS at install: `bos-pack` copies it into the catalog entry. |
+| `description` | string | no | The longer text of the app's store page. Copied into the catalog entry by `bos-pack`, like `category`. |
+| `screenshots` | list | no | Store pictures: `https://` urls, or image files of the app folder by relative path (`shots/main.png`). `bos-pack` copies each file beside the feed and lists its url in the catalog entry. |
+| `keywords` | list | no | Store search words (at most 16, each at most 40 characters, none repeated). `bos-pack` copies them into the catalog entry and refuses a list that breaks the rule. |
+| `docs` | text | no | The app's documentation page, an `https://` url. `bos-pack` copies it into the catalog entry and refuses any other url. |
 | `contract` | `{min, max}` | yes | The contract versions the app speaks. `min` ≥ 1 and `min` ≤ `max`; the OS's contract (today `1`) must be in the range, or the app is refused ("app needs contract min..max, this OS speaks N"). |
 | `minOs` | string | no | The lowest BattalionOS version, `major.minor.patch`. |
 | `process` | map | no | One entry per platform key: `windows-x86_64`, `macos-aarch64`, `linux-x86_64`, ... (see below). No entry for the platform = no process part there. |
 | `ui` | object | no | The app's page (see below). |
 | `init` | object | no | A program in the package run once at install, to its end, in the app's state folder (see below). Refused on Android. |
 | `state` | object | no | Where the app's data lives (see below). |
-| `cli` | list | no | Command-line programs the app ships: `[{ "name", "exec" }]`. `name` follows the `id` rule; `exec` is a path in the package. The OS never starts them. |
-| `permissions` | list | no | What the app's page may ask the OS for. Known values: `process.spawn` (never granted on a phone), `network`, `files.user`, `window`, `login.window`, `notifications`, `scan.code`, `files.read` (FS-API-1: list, stat, read and watch anything under the OS root folder, the `fs.root` setting; see [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1); `files.user` does not grant it, and it does not grant the `files.user` pickers), `files.write` (FS-API-2: write, mkdir, rename, copy, trash and delete under the OS root; see [commands.md](../commands.md#file-calls-write-side-fs-api-2); it does not grant `files.read`, so a file manager asks for both). An unknown value is refused, so a typo never grants nothing silently. The page's native calls are gated by this list ([commands.md](../commands.md#native-calls-of-a-page-in-a-frame-bos-25)). |
+| `cli` | list | no | OS-BIN-1, Linux first: command-line tools the app ships, put on the [BattalionOS Path](path.md) on install, update and rollback (the file under `<home>/lib/<id>/`, linked as `<home>/bin/<name>`; a `.cmd` shim on Windows) and taken out on remove: `[{ "name", "exec"?, "files"? }]`. `name` follows the `id` rule, appears once, and is the command people type. `exec` is the primary file: the Linux one (an ELF binary or a shebang script), used on every platform without an override. `files` holds optional overrides, keyed by platform key (`windows-x86_64`) or OS alone (`windows`, `macos`). A platform with neither carries no such tool. A name another installed app already ships refuses the install. The OS never starts a tool on its own. `kind` is `cli` (default) or `mcp` (an MCP server; with `transport`, `stdio` by default, and `args`): see [MCP servers](path.md#mcp-servers). |
+| `permissions` | list | no | What the app's page may ask the OS for. Known values: `process.spawn` (never granted on a phone), `network`, `files.user`, `window`, `login.window`, `notifications`, `scan.code`, `phone.call` (PHONE-1: `os_phone_call`, phone only, every call confirmed by the OS), `files.read` (FS-API-1: list, stat, read and watch anything under the OS root folder, the `fs.root` setting; see [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1); `files.user` does not grant it, and it does not grant the `files.user` pickers), `files.write` (FS-API-2: write, mkdir, rename, copy, trash and delete under the OS root; see [commands.md](../commands.md#file-calls-write-side-fs-api-2); it does not grant `files.read`, so a file manager asks for both). An unknown value is refused, so a typo never grants nothing silently. The page's native calls are gated by this list ([commands.md](../commands.md#native-calls-of-a-page-in-a-frame-bos-25)). |
 
 | `fileTypes` | list | no | OPEN-WITH-1: the files the app opens, offered in the OS's "Open with" chooser: `[{ "label", "extensions"?, "mime"? }]`. `label` is what a person reads ("Markdown document", 1 to 80 characters); `extensions` are lower case without the dot (`"md"`; `a-z`, `0-9`, `-`, `_`, `+`, up to 16); `mime` are `type/subtype` or `type/*` (`"text/plain"`, `"image/*"`), matched through the MIME type the OS looks up from the file's extension. Each entry names at least one extension or MIME type. A malformed entry refuses the manifest; an unknown field inside an entry is ignored, and an OS older than OPEN-WITH-1 ignores `fileTypes` entirely. Needs a `ui`: the file reaches the app's page. See [commands.md](../commands.md#open-with-open-with-1). |
 
-At least one of a process part for the running platform or a `ui` is required.
+At least one of these is required for the running platform: a `ui`, a process part, or a `cli` tool (a [tool-only package](path.md#tool-only-packages)).
 
 ### process.&lt;platform&gt;
 
@@ -168,6 +173,10 @@ scripts/bos-dev.ps1 -Stop -DevRoot D:\my-dev-data                       # the sa
 - **Logs.** `<DevRoot>\logs`: `os.log`, `os-build.log` (its end holds build errors), `ui.log`. A failure prints one
   line and names the log.
 - **Disk.** Below `-MinFreeGb` free GB (default 8) on the target drive the script stops with one line.
+
+The folder's `cli` commands go onto the BattalionOS Path when the app is registered (each start with `-App`), as at install;
+a command another app ships refuses the folder. After rebuilding a command, start the dev OS again to take the new file.
+Uninstalling the app (`-Uninstall <id>`) takes its commands out and leaves your folder alone.
 
 Without `-AppUrl` the OS serves the page from the folder (files are read at every request; reload to see a change).
 

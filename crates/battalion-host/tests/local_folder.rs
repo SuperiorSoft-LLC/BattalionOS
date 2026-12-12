@@ -45,7 +45,7 @@ fn sign(sk: &SigningKey, data: &[u8]) -> String {
 }
 
 struct World {
-    root: PathBuf,
+    root: common::TestDir,
     paths: Paths,
     device: SigningKey,
 }
@@ -53,8 +53,7 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-localfolder-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-localfolder-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         let device = SigningKey::from_bytes(&[42; 32]);
