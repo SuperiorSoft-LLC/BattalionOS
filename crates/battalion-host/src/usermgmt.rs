@@ -70,7 +70,7 @@ pub fn add(paths: &SystemPaths, id: &str, name: &str, role: &str, now: u64) -> R
     if users.users.iter().any(|u| u.id == uid.as_str()) {
         return Err(format!("user '{id}' already exists"));
     }
-    users.users.push(UserRecord { id: uid.to_string(), name: name.to_string(), role: role.to_string(), created: now, auth: vec![] });
+    users.users.push(UserRecord { id: uid.to_string(), name: name.to_string(), role: role.to_string(), created: now, login: None, auth: vec![] });
     save(paths, &users)?;
     Ok(UserRow { id: uid.to_string(), name: name.to_string(), role: role.to_string(), has_password: false })
 }
@@ -166,7 +166,7 @@ pub fn ensure_guest(paths: &SystemPaths, now: u64) -> Result<String, String> {
     if users.users.iter().any(|u| u.id == id) {
         return Err("the id 'guest-1' is taken by a person who is not a guest".into());
     }
-    users.users.push(UserRecord { id: id.clone(), name: "Guest".into(), role: GUEST_ROLE.into(), created: now, auth: vec![] });
+    users.users.push(UserRecord { id: id.clone(), name: "Guest".into(), role: GUEST_ROLE.into(), created: now, login: None, auth: vec![] });
     save(paths, &users)?;
     Ok(id)
 }
@@ -318,8 +318,8 @@ mod tests {
         // A registry whose only manager is `kim` (no owner row): removing or demoting kim is refused.
         let mut u = Users::default();
         u.users.clear();
-        u.users.push(UserRecord { id: "kim".into(), name: "Kim".into(), role: "admin".into(), created: 1, auth: vec![] });
-        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
+        u.users.push(UserRecord { id: "kim".into(), name: "Kim".into(), role: "admin".into(), created: 1, login: None, auth: vec![] });
+        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
         userreg::save_users(&p, &u).unwrap();
         let ps = Providers::shipped();
         assert!(remove(&p, &ps, "kim", false, "sam").is_err());
@@ -395,7 +395,7 @@ mod tests {
         let (_d, p) = home("created");
         let mut u = userreg::load_users(&p).unwrap();
         for (id, c) in [("secs", 1_700_000_000u64), ("ms", 1_700_000_000_123), ("zero", 0)] {
-            u.users.push(UserRecord { id: id.into(), name: id.into(), role: "user".into(), created: c, auth: vec![] });
+            u.users.push(UserRecord { id: id.into(), name: id.into(), role: "user".into(), created: c, login: None, auth: vec![] });
         }
         userreg::save_users(&p, &u).unwrap();
         let r = userreg::load_users(&p).unwrap();

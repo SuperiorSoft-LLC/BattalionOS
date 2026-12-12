@@ -171,7 +171,7 @@ mod tests {
         let mut u = Users::default();
         u.login.enabled = login_on;
         u.login.default_user = default_user.into();
-        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
+        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
         save_users(p, &u).unwrap();
     }
 
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn guest_is_off_until_the_owner_turns_it_on() {
         let mut users = Users::default();
-        users.users.push(userreg::UserRecord { id: "guest-1".into(), name: "Guest".into(), role: "guest".into(), created: 0, auth: vec![] });
+        users.users.push(userreg::UserRecord { id: "guest-1".into(), name: "Guest".into(), role: "guest".into(), created: 0, login: None, auth: vec![] });
         let roles = Roles::default();
         let g = UserId::new("guest-1").unwrap();
         assert!(!users.login.guest_enabled, "shipped off");

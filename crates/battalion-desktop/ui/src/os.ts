@@ -715,7 +715,7 @@ export const syncApi: import("./sync").SyncApi = {
 export const isDesktopHost = (): boolean => !!(globalThis as { __TAURI__?: unknown }).__TAURI__;
 
 export interface WebEnv {
-  location?: Pick<Location, "protocol" | "host" | "assign">;
+  location?: Pick<Location, "protocol" | "host" | "assign"> & { search?: string };
   auth?: import("./webTransport").WebAuth;
   socket?: (url: string) => import("./webTransport").SocketLike;
   retryMs?: (attempt: number) => number;
@@ -824,7 +824,8 @@ export async function pickOs(env: WebEnv = {}): Promise<Os | null> {
   const loc = env.location ?? globalThis.location;
   const s = await (env.auth ?? createWebAuth()).session();
   if ((s.login || s.setup) && !s.signedIn) {
-    loc.assign(LOGIN_PAGE);
+    // SETUP-1: the setup link (`/?setup=<token>`) keeps its token on the way to the setup screen.
+    loc.assign(s.setup && loc.search ? LOGIN_PAGE + loc.search : LOGIN_PAGE);
     return null;
   }
   return createWebOs(env);

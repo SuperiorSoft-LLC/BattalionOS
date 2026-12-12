@@ -354,7 +354,8 @@ fn burn_dummy(credential: &Credential) {
     }
 }
 
-/// WEB-3: sign-in for a client that may learn nothing about who exists (a browser over the network). `user` is the id as typed.
+/// WEB-3: sign-in for a client that may learn nothing about who exists (a browser over the network). `user` is the name as typed: the
+/// person's chosen sign-in name, or their id when they have none (SETUP-1, [`userreg::find_login`]).
 /// An id that is not valid, an unknown user, a person without a `provider` method, a wrong credential and a person who may not
 /// sign in (a guest while guests are off) all answer the same [`AuthError::Wrong`], and each costs one password verification
 /// (against [`dummy_hash`] when there is nothing real to check). `auto` keeps its own rules (local only, login off). A registry
@@ -366,7 +367,11 @@ pub fn sign_in_uniform(paths: &SystemPaths, providers: &Providers, user: &str, p
         return sign_in(paths, providers, &uid, AUTO, credential, transport);
     }
     let (users, roles) = load(paths)?;
-    let enrolled = UserId::new(user).ok().filter(|uid| users.users.iter().any(|r| r.id == uid.as_str() && r.auth.iter().any(|m| m.provider == provider)) && p.enrolled(paths, uid));
+    // SETUP-1: the typed name is the person's chosen sign-in name, or their id when they have none.
+    let enrolled = userreg::find_login(&users, user)
+        .filter(|r| r.auth.iter().any(|m| m.provider == provider))
+        .and_then(|r| UserId::new(&r.id).ok())
+        .filter(|uid| p.enrolled(paths, uid));
     let Some(uid) = enrolled else {
         burn_dummy(credential);
         return Err(AuthError::Wrong);
@@ -496,7 +501,7 @@ mod tests {
     /// A migrated home (users.json exists) with the owner and `sam`.
     fn migrated(p: &SystemPaths) {
         let mut u = Users::default();
-        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
+        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
         save_users(p, &u).unwrap();
     }
     fn owner() -> UserId {

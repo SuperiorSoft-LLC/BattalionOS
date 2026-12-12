@@ -582,7 +582,7 @@ fn a_page_only_app_runs_as_its_page_and_stops() {
 fn two_users_run_the_same_app_apart() {
     let h = Home::new("two-users");
     let mut reg = battalion_host::userreg::Users::default();
-    reg.users.push(battalion_host::userreg::UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
+    reg.users.push(battalion_host::userreg::UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
     battalion_host::userreg::save_users(&h.paths, &reg).unwrap();
     h.install("app-a", &[], 10_000);
     let sups = Supervisors::new(h.sup());

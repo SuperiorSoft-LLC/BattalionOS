@@ -72,6 +72,7 @@ fn run() -> Result<(), String> {
     if let Some(b) = bundled {
         battalion_host::shell::set_bundled_dir(b.into());
     }
+    let link_paths = paths.clone();
     let booted = start_core(paths);
     // WEB-APPS-1: the carried apps, before the gateway serves (a failure is logged; the others still install).
     booted.shell.ensure_bundled(&booted.shell.signed_in_uid());
@@ -80,6 +81,9 @@ fn run() -> Result<(), String> {
     let gateway = Gateway::start(booted.shell.clone(), settings, login).map_err(|e| format!("the gateway did not start: {e}"))?;
     battalion_host::oslog::line(format!("bos-server: serving http://{} (login {})", gateway.addr(), if login { "on" } else { "off" }));
     eprintln!("bos-server: serving http://{}", gateway.addr());
+    // SETUP-1: while the first-run setup waits, the one-click link to create the account (each start, until it is used).
+    let public_url = std::env::var(battalion_server::firstrun::PUBLIC_URL).ok();
+    battalion_server::firstrun::announce(&link_paths, &gateway.addr().to_string(), public_url.as_deref());
     let _caps = booted.caps;
     gateway.wait();
     Ok(())

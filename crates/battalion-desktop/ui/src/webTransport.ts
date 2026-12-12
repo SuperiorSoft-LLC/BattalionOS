@@ -166,6 +166,8 @@ export function createWebTransport(opts: WebTransportOptions): WebTransport {
 export interface WebSession {
   signedIn: boolean;
   user?: string;
+  /** SETUP-1: what the person is called (their chosen user name). */
+  name?: string;
   role?: string;
   locked?: boolean;
   csrf?: string;
@@ -193,7 +195,8 @@ async function httpCall<T>(f: Fetch, method: "GET" | "POST", path: string, body?
 export interface WebAuth {
   session(): Promise<WebSession>;
   login(user: string, password: string): Promise<WebSession>;
-  setup(token: string, password: string): Promise<void>;
+  /** SETUP-1: the first-run setup with the person's own user name; it signs them straight in (the session's cookie). */
+  setup(token: string, user: string, password: string): Promise<void>;
   logout(): Promise<void>;
   /** The CSRF token of the last session read, for state-changing calls. */
   csrf(): string | undefined;
@@ -205,7 +208,7 @@ export function createWebAuth(f: Fetch = (...a) => fetch(...a)): WebAuth {
   return {
     session: async () => keep(await httpCall<WebSession>(f, "GET", "/v1/session")),
     login: async (user, password) => keep({ signedIn: true, ...(await httpCall<Partial<WebSession>>(f, "POST", "/v1/login", { user, password })) }),
-    setup: async (token, password) => void (await httpCall(f, "POST", "/v1/setup", { token, password })),
+    setup: async (token, user, password) => void keep({ signedIn: true, ...(await httpCall<Partial<WebSession>>(f, "POST", "/v1/setup", { token, user, password })) }),
     // WEB-FIX-10: a WebAuth that has not read the session yet (the shell's own, made after pickOs read it with another) has no
     // CSRF token: read it first, or the server refuses the sign-out (403 csrf) and the person stays signed in.
     logout: async () => {

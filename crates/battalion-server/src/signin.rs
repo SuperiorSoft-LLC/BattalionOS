@@ -9,7 +9,8 @@
 //! - `GET /v1/session`: who this browser is (`signedIn`, `user`, `role`, `locked`, `csrf`), or what it may do (`login`, `setup`,
 //!   `providers`).
 //! - `POST /v1/lock`, `POST /v1/unlock` `{password}`: the session lock; a locked session's calls answer `locked`.
-//! - `POST /v1/setup` `{token, password}`: the first-run setup ([`crate::firstrun`]).
+//! - `POST /v1/setup` `{token, user, password}`: the first-run setup ([`crate::firstrun`]): the person's own user name and
+//!   password; the answer is a session, like `/v1/login` (SETUP-1: no second sign-in).
 //! - `GET /v1/auth/<provider>/start` and `/callback`: a redirect sign-in, dispatched by provider id ([`RedirectSignIn`]). The
 //!   shipped `password` provider has none; a later one (an account service) plugs in without a change here.
 //!
@@ -184,9 +185,18 @@ fn rate_limited(wait_ms: u64) -> Reply {
 
 fn session_value(shared: &Shared, sid: &str, row: &Row, who: &Principal) -> Value {
     json!({
-        "signedIn": true, "user": who.uid.as_str(), "role": who.role, "method": row.method, "locked": row.locked,
+        "signedIn": true, "user": who.uid.as_str(), "name": display_name(shared, who.uid.as_str()), "role": who.role, "method": row.method, "locked": row.locked,
         "csrf": sessions::csrf_of(sid), "idleMs": shared.settings.session_idle_ms, "maxMs": shared.settings.session_max_ms,
     })
+}
+
+/// SETUP-1: what the person is called (their chosen sign-in name after the first-run setup); the id when the registry says nothing.
+fn display_name(shared: &Shared, uid: &str) -> String {
+    battalion_host::userreg::load_users(&shared.shell.core.paths.system())
+        .ok()
+        .and_then(|u| u.users.iter().find(|r| r.id == uid).map(|r| r.login.clone().unwrap_or_else(|| r.name.clone())))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| uid.to_string())
 }
 
 fn user_created(shared: &Shared, uid: &str) -> Option<u64> {
@@ -223,7 +233,7 @@ pub(crate) fn login(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
         return Reply::error("not_available", "login is off on this server: calls need no sign-in here");
     }
     if shared.setup_pending() {
-        return Reply::error("setup", "first set the owner's password with the setup token (POST /v1/setup)");
+        return Reply::error("setup", "this server is not set up yet: open the setup link from the server's log to create your account");
     }
     if shared.redirects.iter().any(|r| r.id() == provider) {
         return Reply::error("bad_request", format!("'{provider}' signs in by redirect: /v1/auth/{provider}/start"));
@@ -320,7 +330,8 @@ pub(crate) fn unlock(req: &Request, body: &Value, ip: &str, shared: &Shared) -> 
         return rate_limited(wait);
     }
     let core = &shared.shell.core;
-    match auth::sign_in_uniform(&core.paths, &core.auth, &s.row.uid, PASSWORD, &password, Transport::Remote) {
+    // The session already names the person: check their own password by id (their sign-in name may differ, SETUP-1).
+    match auth::sign_in(&core.paths, &core.auth, &s.who.uid, PASSWORD, &password, Transport::Remote) {
         Ok(who) if who.uid == s.who.uid => {
             shared.limiter.succeeded(ip, &s.row.uid);
             shared.sessions.set_locked(&s.row.hash, false);
@@ -333,15 +344,16 @@ pub(crate) fn unlock(req: &Request, body: &Value, ip: &str, shared: &Shared) -> 
     }
 }
 
-/// `POST /v1/setup` `{token, password}`.
+/// `POST /v1/setup` `{token, user, password}`: the owner's account gets the person's own user name and password, and the
+/// person is signed in (the answer carries the session and its cookie, as `/v1/login` does).
 pub(crate) fn setup(req: &Request, body: &Value, ip: &str, shared: &Shared) -> Reply {
     let origin = match origin_allowed(req, shared) {
         Ok(o) => o,
         Err(r) => return r,
     };
-    let (token, password) = match (str_arg(body, "token"), str_arg(body, "password")) {
-        (Ok(t), Ok(p)) => (t.to_string(), zeroize::Zeroizing::new(p.to_string())),
-        (Err(r), _) | (_, Err(r)) => return r,
+    let (token, user, password) = match (str_arg(body, "token"), str_arg(body, "user"), str_arg(body, "password")) {
+        (Ok(t), Ok(u), Ok(p)) => (t.to_string(), u.to_string(), zeroize::Zeroizing::new(p.to_string())),
+        (Err(r), _, _) | (_, Err(r), _) | (_, _, Err(r)) => return r,
     };
     // One setup at a time: the token is used once.
     let _one = shared.setup_lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -350,13 +362,26 @@ pub(crate) fn setup(req: &Request, body: &Value, ip: &str, shared: &Shared) -> R
     if let Err(wait) = shared.limiter.check(ip, key, now) {
         return rate_limited(wait);
     }
-    match firstrun::complete(&shared.shell.core.paths, &token, &password) {
+    match firstrun::complete(&shared.shell.core.paths, &token, &user, &password) {
         Ok(()) => {
             shared.limiter.succeeded(ip, key);
             if let Err(e) = shared.add_origin(&origin) {
                 battalion_host::oslog::line(format!("web: the first origin could not be recorded in os.json: {e}"));
             }
-            Reply::json(crate::http::OK, &json!({"ok": true, "value": {"owner": UserId::owner().as_str(), "origin": origin}}))
+            // SETUP-1: signed straight in; no second screen asks for what was just typed.
+            let sys = shared.shell.core.paths.system();
+            let who = battalion_host::userreg::load_users(&sys)
+                .ok()
+                .zip(battalion_host::userreg::load_roles(&sys).ok())
+                .and_then(|(users, roles)| Principal::of(&users, &roles, &UserId::owner(), PASSWORD).ok());
+            match who {
+                Some(who) => open_session(shared, req, &who, PASSWORD, |mut v| {
+                    v["origin"] = json!(origin);
+                    Reply::json(crate::http::OK, &json!({"ok": true, "value": v}))
+                }),
+                // The account is made; only the session failed: the person signs in with what they chose.
+                None => Reply::json(crate::http::OK, &json!({"ok": true, "value": {"signedIn": false, "origin": origin}})),
+            }
         }
         Err(SetupError::NotPending) => Reply::error("not_available", "no first-run setup is waiting"),
         Err(SetupError::WrongToken) => {

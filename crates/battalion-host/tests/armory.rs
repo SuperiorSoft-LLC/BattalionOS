@@ -1195,7 +1195,7 @@ fn an_update_succeeds_while_an_outside_process_runs_from_the_old_version() {
 fn who(role: &str) -> battalion_host::Principal {
     use battalion_host::userreg::{Roles, UserRecord, Users};
     let mut users = Users::default();
-    users.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: role.into(), created: 0, auth: vec![] });
+    users.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: role.into(), created: 0, login: None, auth: vec![] });
     battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("sam").unwrap(), "test").unwrap()
 }
 
@@ -1237,7 +1237,7 @@ fn a_guest_cannot_install_at_all() {
     use battalion_host::userreg::{Roles, UserRecord, Users};
     let mut users = Users::default();
     users.login.guest_enabled = true;
-    users.users.push(UserRecord { id: "g1".into(), name: "G".into(), role: "guest".into(), created: 0, auth: vec![] });
+    users.users.push(UserRecord { id: "g1".into(), name: "G".into(), role: "guest".into(), created: 0, login: None, auth: vec![] });
     let g = battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new("g1").unwrap(), "test").unwrap();
     assert!(matches!(a.install_scoped("demo-one", "stable", &g), Err(ArmoryError::Denied(_))));
 }
@@ -1247,7 +1247,7 @@ fn a_guest_cannot_install_at_all() {
 fn who_as(uid: &str, role: &str) -> battalion_host::Principal {
     use battalion_host::userreg::{Roles, UserRecord, Users};
     let mut users = Users::default();
-    users.users.push(UserRecord { id: uid.into(), name: uid.into(), role: role.into(), created: 0, auth: vec![] });
+    users.users.push(UserRecord { id: uid.into(), name: uid.into(), role: role.into(), created: 0, login: None, auth: vec![] });
     battalion_host::Principal::of(&users, &Roles::default(), &battalion_host::UserId::new(uid).unwrap(), "test").unwrap()
 }
 

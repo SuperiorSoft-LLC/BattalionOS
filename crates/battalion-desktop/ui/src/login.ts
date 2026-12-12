@@ -28,8 +28,10 @@ export interface LoginApi {
   submit(user: string, password: string): Promise<unknown>;
   /** `os_login_guest`: a guest signs in with no password (UR-FIX-1). */
   guest?(): Promise<unknown>;
-  /** WEB-4: the first-run setup: the token the server printed and the owner's new password. */
-  setup?(token: string, password: string): Promise<unknown>;
+  /** SETUP-1: the first-run setup: the token (from the setup link), the person's own user name and password. Signs them in. */
+  setup?(token: string, user: string, password: string): Promise<unknown>;
+  /** SETUP-1: the token the page's setup link carried (`?setup=`), if any. */
+  setupToken?(): string | undefined;
   /** Called once a sign-in or setup worked (the browser goes on to the shell; the desktop window closes itself). */
   done?(): void;
 }
@@ -126,30 +128,63 @@ export async function mountLogin(root: HTMLElement, api: LoginApi): Promise<void
   });
 }
 
-/** WEB-4: the first-run setup form: the token from the server's log and the owner's new password. */
+/** SETUP-1: the token a pasted setup link (or the bare token) holds. */
+export function tokenFromLink(text: string): string {
+  const t = text.trim();
+  const m = /[?&]setup=([^&#\s]+)/.exec(t);
+  return m ? decodeURIComponent(m[1]!) : t;
+}
+
+/**
+ * SETUP-1: the first-run screen, "Create your account": the person's own user name, a password and its confirmation. The setup
+ * token comes from the setup link (`?setup=`) and stays hidden; opened without it, the screen says where the link is and takes
+ * the pasted link instead.
+ */
 function mountSetup(doc: Document, card: HTMLElement, api: LoginApi): void {
-  card.append(el(doc, "h1", { textContent: "Set up BattalionOS" }), el(doc, "p", { className: "sub", textContent: "Enter the setup token the server printed, and choose the owner's password." }));
+  const fromLink = api.setupToken?.() ?? "";
+  card.append(el(doc, "h1", { textContent: "Create your account" }), el(doc, "p", { className: "sub", textContent: "Choose the user name and password you will sign in with." }));
   const form = el(doc, "form");
-  const token = el(doc, "input", { id: "setup-token", type: "text", autocomplete: "off" });
+  const user = el(doc, "input", { id: "setup-user", type: "text", autocomplete: "username" });
   const pw = el(doc, "input", { id: "setup-password", type: "password", autocomplete: "new-password" });
-  const go = el(doc, "button", { type: "submit", textContent: "Finish setup" });
+  const pw2 = el(doc, "input", { id: "setup-confirm", type: "password", autocomplete: "new-password" });
+  const go = el(doc, "button", { type: "submit", textContent: "Create account" });
   const err = el(doc, "p", { className: "err" });
   err.setAttribute("role", "alert");
-  form.append(el(doc, "label", { htmlFor: "setup-token", textContent: "Setup token" }), token, el(doc, "label", { htmlFor: "setup-password", textContent: "Password" }), pw, go, err);
+  const link = el(doc, "input", { id: "setup-link", type: "text", autocomplete: "off" });
+  if (!fromLink) {
+    form.append(
+      el(doc, "p", { className: "sub", id: "setup-where", textContent: "Open this page with the setup link the server printed when it started (in the server's log; with Docker: docker logs <container>), or paste that link here." }),
+      el(doc, "label", { htmlFor: "setup-link", textContent: "Setup link" }),
+      link,
+    );
+  }
+  form.append(
+    el(doc, "label", { htmlFor: "setup-user", textContent: "User name" }), user,
+    el(doc, "label", { htmlFor: "setup-password", textContent: "Password" }), pw,
+    el(doc, "label", { htmlFor: "setup-confirm", textContent: "Confirm password" }), pw2,
+    go, err,
+  );
   card.append(form);
-  token.focus();
+  (fromLink ? user : link).focus();
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (!token.value || !pw.value) return;
-    go.disabled = true;
     err.textContent = "";
+    const token = fromLink || tokenFromLink(link.value);
+    const name = user.value.trim();
+    if (!token) { err.textContent = "Paste the setup link from the server's log."; link.focus(); return; }
+    if (!name) { err.textContent = "Choose a user name."; user.focus(); return; }
+    if (!pw.value) { err.textContent = "Choose a password."; pw.focus(); return; }
+    if (pw.value !== pw2.value) { err.textContent = "The two passwords do not match."; pw2.value = ""; pw2.focus(); return; }
+    go.disabled = true;
     const password = pw.value;
     pw.value = "";
+    pw2.value = "";
     try {
-      await api.setup!(token.value.trim(), password);
+      await api.setup!(token, name, password);
       api.done?.();
     } catch (e) {
       err.textContent = errText(e);
+      pw.focus();
     } finally {
       go.disabled = false;
     }
@@ -174,7 +209,9 @@ export function loginApiFor(): LoginApi {
       return { enabled: s.login !== false, locked: !!s.locked, current: s.user ?? "", users: [], typedUser: true, setup: !!s.setup };
     },
     submit: (user, password) => auth.login(user, password),
-    setup: (token, password) => auth.setup(token, password).then(() => globalThis.location.reload()),
+    // SETUP-1: the setup signs the person in; `done` goes straight on to the desktop.
+    setup: (token, user, password) => auth.setup(token, user, password),
+    setupToken: () => new URLSearchParams(globalThis.location.search).get("setup") ?? undefined,
     done: go,
   };
 }

@@ -44,8 +44,9 @@ docker build -q -f "$hostroot/packaging/server/Dockerfile" -t "$image" "${extra[
 printf 'check-pw-%s\n' "$id" > "$tmp/pw"; chmod 644 "$tmp/pw"
 run() { docker run -d --name "$1" -p "127.0.0.1:$port:8080" -v "$volume:/data" -v "$hosttmp/pw:/run/secrets/owner-pw:ro" \
   -e BOS_OWNER_PASSWORD_FILE=/run/secrets/owner-pw --memory "$mem" --cpus "$cpus" "$image" >/dev/null; }
-run "$name"
 base="http://127.0.0.1:$port"; org="Origin: $base"
+if [ -z "${CHECK_FIRST_RUN_ONLY:-}" ]; then
+run "$name"
 for _ in $(seq 1 60); do curl -fsS "$base/v1/health" >/dev/null 2>&1 && break; sleep 1; done
 
 check "health answers ok" "curl -fsS $base/v1/health | grep -q '\"ok\":true'"
@@ -85,24 +86,35 @@ docker run --rm --entrypoint sh -v "$volume:/data" "$image" -c 'echo 999.0.0 > /
 docker run --name "$name-guard" -v "$volume:/data" -e BOS_OWNER_PASSWORD_FILE=/run/secrets/none "$image" >/dev/null 2>&1 || true
 check "newer home is refused with a message" "docker logs $name-guard 2>&1 | grep -q 'newer than this server'"
 check "refused home exits non-zero" "[ \"\$(docker inspect -f '{{.State.ExitCode}}' $name-guard)\" != 0 ]"
+fi  # CHECK_FIRST_RUN_ONLY
 
-# WEB-FIX-10: docs 4.3, a plain `docker run` (no password file) on a fresh volume: first-run mode, the setup token in the log,
-# login on; the setup sets the owner's password; the same volume restarts normally with no new token.
+# WEB-FIX-10: docs 4.3, a plain `docker run` (no password file) on a fresh volume: first-run mode, login on.
+# SETUP-1: the log carries a one-click setup link (/?setup=<token>); the setup takes the person's OWN user name
+# ($BOS_CHECK_SETUP_USER) and password and signs them straight in; they sign in again by that name, and `owner` is not a way in.
+# The same volume restarts normally with no new link. CHECK_FIRST_RUN_ONLY=1 runs only this part (no password-file container).
 plainrun() { docker run -d --name "$name-plain" -p "127.0.0.1:$port:8080" -v "$plainvol:/data" --memory "$mem" --cpus "$cpus" "$image" >/dev/null; }
 waitup() { for _ in $(seq 1 60); do curl -fsS "$base/v1/health" >/dev/null 2>&1 && return 0; [ "$(docker inspect -f '{{.State.Running}}' "$name-plain")" = true ] || return 1; sleep 1; done; return 1; }
 plainrun
 check "plain docker run on a fresh volume serves" "waitup"
-token="$(docker logs "$name-plain" 2>&1 | sed -n 's/.*Setup token (one use): //p' | head -1 | tr -d '\r')"
-check "plain docker run prints the one-time setup token" "[ -n '$token' ]"
+link="$(docker logs "$name-plain" 2>&1 | grep -o 'http://[^ ]*/?setup=[A-Za-z0-9_-]*' | head -1 | tr -d '\r')"
+token="${link##*setup=}"
+check "plain docker run prints a one-click setup link" "[ -n '$link' ] && [ -n '$token' ]"
+check "the log never names a predefined user" "! docker logs $name-plain 2>&1 | grep -qi \"owner's password\""
 check "first run asks for the setup (login on)" "curl -fsS $base/v1/session | grep -q '\"setup\":true'"
 check "a call before the setup is refused" "! curl -fsS -H '$org' -H 'Content-Type: application/json' -d '{\"cmd\":\"os_login_status\"}' $base/v1/call"
-curl -fsS -H "$org" -H 'Content-Type: application/json' -d "{\"token\":\"$token\",\"password\":\"plain-pw-$id\"}" "$base/v1/setup" > "$tmp/setup" 2>&1 || true
-check "the setup token sets the owner's password" "grep -q '\"ok\":true' '$tmp/setup'"
-check "the owner signs in after the setup" "curl -fsS -H '$org' -H 'Content-Type: application/json' -d '{\"user\":\"owner\",\"password\":\"plain-pw-$id\"}' $base/v1/login | grep -q '\"csrf\"'"
+check "the setup link's page is served" "curl -fsS '$base/?setup=$token' | grep -qi '<html'"
+suser="${BOS_CHECK_SETUP_USER:-anthony-test}"
+curl -fsS -D "$tmp/sh" -H "$org" -H 'Content-Type: application/json' -d "{\"token\":\"$token\",\"user\":\"$suser\",\"password\":\"plain-pw-$id\"}" "$base/v1/setup" > "$tmp/setup" 2>&1 || true
+ssid="$(grep -io 'bos_sid=[^;]*' "$tmp/sh" | head -1)"; scsrf="$(grep -o '"csrf":"[^"]*"' "$tmp/setup" | cut -d'"' -f4)"
+check "the setup creates '$suser' and signs them straight in (cookie + csrf)" "grep -q '\"ok\":true' '$tmp/setup' && [ -n '$ssid' ] && [ -n '$scsrf' ]"
+check "the signed-in setup session makes a call" "curl -fsS -H '$org' -H 'Cookie: $ssid' -H 'X-BOS-CSRF: $scsrf' -H 'Content-Type: application/json' -d '{\"cmd\":\"os_login_status\"}' $base/v1/call | grep -q '\"ok\":true'"
+check "sign out after the setup" "curl -fsS -H '$org' -H 'Cookie: $ssid' -H 'X-BOS-CSRF: $scsrf' -H 'Content-Type: application/json' -d '{}' $base/v1/logout | grep -q '\"ok\":true'"
+check "'$suser' signs in with the name they chose" "curl -fsS -H '$org' -H 'Content-Type: application/json' -d '{\"user\":\"$suser\",\"password\":\"plain-pw-$id\"}' $base/v1/login | grep -q '\"csrf\"'"
+check "'owner' is not required (not a way in)" "! curl -fsS -H '$org' -H 'Content-Type: application/json' -d '{\"user\":\"owner\",\"password\":\"plain-pw-$id\"}' $base/v1/login"
 docker rm -f "$name-plain" >/dev/null
 plainrun
 check "the same volume restarts normally" "waitup"
-check "a restart prints no setup token" "! docker logs $name-plain 2>&1 | grep -q 'Setup token'"
+check "a restart prints no setup link" "! docker logs $name-plain 2>&1 | grep -q '?setup='"
 check "a restart asks for a sign-in, not a setup" "curl -fsS $base/v1/session | grep -q '\"login\":true' && ! curl -fsS $base/v1/session | grep -q '\"setup\":true'"
 docker rm -f "$name-plain" >/dev/null
 

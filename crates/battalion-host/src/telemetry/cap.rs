@@ -90,7 +90,7 @@ mod tests {
         let (_d, p) = home("telcap-roles");
         let mut users = crate::userreg::Users::default();
         for (id, role) in [("ann", "admin"), ("bob", "user"), ("gil", "guest")] {
-            users.users.push(crate::userreg::UserRecord { id: id.into(), name: id.into(), role: role.into(), created: 0, auth: vec![] });
+            users.users.push(crate::userreg::UserRecord { id: id.into(), name: id.into(), role: role.into(), created: 0, login: None, auth: vec![] });
         }
         crate::store::write_json(&p.system().users_json(), &users).unwrap();
         let cap = TelemetryCap::new(p);

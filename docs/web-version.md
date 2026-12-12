@@ -224,9 +224,15 @@ TLS: `http://localhost:<port>` is a secure context in browsers, which is enough 
 ### 3.5 First run with nobody to type a password
 
 "Keep the defaults" and "never `auto` on Remote" meet here. On a fresh volume `bos-server` migrates the home layout, turns
-login on, and writes a one-time setup token to `run/setup-token` and once to its log (`docker logs bos-os`). The first browser
-visit shows "Set the owner's password" and asks for that token. Using it sets the owner's password (the `password` provider),
-records the visiting origin as the first entry of `web.publicOrigins`, and deletes the token. Alternative for scripted setups:
+login on, and writes a one-time setup token to `run/setup-token`. SETUP-1: on every start until it is used, the log carries a
+one-click setup link holding it (`http://<host>:<port>/?setup=<token>`; the address is `BOS_PUBLIC_URL` when set, else the
+listen address). Opening the link shows ONE screen, "Create your account": a user name of the person's choice, a password and
+its confirmation (the token is filled from the link, never typed; opened without it, the screen says where the link is and
+takes it pasted). Submitting gives the OS owner that sign-in name and the password (the `password` provider), records the
+visiting origin as the first entry of `web.publicOrigins`, deletes the token and signs the person straight in. Later sign-ins
+use exactly that name (compared without case); the internal id `owner` is never shown or asked for, and is not a way in once a
+name is chosen (`users.json` `login`). A home set up before SETUP-1 has no `login`, so its owner still signs in as `owner`.
+Alternative for scripted setups:
 `BOS_OWNER_PASSWORD_FILE=/run/secrets/owner` (a Docker secret file, read once, never logged). No default password exists.
 
 ## 4. Docker
@@ -264,18 +270,21 @@ Tag `bos-server:<os version>` (immutable) plus `:dev` for local builds. `HEALTHC
 ```
 docker build -f packaging/server/Dockerfile -t bos-server:dev .
 docker run -d --name bos-web-test -p 127.0.0.1:18080:8080 -v bos-web-home:/data --memory 1g --cpus 1 bos-server:dev
-docker logs bos-web-test        # the one-time setup token
-# open http://localhost:18080 , set the owner password, use the OS
+docker logs bos-web-test        # the one-click setup link (/?setup=...)
+# open the link (here http://localhost:18080/?setup=...), create your account, use the OS
 ```
 
 The image starts `bos-server --first-run` (WEB-FIX-10): on a fresh volume the owner has no password, so the server waits for
-it with login on and prints the one-time setup token once (`bos-server: first run. Setup token (one use): ...`). After the
-setup, and on every later start of the same volume, it starts normally and prints no token. `-e BOS_OWNER_PASSWORD_FILE=...`
+it with login on and prints the setup link (`bos-server: first run. Open this link in a browser to create your account (one
+use): http://localhost:8080/?setup=...`). With `-p <port>:8080` the printed port is the container's: keep the `/?setup=...`
+part, or pass `-e BOS_PUBLIC_URL=http://localhost:<port>`. After the setup, and on every later start of the same volume, it
+starts normally and prints no link. `-e BOS_OWNER_PASSWORD_FILE=...`
 (a Docker secret) sets the password on the first start instead.
 
 `packaging/server/check.sh` (the `tools/fs-service/check.sh` pattern) runs build, start, health, sign-in, one shell call over
 the socket, one app call, the owner's upload and download (byte-equal), stop, and the plain `docker run` above on a fresh
-volume (setup token printed, setup, sign-in, a restart with no token); container names `bos-web-*` (or `BOS_CHECK_NAME`), its
+volume (setup link printed, the setup with a chosen user name signs in, sign out, sign in by that name, `owner` refused, a
+restart with no link; `CHECK_FIRST_RUN_ONLY=1` runs only that part); container names `bos-web-*` (or `BOS_CHECK_NAME`), its
 own volumes, removed at the end. The E2E (WEB-10) drives a real
 browser with Playwright.
 
@@ -323,7 +332,7 @@ Stack-agnostic: nothing in the steps names Kotlin, Rust or the droplet vendor; "
   the wildcard certificate (DNS-01). Without them `appOrigins` falls back to `sandbox` (1.4).
 - An email for ACME (optional with Caddy).
 - Ports 80 and 443 open on the droplet firewall.
-- Nothing else: the owner's password is set in the browser with the setup token (3.5).
+- Nothing else: the person creates their account in the browser from the setup link (3.5).
 
 ### 5.3 Rollback
 

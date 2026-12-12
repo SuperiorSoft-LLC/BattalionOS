@@ -67,6 +67,10 @@ pub struct UserRecord {
     pub name: String,
     pub role: String,
     pub created: u64,
+    /// SETUP-1: the name this person types to sign in, chosen by them (the first-run setup). Unset: they sign in by `id`, as
+    /// before. Set: only this name signs them in (compared without case); the internal `id` is never asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
     #[serde(default)]
     pub auth: Vec<AuthMethod>,
 }
@@ -84,7 +88,7 @@ impl Default for Users {
         Users {
             version: 1,
             login: LoginSettings::default(),
-            users: vec![UserRecord { id: OWNER_ID.to_string(), name: "Owner".to_string(), role: OWNER_ROLE.to_string(), created: 0, auth: vec![] }],
+            users: vec![UserRecord { id: OWNER_ID.to_string(), name: "Owner".to_string(), role: OWNER_ROLE.to_string(), created: 0, login: None, auth: vec![] }],
         }
     }
 }
@@ -132,6 +136,49 @@ pub fn created_ms(v: u64) -> u64 {
 pub fn save_users(paths: &SystemPaths, users: &Users) -> std::io::Result<()> {
     store::write_json(&paths.users_json(), users)
 }
+/// SETUP-1: the longest sign-in name, in characters.
+pub const MAX_LOGIN_CHARS: usize = 64;
+
+/// SETUP-1: the sign-in name `name` would be stored as (trimmed), or why it is refused: not empty, at most
+/// [`MAX_LOGIN_CHARS`] characters, no control characters.
+pub fn login_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("choose a user name".into());
+    }
+    if n.chars().count() > MAX_LOGIN_CHARS {
+        return Err(format!("a user name is at most {MAX_LOGIN_CHARS} characters"));
+    }
+    if n.chars().any(char::is_control) {
+        return Err("a user name cannot hold control characters".into());
+    }
+    Ok(n.to_string())
+}
+
+/// SETUP-1: the record the typed sign-in name `name` names: the one whose `login` it is (without case), else the one whose
+/// `id` it is when that record has no `login` of its own. `None`: no one.
+pub fn find_login<'a>(users: &'a Users, name: &str) -> Option<&'a UserRecord> {
+    let n = name.trim();
+    if n.is_empty() {
+        return None;
+    }
+    let by_login = |u: &&UserRecord| u.login.as_deref().is_some_and(|l| l.trim().to_lowercase() == n.to_lowercase());
+    users.users.iter().find(by_login).or_else(|| users.users.iter().find(|u| u.login.is_none() && u.id == n.to_lowercase()))
+}
+
+/// SETUP-1: give `uid` the sign-in name `name` (also its display name). Refused when another person already answers to it
+/// (their `login`, or their `id` while they have none).
+pub fn set_login(users: &mut Users, uid: &str, name: &str) -> Result<(), String> {
+    let n = login_name(name)?;
+    if find_login(users, &n).is_some_and(|u| u.id != uid) {
+        return Err("that user name is taken".into());
+    }
+    let rec = users.users.iter_mut().find(|u| u.id == uid).ok_or_else(|| format!("no user '{uid}'"))?;
+    rec.login = Some(n.clone());
+    rec.name = n;
+    Ok(())
+}
+
 pub fn load_roles(paths: &SystemPaths) -> std::io::Result<Roles> {
     Ok(store::read_json::<Roles>(&paths.roles_json())?.unwrap_or_default())
 }
@@ -148,6 +195,24 @@ mod tests {
         (d, p)
     }
     #[test]
+    fn a_chosen_login_name_signs_in_alone_and_ids_without_one_still_do() {
+        let mut u = Users::default();
+        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
+        assert_eq!(find_login(&u, "owner").map(|r| r.id.as_str()), Some("owner"), "an existing home: the owner signs in as before");
+        set_login(&mut u, "owner", "  Anthony-Test ").unwrap();
+        assert_eq!(u.users[0].login.as_deref(), Some("Anthony-Test"));
+        assert_eq!(u.users[0].name, "Anthony-Test");
+        assert_eq!(find_login(&u, "anthony-test").map(|r| r.id.as_str()), Some("owner"), "compared without case");
+        assert!(find_login(&u, "owner").is_none(), "the internal id no longer signs the owner in");
+        assert_eq!(find_login(&u, "sam").map(|r| r.id.as_str()), Some("sam"));
+        assert_eq!(set_login(&mut u, "owner", "SAM"), Err("that user name is taken".into()));
+        assert!(set_login(&mut u, "owner", "   ").is_err());
+        assert!(set_login(&mut u, "owner", &"x".repeat(MAX_LOGIN_CHARS + 1)).is_err());
+        assert!(set_login(&mut u, "owner", "a\nb").is_err());
+        let json = serde_json::to_string(&Users::default()).unwrap();
+        assert!(!json.contains("\"login\":null"), "an unset login is not written: {json}");
+    }
+    #[test]
     fn missing_files_give_one_owner_and_no_write() {
         let (_d, p) = home("missing");
         let u = load_users(&p).unwrap();
@@ -160,7 +225,7 @@ mod tests {
     fn users_round_trip_and_leave_no_temp() {
         let (_d, p) = home("rt");
         let mut u = Users::default();
-        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 5, auth: vec![AuthMethod { provider: "password".into(), reference: "k".into() }] });
+        u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 5, login: None, auth: vec![AuthMethod { provider: "password".into(), reference: "k".into() }] });
         save_users(&p, &u).unwrap();
         assert_eq!(load_users(&p).unwrap(), u);
         let names: Vec<_> = std::fs::read_dir(p.etc()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();

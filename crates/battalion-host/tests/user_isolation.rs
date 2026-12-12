@@ -23,7 +23,7 @@ fn two_user_home(d: &common::TestDir) -> Paths {
     // The owner's Files root is a test folder, never the real home folder (WEB-FIX-13: the shared helper).
     common::test_home::pin_files_root(&p.os_json(), &d.join("owner-files"));
     let mut u = Users::default();
-    u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, auth: vec![] });
+    u.users.push(UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
     save_users(&p, &u).unwrap();
     install(&p);
     p

@@ -200,11 +200,14 @@ fn closes_within(ws: &mut Ws, wait: Duration) -> bool {
 }
 
 #[test]
-fn the_first_run_token_sets_the_owners_password_once_and_the_owner_signs_in_with_it() {
+fn the_first_run_creates_the_persons_own_account_signs_them_in_and_they_sign_in_by_that_name() {
     let d = tempfile::tempdir().unwrap();
     let paths = home(d.path());
     assert_eq!(firstrun::prepare(&paths, true, None, 32).unwrap(), FirstRun::TokenWritten);
     let token = std::fs::read_to_string(firstrun::token_file(&paths)).unwrap();
+    // SETUP-1: the token reaches the person inside a one-click link (a wildcard listen address shown as localhost).
+    assert_eq!(firstrun::setup_link(&paths, "0.0.0.0:8080", None), Some(format!("http://localhost:8080/?setup={}", token.trim())));
+    assert_eq!(firstrun::setup_link(&paths, "0.0.0.0:8080", Some("http://box.lan:8814/")), Some(format!("http://box.lan:8814/?setup={}", token.trim())));
     let gw = Gateway::start(shell_on(&paths), loopback(), false).unwrap();
     let addr = gw.addr();
 
@@ -214,31 +217,55 @@ fn the_first_run_token_sets_the_owners_password_once_and_the_owner_signs_in_with
     assert_eq!(send(addr, "POST", "/v1/call", &[origin(addr)], Some(&json!({"cmd": "os_login_status"}))).code(), Some("sign_in"));
     assert_eq!(login(addr, "owner", OWNER_PW).code(), Some("setup"));
 
-    let setup = |tok: &str, pw: &str, o: (&'static str, String)| send(addr, "POST", "/v1/setup", &[o], Some(&json!({"token": tok, "password": pw})));
-    // Another origin, a wrong token, a password too short: refused, the token kept.
-    assert_eq!(setup(&token, OWNER_PW, ("Origin", "http://evil.example".into())).code(), Some("origin"));
-    assert_eq!(setup("not-the-token", OWNER_PW, origin(addr)).code(), Some("denied"));
-    assert_eq!(setup(&token, "short", origin(addr)).code(), Some("bad_args"));
+    let setup = |tok: &str, user: &str, pw: &str, o: (&'static str, String)| send(addr, "POST", "/v1/setup", &[o], Some(&json!({"token": tok, "user": user, "password": pw})));
+    // Another origin, a wrong token, no user name, a blank one, a password too short: refused, the token kept.
+    assert_eq!(setup(&token, "anthony-test", OWNER_PW, ("Origin", "http://evil.example".into())).code(), Some("origin"));
+    assert_eq!(setup("not-the-token", "anthony-test", OWNER_PW, origin(addr)).code(), Some("denied"));
+    assert_eq!(send(addr, "POST", "/v1/setup", &[origin(addr)], Some(&json!({"token": token, "password": OWNER_PW}))).code(), Some("bad_args"));
+    assert_eq!(setup(&token, "   ", OWNER_PW, origin(addr)).code(), Some("bad_args"));
+    assert_eq!(setup(&token, "anthony-test", "short", origin(addr)).code(), Some("bad_args"));
     assert!(firstrun::pending(&paths));
-    let a = setup(&token, OWNER_PW, origin(addr));
+    let a = setup(&token, "Anthony-Test", OWNER_PW, origin(addr));
     assert_eq!(a.status, 200, "{}", a.raw);
     assert!(!firstrun::token_file(&paths).exists(), "the token is deleted");
     let web = &battalion_host::store::read_json::<Value>(&paths.os_json()).unwrap().unwrap()["web"];
     assert_eq!(web["publicOrigins"], json!([format!("http://{addr}")]), "the setup's origin is the first public origin");
+    // Signed straight in: the setup's answer is a session, named as the person chose.
+    assert_eq!((a.body["value"]["signedIn"].as_bool(), a.body["value"]["name"].as_str()), (Some(true), Some("Anthony-Test")), "{}", a.raw);
+    let first = Browser { sid: a.cookie().expect("the setup signs the person in"), csrf: a.body["value"]["csrf"].as_str().unwrap().into() };
+    let c = call(addr, &first, "os_login_status");
+    assert_eq!(c.status, 200, "{}", c.raw);
     // Single use.
-    assert_eq!(setup(&token, "another-password", origin(addr)).code(), Some("not_available"));
+    assert_eq!(setup(&token, "someone-else", "another-password", origin(addr)).code(), Some("not_available"));
 
-    // The owner signs in with the password the token set; login is on now.
+    // Sign out, then sign in with exactly the chosen name (any case) and password; the hidden id does not sign in.
+    assert_eq!(send(addr, "POST", "/v1/logout", &first.headers(addr), Some(&json!({}))).status, 200);
     assert!(battalion_host::userreg::load_users(&paths.system()).unwrap().login.enabled);
-    let a = login(addr, "owner", OWNER_PW);
+    assert_eq!(login(addr, "owner", OWNER_PW).code(), Some("sign_in_failed"), "the internal id is not a way in");
+    let a = login(addr, "anthony-test", OWNER_PW);
     assert_eq!(a.status, 200, "{}", a.raw);
+    assert_eq!(a.body["value"]["name"].as_str(), Some("Anthony-Test"));
     let cookie = a.header("Set-Cookie").unwrap();
     assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Path=/"), "{cookie}");
     assert!(!cookie.contains("Domain"), "host-only: {cookie}");
     assert!(!cookie.contains("Secure"), "a loopback host is a secure context without it: {cookie}");
     let b = Browser { sid: a.cookie().unwrap(), csrf: a.body["value"]["csrf"].as_str().unwrap().into() };
     let c = call(addr, &b, "os_login_status");
-    assert_eq!((c.status, c.body["value"]["user"].as_str()), (200, Some("owner")), "{}", c.raw);
+    assert_eq!((c.status, c.body["value"]["user"].as_str()), (200, Some("owner")), "the account is the OS owner: {}", c.raw);
+    // The session lock still takes the person's own password.
+    assert_eq!(send(addr, "POST", "/v1/lock", &b.headers(addr), Some(&json!({}))).status, 200);
+    assert_eq!(send(addr, "POST", "/v1/unlock", &b.headers(addr), Some(&json!({"password": OWNER_PW}))).status, 200);
+}
+
+#[test]
+fn an_already_set_up_home_still_signs_its_owner_in_as_owner() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = login_on_home(d.path());
+    let gw = Gateway::start(shell_on(&paths), loopback(), true).unwrap();
+    let addr = gw.addr();
+    let a = login(addr, "owner", OWNER_PW);
+    assert_eq!(a.status, 200, "{}", a.raw);
+    assert_eq!(a.body["value"]["name"].as_str(), Some("Owner"));
 }
 
 #[test]
