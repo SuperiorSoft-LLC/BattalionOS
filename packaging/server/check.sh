@@ -111,7 +111,7 @@ docker rm -f "$name-plain" >/dev/null
 # GET /v1/health of that server once a second for the whole run.
 if [ -n "${CHECK_LOAD:-}" ]; then
   dur="${BOS_CHECK_LOAD_DURATION:-30s}"; users="${BOS_CHECK_LOAD_USERS:-5}"; limage="$image-load"
-  check "default image has no load driver" "docker run --rm --entrypoint /usr/local/bin/bos-server $image load --users 1 --duration 1s 2>&1 | grep -q 'no load driver'"
+  check "default image has no load driver" "{ docker run --rm --entrypoint /usr/local/bin/bos-server $image load --users 1 --duration 1s 2>&1 || true; } | grep -q 'no load driver'"
   docker build -q -f "$hostroot/packaging/server/Dockerfile" --target load -t "$limage" "${extra[@]}" "$hostroot" >/dev/null && ok "build --target load" || { bad "build --target load"; exit 1; }
   docker run -d --name "$name-load" -p "127.0.0.1:$port:8080" --memory "$mem" --cpus "$cpus" "$limage" >/dev/null
   for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$name-load")" = healthy ] && break; sleep 2; done
