@@ -17,7 +17,9 @@ param(
     [string]$Catalog,
     [switch]$TestBuild,
     # OS-MODULES-1: the wasm module runtime (release-os.ps1 -Wasm); -Bundled may then carry the signed modules (build-modules.ps1).
-    [switch]$Wasm
+    [switch]$Wasm,
+    # UNIFY-8: the other OS builds' latest.json entries (release-os.ps1 -Platforms, latest-feed.ps1); every suite's MSI run gets the same file.
+    [string]$Platforms
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -43,6 +45,7 @@ foreach ($s in $suites) {
     if ($Bundled) { $relArgs.Bundled = $Bundled }
     if ($TestBuild) { $relArgs.TestBuild = $true }
     if ($Wasm) { $relArgs.Wasm = $true }
+    if ($Platforms) { $relArgs.Platforms = $Platforms }
     & (Join-Path $here 'release-os.ps1') @relArgs
     $name = "BattalionOS_${Version}_$($s.id)_x64.msi"
     Copy-Item (Join-Path $work $legacy) (Join-Path $OutDir $name) -Force

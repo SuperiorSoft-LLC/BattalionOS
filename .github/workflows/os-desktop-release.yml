@@ -53,6 +53,10 @@ on:
         description: 'OS-MODULES-1 (with wasm): run id of a finished os-modules workflow run; its signed modules are embedded, not rebuilt'
         required: false
         default: ''
+      platforms_run:
+        description: 'UNIFY-8: run id of a finished os-macos / os-linux workflow run (same version); its signed updater bundles join the release and latest.json (darwin-universal / linux-x86_64). Several runs: comma-separated.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -107,6 +111,7 @@ jobs:
       IN_DRY_RUN: ${{ inputs.dry_run }}
       IN_WASM: ${{ inputs.wasm }}
       IN_MODULES_RUN: ${{ inputs.modules_run }}
+      IN_PLATFORMS_RUN: ${{ inputs.platforms_run }}
     steps:
       - uses: actions/checkout@v4
       - name: Version and notes from the tag or the inputs
@@ -176,6 +181,31 @@ jobs:
         with:
           name: os-modules-sha256-desktop
           path: ${{ runner.temp }}/bundled/modules.sha256
+      # UNIFY-8: the macOS and Linux builds (workflows os-macos, os-linux) are separate runs; their artifacts os-platform-* (the files plus an
+      # entry.json each) are fetched here, and their signed updater bundles get a platforms.<key> entry in latest.json (latest-feed.ps1). A
+      # build with no entry.json (no updater key) adds its files but no key. None given = a Windows-only feed, as before.
+      - name: Fetch the other platforms' builds (platforms_run)
+        if: ${{ inputs.platforms_run != '' }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'platforms'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          foreach ($id in ($env:IN_PLATFORMS_RUN -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+            if ($id -notmatch '^\d+$') { throw "platforms_run '$id' is not a run id" }
+            gh run download $id --repo $env:GITHUB_REPOSITORY --pattern 'os-platform-*' --dir $dir
+            if ($LASTEXITCODE) { throw "could not download the os-platform-* artifacts of run $id" }
+          }
+          $v = '${{ steps.ver.outputs.version }}'
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$v/"
+          $plat = [ordered]@{}
+          foreach ($f in Get-ChildItem $dir -Recurse -Filter 'entry.json') {
+            $e = Get-Content $f.FullName -Raw | ConvertFrom-Json
+            if (-not (Test-Path (Join-Path $f.DirectoryName $e.file))) { throw "$($f.FullName) names $($e.file), which is not in the artifact" }
+            if ($e.file -notlike "*_${v}_*") { throw "$($e.file) is not a build of version $v" }
+            $plat[$e.key] = [ordered]@{ signature = [string]$e.signature; url = $base + $e.file }
+          }
+          $plat | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $env:RUNNER_TEMP 'platforms.json') -Encoding utf8
+          "platform entries: $(@($plat.Keys) -join ', ')"
       # BOS-P0-2: each MSI build is packaging/release-os.ps1, which installs the UI's packages (SVC-APP-1: apps/services left
       # this repository, so the UI no longer needs its packages). No separate step here.
       - name: Build and sign one MSI per suite, write latest.json (packaging/release-suites.ps1)
@@ -191,6 +221,7 @@ jobs:
           try {
             $notes = ([string](Get-Content (Join-Path $env:RUNNER_TEMP 'notes.txt') -Raw)).Trim()
             $wasm = @{}; if ($env:IN_WASM -eq 'true') { $wasm.Wasm = $true }
+            $pf = Join-Path $env:RUNNER_TEMP 'platforms.json'; if (Test-Path $pf) { $wasm.Platforms = $pf }   # UNIFY-8
             & ./packaging/release-suites.ps1 -Version '${{ steps.ver.outputs.version }}' -OutDir (Join-Path $env:RUNNER_TEMP 'out') -Notes $notes -Bundled (Join-Path $env:RUNNER_TEMP 'bundled') @wasm
           } finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
       # SUITES-1 dry run: show the first-run.json inside each MSI (admin extract), keep the MSIs as a workflow artifact.
@@ -228,6 +259,8 @@ jobs:
           $files = @(Get-ChildItem $out -File | Where-Object { $_.Name -like '*.msi' -or $_.Name -like '*.msi.sig' -or $_.Name -eq 'latest.json' -or $_.Name -like '*.wasm' -or $_.Name -like '*.wasm.minisig' } | ForEach-Object FullName)
           # BOS-NIGHTLY-CHANNEL-1: a pre-release keeps the tag v<version> and the asset name latest.json (the prerelease channel
           # finds it in the release list) and is never latest, so the stable feed above is untouched.
+          # UNIFY-8: the macOS and Linux files (dmg, app.tar.gz, AppImage, deb and their .sig) ride the same release.
+          $files += @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'platforms') -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'entry.json' } | ForEach-Object FullName)
           $mark = @(if ($env:IN_PRERELEASE -eq 'true') { '--prerelease'; '--latest=false' } else { '--latest' })
           gh release create "v$v" @files --target $env:GITHUB_SHA --title "BattalionOS $v" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.txt') @mark
           if ($LASTEXITCODE) { throw 'gh release create failed' }
