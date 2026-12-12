@@ -1662,7 +1662,7 @@ fn shell_path(api: &ShellApi, ctx: &ShellCtx, path: Option<String>, what: super:
 }
 
 /// SEC-ARMORY-PATH: the one path rule of every command that reads a path the caller names (`os_install_from_folder`,
-/// `os_local_repo_link`, `os_armory_install_from_folder`). On this device it is the device's own path. Over the network it is
+/// `os_local_repo_link`, `os_armory_install_from_folder`, `os_armory_local_repo_link`). On this device it is the device's own path. Over the network it is
 /// a path in the caller's own Files, resolved and checked there before anything reads it (one that leaves the root, or names
 /// the server's own folders, is refused by the Files rules). Answers (the path to act on, the path to give back).
 fn caller_path(api: &ShellApi, ctx: &ShellCtx, path: String) -> Result<(String, String), String> {
@@ -1841,7 +1841,8 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
         c::LOCAL_REPO_ADD => local_repo_add(api, need(args, "name", cmd)?),
         c::LOCAL_REPO_RENAME => local_repo_rename(api, need(args, "name", cmd)?, need(args, "newName", cmd)?),
         c::LOCAL_REPO_REMOVE => local_repo_remove(api, need(args, "name", cmd)?),
-        c::LOCAL_REPO_LINK => api.local_repo_link(need(args, "name", cmd)?, need(args, "path", cmd)?),
+        // SEC-ARMORY-PATH: the same path rule again; the Armory reads the folder only once it is the caller's own.
+        c::LOCAL_REPO_LINK => api.local_repo_link(need(args, "name", cmd)?, caller_path(api, ctx, need(args, "path", cmd)?)?.0),
         // The OS's own update: the host's updater (the desktop's MSI updater, Android's); a host without one refuses.
         c::OS_STATE | c::OS_CHECK | c::OS_SET_CHANNEL | c::OS_INSTALL => api.hooks().os_update_call(cmd, args),
         // "Open" on an app's page: the shell opens it as from its icon (the `--open` hand-off, BOS-19).

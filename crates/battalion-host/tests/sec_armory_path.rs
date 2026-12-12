@@ -19,6 +19,7 @@ use std::sync::Arc;
 /// The Armory page app: holds `armory.manage`, signed by the OS key.
 const ARMORY: &str = "sec-armory-probe";
 const INSTALL: &str = "os_armory_install_from_folder";
+const LINK: &str = "os_armory_local_repo_link";
 
 struct Kind(HostKind);
 
@@ -127,6 +128,40 @@ fn remote_armory_install_takes_only_a_path_in_the_callers_files_and_desktop_loca
     let r = armory_install(&desktop, &local, &server_path).unwrap();
     assert_eq!(r["confirm"], json!("unsigned"), "{r}");
     assert_eq!(r["path"], json!(server_path), "{r}");
+}
+
+#[test]
+fn remote_armory_repo_link_takes_only_a_path_in_the_callers_files_and_desktop_local_is_unchanged() {
+    let t = common::TestDir::new("bos-sec-armory-repo-link");
+    let paths = home(&t);
+    let os = DeviceKey::generate().unwrap();
+    let api = shell(&t, &paths, &os, Box::new(battalion_host::shell::NoHooks));
+    let sam = Principal { uid: UserId::new("sam").unwrap(), role: "admin".into(), rights: vec!["os.apps.install".into(), "os.trust".into()], method: "password".into() };
+    let remote = ShellCtx { principal: sam.clone(), label: access::MAIN.into(), transport: Transport::Remote };
+    let link = |api: &ShellApi, ctx: &ShellCtx, name: &str, path: &str| api.call(ctx, "os_frame_armory", json!({"id": ARMORY, "cmd": LINK, "args": {"name": name, "path": path}}));
+
+    // A server folder outside sam's Files, and one inside.
+    let outside = t.path().join("server-only/repo");
+    std::fs::create_dir_all(&outside).unwrap();
+    let files = battalion_host::paths::UserPaths::new(paths.system(), sam.uid.clone()).files_dir();
+    std::fs::create_dir_all(files.join("repo")).unwrap();
+    let server_path = outside.to_string_lossy().into_owned();
+
+    // Refused by the Files rules before the Armory reads anything: the error never comes from the repo link itself.
+    for bad in [server_path.as_str(), "../../server-only/repo", "..", paths.root().to_string_lossy().as_ref()] {
+        let e = link(&api, &remote, "r1", bad).expect_err(bad);
+        assert!(e.message.contains("[") && !e.message.contains("catalog"), "{bad}: refused by the Files rules, not read: {e:?}");
+        assert!(!e.message.contains(&server_path), "{bad}: no server path echoed: {e:?}");
+    }
+    // Inside sam's Files: past the path rule (the Armory then judges the folder, which has no catalog.json).
+    let e = link(&api, &remote, "r1", "repo").unwrap_err();
+    assert!(!e.message.contains("outside") && !e.message.contains("path_outside"), "{e:?}");
+
+    // On this device the path is the device's own, as before: the same error as for a bad folder, never a path refusal.
+    let desktop = shell(&t, &paths, &os, Box::new(Kind(HostKind::Desktop)));
+    let local = ShellCtx { principal: Principal::owner(), label: access::MAIN.into(), transport: Transport::Local };
+    let le = link(&desktop, &local, "r1", &server_path).map(|v| v.to_string()).unwrap_or_else(|e| e.message);
+    assert!(!le.contains("path_outside"), "{le}");
 }
 
 #[test]
