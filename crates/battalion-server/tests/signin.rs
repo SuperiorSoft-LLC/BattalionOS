@@ -54,9 +54,14 @@ fn home(d: &std::path::Path) -> Paths {
     paths
 }
 
-/// A home with login on: the owner and `sam` (role user) with passwords.
+/// A home with login on: the owner and `sam` (role user) with passwords. The owner's Files root is pinned inside the temp dir
+/// (`fs.root`, as tests/files.rs does): unpinned, it is `<USERPROFILE>/BattalionOS Files`, the real one, and an upload there
+/// outlives the test (WEB-FIX-12: the first run's a.txt made every later run's upload `exists`).
 fn login_on_home(d: &std::path::Path) -> Paths {
     let paths = home(d);
+    let mut doc: Value = battalion_host::store::read_json(&paths.os_json()).unwrap().unwrap_or_else(|| json!({}));
+    doc["fs"] = json!({"root": d.join("owner-files").to_string_lossy()});
+    battalion_host::store::write_json(&paths.os_json(), &doc).unwrap();
     let ps = Providers::shipped();
     battalion_host::usermgmt::add(&paths, "sam", "Sam", "user", 7).unwrap();
     auth::enroll(&paths, &ps, &UserId::owner(), PASSWORD, &Credential::secret(OWNER_PW)).unwrap();
