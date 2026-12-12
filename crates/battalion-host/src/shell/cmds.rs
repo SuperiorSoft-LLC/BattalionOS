@@ -602,7 +602,7 @@ impl ShellApi {
             super::access::set_shell_locked(false);
             return Err(e);
         }
-        self.emit(super::events::LOGIN_CHANGED, json!({ "locked": true }));
+        self.emit_user(&self.signed_in_uid(), super::events::LOGIN_CHANGED, json!({ "locked": true }));
         Ok(())
     }
 
@@ -638,7 +638,7 @@ impl ShellApi {
         }
         self.keystore_changed(&uid);
         crate::oslog::line(format!("login: '{}' signed in", uid.as_str()));
-        self.emit(super::events::LOGIN_CHANGED, json!({ "user": uid.as_str(), "locked": false }));
+        self.emit_user(uid.as_str(), super::events::LOGIN_CHANGED, json!({ "user": uid.as_str(), "locked": false }));
         self.hooks().login_done();
         json!({ "user": uid.as_str() })
     }
