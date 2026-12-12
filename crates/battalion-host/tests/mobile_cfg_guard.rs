@@ -39,3 +39,34 @@ fn no_target_os_android_outside_jni_files() {
     }
     assert!(bad.is_empty(), "use bos_mobile instead of target_os android at: {bad:?}");
 }
+
+/// The `tauri-plugin-*` names in a Cargo.toml's phone section (`cfg(any(target_os = "android", target_os = "ios"))`).
+fn phone_plugins(toml: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(toml).unwrap();
+    let mut out = Vec::new();
+    let mut in_phone = false;
+    for l in text.lines().map(str::trim) {
+        if l.starts_with('[') {
+            in_phone = l.starts_with("[target.") && l.contains("ios") && l.contains("dependencies");
+            continue;
+        }
+        if in_phone && l.starts_with("tauri-plugin-") {
+            out.push(l.split(['=', ' ']).next().unwrap().to_string());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// ANDROID-FIX-1: tauri-build wires a plugin's Android library only for the APP crate's direct deps, so every Tauri add-on the
+/// desktop crate registers on a phone must also be a phone dep of battalion-android (else the APK dies at launch with
+/// ClassNotFoundException on the plugin's Kotlin class).
+#[test]
+fn phone_plugins_are_direct_deps_of_the_android_app() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let desk = phone_plugins(&crates.join("battalion-desktop/Cargo.toml"));
+    let app = phone_plugins(&crates.join("battalion-android/Cargo.toml"));
+    assert!(!desk.is_empty(), "battalion-desktop/Cargo.toml: no phone tauri-plugin-* found (the guard's parser is stale)");
+    let missing: Vec<&String> = desk.iter().filter(|p| !app.contains(p)).collect();
+    assert!(missing.is_empty(), "battalion-android/Cargo.toml must list these phone plugins directly (tauri-build wires only direct deps): {missing:?}");
+}

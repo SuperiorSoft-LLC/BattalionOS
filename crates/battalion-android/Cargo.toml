@@ -21,6 +21,14 @@ serde_json.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
+# ANDROID-FIX-1: the Tauri add-ons battalion-desktop registers on a phone (boot.rs `native_steps`) are direct deps of the app
+# crate too. tauri-build wires a plugin's Android library (tauri.settings.gradle) only from DEP_*_ANDROID_LIBRARY_PATH, which cargo
+# hands to the build script of a crate that depends on the plugin directly; without these the APK has the Rust half and not the
+# Kotlin class (ClassNotFoundException app.tauri.dialog.DialogPlugin at launch). mobile_cfg_guard keeps the two lists equal.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+
 [features]
 default = ["pq-tls"]
 # PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
