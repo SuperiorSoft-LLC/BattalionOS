@@ -10,6 +10,10 @@
 //
 //   BOS_URL=http://127.0.0.1:8819 BOS_USER=owner BOS_PASSWORD_FILE=<file> node packaging/server/parity.spec.mjs [--shots <dir>]
 //
+// The desktop side (FILL-1): BOS_CDP=http://127.0.0.1:<port> runs the same checks in a running desktop build's own webview (started
+// with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port> on a sandbox BATTALION_HOME, its apps installed); no
+// sign-in, the shots are <app>-desktop-*.png, and the OS bar is the native window's, so it keeps its buttons there.
+//
 // Needs the `playwright` package (resolved from NODE_PATH or a global install) and its Chromium. Prints one PASS/FAIL line per
 // check; exits 1 when any check fails. Never point it at a server someone uses: it opens and closes windows on that desk.
 import { createRequire } from "node:module";
@@ -39,9 +43,11 @@ const loadPlaywright = () => {
 
 const base = process.env.BOS_URL ?? "http://127.0.0.1:8819";
 const user = process.env.BOS_USER ?? "owner";
+const cdp = process.env.BOS_CDP ?? null;
+const PLATFORM = cdp ? "desktop" : "browser";
 const pwFile = process.env.BOS_PASSWORD_FILE;
-if (!pwFile) throw new Error("set BOS_PASSWORD_FILE (the owner's password, first line)");
-const password = readFileSync(pwFile, "utf8").split(/\r?\n/)[0];
+if (!pwFile && !cdp) throw new Error("set BOS_PASSWORD_FILE (the owner's password, first line)");
+const password = pwFile ? readFileSync(pwFile, "utf8").split(/\r?\n/)[0] : "";
 const shotsAt = process.argv.indexOf("--shots");
 const shots = shotsAt > 0 ? process.argv[shotsAt + 1] : null;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -72,18 +78,24 @@ const expect = (ok, what) => {
 };
 
 const { chromium } = loadPlaywright();
-const browser = await chromium.launch();
-const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
-const page = await context.newPage();
+const browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch();
+const context = cdp ? browser.contexts()[0] : await browser.newContext({ viewport: { width: 1600, height: 900 } });
+const page = cdp ? context.pages().find((p) => !p.url().startsWith("devtools:") && !p.url().includes("bos-app=")) : await context.newPage();
+if (!page) throw new Error(`no shell page at ${cdp}`);
 const shot = async (name) => shots && (await page.screenshot({ path: path.join(shots, `${name}.png`) }));
 let APP = APPS[0];
-const appShot = (state) => shot(`${slug(APP)}-browser-${state}`);
+const appShot = (state) => shot(`${slug(APP)}-${PLATFORM}-${state}`);
 
 try {
-  const r = await context.request.post(`${base}/v1/login`, { data: { user, password }, headers: { Origin: base } });
-  expect(r.ok(), `sign-in answered ${r.status()}`);
-  await page.goto(`${base}/`);
+  if (!cdp) {
+    const r = await context.request.post(`${base}/v1/login`, { data: { user, password }, headers: { Origin: base } });
+    expect(r.ok(), `sign-in answered ${r.status()}`);
+    await page.goto(`${base}/`);
+  } else {
+    await page.reload();
+  }
   await page.getByRole("group", { name: "Desktop" }).waitFor({ timeout: 30000 });
+  const pageW = await page.evaluate(() => innerWidth);
 
   const frame = () => page.locator(`[data-float] [data-testid="bos-window-frame"][aria-label="${APP}"]`);
   const floatBox = () => page.locator(`[data-float]:has([data-testid="bos-window-frame"][aria-label="${APP}"])`);
@@ -91,12 +103,14 @@ try {
   const btn = (label) => frame().locator(`[data-win-part="controls"] [data-win-btn="${label}"]`);
   const box = async () => (await floatBox().boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
 
-  await check("the OS bar has no dead window buttons in a tab", async () => {
-    const bar = page.getByTestId("os-title-bar");
-    await bar.waitFor();
-    for (const b of ["Minimize", "Maximize", "Close"]) expect((await bar.getByRole("button", { name: b }).count()) === 0, `the OS bar still shows ${b}`);
-    expect((await page.locator("[data-resize]").count()) === 0, "the page still draws OS window resize edges");
-  });
+  if (!cdp) {
+    await check("the OS bar has no dead window buttons in a tab", async () => {
+      const bar = page.getByTestId("os-title-bar");
+      await bar.waitFor();
+      for (const b of ["Minimize", "Maximize", "Close"]) expect((await bar.getByRole("button", { name: b }).count()) === 0, `the OS bar still shows ${b}`);
+      expect((await page.locator("[data-resize]").count()) === 0, "the page still draws OS window resize edges");
+    });
+  }
 
   for (const name of APPS) {
     APP = name;
@@ -106,7 +120,7 @@ try {
       await page.getByRole("menu", { name: "Start" }).getByRole("menuitem", { name: APP, exact: true }).last().click();
       await frame().waitFor({ timeout: 30000 });
       const b = await box();
-      expect(b.width > 200 && b.width < 1600, `its window is ${b.width}px wide (the page is 1600)`);
+      expect(b.width > 200 && b.width < pageW, `its window is ${b.width}px wide (the page is ${pageW})`);
       for (const c of ["minimize", "maximize", "close"]) expect((await btn(c).count()) === 1, `no ${c} button`);
     });
     // The app's page is in its window (the frame loads in the float's slot), not only an empty box.
@@ -162,16 +176,19 @@ try {
       expect(Math.abs(a.x - b.x - 50) < 4 && Math.abs(a.y - b.y - 40) < 4, `moved by ${a.x - b.x},${a.y - b.y}`);
     });
 
-    await check(`${APP}: resize from the right edge`, async () => {
+    await check(`${APP}: resize from an edge`, async () => {
+      // The right edge, or the left one when a window wider than the page runs past its right side (a small desktop window).
       const b = await box();
-      const e = await frame().locator('[data-win-resize="e"], [data-win-resize="East"], [data-win-resize="right"]').first().boundingBox();
-      expect(e, "no right resize edge");
+      const right = await frame().locator('[data-win-resize="e"], [data-win-resize="East"], [data-win-resize="right"]').first().boundingBox();
+      const useRight = right && right.x + right.width / 2 < pageW - 2;
+      const e = useRight ? right : await frame().locator('[data-win-resize="w"], [data-win-resize="West"], [data-win-resize="left"]').first().boundingBox();
+      expect(e, "no resize edge");
       await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2);
       await page.mouse.down();
-      await page.mouse.move(e.x + e.width / 2 - 80, e.y + e.height / 2, { steps: 8 });
+      await page.mouse.move(e.x + e.width / 2 + (useRight ? -80 : 80), e.y + e.height / 2, { steps: 8 });
       await page.mouse.up();
       await page.waitForTimeout(400);
-      expect(Math.abs((await box()).width - (b.width - 80)) < 4, `width ${(await box()).width}, wanted ${b.width - 80}`);
+      expect(Math.abs((await box()).width - (b.width - 80)) < 4, `width ${(await box()).width}, wanted ${b.width - 80} (${useRight ? "right" : "left"} edge)`);
     });
 
     await check(`${APP}: close ends the window and its taskbar entry`, async () => {
