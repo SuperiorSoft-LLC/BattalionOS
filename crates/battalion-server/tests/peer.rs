@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PAIR-2: the link between two paired homes, in one process: a listener home behind a real gateway on port 0, a dialer home
+//! with no gateway (it dials). The pairing route (right code, wrong code, one try, TTL, rate limit, Origin), the socket's
+//! bearer and Origin rules, calls both ways over the one socket the dialer opened, grants enforced on the serving side, no
+//! chaining, offline after missed pings, `unreachable` at once with no link, a call timeout, unpair closing the socket from
+//! either side, a bearer the listener no longer knows, and the locked-vault default (the secret read while unlocked, then held).
+
+#[path = "../../battalion-host/src/test_home.rs"]
+mod test_home;
+
+use battalion_host::keyvault::{KeyVault, VaultSettings};
+use battalion_host::peerlink::Status;
+use battalion_host::shell::{access, CoreParts, NoHooks, ShellApi, ShellCore, ShellCtx};
+use battalion_host::{Paths, Principal, Transport};
+use battalion_server::{Gateway, WebSettings};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const PASS: &str = "correct horse battery";
+
+/// The link settings of a test home: fast pings, short waits.
+fn fast() -> Value {
+    json!({"pingMs": 300, "callTimeoutMs": 2000, "reconnectMinMs": 50, "reconnectMaxMs": 300, "pollMs": 10, "pairCodeTtlMs": 600000, "pairAttemptsPerMinute": 5})
+}
+
+/// A shell on a temp home (login off, the owner signed in), its Files root in the temp dir, a cheap vault, `peers` settings.
+fn shell_at(home: &std::path::Path, peers: Value) -> Arc<ShellApi> {
+    let paths = Paths::new(home.join("os"));
+    paths.ensure().unwrap();
+    test_home::pin_files_root(&paths.os_json(), &home.join("owner-files"));
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(paths.os_json()).unwrap()).unwrap();
+    doc["peers"] = peers;
+    std::fs::write(paths.os_json(), doc.to_string()).unwrap();
+    if !paths.users_json().exists() {
+        let mut users = battalion_host::userreg::Users::default();
+        users.users.push(battalion_host::userreg::UserRecord { id: "ann".into(), name: "Ann".into(), role: "user".into(), created: 0, login: None, auth: vec![] });
+        battalion_host::userreg::save_users(&paths, &users).unwrap();
+    }
+    let sup = battalion_host::Supervisor::new(paths.clone());
+    let sups = battalion_host::supervisor::Supervisors::new(sup.clone());
+    let (who, login, _) = battalion_host::auth::start(&paths);
+    let armory = Arc::new(battalion_host::armory::Armory::new(paths.clone(), sup.clone(), "0.2.0"));
+    let vault = KeyVault::open_with(&paths, &VaultSettings { kdf_memory_kib: 8 * 1024, kdf_iterations: 1, ..VaultSettings::default() });
+    let core = ShellCore::new(CoreParts {
+        paths: paths.clone(),
+        sup,
+        sups,
+        session: battalion_host::Session::new(who),
+        login,
+        auth: battalion_host::auth::Providers::shipped(),
+        armory,
+        pc_repo: Arc::new(battalion_host::armory::pcrepo::PcRepo::new(paths.clone())),
+        vault,
+        cap_dispatch: None,
+        net_grants: Arc::new(battalion_host::net::Grants::open(&paths)),
+        openwith: battalion_host::modules::openwith_slot(&paths),
+        catalog: battalion_host::modules::openwith_slot(&paths),
+    });
+    ShellApi::new(core, battalion_host::caps::Events::new(64), Box::new(NoHooks))
+}
+
+fn gateway(api: &Arc<ShellApi>) -> Gateway {
+    Gateway::start(api.clone(), WebSettings { listen: "127.0.0.1:0".into(), ..WebSettings::default() }, false).unwrap()
+}
+
+fn owner() -> ShellCtx {
+    ShellCtx { principal: Principal::owner(), label: access::MAIN.into(), transport: Transport::Local }
+}
+
+fn call(api: &ShellApi, cmd: &str, args: Value) -> Result<Value, String> {
+    api.call(&owner(), cmd, args).map_err(|e| format!("{} [{}]", e.message, e.code))
+}
+
+/// One HTTP exchange: the status and the JSON body.
+fn http(addr: SocketAddr, raw: &str) -> (u16, Value) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    let text = String::from_utf8_lossy(&out).to_string();
+    let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+fn post_pair(addr: SocketAddr, code: &str, extra: &str) -> (u16, Value) {
+    let b = json!({"v": 1, "code": code, "name": "dialer-pc"}).to_string();
+    http(addr, &format!("POST /v1/peer/pair HTTP/1.1\r\nHost: {addr}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()))
+}
+
+/// The status line of a `GET /v1/peer` upgrade (the socket is dropped after).
+fn upgrade_status(addr: SocketAddr, headers: &str) -> u16 {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let raw = format!("GET /v1/peer HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{headers}\r\n");
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+}
+
+/// Wait (bounded) until `f` holds; false on the deadline.
+fn until(limit: Duration, f: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    f()
+}
+
+/// A listener (with a gateway) and a dialer paired through the real commands; the dialer's vault created (unlocked).
+struct Pair {
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    listener: Arc<ShellApi>,
+    gw: Gateway,
+    dialer: Arc<ShellApi>,
+    id: String,
+    dialer_home: std::path::PathBuf,
+}
+
+fn paired() -> Pair {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let listener = shell_at(a.path(), fast());
+    let gw = gateway(&listener);
+    let dialer = shell_at(b.path(), fast());
+    dialer.core.vault.create(PASS).unwrap();
+    let start = call(&listener, "os_peer_pair_start", json!({"url": format!("http://{}", gw.addr())})).unwrap();
+    let view = call(&dialer, "os_peer_add", json!({"link": start["link"]})).unwrap();
+    let id = view["id"].as_str().unwrap().to_string();
+    let dialer_home = b.path().to_path_buf();
+    assert!(until(Duration::from_secs(10), || dialer.core.peer_links.is_online(&id) && listener.core.peer_links.is_online(&id)), "the link comes up: dialer {:?}, listener {:?}", dialer.core.peer_links.status(&id), listener.core.peer_links.status(&id));
+    Pair { _dirs: (a, b), listener, gw, dialer, id, dialer_home }
+}
+
+/// A real-shaped pairing id and secret that no listener in the test knows (made by a throwaway store).
+fn stranger() -> battalion_host::peers::Accepted {
+    let d = tempfile::tempdir().unwrap();
+    let p = battalion_host::peers::Peers::open(&Paths::new(d.path()));
+    let (code, _) = p.start_pair("owner", now());
+    p.accept(&code, "x", now()).unwrap()
+}
+
+fn files_of(api: &ShellApi) -> std::path::PathBuf {
+    battalion_host::fs::open_for(&api.core.paths).unwrap().root().to_path_buf()
+}
+
+#[test]
+fn the_pair_route_spends_a_code_per_try_and_refuses_browsers() {
+    let a = tempfile::tempdir().unwrap();
+    let api = shell_at(a.path(), json!({"pairCodeTtlMs": 300, "pairAttemptsPerMinute": 5}));
+    let gw = gateway(&api);
+    let addr = gw.addr();
+    let peers = &api.core.peers;
+    // A wrong code: 401 with the listener's text, and the live code is spent.
+    let (code, _) = peers.start_pair("owner", now());
+    let (st, v) = post_pair(addr, "WRONG-CODE", "");
+    assert_eq!(st, 401, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("wrong pairing code"), "{v}");
+    let (st, v) = post_pair(addr, &code, "");
+    assert_eq!(st, 401, "the wrong try spent it: {v}");
+    // A right code: the id and the secret; only the hash is kept here.
+    let (code, _) = peers.start_pair("owner", now());
+    let (st, v) = post_pair(addr, &code, "");
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["v"], 1);
+    let (id, secret) = (v["id"].as_str().unwrap(), v["secret"].as_str().unwrap());
+    let text = std::fs::read_to_string(api.core.paths.peers_dir().join("peers.json")).unwrap();
+    assert!(text.contains(id) && !text.contains(secret));
+    assert_eq!(peers.list("owner")[0].name, "dialer-pc");
+    // A browser (any Origin, even this one) is refused before the code is looked at.
+    let (code, _) = peers.start_pair("owner", now());
+    let (st, _) = post_pair(addr, &code, &format!("Origin: http://{addr}\r\n"));
+    assert_eq!(st, 403);
+    // The TTL: a code older than peers.pairCodeTtlMs is expired.
+    std::thread::sleep(Duration::from_millis(400));
+    let (st, v) = post_pair(addr, &code, "");
+    assert_eq!(st, 401);
+    assert!(v["error"].as_str().unwrap().contains("expired"), "{v}");
+    // The rate limit: five tries a minute, then 429.
+    let mut last = 0;
+    for _ in 0..3 {
+        peers.start_pair("owner", now());
+        last = post_pair(addr, "WRONG-CODE", "").0;
+    }
+    assert_eq!(last, 429, "the sixth try in a minute is refused");
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+#[test]
+fn the_link_socket_takes_a_known_bearer_and_no_origin() {
+    let a = tempfile::tempdir().unwrap();
+    let api = shell_at(a.path(), fast());
+    let gw = gateway(&api);
+    let addr = gw.addr();
+    let (code, _) = api.core.peers.start_pair("owner", now());
+    let acc = api.core.peers.accept(&code, "pc", now()).unwrap();
+    let good = format!("Authorization: Bearer {}.{}\r\n", acc.id, acc.secret);
+    assert_eq!(upgrade_status(addr, ""), 401, "no bearer");
+    assert_eq!(upgrade_status(addr, &format!("Authorization: Bearer {}.{}\r\n", acc.id, "A".repeat(acc.secret.len()))), 401, "a wrong secret");
+    assert_eq!(upgrade_status(addr, &format!("Authorization: Bearer {}\r\n", acc.secret)), 401, "a secret without its id");
+    assert_eq!(upgrade_status(addr, &format!("{good}Origin: http://{addr}\r\n")), 403, "a browser, even of this origin");
+    assert_eq!(upgrade_status(addr, &good), 101, "the paired computer");
+}
+
+#[test]
+fn calls_cross_one_socket_both_ways_and_grants_are_enforced_where_they_are_served() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    std::fs::write(files_of(l).join("on-server.txt"), "server").unwrap();
+    std::fs::write(files_of(d).join("on-pc.txt"), "pc").unwrap();
+    // The dialer browses the listener...
+    let v = d.core.peer_links.call(id, "os_fs_list", json!({"path": ""})).unwrap();
+    assert!(v.to_string().contains("on-server.txt") && !v.to_string().contains("on-pc.txt"), "{v}");
+    // ...and the listener browses the dialer over the same socket (it has no address to dial: a PC behind NAT).
+    assert!(l.core.peers.get(id).unwrap().url.is_none());
+    let v = l.core.peer_links.call(id, "os_fs_list", json!({"path": ""})).unwrap();
+    assert!(v.to_string().contains("on-pc.txt") && !v.to_string().contains("on-server.txt"), "{v}");
+    let v = l.core.peer_links.call(id, "os_fs_read", json!({"path": "on-pc.txt"})).unwrap();
+    assert!(v.to_string().contains("pc"), "{v}");
+    // Both sides list the other as online.
+    for api in [l, d] {
+        let list = call(api, "os_peer_list", json!({})).unwrap();
+        assert_eq!(list["peers"][0]["status"], "online", "{list}");
+    }
+    // A write with changes allowed lands on the far side, in the pairing person's own Files.
+    d.core.peer_links.call(id, "os_fs_write", json!({"path": "from-pc.txt", "data": "hi"})).unwrap();
+    assert_eq!(std::fs::read_to_string(files_of(l).join("from-pc.txt")).unwrap(), "hi");
+    // No chaining, no other command, no way out of the root.
+    let code = |r: Result<Value, battalion_host::peerlink::CallError>| r.unwrap_err().code;
+    assert_eq!(code(d.core.peer_links.call(id, "os_fs_list", json!({"path": "", "root": "r1"}))), "permission");
+    assert_eq!(code(d.core.peer_links.call(id, "os_fs_copy", json!({"path": "on-server.txt", "to": "x", "toRoot": "r1"}))), "permission");
+    assert_eq!(code(d.core.peer_links.call(id, "os_fs_roots", json!({}))), "unsupported");
+    for cmd in ["os_peer_list", "os_settings_get", "os_install_app", "os_terminal_open"] {
+        assert_eq!(code(d.core.peer_links.call(id, cmd, json!({}))), "unsupported", "{cmd}");
+    }
+    let out = code(d.core.peer_links.call(id, "os_fs_read", json!({"path": "../os/os.json"})));
+    assert!(out == "bad_path" || out == "leaves_root", "{out}");
+    // The listener turns changes off for this computer: reads still work, writes answer permission (checked where served).
+    call(l, "os_peer_set", json!({"id": id, "grants": {"files": {"on": true, "write": false}}})).unwrap();
+    assert_eq!(code(d.core.peer_links.call(id, "os_fs_write", json!({"path": "x.txt", "data": "no"}))), "permission");
+    assert!(!files_of(l).join("x.txt").exists());
+    assert!(d.core.peer_links.call(id, "os_fs_list", json!({"path": ""})).is_ok());
+    // Files off: nothing.
+    call(l, "os_peer_set", json!({"id": id, "grants": {"files": {"on": false, "write": false}}})).unwrap();
+    assert_eq!(code(d.core.peer_links.call(id, "os_fs_list", json!({"path": ""}))), "permission");
+    // The dialer's own grants still let the listener in (each side decides for itself).
+    assert!(l.core.peer_links.call(id, "os_fs_list", json!({"path": ""})).is_ok());
+}
+
+#[test]
+fn a_pairing_of_a_person_without_the_right_or_no_longer_here_is_refused() {
+    let a = tempfile::tempdir().unwrap();
+    let api = shell_at(a.path(), fast());
+    let peers = &api.core.peers;
+    // The code carries the person who opened it; the pairing's calls run as them.
+    let (code, _) = peers.start_pair("owner", now());
+    let mine = peers.accept(&code, "pc", now()).unwrap();
+    std::fs::write(files_of(&api).join("owner.txt"), "x").unwrap();
+    assert!(battalion_host::peerlink::serve_call(&api, &mine.id, "os_fs_list", json!({"path": ""})).unwrap().to_string().contains("owner.txt"));
+    // Ann is a user (role user: no os.peers.manage): her pairing is refused even though files is granted.
+    let (code, _) = peers.start_pair("ann", now());
+    let ann = peers.accept(&code, "pc", now()).unwrap();
+    let e = battalion_host::peerlink::serve_call(&api, &ann.id, "os_fs_list", json!({"path": ""})).unwrap_err();
+    assert_eq!(e.code, "permission", "{e}");
+    // A person no longer in the registry.
+    let (code, _) = peers.start_pair("gone", now());
+    let gone = peers.accept(&code, "pc", now()).unwrap();
+    let e = battalion_host::peerlink::serve_call(&api, &gone.id, "os_fs_list", json!({"path": ""})).unwrap_err();
+    assert_eq!(e.code, "permission", "{e}");
+    assert!(e.message.contains("no longer on this computer"), "{e}");
+    // An id this computer does not know.
+    assert_eq!(battalion_host::peerlink::serve_call(&api, "pnosuchpeer0", "os_fs_list", json!({})).unwrap_err().code, "unpaired");
+}
+
+#[test]
+fn unpair_on_the_listener_closes_the_socket_at_once_and_the_dialer_stops() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    let t = Instant::now();
+    call(l, "os_peer_remove", json!({"id": id})).unwrap();
+    assert!(until(Duration::from_secs(3), || d.core.peer_links.status(id) == Status::Unpaired), "the dialer hears bye: {:?}", d.core.peer_links.status(id));
+    assert!(t.elapsed() < Duration::from_secs(3));
+    assert!(!l.core.peer_links.is_online(id));
+    let e = d.core.peer_links.call(id, "os_fs_list", json!({})).unwrap_err();
+    assert_eq!(e.code, "unreachable");
+    // It does not dial again (the record stays listed on the dialer as unpaired by the other computer).
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(d.core.peer_links.status(id), Status::Unpaired);
+    assert_eq!(call(d, "os_peer_list", json!({})).unwrap()["peers"][0]["status"], "unpaired");
+}
+
+#[test]
+fn a_gateway_that_stops_closes_its_peer_sockets_but_keeps_the_pairing() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    drop(p.gw);
+    assert!(until(Duration::from_secs(3), || !l.core.peer_links.is_online(id) && !d.core.peer_links.is_online(id)), "both sides see it go");
+    assert_ne!(d.core.peer_links.status(id), Status::Unpaired, "no bye: the dialer keeps retrying");
+    assert!(l.core.peers.get(id).is_some() && d.core.peers.get(id).is_some());
+    assert_eq!(d.core.peer_links.call(id, "os_fs_list", json!({})).unwrap_err().code, "unreachable");
+}
+
+#[test]
+fn unpair_on_the_dialer_says_bye_and_forgets_the_secret() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    let r = call(d, "os_peer_remove", json!({"id": id})).unwrap();
+    assert_eq!(r, json!({"removed": true, "secretRemoved": true}));
+    assert!(until(Duration::from_secs(3), || l.core.peer_links.status(id) == Status::Unpaired), "the listener hears bye: {:?}", l.core.peer_links.status(id));
+    assert_eq!(l.core.peer_links.call(id, "os_fs_list", json!({})).unwrap_err().code, "unreachable");
+    assert!(!d.core.peer_links.is_online(id));
+}
+
+#[test]
+fn a_bearer_the_listener_does_not_know_is_refused_and_the_dialer_stops() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let l = shell_at(a.path(), fast());
+    let gw = gateway(&l);
+    let d = shell_at(b.path(), fast());
+    d.core.vault.create(PASS).unwrap();
+    // A pairing the listener never made (or unpaired while this computer was off): its bearer is refused with 401.
+    let acc = stranger();
+    d.core.peers.add_dialer(&d.core.vault, "owner", &format!("http://{}", gw.addr()), &acc, "server", true, now()).unwrap();
+    d.dial_peers();
+    assert!(until(Duration::from_secs(5), || d.core.peer_links.status(&acc.id) == Status::Unpaired), "{:?}", d.core.peer_links.status(&acc.id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(d.core.peer_links.status(&acc.id), Status::Unpaired, "it stops dialing");
+    assert!(!l.core.peer_links.is_online(&acc.id));
+}
+
+/// A listener that answers the upgrade and then never reads (so never pongs) or answers: a computer that hung.
+fn silent_listener() -> (SocketAddr, std::thread::JoinHandle<()>) {
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = srv.local_addr().unwrap();
+    let t = std::thread::spawn(move || {
+        let (s, _) = srv.accept().unwrap();
+        drop(srv);
+        let ws = tungstenite::accept(s).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(ws);
+    });
+    (addr, t)
+}
+
+#[test]
+fn a_silent_computer_times_calls_out_then_goes_offline_and_calls_answer_at_once() {
+    let b = tempfile::tempdir().unwrap();
+    let d = shell_at(b.path(), json!({"pingMs": 400, "callTimeoutMs": 300, "reconnectMinMs": 50, "reconnectMaxMs": 200, "pollMs": 10}));
+    d.core.vault.create(PASS).unwrap();
+    let (addr, t) = silent_listener();
+    let acc = stranger();
+    d.core.peers.add_dialer(&d.core.vault, "owner", &format!("http://{addr}"), &acc, "hung", true, now()).unwrap();
+    // No link yet: unreachable at once.
+    let t0 = Instant::now();
+    assert_eq!(d.core.peer_links.call(&acc.id, "os_fs_list", json!({})).unwrap_err().code, "unreachable");
+    assert!(t0.elapsed() < Duration::from_millis(100));
+    d.dial_peers();
+    assert!(until(Duration::from_secs(5), || d.core.peer_links.is_online(&acc.id)));
+    // Online but silent: a call times out at peers.callTimeoutMs.
+    let t0 = Instant::now();
+    assert_eq!(d.core.peer_links.call(&acc.id, "os_fs_list", json!({})).unwrap_err().code, "timeout");
+    assert!(t0.elapsed() >= Duration::from_millis(250) && t0.elapsed() < Duration::from_millis(1500), "{:?}", t0.elapsed());
+    // Two missed pings: offline (well before the silent side lets go at 3 s), and a call answers at once.
+    let t0 = Instant::now();
+    assert!(until(Duration::from_millis(2000), || !d.core.peer_links.is_online(&acc.id)), "offline after two missed pings");
+    assert!(t0.elapsed() < Duration::from_millis(1500));
+    let t1 = Instant::now();
+    assert_eq!(d.core.peer_links.call(&acc.id, "os_fs_list", json!({})).unwrap_err().code, "unreachable");
+    assert!(t1.elapsed() < Duration::from_millis(100));
+    t.join().unwrap();
+}
+
+#[test]
+fn after_a_restart_the_link_waits_locked_until_the_keystore_is_unlocked_then_holds_the_secret() {
+    let p = paired();
+    let (l, id) = (&p.listener, p.id.clone());
+    // Restart the dialer: a new host on the same home, its vault locked.
+    let home = p.dialer_home.clone();
+    drop(p.dialer);
+    assert!(until(Duration::from_secs(3), || !l.core.peer_links.is_online(&id)), "the old host's link ends with it");
+    let d = shell_at(&home, fast());
+    assert!(!d.core.vault.status().unlocked);
+    d.start_peer_links();
+    assert!(until(Duration::from_secs(3), || d.core.peer_links.status(&id) == Status::Locked), "{:?}", d.core.peer_links.status(&id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!l.core.peer_links.is_online(&id), "no secret, no link");
+    assert_eq!(call(&d, "os_peer_list", json!({})).unwrap()["peers"][0]["status"], "locked");
+    // Unlocked: it connects.
+    d.core.vault.unlock(PASS).unwrap();
+    assert!(until(Duration::from_secs(5), || d.core.peer_links.is_online(&id) && l.core.peer_links.is_online(&id)));
+    // Locked again: the secret stays in memory, so a dropped link comes back without the vault.
+    d.core.vault.lock();
+    let first = l.core.peer_links.socket_of(&id).unwrap();
+    assert!(l.core.peer_links.reconnect(&id), "the listener drops the socket (no bye)");
+    assert!(
+        until(Duration::from_secs(5), || d.core.peer_links.is_online(&id) && l.core.peer_links.socket_of(&id).is_some_and(|n| n != first)),
+        "a new socket, opened with the held secret: {:?}",
+        d.core.peer_links.status(&id)
+    );
+    assert!(!d.core.vault.status().unlocked);
+    // Nothing stored the secret anywhere but the vault.
+    let bearer_files = [d.core.paths.os_json(), d.core.paths.peers_dir().join("peers.json")];
+    let held = d.core.vault.clone();
+    held.unlock(PASS).unwrap();
+    let secret = d.core.peers.dialer_bearer(&held, &id).unwrap();
+    let secret = secret.split_once('.').unwrap().1.to_string();
+    for f in bearer_files {
+        assert!(!std::fs::read_to_string(&f).unwrap_or_default().contains(&secret), "{}", f.display());
+    }
+}

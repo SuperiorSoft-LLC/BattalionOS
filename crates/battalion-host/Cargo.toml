@@ -41,6 +41,8 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc", "pass
 tiny_http = "0.12"
 # OS-GAP-NET-1: the origin of a url an app asks for (net.rs); already in the tree through ureq.
 url = "2"
+# PAIR-2: the link between two paired computers (peerlink.rs), on a std TcpStream; the same version the gateway uses.
+tungstenite = "0.29"
 # OS-MODULES-1: the wasm runtime of a module (src/modules/wasm.rs), feature `wasm`. Runtime + Cranelift JIT on desktop; the Android
 # spike (Pulley interpreter / .cwasm) is a later target config. Apache-2.0 with the LLVM exception.
 wasmtime = { version = "50", default-features = false, features = ["runtime", "cranelift", "std"], optional = true }

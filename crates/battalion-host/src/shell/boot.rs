@@ -120,6 +120,8 @@ pub fn boot(paths: Paths, b: Boot) -> Booted {
     let core = ShellCore::new(CoreParts { paths, sup, sups, session, login, auth: crate::auth::Providers::shipped(), armory, pc_repo, vault, cap_dispatch, net_grants, openwith, catalog });
     let shell = ShellApi::new(core, events, b.hooks);
     let _ = cell.set(Arc::downgrade(&shell));
+    // PAIR-2: dial the computers this one is paired with (the desktop and bos-server alike).
+    shell.start_peer_links();
     Booted { shell, caps: server }
 }
 

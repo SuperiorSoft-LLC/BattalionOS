@@ -31,6 +31,7 @@ pub mod osupdate;
 pub mod pagefiles;
 pub mod pairing;
 pub mod paths;
+pub mod peerlink;
 pub mod peers;
 pub mod principal;
 pub mod process;

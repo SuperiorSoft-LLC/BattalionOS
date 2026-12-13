@@ -247,6 +247,8 @@ pub struct ShellCore {
     pub pc_repo: Arc<crate::armory::pcrepo::PcRepo>,
     /// PAIR-1: the computers this OS is paired with (`<home>/peers/peers.json`), opened from the home in [`ShellCore::new`].
     pub peers: Arc<crate::peers::Peers>,
+    /// PAIR-2: the links to those computers (who is online, the open sockets, the dialers' secrets held in memory).
+    pub peer_links: Arc<crate::peerlink::Links>,
     /// SVC-APP-2: the OS keystore at `<root>/vault/` (locked at start). The person creates and unlocks it in the shell's own sheet
     /// (`os_keystore_*`); each app reaches only its own records, through the capabilities (`keystore.*`).
     pub vault: crate::keyvault::KeyVault,
@@ -303,6 +305,7 @@ impl ShellCore {
     pub fn new(p: CoreParts) -> ShellCore {
         ShellCore {
             windows: windows::WindowManager::new(p.paths.clone()),
+            peer_links: Arc::new(crate::peerlink::Links::new(crate::peers::Settings::load(&p.paths))),
             peers: Arc::new(crate::peers::Peers::open(&p.paths)),
             paths: p.paths,
             sup: p.sup,

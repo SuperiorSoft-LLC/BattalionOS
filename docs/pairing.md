@@ -1,6 +1,6 @@
 # Pairing two BattalionOS installs (PAIR series)
 
-Status: design OK'd by the owner 2026-12-13 with the recommended defaults (section 5); PAIR-1 is built (section 6). Written
+Status: design OK'd by the owner 2026-12-13 with the recommended defaults (section 5); PAIR-1 is built (section 6), PAIR-2 is built (section 7). Written
 as PAIR-0 (Infantry ticket b0949977, read at `battalion-os-integrate` 0751304), brought into this repo by PAIR-1 and checked
 against `web-series` 0198039: every file below exists there. Where this page and the code disagree, the code wins.
 
@@ -90,7 +90,7 @@ contract (additive; apps that do not know it treat it as remote).
 | Ticket | Size | What |
 |---|---|---|
 | PAIR-1 | M | **Built.** Host: shared `pairing` module (moved from pcrepo, phone tests unchanged), `peers.json` store, settings `peers.*`, right `os.peers.manage`, the generic grant model (files only), commands `os_peer_pair_start`/`_cancel`, `os_peer_add`, `os_peer_list`, `os_peer_set {name, grants}`, `os_peer_remove` (commands.md, capabilities, commands_frozen). |
-| PAIR-2 | M | The link: gateway `POST /v1/peer/pair` and `GET /v1/peer`; the two-way frame dispatcher; dialer (reconnect, ping, bye); the far side's principal; every call through `Peers::allows`. |
+| PAIR-2 | M | **Built** (section 7). The link: gateway `POST /v1/peer/pair` and `GET /v1/peer`; the two-way frame dispatcher; dialer (reconnect, ping, bye); the far side's principal; every call through `Peers::allows`. |
 | PAIR-3 | S | `Peer` root in `Roots` (call and watch over the link, status from the link table, per-person listing); `/v1/files` and upload over a peer root. |
 | PAIR-4 | M | UI: shell Settings > Paired computers (sheets above); Files app (battalionos-files): computer icon for `kind: "peer"` and "Another BattalionOS computer" in Connect. |
 | PAIR-QA | S | One real-window run, section 5. |
@@ -140,3 +140,37 @@ check do not change; the paired OS still runs its own apps (nothing is copied or
   is the principal its calls run as. Open point for PAIR-2: the dialer reads its secret from the keyvault, which locks
   (`keystore.lockAfterMs`); a link that must come back after a restart or a lock needs the secret read while unlocked and
   held in memory for the link's life, or an owner call on where an always-on secret lives.
+
+## 7. What PAIR-2 built (code: `crates/battalion-host/src/peerlink.rs`, `crates/battalion-server/src/peer.rs`)
+
+- **Routes** (the gateway: bos-server and the desktop's Browser access run the same one). Machine to machine: a request that
+  carries any `Origin` is refused (403), no cookie is read.
+  - `POST /v1/peer/pair` `{v, code, name}` -> `{v: 1, id, secret, name}` (`Peers::accept`: every try spends the code). A
+    refusal is `{ok: false, code, error}` with `PairError::peer_message`: 401 (`sign_in`), 429 (`rate_limited`) for too many tries.
+  - `GET /v1/peer`, `Authorization: Bearer <id>.<secret>` -> the link's WebSocket (`Peers::authenticate`, listener records
+    only). An unknown bearer is 401: the dialer marks the pairing `unpaired` and stops.
+- **The socket** carries calls **both ways**, opened only by the dialer. Text frames: `{hello: {v: 1, name}}` from each end
+  first; a call `{id, cmd, args}` (ids are per direction), its answer `{id, ok: true, value}` / `{id, ok: false, code, error}`;
+  `{bye: true}` when that end unpaired. A newer side keeps speaking v1.
+- **Serving a call** (`peerlink::serve_call`): `Peers::allows` first; then `root` / `toRoot` other than `local` is refused
+  (`permission`, no chaining), and so is anything no capability covers (`unsupported`: peers, settings, apps, terminal);
+  then it runs as the person who paired on this side (`Transport::Remote`), on **their own Files** (`fs::open_for` of their
+  scoped home: a path that leaves the root is refused there). A person no longer in the registry, or no longer holding
+  `os.peers.manage`, is refused. `os_fs_roots`, `os_fs_watch` / `_unwatch` and `os_fs_cancel` answer `unsupported` until
+  PAIR-3 (a watch needs events over the link; listing roots would chain).
+- **Liveness** (`peerlink::Links`, in memory): a WebSocket ping every `peers.pingMs`; no frame for two pings = offline, and the
+  calls waiting on it fail `unreachable`. No live link: `Links::call` answers `unreachable` at once; on a live link it waits at
+  most `peers.callTimeoutMs` (`timeout`). Unpair on either side (`os_peer_remove`) sends `bye` and closes the socket at once.
+  A gateway that stops (Browser access off) closes the sockets it accepted without `bye`; the dialer retries.
+  `Links::reconnect(id)` drops a socket without unpairing (for PAIR-3's Retry).
+- **The dialer** (started at boot: `ShellApi::start_peer_links`, and at once after `os_peer_add`): one thread per dialer
+  pairing, backoff from `peers.reconnectMinMs` doubling to `peers.reconnectMaxMs`. `https` over TLS with the web roots,
+  `http` only on loopback.
+- **The secret after a restart (PM default for PAIR-1's open point; owner may change it).** The dialer reads its secret from
+  the pairing person's keyvault only while it is unlocked, then keeps it in memory for the life of the process. After a
+  restart the link waits with status `locked` until that person unlocks their keystore. Nothing stores it anywhere else.
+- **Settings** added to `peers`: `reconnectMinMs` 1000, `pollMs` 50 (a link's read wait), `maxCallsPerLink` 16,
+  `maxFrameBytes` 16 MiB.
+- **For PAIR-3**: a `Peer` root calls `ShellCore::peer_links.call(id, cmd, args)` (errors are `peerlink::CallError`, the
+  far side's code and text) and takes its status from `peer_links.status(id)` / `is_online(id)`; watch over the link and a
+  status event for the Files sidebar are still to build.

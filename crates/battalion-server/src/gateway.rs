@@ -6,6 +6,7 @@
 //! - `POST /v1/call` `{cmd, args}` -> `{ok: true, value}` or `{ok: false, code, error}` (the status from [`crate::http::status_of`]).
 //! - `GET /v1/ws[?since=<seq>]` -> a WebSocket ([`crate::ws`]): calls `{id, cmd, args}` -> `{id, ok, value}` / `{id, ok: false, code,
 //!   error}`, events `{event, seq, payload}`.
+//! - PAIR-2: `POST /v1/peer/pair` and `GET /v1/peer` (a paired computer: [`crate::peer`]).
 //! - WEB-6: `POST /v1/upload` and `GET /v1/files/<path>` ([`crate::files`]).
 //! - `GET` / `HEAD` anything else -> a static file under `web.root` (the shell bundle, WEB-4).
 //! - WEB-5: app pages, on an app host `<app>--<uid>.<host>` or under `/apps/<uid>/<app>/` ([`crate::apps`]).
@@ -275,6 +276,8 @@ impl Drop for Gateway {
             let _ = t.join();
         }
         self.shared.conns.close_all();
+        // PAIR-2: and the paired computers' sockets it accepted (the pairings stay; their dialers retry).
+        self.shared.shell.core.peer_links.close_accepted();
     }
 }
 
@@ -340,6 +343,15 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, false)
         }
         ("GET", "/v1/ws") => ws_route(stream, req, &shared),
+        // PAIR-2: a paired computer's routes (bearer, never a session; any Origin refused): crate::peer.
+        ("GET", "/v1/peer") => crate::peer::link(stream, req, &shared),
+        ("POST", "/v1/peer/pair") => {
+            let r = match read_json(&mut stream, &req, &shared) {
+                Ok(body) => crate::peer::pair(&req, &body, &shared),
+                Err(r) => r,
+            };
+            finish(&mut stream, r, false)
+        }
         ("GET", "/v1/metrics") => finish(&mut stream, metrics_route(&req, &shared), false),
         ("POST", "/v1/upload") => {
             let r = crate::files::upload(&mut stream, &req, &shared);
@@ -372,7 +384,7 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, false)
         }
         (_, p) if p == "/v1" || p.starts_with("/v1/") => {
-            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/metrics" | "/v1/upload" | "/v1/files" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
+            let known = matches!(p, "/v1/health" | "/v1/call" | "/v1/ws" | "/v1/peer" | "/v1/peer/pair" | "/v1/metrics" | "/v1/upload" | "/v1/files" | "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup");
             let r = if known { Reply::error("method_not_allowed", format!("{} is not served on {p}", req.method)) } else { Reply::error("not_found", format!("{p} is not a route")) };
             finish(&mut stream, r, head_only)
         }
@@ -402,7 +414,7 @@ impl Drop for Metered {
     fn drop(&mut self) {
         let (status, bytes) = SENT.with(Cell::get);
         // A socket lives as long as its person stays: it counts as opened, with no duration.
-        let ms = if self.class == "ws" { 0 } else { u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX) };
+        let ms = if self.class == "ws" || self.class == "peer" { 0 } else { u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX) };
         let code = (status >= http::status_of("bad_request")).then(|| format!("http_{status}"));
         self.shared.shell.telemetry().record_route(self.class, ms, bytes, code.as_deref());
     }
@@ -413,6 +425,7 @@ fn route_class(method: &str, path: &str) -> &'static str {
     match (method, path) {
         (_, "/v1/call") => "call",
         (_, "/v1/ws") => "ws",
+        (_, "/v1/peer" | "/v1/peer/pair") => "peer",
         (_, "/v1/upload") => "upload",
         (_, p) if p == "/v1/files" || p.starts_with("/v1/files/") => "download",
         (_, "/v1/health") => "health",

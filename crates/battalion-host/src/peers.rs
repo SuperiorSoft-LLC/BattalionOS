@@ -57,6 +57,15 @@ pub struct Settings {
     pub ping_ms: u64,
     /// PAIR-2: the longest wait between the dialer's reconnects.
     pub reconnect_max_ms: u64,
+    /// PAIR-2: the first wait between the dialer's reconnects (doubled up to `reconnect_max_ms`), and how often a locked
+    /// keystore is looked at again.
+    pub reconnect_min_ms: u64,
+    /// PAIR-2: the longest a link's read waits before it looks at its queue, its ping and its close flag again.
+    pub poll_ms: u64,
+    /// PAIR-2: the calls the other computer may have running here at once on one link.
+    pub max_calls_per_link: usize,
+    /// PAIR-2: the largest frame a link takes (a file read's answer travels in one).
+    pub max_frame_bytes: usize,
     /// The address other computers reach this one at (`https://...`), put in the pairing link. Empty: the caller passes it
     /// (Browser access knows the address the page was opened at), else the link carries no address.
     pub public_url: String,
@@ -66,7 +75,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { pair_code_ttl_ms: 10 * 60_000, pair_attempts_per_minute: 5, call_timeout_ms: 30_000, ping_ms: 15_000, reconnect_max_ms: 60_000, public_url: String::new(), name: String::new() }
+        Settings { pair_code_ttl_ms: 10 * 60_000, pair_attempts_per_minute: 5, call_timeout_ms: 30_000, ping_ms: 15_000, reconnect_max_ms: 60_000, reconnect_min_ms: 1_000, poll_ms: 50, max_calls_per_link: 16, max_frame_bytes: 16 << 20, public_url: String::new(), name: String::new() }
     }
 }
 
@@ -422,6 +431,11 @@ impl Peers {
     /// The pairings `uid` made.
     pub fn list(&self, uid: &str) -> Vec<PeerView> {
         self.lock().list.iter().filter(|p| p.uid == uid).map(Peer::view).collect()
+    }
+
+    /// PAIR-2: the pairings this computer dials (every person's).
+    pub fn dialer_ids(&self) -> Vec<String> {
+        self.lock().list.iter().filter(|p| p.side == Side::Dialer).map(|p| p.id.clone()).collect()
     }
 
     /// A pairing by id, whoever made it (PAIR-2's dispatcher).

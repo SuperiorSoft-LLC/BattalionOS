@@ -981,6 +981,8 @@ fn os_peer_add(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     };
     let vault = api.core.vault.for_user(&ctx.principal.uid);
     let view = api.core.peers.pair_with(&vault, ctx.principal.uid.as_str(), &link, allow_write.unwrap_or(true)).map_err(peer_err)?;
+    // PAIR-2: dial it now, not on the next round.
+    api.dial_peers();
     Ok(json!(view))
 }
 
@@ -989,7 +991,19 @@ fn os_peer_list(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
     authorize_os(&ctx.label, &ctx.principal, "os_peer_list")?;
     let peers = &api.core.peers;
     let caps: Vec<Value> = crate::peers::CAPABILITIES.iter().map(|c| json!({"id": c.id, "available": c.available})).collect();
-    Ok(json!({"peers": peers.list(ctx.principal.uid.as_str()), "pairingUntil": peers.pair_live_until(now_ms()), "capabilities": caps, "name": peers.own_name()}))
+    // PAIR-2: each pairing's link status (online, offline, connecting, locked, unpaired), from the link table in memory.
+    let links = &api.core.peer_links;
+    let list: Vec<Value> = peers
+        .list(ctx.principal.uid.as_str())
+        .into_iter()
+        .map(|p| {
+            let status = links.status(&p.id);
+            let mut v = json!(p);
+            v["status"] = json!(status);
+            v
+        })
+        .collect();
+    Ok(json!({"peers": list, "pairingUntil": peers.pair_live_until(now_ms()), "capabilities": caps, "name": peers.own_name()}))
 }
 
 fn os_peer_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
@@ -1006,6 +1020,10 @@ fn os_peer_remove(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     let vault = api.core.vault.for_user(&ctx.principal.uid);
     let (removed, secret_removed) = api.core.peers.remove(&vault, ctx.principal.uid.as_str(), &id).map_err(peer_err)?;
+    if removed {
+        // PAIR-2: the link says bye and closes now; the dialer stops and forgets the secret it held in memory.
+        api.core.peer_links.unpair(&id);
+    }
     Ok(json!({"removed": removed, "secretRemoved": secret_removed}))
 }
 

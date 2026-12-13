@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PAIR-2: the link between two paired computers (docs/pairing.md section 3). One WebSocket per pairing, opened by the
+//! **dialer** (the computer that entered the code: it can reach the other one) to the **listener**'s gateway (`GET /v1/peer`,
+//! `Authorization: Bearer <id>.<secret>`). Once open, the socket carries calls **both ways**: a server browses a PC behind NAT
+//! over the socket the PC opened.
+//!
+//! **Frames** (text, JSON; the `/v1/ws` call shape, used by both ends):
+//!
+//! ```text
+//! {"hello": {"v": 1, "name": "<computer>"}}           each end, first
+//! {"id": 7, "cmd": "os_fs_list", "args": {...}}       a call (ids are per direction)
+//! {"id": 7, "ok": true, "value": ...}                 its answer
+//! {"id": 7, "ok": false, "code": "...", "error": ".."}
+//! {"bye": true}                                       this end unpaired: the other drops the link and stops dialing
+//! ```
+//!
+//! **Serving a call** ([`serve_call`]): [`Peers::allows`] first (unknown command `unsupported`, capability off or a changing
+//! call with changes off `permission`); then it runs as the person who paired on this side ([`Transport::Remote`]), on that
+//! person's own Files only (`crate::fs::open_for` of their scoped home: the same rules as `/v1/files` and `caller_path`; a path
+//! leaving the root is refused there). No chaining: a `root` / `toRoot` other than `local` is refused, and so is every call no
+//! capability covers (this OS's own peers, remote roots, settings, apps). A person no longer on this computer, or no longer
+//! holding `os.peers.manage`, is refused.
+//!
+//! **Liveness** ([`Links`], in memory, never a probe): a ping every `peers.pingMs`; no frame for two pings = offline, and the
+//! calls waiting on that link fail `unreachable`. With no live link a call answers `unreachable` at once; on a live one it waits
+//! at most `peers.callTimeoutMs` (`timeout`). Unpair on either side closes the socket at once and sends `bye`.
+//!
+//! **The dialer's secret** (PM default for PAIR-1's open point): read from the pairing person's keyvault only while it is
+//! unlocked, then kept in this process's memory for its life. After a restart the link waits, status `locked`, until that person
+//! unlocks their keystore. Nothing stores the secret anywhere else.
+
+use crate::keyvault::Zeroizing;
+use crate::peers::{PeerError, Settings, Side, CAPABILITIES, FILES, WIRE_VERSION};
+use crate::shell::{access, ShellApi, ShellCtx};
+use crate::Transport;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+use tungstenite::protocol::{Role, WebSocketConfig};
+use tungstenite::{Message, WebSocket};
+
+/// The listener's link route.
+pub const LINK_ROUTE: &str = "/v1/peer";
+
+/// A byte stream a link runs on (a plain TCP socket, or TLS over one).
+pub trait Conn: Read + Write + Send {}
+impl<T: Read + Write + Send> Conn for T {}
+
+type Ws = WebSocket<Box<dyn Conn>>;
+
+/// What a pairing's link is doing now (`os_peer_list` `status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// No link (the other computer is off, unreachable, or has not dialed).
+    Offline,
+    /// The dialer is opening the link.
+    Connecting,
+    Online,
+    /// Dialer: the pairing person's keystore is locked (or missing) and the secret is not in memory yet: unlock to connect.
+    Locked,
+    /// The other computer unpaired (it sent `bye`, or refused the bearer). The dialer stops dialing.
+    Unpaired,
+}
+
+/// A refused or failed call over the link: the other side's code and text, kept as they came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CallError {
+    fn new(code: &str, message: impl Into<String>) -> CallError {
+        CallError { code: code.to_string(), message: message.into() }
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} [{}]", self.message, self.code)
+    }
+}
+
+impl From<PeerError> for CallError {
+    fn from(e: PeerError) -> CallError {
+        CallError { code: e.code.to_string(), message: e.message }
+    }
+}
+
+type Pending = mpsc::Sender<Result<Value, CallError>>;
+
+/// One open socket.
+struct Live {
+    generation: u64,
+    out: mpsc::Sender<String>,
+    pending: Mutex<HashMap<u64, Pending>>,
+    next: AtomicU64,
+    close: AtomicBool,
+    /// Send `bye` before closing (this side unpaired).
+    bye: AtomicBool,
+    /// The listener's side (a gateway accepted it), so a gateway that stops closes it.
+    accepted: bool,
+}
+
+#[derive(Default)]
+struct Entry {
+    status: Option<Status>,
+    live: Option<Arc<Live>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The link table of one OS: who is online, the open sockets, and the dialers' secrets held in memory. One per host.
+pub struct Links {
+    settings: Settings,
+    table: Mutex<HashMap<String, Entry>>,
+    /// Dialer secrets read while the vault was unlocked (`<id>.<secret>`), for the life of the process.
+    secrets: Mutex<HashMap<String, Zeroizing<String>>>,
+    /// The pairings a dial thread runs for.
+    dialing: Mutex<HashSet<String>>,
+    generation: AtomicU64,
+    started: AtomicBool,
+}
+
+impl Links {
+    pub fn new(settings: Settings) -> Links {
+        Links { settings, table: Mutex::default(), secrets: Mutex::default(), dialing: Mutex::default(), generation: AtomicU64::new(0), started: AtomicBool::new(false) }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The status of pairing `id` (no entry: offline).
+    pub fn status(&self, id: &str) -> Status {
+        lock(&self.table).get(id).and_then(|e| e.status).unwrap_or(Status::Offline)
+    }
+
+    fn set_status(&self, id: &str, s: Status) {
+        lock(&self.table).entry(id.to_string()).or_default().status = Some(s);
+    }
+
+    /// Whether pairing `id` has an open socket now.
+    pub fn is_online(&self, id: &str) -> bool {
+        lock(&self.table).get(id).is_some_and(|e| e.live.is_some())
+    }
+
+    /// Call `cmd` on the other computer of pairing `id`. No live link: `unreachable` at once. A live one: the answer, or
+    /// `timeout` after `peers.callTimeoutMs`, or `unreachable` when the link drops while waiting.
+    pub fn call(&self, id: &str, cmd: &str, args: Value) -> Result<Value, CallError> {
+        let unreachable = || CallError::new("unreachable", "that computer is offline");
+        let live = lock(&self.table).get(id).and_then(|e| e.live.clone()).ok_or_else(unreachable)?;
+        let n = live.next.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        lock(&live.pending).insert(n, tx);
+        if live.out.send(json!({"id": n, "cmd": cmd, "args": args}).to_string()).is_err() {
+            lock(&live.pending).remove(&n);
+            return Err(unreachable());
+        }
+        match rx.recv_timeout(Duration::from_millis(self.settings.call_timeout_ms)) {
+            Ok(r) => r,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock(&live.pending).remove(&n);
+                Err(CallError::new("timeout", format!("that computer did not answer within {} ms (peers.callTimeoutMs)", self.settings.call_timeout_ms)))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(unreachable()),
+        }
+    }
+
+    /// Unpair `id` here: its socket says `bye` and closes now, its secret leaves memory, its dialer stops.
+    pub fn unpair(&self, id: &str) {
+        lock(&self.secrets).remove(id);
+        if let Some(e) = lock(&self.table).remove(id) {
+            if let Some(l) = e.live {
+                l.bye.store(true, Ordering::SeqCst);
+                l.close.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Close `id`'s socket without unpairing (no `bye`): the dialer opens a new one at once, with the secret it holds (a Files
+    /// "Retry", a link that looks stuck). False when there was no socket.
+    pub fn reconnect(&self, id: &str) -> bool {
+        match lock(&self.table).get(id).and_then(|e| e.live.clone()) {
+            Some(l) => {
+                l.close.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The number of `id`'s open socket (each new socket gets a new one), for a status page and the tests.
+    pub fn socket_of(&self, id: &str) -> Option<u64> {
+        lock(&self.table).get(id).and_then(|e| e.live.as_ref().map(|l| l.generation))
+    }
+
+    /// The gateway stops (bos-server ends, or Browser access is turned off): every socket it accepted closes, without `bye`
+    /// (the pairing stays; the dialer finds the listener gone and retries).
+    pub fn close_accepted(&self) {
+        for e in lock(&self.table).values() {
+            if let Some(l) = e.live.as_ref().filter(|l| l.accepted) {
+                l.close.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// A new socket for `id`; an older one of the same pairing is closed (the newest wins).
+    fn attach(&self, id: &str, out: mpsc::Sender<String>, accepted: bool) -> Arc<Live> {
+        let live = Arc::new(Live { generation: self.generation.fetch_add(1, Ordering::SeqCst), out, pending: Mutex::default(), next: AtomicU64::new(0), close: AtomicBool::new(false), bye: AtomicBool::new(false), accepted });
+        let mut t = lock(&self.table);
+        let e = t.entry(id.to_string()).or_default();
+        if let Some(old) = e.live.replace(live.clone()) {
+            old.close.store(true, Ordering::SeqCst);
+        }
+        e.status = Some(Status::Online);
+        live
+    }
+
+    /// The socket `live` of `id` ended: its waiting calls fail `unreachable` (their senders drop) and the pairing is offline,
+    /// unless a newer socket took over or the other side unpaired.
+    fn detach(&self, id: &str, live: &Live, ended: Status) {
+        lock(&live.pending).clear();
+        let mut t = lock(&self.table);
+        if let Some(e) = t.get_mut(id) {
+            if e.live.as_ref().is_some_and(|l| l.generation == live.generation) {
+                e.live = None;
+                if e.status != Some(Status::Unpaired) {
+                    e.status = Some(ended);
+                }
+            }
+        }
+    }
+}
+
+// ---- the socket ---------------------------------------------------------------------------------------------------------------
+
+/// The other side's hello, as far as this side reads it.
+fn hello(own_name: &str) -> String {
+    json!({"hello": {"v": WIRE_VERSION, "name": own_name}}).to_string()
+}
+
+fn timed_out(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+fn answer(id: Value, r: Result<Value, CallError>) -> String {
+    match r {
+        Ok(value) => json!({"id": id, "ok": true, "value": value}),
+        Err(e) => json!({"id": id, "ok": false, "code": e.code, "error": e.message}),
+    }
+    .to_string()
+}
+
+/// Run one open socket of pairing `id` until it closes. `ws`'s stream reads wait at most `peers.pollMs` (the caller sets it).
+/// Returns how it ended: `Unpaired` when the other side said `bye`, else `Offline`.
+fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted: bool) -> Status {
+    let s = &links.settings;
+    let (tx, rx) = mpsc::channel::<String>();
+    let live = links.attach(id, tx.clone(), accepted);
+    let own = api.upgrade().map(|a| a.core.peers.own_name()).unwrap_or_default();
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let ping = Duration::from_millis(s.ping_ms.max(1));
+    let (mut last_rx, mut last_ping) = (Instant::now(), Instant::now());
+    let mut ended = Status::Offline;
+    let mut first = Some(hello(&own));
+    'link: loop {
+        // The host stopped (its shell is gone): the link ends with it.
+        if api.strong_count() == 0 {
+            live.close.store(true, Ordering::SeqCst);
+        }
+        if live.close.load(Ordering::SeqCst) {
+            if live.bye.load(Ordering::SeqCst) {
+                let _ = ws.send(Message::text(json!({"bye": true}).to_string()));
+            }
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            break;
+        }
+        // The frames waiting to go: the hello, the calls this side makes, the answers of the calls it served.
+        for f in first.take().into_iter().chain(rx.try_iter()) {
+            if ws.send(Message::text(f)).is_err() {
+                break 'link;
+            }
+        }
+        // Two pings with nothing heard back: the other side is gone.
+        if last_rx.elapsed() >= ping * 2 {
+            break;
+        }
+        if last_ping.elapsed() >= ping {
+            last_ping = Instant::now();
+            if ws.send(Message::Ping(Default::default())).is_err() {
+                break;
+            }
+        }
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                last_rx = Instant::now();
+                let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                if v.get("bye").is_some() {
+                    links.set_status(id, Status::Unpaired);
+                    ended = Status::Unpaired;
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    break;
+                }
+                if let Some(cmd) = v.get("cmd").and_then(Value::as_str) {
+                    let call_id = v.get("id").cloned().unwrap_or(Value::Null);
+                    if inflight.fetch_add(1, Ordering::SeqCst) >= s.max_calls_per_link {
+                        inflight.fetch_sub(1, Ordering::SeqCst);
+                        let _ = tx.send(answer(call_id, Err(CallError::new("busy", "too many calls at once on this link (peers.maxCallsPerLink)"))));
+                        continue;
+                    }
+                    let (api, id, cmd, args, tx, running) = (api.clone(), id.to_string(), cmd.to_string(), v.get("args").cloned().unwrap_or(Value::Null), tx.clone(), inflight.clone());
+                    let spawned = std::thread::Builder::new().name("bos-peer-call".into()).spawn(move || {
+                        let out = match api.upgrade() {
+                            Some(a) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve_call(&a, &id, &cmd, args))).unwrap_or_else(|_| Err(CallError::new("failed", format!("'{cmd}' failed inside the OS")))),
+                            None => Err(CallError::new("unreachable", "this computer is shutting down")),
+                        };
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        let _ = tx.send(answer(call_id, out));
+                    });
+                    if spawned.is_err() {
+                        inflight.fetch_sub(1, Ordering::SeqCst);
+                    }
+                } else if let Some(n) = v.get("id").and_then(Value::as_u64) {
+                    if let Some(p) = lock(&live.pending).remove(&n) {
+                        let r = if v.get("ok").and_then(Value::as_bool) == Some(true) {
+                            Ok(v.get("value").cloned().unwrap_or(Value::Null))
+                        } else {
+                            let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                            Err(CallError { code: Some(text("code")).filter(|c| !c.is_empty()).unwrap_or_else(|| "failed".into()), message: text("error") })
+                        };
+                        let _ = p.send(r);
+                    }
+                }
+                // A hello needs no answer (each side sends its own); a newer side keeps speaking v1.
+            }
+            Ok(Message::Close(_)) => {
+                let _ = ws.flush();
+                break;
+            }
+            Ok(_) => last_rx = Instant::now(),
+            Err(tungstenite::Error::Io(e)) if timed_out(&e) => {
+                if ws.flush().is_err_and(|e| !matches!(&e, tungstenite::Error::Io(io) if timed_out(io))) {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    links.detach(id, &live, Status::Offline);
+    ended
+}
+
+fn ws_config(max_frame_bytes: usize) -> WebSocketConfig {
+    WebSocketConfig::default().max_message_size(Some(max_frame_bytes)).max_frame_size(Some(max_frame_bytes))
+}
+
+/// The listener's side: the gateway checked the bearer (`peer`), answered the upgrade, and hands over the socket (`rest`: the
+/// bytes read past the request head). Serves it until it closes.
+pub fn serve_accepted(api: &Arc<ShellApi>, peer: &crate::peers::Peer, stream: TcpStream, rest: Vec<u8>) {
+    let links = api.core.peer_links.clone();
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(links.settings.poll_ms.max(1))));
+    let _ = stream.set_nodelay(true);
+    let ws = WebSocket::from_partially_read(Box::new(stream) as Box<dyn Conn>, rest, Role::Server, Some(ws_config(links.settings.max_frame_bytes)));
+    run(&Arc::downgrade(api), &links, &peer.id, ws, true);
+}
+
+// ---- serving a call -------------------------------------------------------------------------------------------------------
+
+/// The call `cmd` that pairing `id`'s other computer makes here (see the module text). Public for the tests and PAIR-3.
+pub fn serve_call(api: &ShellApi, id: &str, cmd: &str, mut args: Value) -> Result<Value, CallError> {
+    let peers = &api.core.peers;
+    let peer = peers.get(id).ok_or_else(|| CallError::new("unpaired", "this computer is no longer paired with you"))?;
+    peers.allows(id, cmd)?;
+    // No chaining: only this computer's own Files, never its remote roots (or, later, its peers).
+    for k in ["root", "toRoot"] {
+        match args.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(r)) if r == crate::roots::LOCAL => {}
+            Some(_) => return Err(CallError::new("permission", "a paired computer reaches only this computer's own Files")),
+        }
+        if let Some(o) = args.as_object_mut() {
+            o.remove(k);
+        }
+    }
+    let principal = principal_of(api, &peer.uid)?;
+    let ctx = ShellCtx { principal, label: access::MAIN.to_string(), transport: Transport::Remote };
+    let cap = CAPABILITIES.iter().find(|c| cmd.starts_with(c.prefix)).map(|c| c.id).unwrap_or_default();
+    match cap {
+        FILES => files_call(api, &ctx, cmd, &args),
+        _ => Err(CallError::new("unsupported", format!("{cmd} cannot be called by a paired computer"))),
+    }
+}
+
+/// The person who paired, as they are in the registry now (removed, or no longer allowed to pair: refused).
+fn principal_of(api: &ShellApi, uid: &str) -> Result<crate::Principal, CallError> {
+    let gone = || CallError::new("permission", "the person who paired is no longer on this computer");
+    let sys = api.core.paths.system();
+    let uid = crate::UserId::new(uid).map_err(|_| gone())?;
+    let users = crate::userreg::load_users(&sys).map_err(|_| gone())?;
+    let roles = crate::userreg::load_roles(&sys).map_err(|_| gone())?;
+    let p = crate::Principal::of(&users, &roles, &uid, "peer").map_err(|_| gone())?;
+    if !p.holds(crate::peers::RIGHT) {
+        return Err(CallError::new("permission", format!("the person who paired no longer holds {}", crate::peers::RIGHT)));
+    }
+    Ok(p)
+}
+
+/// `files`: the `os_fs_*` call on the caller's own Files. A watch needs events back across the link and a listing of roots
+/// would chain: both wait for PAIR-3.
+fn files_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Result<Value, CallError> {
+    use crate::fs::{CANCEL, ROOTS, UNWATCH, WATCH};
+    if [ROOTS, WATCH, UNWATCH, CANCEL].contains(&cmd) {
+        return Err(CallError::new("unsupported", format!("{cmd} is not served to a paired computer yet")));
+    }
+    let paths = ctx.principal.scoped(&api.core.paths);
+    let err = |e: crate::fs::FsError| CallError::new(e.code(), e.to_string());
+    let fs = crate::fs::open_for(&paths).map_err(err)?;
+    fs.call(cmd, args).map_err(err)
+}
+
+// ---- the dialer -------------------------------------------------------------------------------------------------------------
+
+impl ShellApi {
+    /// PAIR-2: start dialing every pairing this computer dials (once per host; the host's boot calls it). A dial thread per
+    /// pairing; a pairing added later starts on the next round (`peers.reconnectMinMs`) or at once from `os_peer_add`.
+    pub fn start_peer_links(&self) {
+        let links = self.core.peer_links.clone();
+        if links.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(me) = self.arc() else { return };
+        let me = Arc::downgrade(&me);
+        let every = Duration::from_millis(links.settings.reconnect_min_ms.max(1));
+        let _ = std::thread::Builder::new().name("bos-peer-links".into()).spawn(move || loop {
+            match me.upgrade() {
+                Some(api) => api.dial_peers(),
+                None => return,
+            }
+            std::thread::sleep(every);
+        });
+    }
+
+    /// A dial thread for each dialer pairing that has none.
+    pub fn dial_peers(&self) {
+        let Some(me) = self.arc() else { return };
+        let links = self.core.peer_links.clone();
+        let ids = self.core.peers.dialer_ids();
+        for id in ids {
+            if links.status(&id) == Status::Unpaired || !lock(&links.dialing).insert(id.clone()) {
+                continue;
+            }
+            let (me, links2, id2) = (Arc::downgrade(&me), links.clone(), id.clone());
+            if std::thread::Builder::new().name("bos-peer-dial".into()).spawn(move || dial_loop(me, links2, id2)).is_err() {
+                lock(&links.dialing).remove(&id);
+            }
+        }
+    }
+}
+
+/// Sleep `d` in poll slices; false when the pairing is gone or the host stopped meanwhile.
+fn wait(api: &Weak<ShellApi>, id: &str, d: Duration, poll: Duration) -> bool {
+    let until = Instant::now() + d;
+    loop {
+        match api.upgrade() {
+            Some(a) if a.core.peers.get(id).is_some() => {}
+            _ => return false,
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(poll));
+    }
+}
+
+/// Why opening the link failed.
+enum DialError {
+    /// The listener refused the bearer (401): it no longer knows this pairing.
+    Refused,
+    Failed,
+}
+
+fn dial_loop(api: Weak<ShellApi>, links: Arc<Links>, id: String) {
+    let s = links.settings.clone();
+    let poll = Duration::from_millis(s.poll_ms.max(1));
+    let min = Duration::from_millis(s.reconnect_min_ms.max(1));
+    let max = Duration::from_millis(s.reconnect_max_ms.max(s.reconnect_min_ms).max(1));
+    let mut backoff = min;
+    loop {
+        let Some(a) = api.upgrade() else { break };
+        let Some(peer) = a.core.peers.get(&id).filter(|p| p.side == Side::Dialer) else { break };
+        if links.status(&id) == Status::Unpaired {
+            break;
+        }
+        // The secret: in memory, else from the pairing person's vault while it is unlocked (then kept for the process's life).
+        let held = lock(&links.secrets).get(&id).cloned();
+        let bearer = match held {
+            Some(b) => b,
+            None => {
+                let vault = a.core.vault.for_user(&crate::UserId::new(&peer.uid).unwrap_or_else(|_| crate::UserId::owner()));
+                match a.core.peers.dialer_bearer(&vault, &id) {
+                    Ok(b) => {
+                        lock(&links.secrets).insert(id.clone(), b.clone());
+                        b
+                    }
+                    Err(e) if e.code == "locked" || e.code == "no_vault" => {
+                        links.set_status(&id, Status::Locked);
+                        drop(a);
+                        if !wait(&api, &id, min, poll) {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        links.set_status(&id, Status::Offline);
+                        drop(a);
+                        if !wait(&api, &id, max, poll) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            }
+        };
+        let url = peer.url.clone().unwrap_or_default();
+        links.set_status(&id, Status::Connecting);
+        drop(a);
+        match connect(&url, &bearer, &s) {
+            Ok(ws) => {
+                backoff = min;
+                if run(&api, &links, &id, ws, false) == Status::Unpaired {
+                    break;
+                }
+            }
+            Err(DialError::Refused) => {
+                links.set_status(&id, Status::Unpaired);
+                break;
+            }
+            Err(DialError::Failed) => {
+                links.set_status(&id, Status::Offline);
+                if !wait(&api, &id, backoff, poll) {
+                    break;
+                }
+                backoff = (backoff * 2).min(max);
+            }
+        }
+        if links.status(&id) == Status::Unpaired {
+            break;
+        }
+    }
+    lock(&links.dialing).remove(&id);
+}
+
+/// Open `<url>/v1/peer` with the bearer: `https` over TLS (the web roots, as every outbound call of the host), `http` only on
+/// loopback (the pairing's address was checked by `peers::check_url`).
+fn connect(url: &str, bearer: &str, s: &Settings) -> Result<Ws, DialError> {
+    let u = url::Url::parse(url).map_err(|_| DialError::Failed)?;
+    let tls = match u.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return Err(DialError::Failed),
+    };
+    let host = u.host_str().ok_or(DialError::Failed)?.to_string();
+    let port = u.port_or_known_default().ok_or(DialError::Failed)?;
+    let timeout = Duration::from_millis(s.call_timeout_ms.max(1));
+    let addr = (host.trim_start_matches('[').trim_end_matches(']'), port).to_socket_addrs().map_err(|_| DialError::Failed)?.next().ok_or(DialError::Failed)?;
+    let tcp = TcpStream::connect_timeout(&addr, timeout).map_err(|_| DialError::Failed)?;
+    // The handshake waits at most the call timeout; afterwards reads wait one poll.
+    let _ = tcp.set_read_timeout(Some(timeout));
+    let _ = tcp.set_write_timeout(Some(timeout));
+    let _ = tcp.set_nodelay(true);
+    let control = tcp.try_clone().map_err(|_| DialError::Failed)?;
+    let stream: Box<dyn Conn> = if tls {
+        let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_string()).map_err(|_| DialError::Failed)?;
+        let conn = rustls::ClientConnection::new(crate::tls::web_client_config(), name).map_err(|_| DialError::Failed)?;
+        Box::new(rustls::StreamOwned::new(conn, tcp))
+    } else {
+        Box::new(tcp)
+    };
+    let authority = match u.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.clone(),
+    };
+    let target = format!("{}://{authority}{}{LINK_ROUTE}", if tls { "wss" } else { "ws" }, u.path().trim_end_matches('/'));
+    let mut req = tungstenite::client::IntoClientRequest::into_client_request(target.as_str()).map_err(|_| DialError::Failed)?;
+    let auth = format!("Bearer {bearer}");
+    req.headers_mut().insert("Authorization", auth.parse().map_err(|_| DialError::Failed)?);
+    match tungstenite::client::client_with_config(req, stream, Some(ws_config(s.max_frame_bytes))) {
+        Ok((ws, _)) => {
+            let _ = control.set_read_timeout(Some(Duration::from_millis(s.poll_ms.max(1))));
+            Ok(ws)
+        }
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r))) if r.status().as_u16() == UNAUTHORIZED => Err(DialError::Refused),
+        Err(_) => Err(DialError::Failed),
+    }
+}
+
+/// The status a listener answers a bearer it does not know.
+const UNAUTHORIZED: u16 = 401;
