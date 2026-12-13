@@ -123,6 +123,16 @@ impl ShellApi {
         }));
     }
 
+    /// PAIR-QA: pairing `root` of person `uid` was unpaired here. The apps of that person that listed roots are told
+    /// `{id, root, status: "unpaired"}` (Files reads the roots again, and the computer leaves its sidebar at once). The link's
+    /// status hook cannot: it finds the person from the pairing record, which is already gone.
+    pub(crate) fn tell_root_removed(&self, uid: &str, root: &str) {
+        let apps: Vec<String> = lock(&self.core.frame.root_listeners).get(uid).map(|s| s.iter().cloned().collect()).unwrap_or_default();
+        for app in apps {
+            self.emit_user(uid, events::FRAME_FS_CHANGED, json!({"id": app, "root": root, "status": crate::peerlink::Status::Unpaired}));
+        }
+    }
+
     /// FS-REMOTE-2: a file call of app `id` on a remote root (`args.root` names one of `roots`). The call is made by the host,
     /// with the token it reads; the page gets the answer or the same `<text> [<code>]` refusal. A watch's changes come as the
     /// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app. PAIR-3: a peer root the

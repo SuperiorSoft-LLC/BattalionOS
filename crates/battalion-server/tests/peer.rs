@@ -324,8 +324,14 @@ fn a_gateway_that_stops_closes_its_peer_sockets_but_keeps_the_pairing() {
 fn unpair_on_the_dialer_says_bye_and_forgets_the_secret() {
     let p = paired();
     let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    // PAIR-QA: Files on the dialer listed the roots, so it hears the unpair.
+    install_files_app(d);
+    let heard = fs_events(d);
+    assert_eq!(root_entry(d, id).unwrap()["kind"], "peer");
     let r = call(d, "os_peer_remove", json!({"id": id})).unwrap();
     assert_eq!(r, json!({"removed": true, "secretRemoved": true}));
+    assert!(heard.lock().unwrap().iter().any(|e| e["id"] == FILES_APP && e["root"] == id && e["status"] == "unpaired"), "{:?}", heard.lock().unwrap());
+    assert!(root_entry(d, id).is_none(), "gone from the roots");
     assert!(until(Duration::from_secs(3), || l.core.peer_links.status(id) == Status::Unpaired), "the listener hears bye: {:?}", l.core.peer_links.status(id));
     assert_eq!(l.core.peer_links.call(id, "os_fs_list", json!({})).unwrap_err().code, "unreachable");
     assert!(!d.core.peer_links.is_online(id));
