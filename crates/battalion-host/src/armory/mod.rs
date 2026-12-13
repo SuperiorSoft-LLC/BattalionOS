@@ -314,7 +314,7 @@ impl ArmoryError {
     /// TRUST-1: a [`Confirm::DifferentSource`] asked where the source is not known (the package check) names `source`.
     pub fn from_source(self, source: &str) -> ArmoryError {
         match self {
-            ArmoryError::NeedsConfirm(Confirm::DifferentSource { id, source: s, fingerprint }) if s.is_empty() => ArmoryError::NeedsConfirm(Confirm::DifferentSource { id, source: source.into(), fingerprint }),
+            ArmoryError::NeedsConfirm(Confirm::DifferentSource { id, source: s, fingerprint, powers }) if s.is_empty() => ArmoryError::NeedsConfirm(Confirm::DifferentSource { id, source: source.into(), fingerprint, powers }),
             e => e,
         }
     }

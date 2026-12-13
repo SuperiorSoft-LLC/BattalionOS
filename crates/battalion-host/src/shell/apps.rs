@@ -50,13 +50,16 @@ pub struct Accept {
     #[serde(default)]
     pub source: String,
     pub fingerprint: String,
+    /// The privileged permissions the prompt named (the answer's `powers`).
+    #[serde(default)]
+    pub powers: Vec<String>,
 }
 
-/// TRUST-1: the answer for a [`Confirm::DifferentSource`]: `{confirm: "differentSource", id, source, fingerprint, message}`.
+/// TRUST-1: the answer for a [`Confirm::DifferentSource`]: `{confirm: "differentSource", id, source, fingerprint, powers, message}`.
 /// Called again with `accept: {source, fingerprint}` once the person accepted; nothing changed meanwhile.
 fn source_confirm(c: &crate::armory::Confirm) -> Option<Value> {
     match c {
-        crate::armory::Confirm::DifferentSource { id, source, fingerprint } => Some(json!({"id": id, "confirm": "differentSource", "source": source, "fingerprint": fingerprint, "message": c.to_string()})),
+        crate::armory::Confirm::DifferentSource { id, source, fingerprint, powers } => Some(json!({"id": id, "confirm": "differentSource", "source": source, "fingerprint": fingerprint, "powers": powers, "message": c.to_string()})),
         _ => None,
     }
 }
@@ -230,7 +233,7 @@ impl ShellApi {
     pub fn accept_source(&self, id: Option<&str>, accept: Option<&Accept>) -> R<()> {
         let Some(acc) = accept else { return Ok(()) };
         let Some(id) = id.or(acc.id.as_deref()) else { return Err("accept names no app".into()) };
-        self.core.armory.accept_source(id, &acc.source, &acc.fingerprint).map_err(|e| e.to_string())
+        self.core.armory.accept_source(id, &acc.source, &acc.fingerprint, &acc.powers).map_err(|e| e.to_string())
     }
 
     /// REF-AFTER-1: the one sequence after an app's files change, used by every install and update path: [`ShellApi::announce`]
@@ -449,7 +452,7 @@ impl ShellApi {
                 };
                 let mut out = json!({"confirm": kind, "message": c.to_string(), "path": path});
                 if let Some(Value::Object(more)) = source_confirm(&c) {
-                    for k in ["id", "source", "fingerprint"] {
+                    for k in ["id", "source", "fingerprint", "powers"] {
                         if let Some(v) = more.get(k) {
                             out[k] = v.clone();
                         }

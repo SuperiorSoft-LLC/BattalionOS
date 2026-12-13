@@ -203,10 +203,10 @@ fn the_armory_updates_itself_from_its_catalog_entry_and_a_newer_one_is_kept() {
 
 // ---- TRUST-1: another source asks, never refuses; integrity still refuses ---------------------------------------------------
 
-/// The `DifferentSource` ask of `e`: (app, source, fingerprint).
-fn asked(e: ArmoryError) -> (String, String, String) {
+/// The `DifferentSource` ask of `e`: (app, source, fingerprint, powers).
+fn asked(e: ArmoryError) -> (String, String, String, Vec<String>) {
     match e {
-        ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { id, source, fingerprint }) => (id, source, fingerprint),
+        ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { id, source, fingerprint, powers }) => (id, source, fingerprint, powers),
         e => panic!("expected the different-source ask, got: {e}"),
     }
 }
@@ -221,8 +221,10 @@ fn trust_1_a_package_file_from_another_key_asks_decline_changes_nothing_accept_i
     let yes = FolderOptions { allow_unsigned: true, replace_catalog: true };
     let p = packed(&root, &root.join("other"), "dev-armory", "1.0.0", &[MANAGE], &other);
     let e = a.install_from_path(&p.packages[0], &yes).unwrap_err();
-    assert!(e.to_string().contains("comes from a different source") && e.to_string().contains("Accept it?"), "{e}");
-    let (id, source, fp) = asked(e);
+    // The prompt says the power plainly.
+    assert!(e.to_string().contains("comes from a different source") && e.to_string().contains("and wants to install and manage apps. Accept?"), "{e}");
+    let (id, source, fp, powers) = asked(e);
+    assert_eq!(powers, vec![MANAGE.to_string()]);
     assert_eq!(id, "dev-armory");
     assert_eq!(fp, battalion_host::armory::key_fingerprint(&other.public_line()).unwrap());
     assert!(source.contains("dev-armory"), "the prompt names where it came from: {source}");
@@ -230,7 +232,7 @@ fn trust_1_a_package_file_from_another_key_asks_decline_changes_nothing_accept_i
     asked(a.install_from_path(&p.packages[0], &yes).unwrap_err());
     assert_eq!(version_of(&paths, "dev-armory"), None);
     // Accepted: installs, and the app holds what it asked for under that key.
-    a.accept_source(&id, &source, &fp).unwrap();
+    a.accept_source(&id, &source, &fp, &powers).unwrap();
     a.install_from_path(&p.packages[0], &yes).unwrap();
     assert_eq!(version_of(&paths, "dev-armory").as_deref(), Some("1.0.0"));
     assert!(a.holds_privileged("dev-armory", MANAGE));
@@ -250,10 +252,11 @@ fn trust_1_a_catalog_app_from_another_key_asks_then_installs_once_accepted() {
     packed(&root, &root.join("cat"), "dev-cat", "1.0.0", &[MANAGE], &other);
     catalog_with(&paths, &root.join("cat"));
     let a = armory(&paths, Some(&os));
-    let (id, source, fp) = asked(a.install("dev-cat", "stable").unwrap_err());
+    let (id, source, fp, powers) = asked(a.install("dev-cat", "stable").unwrap_err());
+    assert_eq!(powers, vec![MANAGE.to_string()]);
     assert!(source.ends_with("catalog.json"), "the prompt names the catalog: {source}");
     assert_eq!(version_of(&paths, "dev-cat"), None, "declined: nothing installed");
-    a.accept_source(&id, &source, &fp).unwrap();
+    a.accept_source(&id, &source, &fp, &powers).unwrap();
     a.install("dev-cat", "stable").unwrap();
     assert_eq!(version_of(&paths, "dev-cat").as_deref(), Some("1.0.0"));
     assert!(a.holds_privileged("dev-cat", MANAGE));
@@ -274,9 +277,10 @@ fn trust_1_an_update_under_another_key_asks_decline_keeps_the_app_accept_updates
     packed(&root, &root.join("mine"), "notes-app", "1.1.0", &[], &other);
     catalog_with(&paths, &root.join("mine"));
     let a = armory(&paths, Some(&os));
-    let (id, source, fp) = asked(a.update("notes-app", &UpdateOptions::default()).unwrap_err());
+    let (id, source, fp, powers) = asked(a.update("notes-app", &UpdateOptions::default()).unwrap_err());
+    assert!(powers.is_empty());
     assert_eq!(version_of(&paths, "notes-app").as_deref(), Some("1.0.0"), "declined: the app stays as it was");
-    a.accept_source(&id, &source, &fp).unwrap();
+    a.accept_source(&id, &source, &fp, &powers).unwrap();
     a.update("notes-app", &UpdateOptions::default()).unwrap();
     assert_eq!(version_of(&paths, "notes-app").as_deref(), Some("1.1.0"));
     let cur = Current::load(&paths.current_json("notes-app").unwrap()).unwrap().unwrap();
@@ -293,7 +297,7 @@ fn trust_1_a_tampered_package_is_still_refused_even_from_an_accepted_source() {
     let a = armory(&paths, Some(&os));
     let yes = FolderOptions { allow_unsigned: true, replace_catalog: true };
     let p = packed(&root, &root.join("other"), "dev-armory", "1.0.0", &[MANAGE], &other);
-    a.accept_source("dev-armory", "test", &battalion_host::armory::key_fingerprint(&other.public_line()).unwrap()).unwrap();
+    a.accept_source("dev-armory", "test", &battalion_host::armory::key_fingerprint(&other.public_line()).unwrap(), &[MANAGE.to_string()]).unwrap();
     // One byte changed after signing: the signature no longer verifies against the key its own source names.
     let mut bytes = std::fs::read(&p.packages[0]).unwrap();
     let n = bytes.len() / 2;
@@ -302,5 +306,34 @@ fn trust_1_a_tampered_package_is_still_refused_even_from_an_accepted_source() {
     let e = a.install_from_path(&p.packages[0], &yes).unwrap_err();
     assert!(matches!(e, ArmoryError::BadSignature(_)), "integrity is not trust: {e}");
     assert_eq!(version_of(&paths, "dev-armory"), None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn trust_1_the_run_time_gate_grants_only_the_power_the_person_accepted() {
+    let root = tmp("t1-holds");
+    let paths = home(&root);
+    let os = DeviceKey::generate().unwrap();
+    let other = DeviceKey::generate().unwrap();
+    let a = armory(&paths, Some(&os));
+    let yes = FolderOptions { allow_unsigned: true, replace_catalog: true };
+    let fp = battalion_host::armory::key_fingerprint(&other.public_line()).unwrap();
+    // Accepted from that source with no power: a version that wants to manage apps asks again, naming it; nothing is held.
+    a.accept_source("dev-armory", "test", &fp, &[]).unwrap();
+    let p = packed(&root, &root.join("v1"), "dev-armory", "1.0.0", &[MANAGE], &other);
+    let (_, _, _, powers) = asked(a.install_from_path(&p.packages[0], &yes).unwrap_err());
+    assert_eq!(powers, vec![MANAGE.to_string()]);
+    assert!(!a.holds_privileged("dev-armory", MANAGE));
+    // Accepted with that power: installed and held; a power never accepted (armory.pc) is not held even if the manifest asks.
+    a.accept_source("dev-armory", "test", &fp, &powers).unwrap();
+    a.install_from_path(&p.packages[0], &yes).unwrap();
+    assert!(a.holds_privileged("dev-armory", MANAGE));
+    assert!(!a.holds_privileged("dev-armory", "armory.pc"));
+    // Under another key the acceptance does not carry: the same app id signed by a third key holds nothing.
+    let third = DeviceKey::generate().unwrap();
+    let q = packed(&root, &root.join("v2"), "dev-armory", "1.0.1", &[MANAGE], &third);
+    asked(a.install_from_path(&q.packages[0], &yes).unwrap_err());
+    assert_eq!(version_of(&paths, "dev-armory").as_deref(), Some("1.0.0"));
+    assert!(a.holds_privileged("dev-armory", MANAGE));
     let _ = std::fs::remove_dir_all(root);
 }

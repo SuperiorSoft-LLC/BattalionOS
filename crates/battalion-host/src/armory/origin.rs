@@ -86,13 +86,16 @@ pub struct TrustedSource {
 }
 
 /// TRUST-1: one app the person accepted from a source other than BattalionOS's own (`<home>/armory-trust.json` `apps`): app `id`
-/// signed by the key of `fingerprint` (or [`super::trust::UNSIGNED`]). `source` is what the prompt named.
+/// signed by the key of `fingerprint` (or [`super::trust::UNSIGNED`]). `source` is what the prompt named. `powers`: the privileged
+/// permissions the prompt named and the person accepted for it ([`Armory::holds_privileged`] grants only these).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptedApp {
     pub id: String,
     pub source: String,
     pub fingerprint: String,
+    #[serde(default)]
+    pub powers: Vec<String>,
     /// Unix seconds.
     pub since: u64,
 }
@@ -154,20 +157,33 @@ impl Armory {
 
     /// TRUST-1: did the person accept app `id` signed by the key of `fp` (from a source other than BattalionOS's own)?
     pub fn accepted_source(&self, id: &str, fp: &str) -> bool {
-        store::read_json::<TrustFile>(&self.trust_path()).ok().flatten().unwrap_or_default().apps.iter().any(|a| a.id == id && a.fingerprint.eq_ignore_ascii_case(fp.trim()))
+        self.accepted_app(id, fp).is_some()
     }
 
-    /// TRUST-1: remember that the person accepted app `id` from `source`, signed by the key of `fp`. The next install or update
-    /// of that app under that key asks nothing; another key asks again.
-    pub fn accept_source(&self, id: &str, source: &str, fp: &str) -> Result<()> {
+    /// TRUST-1: the person's acceptance of app `id` under the key of `fp`, with the powers they accepted.
+    pub fn accepted_app(&self, id: &str, fp: &str) -> Option<AcceptedApp> {
+        store::read_json::<TrustFile>(&self.trust_path()).ok().flatten().unwrap_or_default().apps.into_iter().find(|a| a.id == id && a.fingerprint.eq_ignore_ascii_case(fp.trim()))
+    }
+
+    /// TRUST-1: remember that the person accepted app `id` from `source`, signed by the key of `fp`, with the privileged `powers`
+    /// the prompt named (added to what they accepted before for it). The next install or update of that app under that key asks
+    /// nothing unless it wants a power not accepted yet; another key asks again.
+    pub fn accept_source(&self, id: &str, source: &str, fp: &str, powers: &[String]) -> Result<()> {
+        use battalion_app_api::manifest::PRIVILEGED_PERMISSIONS;
         self.paths.app_dir(id)?;
         let fp = fp.trim();
         if fp.is_empty() {
             return Err(ArmoryError::WrongState("no key fingerprint to accept".into()));
         }
         let mut f = store::read_json::<TrustFile>(&self.trust_path()).ok().flatten().unwrap_or_default();
+        let mut kept: Vec<String> = f.apps.iter().filter(|a| a.id == id && a.fingerprint.eq_ignore_ascii_case(fp)).flat_map(|a| a.powers.clone()).collect();
+        for p in powers.iter().filter(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str())) {
+            if !kept.contains(p) {
+                kept.push(p.clone());
+            }
+        }
         f.apps.retain(|a| !(a.id == id && a.fingerprint.eq_ignore_ascii_case(fp)));
-        f.apps.push(AcceptedApp { id: id.into(), source: source.into(), fingerprint: fp.into(), since: now_secs() });
+        f.apps.push(AcceptedApp { id: id.into(), source: source.into(), fingerprint: fp.into(), powers: kept, since: now_secs() });
         store::write_json(&self.trust_path(), &f)?;
         Ok(())
     }

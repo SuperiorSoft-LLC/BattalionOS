@@ -1230,8 +1230,9 @@ fn a_plain_user_cannot_install_from_an_untrusted_source_and_nothing_is_downloade
     assert!(matches!(e, ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. })), "{e}");
     assert!(w.current("demo-one").is_none(), "asked before any install");
     // Accepted: the private install goes ahead (recorded as the user's own).
-    let battalion_host::armory::ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { id, source, fingerprint }) = e else { unreachable!() };
-    a.accept_source(&id, &source, &fingerprint).unwrap();
+    let battalion_host::armory::ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { id, source, fingerprint, powers }) = e else { unreachable!() };
+    assert!(powers.is_empty(), "no privileged power asked");
+    a.accept_source(&id, &source, &fingerprint, &powers).unwrap();
     a.install_scoped("demo-one", "stable", &who("user")).unwrap();
     assert_eq!(w.current("demo-one").unwrap().owner.as_deref(), Some("sam"));
 }

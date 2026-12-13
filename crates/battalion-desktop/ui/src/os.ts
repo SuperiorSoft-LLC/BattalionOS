@@ -79,9 +79,9 @@ export type FolderResult =
 export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean; accept?: SourceAccept }
 /** TRUST-1: an app not signed by BattalionOS's own key (another repo or key, or none) is never refused for that alone: the host
  *  answers this and changes nothing. "Accept" calls again with `accept`; the host remembers that app under that key. */
-export interface SourceAsk { confirm: "differentSource"; id: string; source: string; fingerprint: string; message: string }
+export interface SourceAsk { confirm: "differentSource"; id: string; source: string; fingerprint: string; /** Privileged permissions the message names in plain words. */ powers: string[]; message: string }
 /** TRUST-1: the person's "Accept" sent back with the call it answers (`id`: a folder install's app). */
-export interface SourceAccept { id?: string; source: string; fingerprint: string }
+export interface SourceAccept { id?: string; source: string; fingerprint: string; powers?: string[] }
 const sourceAsk = (r: unknown): SourceAsk | undefined => (r && (r as { confirm?: unknown }).confirm === "differentSource" ? (r as SourceAsk) : undefined);
 /** UPDATE-LIVE-1: what `os_update_app` answers when the running app did not get ready in time (the new version stays staged). */
 export interface NotReady { notReady: true; version: string; reason: string; etaMs?: number | null }

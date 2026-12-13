@@ -153,8 +153,11 @@ impl Armory {
         // this app, then it updates in place under that key (data kept, like a switch). Declined: nothing changes.
         if !rotated && !cur.public_key.trim().is_empty() && cur.public_key.trim() != key {
             let fingerprint = trust::source_fingerprint(Some(&key));
-            if !self.accepted_source(id, &fingerprint) {
-                return Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: id.into(), source: entry.source.clone(), fingerprint }));
+            // The powers it holds now are named in this one ask, so accepting it does not ask a second time after the download.
+            let powers: Vec<String> = self.installed_manifest(id, &cur.version).map(|m| m.granted_permissions().into_iter().filter(|p| battalion_app_api::manifest::PRIVILEGED_PERMISSIONS.contains(&p.as_str())).collect()).unwrap_or_default();
+            let have = self.accepted_app(id, &fingerprint).map(|a| a.powers);
+            if have.as_ref().is_none_or(|h| !powers.iter().all(|p| h.contains(p))) {
+                return Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: id.into(), source: entry.source.clone(), fingerprint, powers }));
             }
             let source = entry.source.clone();
             return self.move_to(id, cur, entry, super::switch::Move::LocalUpdate, opts).map_err(|e| e.from_source(&source));

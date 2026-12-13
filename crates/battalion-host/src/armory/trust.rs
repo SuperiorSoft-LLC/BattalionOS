@@ -19,6 +19,24 @@ use battalion_app_api::Manifest;
 /// TRUST-1: the fingerprint an unsigned package is accepted under.
 pub const UNSIGNED: &str = "unsigned";
 
+/// TRUST-1: the privileged permissions in plain words, for the prompt ("install and manage apps"); `None` when there are none.
+pub fn powers_text(powers: &[String]) -> Option<String> {
+    use battalion_app_api::manifest::{PERM_ARMORY_MANAGE, PERM_ARMORY_PC};
+    let words: Vec<String> = powers
+        .iter()
+        .map(|p| match p.as_str() {
+            PERM_ARMORY_MANAGE => "install and manage apps".to_string(),
+            PERM_ARMORY_PC => "pair with your PC and install apps from it".to_string(),
+            other => format!("use the '{other}' permission"),
+        })
+        .collect();
+    match words.len() {
+        0 => None,
+        1 => Some(words[0].clone()),
+        n => Some(format!("{} and {}", words[..n - 1].join(", "), words[n - 1])),
+    }
+}
+
 /// TRUST-1: the fingerprint of the key a package verified with ([`UNSIGNED`] when none, or when it is not a key).
 pub fn source_fingerprint(key: Option<&str>) -> String {
     key.filter(|k| !k.trim().is_empty()).and_then(sig::key_fingerprint).unwrap_or_else(|| UNSIGNED.to_string())
@@ -74,23 +92,28 @@ impl Armory {
             return Ok(());
         }
         // SVC-APP-2: an optional permission this OS knows is granted like the others, so it is gated like them.
-        if !m.granted_permissions().iter().any(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str()) && !carry.contains(p)) {
+        let wanted: Vec<String> = m.granted_permissions().into_iter().filter(|p| PRIVILEGED_PERMISSIONS.contains(&p.as_str()) && !carry.contains(p)).collect();
+        if wanted.is_empty() {
             return Ok(());
         }
-        // TRUST-1: another source is never refused for that alone: the person accepts it (once per app and key).
+        // TRUST-1: another source is never refused for that alone: the person accepts it, told plainly what power it wants. Only
+        // the powers they accepted for that app under that key pass; a new one asks again.
         let fingerprint = source_fingerprint(key);
-        if self.accepted_source(&m.id, &fingerprint) {
+        let accepted = self.accepted_app(&m.id, &fingerprint).map(|a| a.powers).unwrap_or_default();
+        if wanted.iter().all(|p| accepted.contains(p)) {
             return Ok(());
         }
-        Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: m.id.clone(), source: String::new(), fingerprint }))
+        Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: m.id.clone(), source: String::new(), fingerprint, powers: wanted }))
     }
 
-    /// The call gate: installed app `id` asks for `permission` in its manifest, and its pinned key is the OS key or (TRUST-1) one
-    /// the person accepted for it, or (APP-COMPAT-1)
+    /// The call gate: installed app `id` asks for `permission` in its manifest, and its pinned key is the OS key or (TRUST-1) the
+    /// person accepted that power for it under its pinned key, or (APP-COMPAT-1)
     /// it is an OS-owned app that kept that permission when the person moved it to a source they trust.
     pub fn holds_privileged(&self, id: &str, permission: &str) -> bool {
         let Ok(Some(cur)) = self.load_current(id) else { return false };
-        if !self.is_os_key(&cur.public_key) && !self.accepted_source(id, &source_fingerprint(Some(&cur.public_key))) {
+        // TRUST-1: the power the person accepted for this app under this key, nothing more.
+        let accepted = self.accepted_app(id, &source_fingerprint(Some(&cur.public_key))).is_some_and(|a| a.powers.iter().any(|p| p == permission));
+        if !self.is_os_key(&cur.public_key) && !accepted {
             let kept = self.load_meta(id).is_some_and(|m| m.os_owned && m.kept_privileges.iter().any(|p| p == permission));
             if !kept {
                 return false;

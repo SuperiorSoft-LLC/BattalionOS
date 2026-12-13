@@ -6,7 +6,7 @@ import armorySrc from "../src/Armory.tsx?raw";
 import { describe, expect, it } from "vitest";
 import { appView, initial, reduce, runAppOp, type Model } from "../src/store";
 
-const ask = { confirm: "differentSource" as const, id: "notes", source: "https://example.test/catalog.json", fingerprint: "AB12 CD34", message: "'notes' comes from a different source: https://example.test/catalog.json (key AB12 CD34). Accept it?" };
+const ask = { confirm: "differentSource" as const, id: "notes", source: "https://example.test/catalog.json", fingerprint: "AB12 CD34", powers: ["armory.manage"], message: "'notes' comes from a different source (https://example.test/catalog.json, key AB12 CD34) and wants to install and manage apps. Accept?" };
 const err = (e: unknown) => String(e);
 
 describe("TRUST-1: a different source asks, never refuses", () => {
@@ -14,7 +14,7 @@ describe("TRUST-1: a different source asks, never refuses", () => {
     let m: Model = reduce(initial, { type: "installed-loaded", apps: [] });
     const ok = await runAppOp({ run: async () => ask, listApps: async () => [] }, (a) => { m = reduce(m, a); }, "notes", "install", err);
     expect(ok).toBe(false);
-    expect(m.ops.notes).toEqual({ kind: "source", op: "install", source: ask.source, fingerprint: ask.fingerprint, message: ask.message });
+    expect(m.ops.notes).toEqual({ kind: "source", op: "install", source: ask.source, fingerprint: ask.fingerprint, powers: ["armory.manage"], message: ask.message });
     expect(appView(m, "notes").kind).not.toBe("failed");
     expect(m.installs.notes).toBeUndefined();
   });
@@ -33,9 +33,9 @@ describe("TRUST-1: a different source asks, never refuses", () => {
     await runAppOp({ run: async () => ask, listApps: async () => [] }, (a) => { m = reduce(m, a); }, "notes", "install", err);
     const op = m.ops.notes;
     if (op?.kind !== "source") throw new Error("no prompt");
-    const ok = await runAppOp({ run: async () => { sent.push({ source: op.source, fingerprint: op.fingerprint }); }, listApps: async () => [] }, (a) => { m = reduce(m, a); }, "notes", op.op, err);
+    const ok = await runAppOp({ run: async () => { sent.push({ source: op.source, fingerprint: op.fingerprint, powers: op.powers }); }, listApps: async () => [] }, (a) => { m = reduce(m, a); }, "notes", op.op, err);
     expect(ok).toBe(true);
-    expect(sent).toEqual([{ source: ask.source, fingerprint: ask.fingerprint }]);
+    expect(sent).toEqual([{ source: ask.source, fingerprint: ask.fingerprint, powers: ["armory.manage"] }]);
     expect(m.ops.notes).toBeUndefined();
   });
 

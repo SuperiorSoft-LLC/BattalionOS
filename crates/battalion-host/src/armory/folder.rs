@@ -50,8 +50,9 @@ pub enum Confirm {
     TrustsSource { id: String, source: String, fingerprint: String, keeps: Vec<String> },
     /// TRUST-1: the app is not signed by BattalionOS's own key (another repo or key, or none): accept it from that source. `source`
     /// is empty when the caller fills it in ([`ArmoryError::from_source`]); `fingerprint` is the key's, or
-    /// [`super::trust::UNSIGNED`].
-    DifferentSource { id: String, source: String, fingerprint: String },
+    /// [`super::trust::UNSIGNED`]. `powers`: the privileged permissions it asks for, named in plain words in the prompt; accepting
+    /// grants exactly these to that app under that key.
+    DifferentSource { id: String, source: String, fingerprint: String, powers: Vec<String> },
 }
 
 impl std::fmt::Display for Confirm {
@@ -63,12 +64,12 @@ impl std::fmt::Display for Confirm {
             Confirm::ReplacesPublisher { id, source, fingerprint } => write!(f, "'{id}' from {source} is signed by another publisher (key {fingerprint}); switching replaces the installed app's publisher, confirm that fingerprint"),
             Confirm::TrustsSource { id, source, fingerprint, keeps } if keeps.is_empty() => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once), then its builds update like any update"),
             Confirm::TrustsSource { id, source, fingerprint, keeps } => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once). The app keeps its {} permission", keeps.join(", ")),
-            Confirm::DifferentSource { id, source, fingerprint } => {
+            Confirm::DifferentSource { id, source, fingerprint, powers } => {
                 let key = if fingerprint == super::trust::UNSIGNED { "unsigned".to_string() } else { format!("key {fingerprint}") };
-                if source.is_empty() {
-                    write!(f, "'{id}' comes from a different source ({key}). Accept it?")
-                } else {
-                    write!(f, "'{id}' comes from a different source: {source} ({key}). Accept it?")
+                let from = if source.is_empty() { key } else { format!("{source}, {key}") };
+                match super::trust::powers_text(powers) {
+                    Some(wants) => write!(f, "'{id}' comes from a different source ({from}) and wants to {wants}. Accept?"),
+                    None => write!(f, "'{id}' comes from a different source ({from}). Accept it?"),
                 }
             }
         }

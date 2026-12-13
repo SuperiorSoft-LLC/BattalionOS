@@ -207,7 +207,7 @@ impl Armory {
         // TRUST-1: another source is not refused: the person accepts it (once per app and key).
         let fingerprint = trust::source_fingerprint(Some(&entry.app.public_key));
         if !self.is_os_key(&entry.app.public_key) && !self.accepted_source(id, &fingerprint) {
-            return Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: id.into(), source: entry.source.clone(), fingerprint }));
+            return Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: id.into(), source: entry.source.clone(), fingerprint, powers: Vec::new() }));
         }
         Ok(InstallScope::Private(who.uid.to_string()))
     }

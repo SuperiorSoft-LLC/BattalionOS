@@ -452,7 +452,7 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
   const install = useCallback((id: string) => op(id, "install"), [op]);
   // TRUST-1: "Accept" on the different-source prompt: the same op again, carrying the person's answer.
   const acceptSource = useCallback(
-    (id: string, kind: ArmoryOp, acc: { source: string; fingerprint: string }) => {
+    (id: string, kind: ArmoryOp, acc: { source: string; fingerprint: string; powers: string[] }) => {
       const run = kind === "install" ? (i: string) => os.install(i, undefined, acc) : (i: string) => os.update(i, false, acc);
       void runAppOp({ run, listApps: () => os.listApps() }, dispatch, id, kind, errText).then((ok) => ok && void loadCatalog());
     },

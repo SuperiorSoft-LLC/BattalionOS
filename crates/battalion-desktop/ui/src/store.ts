@@ -5,7 +5,7 @@ import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, Not
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
-export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null } | { kind: "source"; op: ArmoryOp; source: string; fingerprint: string; message: string };
+export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null } | { kind: "source"; op: ArmoryOp; source: string; fingerprint: string; powers: string[]; message: string };
 
 export interface Model {
   /** False until the first installed list arrives (the desktop shows a loading state, not the first-run card). */
@@ -91,7 +91,7 @@ export type Action =
   | { type: "op-dismissed"; id: string }
   | { type: "op-not-ready"; id: string; version: string; reason: string; etaMs: number | null }
   /** TRUST-1: the app comes from another source; the person accepts it or not (nothing changed yet). */
-  | { type: "op-source"; id: string; op: ArmoryOp; source: string; fingerprint: string; message: string }
+  | { type: "op-source"; id: string; op: ArmoryOp; source: string; fingerprint: string; powers: string[]; message: string }
   | { type: "progress"; p: ArmoryProgress }
   | { type: "dismiss-first-run" }
   | { type: "view-open"; id: string }
@@ -143,7 +143,7 @@ export function reduce(m: Model, a: Action): Model {
     case "op-not-ready":
       return { ...m, ops: { ...m.ops, [a.id]: { kind: "not-ready", op: "update", version: a.version, reason: a.reason, etaMs: a.etaMs } }, progress: without(m.progress, a.id) };
     case "op-source":
-      return { ...m, installs: without(m.installs, a.id), ops: { ...m.ops, [a.id]: { kind: "source", op: a.op, source: a.source, fingerprint: a.fingerprint, message: a.message } }, progress: without(m.progress, a.id) };
+      return { ...m, installs: without(m.installs, a.id), ops: { ...m.ops, [a.id]: { kind: "source", op: a.op, source: a.source, fingerprint: a.fingerprint, powers: a.powers, message: a.message } }, progress: without(m.progress, a.id) };
     case "progress":
       return { ...m, progress: { ...m.progress, [a.p.id]: a.p } };
     case "dismiss-first-run":
@@ -410,7 +410,7 @@ export async function runAppOp(f: OpFlow, dispatch: (a: Action) => void, id: str
     const r = await f.run(id, op);
     if (r && "confirm" in r) {
       ok = false;
-      dispatch({ type: "op-source", id, op, source: r.source, fingerprint: r.fingerprint, message: r.message });
+      dispatch({ type: "op-source", id, op, source: r.source, fingerprint: r.fingerprint, powers: r.powers ?? [], message: r.message });
     } else if (r && r.notReady) {
       ok = false;
       dispatch({ type: "op-not-ready", id, version: r.version, reason: r.reason, etaMs: r.etaMs ?? null });

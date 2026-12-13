@@ -29,7 +29,7 @@ export interface ArmoryActions {
   /** KEY-MISMATCH-UPDATE-1: install another publisher's version and pin its key (after the fingerprint confirm). */
   switchSource?(id: string, source: string, fingerprint: string): void;
   /** TRUST-1: the person accepted an app from another source: run `op` again with that answer. */
-  acceptSource?(id: string, op: ArmoryOp, accept: { source: string; fingerprint: string }): void;
+  acceptSource?(id: string, op: ArmoryOp, accept: { source: string; fingerprint: string; powers: string[] }): void;
   remove(id: string): void;
   /** Clears a failed action's error. */
   dismiss(id: string): void;
@@ -90,7 +90,7 @@ function OpError({ m, id, a }: { m: Model; id: string; a: ArmoryActions }) {
         label="Different source"
         text={op.message}
         confirm="Accept"
-        onConfirm={() => (a.acceptSource ? a.acceptSource(id, op.op, { source: op.source, fingerprint: op.fingerprint }) : a.dismiss(id))}
+        onConfirm={() => (a.acceptSource ? a.acceptSource(id, op.op, { source: op.source, fingerprint: op.fingerprint, powers: op.powers }) : a.dismiss(id))}
         onCancel={() => a.dismiss(id)}
       />
     );
@@ -138,7 +138,7 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
     f.install(req).then(
       (r) => {
         setBusy(false);
-        if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm, accept: r.confirm === "differentSource" ? { id: r.id, source: r.source, fingerprint: r.fingerprint } : undefined });
+        if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm, accept: r.confirm === "differentSource" ? { id: r.id, source: r.source, fingerprint: r.fingerprint, powers: r.powers ?? [] } : undefined });
         else if ("ok" in r) {
           setAsk(null);
           f.settled?.(r.id);
