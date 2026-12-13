@@ -99,6 +99,7 @@ export interface PageFiles { root: string; pageDir: string; csp: string }
 export interface AppPage { id: string; version: string; origin: string; url: string; files?: PageFiles; sandbox?: string }
 import type { PathApi, PathView } from "./path";
 import type { BackupRow, UserRow, UsersApi } from "./users";
+import type { PairOffer, PeerList, PeerRow, PeersApi } from "./peers";
 import type { FirstRunEvent } from "./firstRunNotice";
 import { handAndroidApk, type OsUpdateInfo } from "./osUpdate";
 import type { Win } from "./store";
@@ -253,6 +254,8 @@ export interface Os {
   path?: PathApi;
   /** UR-8: Settings > Users (`os_users_*`, `os_guest_set`, `os_login_set`); gated by `os.users.manage` on the host. */
   users?: UsersApi;
+  /** PAIR-4: Settings > Paired computers (`os_peer_*`, PAIR-1); the host refuses anyone without `os.peers.manage` (owner only). */
+  peers?: PeersApi;
   /** FS-API-1: a watched path of app `id` changed (`os://frame-fs-changed`); returns the unsubscribe. */
   onFrameFsChanged(cb: (e: { id: string; watch: string; path: string; change: string }) => void): () => void;
   /** OPEN-WITH-1: app `id`'s page asks to open a file (`os_frame_open_with`): `{opened, path}`, or `{choose, path, ext}` for the chooser. */
@@ -593,6 +596,14 @@ export const hostOs: Os = {
     range: (from, to, group) => call("os_telemetry_range", { from, to, group }),
     set: (patch) => call("os_telemetry_set", patch),
     clear: () => call<void>("os_telemetry_clear"),
+  },
+  peers: {
+    list: () => call<PeerList>("os_peer_list"),
+    start: (url) => call<PairOffer>("os_peer_pair_start", url ? { url } : {}),
+    cancel: async () => void (await call("os_peer_pair_cancel")),
+    add: (target, allowWrite) => call<PeerRow>("os_peer_add", { ...target, allowWrite }),
+    set: (id, patch) => call<PeerRow>("os_peer_set", { id, ...patch }),
+    remove: (id) => call<{ removed: boolean; secretRemoved: boolean }>("os_peer_remove", { id }),
   },
   users: {
     list: () => call<UserRow[]>("os_users_list"),

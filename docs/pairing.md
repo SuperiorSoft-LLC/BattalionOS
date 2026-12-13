@@ -202,3 +202,19 @@ check do not change; the paired OS still runs its own apps (nothing is copied or
   "Another BattalionOS computer" in Connect; shell Settings > Paired computers (section 2). Not built here: a watch does not survive
   a reconnect (the page opens it again on the `online` status event), and the near side does not cancel a same-root copy running on
   the far side.
+
+## 9. What PAIR-4 built (UI only; no new OS command)
+
+- **Shell, Settings > Paired computers** (`crates/battalion-desktop/ui/src/PeersSettings.tsx`, `peers.ts`; desktop, browser and
+  phone, the same section of the Settings sheet). The pairings with a status dot (Online, Offline, Connecting, Keystore locked,
+  Unpaired on the other side) and "Last seen"; **Pair a computer** (`os_peer_pair_start`: the link, the code in large type, a QR of
+  the link (else of the code) and the countdown; Cancel = `os_peer_pair_cancel`; the sheet closes when the other side pairs);
+  **Add a computer** (paste the link, or the address and code, then a confirm "Pair with <address>?" with Allow changes on, Pair =
+  `os_peer_add`); a locked or missing keystore, a refused code and an unreachable address are said in plain words. Rename and
+  Allow changes (`grants.files.write`) are `os_peer_set`; Unpair asks first, then `os_peer_remove`. A person without
+  `os.peers.manage` sees "Only the owner of this computer pairs it with other computers." The list is read again every 5 s.
+- **Files** (battalionos-files, branch `pair-4`): a peer root is a computer with its status; offline is greyed "Offline · Retry"
+  (`bos.fs.roots({retry})`); `bos.fs.onRootStatus` updates it at once and the open folder is listed and watched again on `online`;
+  a read-only badge when `writable` is false; "Connect…" > "Another BattalionOS computer" points to Settings > Paired computers
+  (an app cannot open shell Settings; that would need a new command).
+- **Tests**: `crates/battalion-desktop/ui/test/pair-4.test.ts`; battalionos-files `test/peer.test.ts`.
