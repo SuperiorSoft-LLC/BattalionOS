@@ -73,6 +73,11 @@ impl Tokens {
         self.lock().remove(token);
     }
 
+    /// An app was removed: every token that leads to it goes, for every session and person.
+    pub(crate) fn drop_app(&self, app: &str) {
+        self.lock().retain(|_, x| x.app != app);
+    }
+
     /// The token of `e`'s (session, person, app), made when there is none; `live` says which sessions are still open.
     fn mint(&self, e: Entry, bytes: usize, live: impl Fn(&str) -> bool) -> Option<String> {
         let mut m = self.lock();
