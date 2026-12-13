@@ -1031,6 +1031,8 @@ fn os_peer_remove(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     if removed {
         // PAIR-2: the link says bye and closes now; the dialer stops and forgets the secret it held in memory.
         api.core.peer_links.unpair(&id);
+        // PAIR-QA: and it leaves an open Files at once.
+        api.tell_root_removed(ctx.principal.uid.as_str(), &id);
     }
     Ok(json!({"removed": removed, "secretRemoved": secret_removed}))
 }
