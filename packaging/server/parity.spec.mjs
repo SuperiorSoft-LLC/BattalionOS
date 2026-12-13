@@ -96,6 +96,7 @@ try {
   }
   await page.getByRole("group", { name: "Desktop" }).waitFor({ timeout: 30000 });
   const pageW = await page.evaluate(() => innerWidth);
+  const pageH = await page.evaluate(() => innerHeight);
 
   const frame = () => page.locator(`[data-float] [data-testid="bos-window-frame"][aria-label="${APP}"]`);
   const floatBox = () => page.locator(`[data-float]:has([data-testid="bos-window-frame"][aria-label="${APP}"])`);
@@ -165,15 +166,30 @@ try {
     });
 
     await check(`${APP}: drag moves it`, async () => {
+      // WINDOWS-CHECK-1: the OS remembers a window's place and keeps only its title bar on the desk, so move it toward the side that has
+      // room (a push into the clamp would move it less), then drag it back: a run leaves the window about where it was. The OS snaps a
+      // window whose pointer is released within a few px of the desk's edge (and a snapped window has no resize edges), so the pointer
+      // is kept SAFE px inside every edge, at the start, the end and the way back.
+      const SAFE = 40;
+      const inside = (v, max) => Math.min(Math.max(v, SAFE), max - SAFE);
       const b = await box();
-      const t = await frame().locator('[data-win-part="drag"]').boundingBox();
-      await page.mouse.move(t.x + 10, t.y + t.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(t.x + 60, t.y + t.height / 2 + 40, { steps: 8 });
-      await page.mouse.up();
-      await page.waitForTimeout(400);
+      const t0 = await frame().locator('[data-win-part="drag"]').boundingBox();
+      const gx = inside(t0.x + t0.width / 2, pageW);
+      const sx = b.x + 50 <= pageW - 90 ? 1 : -1;
+      const sy = b.y + 40 <= pageH - 90 ? 1 : -1;
+      const drag = async (dx, dy) => {
+        const t = await frame().locator('[data-win-part="drag"]').boundingBox();
+        const x0 = inside(gx, pageW), y0 = t.y + t.height / 2;
+        await page.mouse.move(x0, y0);
+        await page.mouse.down();
+        await page.mouse.move(inside(x0 + dx, pageW), inside(y0 + dy, pageH), { steps: 8 });
+        await page.mouse.up();
+        await page.waitForTimeout(400);
+      };
+      await drag(50 * sx, 40 * sy);
       const a = await box();
-      expect(Math.abs(a.x - b.x - 50) < 4 && Math.abs(a.y - b.y - 40) < 4, `moved by ${a.x - b.x},${a.y - b.y}`);
+      await drag(b.x - a.x, b.y - a.y);
+      expect(Math.abs(a.x - b.x - 50 * sx) < 4 && Math.abs(a.y - b.y - 40 * sy) < 4, `moved by ${a.x - b.x},${a.y - b.y}`);
     });
 
     await check(`${APP}: resize from an edge`, async () => {
@@ -183,20 +199,37 @@ try {
       const E = '[data-win-resize="e"], [data-win-resize="East"], [data-win-resize="right"]';
       const W = '[data-win-resize="w"], [data-win-resize="West"], [data-win-resize="left"]';
       // No room on either side (a window almost as wide as the desk): shrink from the right edge instead, then grow it back.
+      await frame().locator(E).first().waitFor({ state: "attached", timeout: 10000 }).catch(() => {});
+      expect((await frame().getAttribute("data-maximized")) !== "true", "the window is maximized or snapped: it has no resize edges");
       const b = await box();
       const right = await frame().locator(E).first().boundingBox();
-      const roomRight = right && right.x + right.width / 2 + 80 < pageW - 2;
-      const roomLeft = b.x > 82;
-      const useRight = roomRight || !roomLeft;
+      const left = await frame().locator(W).first().boundingBox();
+      // WINDOWS-CHECK-1: a window can reach past the desk's right side (the OS keeps only its title bar on the desk): an edge whose
+      // strip is off the page cannot be grabbed, so use the edge that is on it.
+      const onPage = (e) => !!e && e.x + e.width / 2 > 0 && e.x + e.width / 2 < pageW;
+      const roomRight = onPage(right) && right.x + right.width / 2 + 80 < pageW - 2;
+      const roomLeft = onPage(left) && b.x > 82;
+      const grow = roomRight || roomLeft;
+      const useRight = roomRight || (!roomLeft && onPage(right));
       const sel = useRight ? E : W;
-      const dir = roomRight ? 80 : roomLeft ? -80 : -80;
-      const want = roomRight || roomLeft ? b.width + 80 : b.width - 80;
+      // dir: how far the grabbed edge moves; the right edge grows the window moving right, the left edge growing it moving left.
+      const dir = grow ? (useRight ? 80 : -80) : (useRight ? -80 : 80);
+      const want = grow ? b.width + 80 : b.width - 80;
       const drag = async (dx) => {
         const e = await frame().locator(sel).first().boundingBox();
         expect(e, "no resize edge");
-        await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2);
+        // WINDOWS-CHECK-1: grab the edge where it is on the page: a tall window can reach below the desk, and the middle of the whole
+        // strip is then outside the viewport (no mouse event lands there). Use the middle of the part that is visible.
+        const top = Math.max(e.y, 0), bottom = Math.min(e.y + e.height, pageH);
+        expect(bottom - top > 20, `the ${useRight ? "right" : "left"} edge is not on the page (${e.y}..${e.y + e.height} of ${pageH})`);
+        const gy = (top + bottom) / 2;
+        // Same on the other axis: a window as wide as the desk has its strip half outside the viewport; grab the part inside it.
+        const left = Math.max(e.x, 0), right2 = Math.min(e.x + e.width, pageW);
+        expect(right2 - left > 1, `the edge is not on the page horizontally (${e.x}..${e.x + e.width} of ${pageW})`);
+        const gx = (left + right2) / 2;
+        await page.mouse.move(gx, gy);
         await page.mouse.down();
-        await page.mouse.move(e.x + e.width / 2 + dx, e.y + e.height / 2, { steps: 8 });
+        await page.mouse.move(gx + dx, gy, { steps: 8 });
         await page.mouse.up();
         await page.waitForTimeout(400);
       };

@@ -148,7 +148,10 @@ async function desktopUp() {
   if (given) return { cdp: given, stop: () => {} };
   const exe = opt("--desktop-exe", path.join(CARGO_TARGET, "debug", "battalion-desktop.exe"));
   if (!existsSync(exe)) throw new Error(`no desktop build at ${exe} (build it, or pass --desktop-cdp)`);
-  const home = path.join(OUT, "desktop-home");
+  // WINDOWS-CHECK-1: a home of its own per run. The OS remembers every window's size and state (state/windows), so one shared home
+  // carried a leftover (an Armory saved maximized, a Blog as wide as the desk) into the next run, whose windows then opened with no
+  // room to resize or drag: the edge-resize rows passed or failed by what the run before had left. A fresh home is the same start every time.
+  const home = path.join(RUN, "desktop-home");
   mkdirSync(home, { recursive: true });
   // The store an installed desktop has: the installer lays packaging/first-run.json beside the executable and the OS seeds its
   // sources into os.json (main.rs); bos-server seeds the same plan (ARMORY-SRV-1). A dev build has no installer, so the check

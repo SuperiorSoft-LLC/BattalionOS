@@ -36,7 +36,7 @@ through its WebView2's devtools port, the phone through its WebView's devtools s
 | Platform | What the check uses | Default |
 |---|---|---|
 | browser | a running bos-server: `BOS_URL`, signed in as `BOS_USER` with the password in `BOS_PASSWORD_FILE` | the devloop test server `http://127.0.0.1:8820` (`packaging/server/devloop.sh up`) and its password file |
-| desktop | a desktop build started on a sandbox `BATTALION_HOME` (`<out>\desktop-home`) with WebView2's devtools port; the apps of `CONSIST_WIN_APPS` are installed through the Armory's own `os_install_from_folder`; the store sources are seeded from `packaging/first-run.json` as the installer does | `--desktop-exe`, default `<CARGO_TARGET_DIR>\debug\battalion-desktop.exe` (`<checkout>\.qa-build\cargo-new`), or `--desktop-cdp <url>` for one already running |
+| desktop | a desktop build started on a sandbox `BATTALION_HOME` (`<run folder>\desktop-home`, new every run: the OS remembers window sizes, so a shared home carried one run's leftovers into the next) with WebView2's devtools port; the apps of `CONSIST_WIN_APPS` are installed through the Armory's own `os_install_from_folder`; the store sources are seeded from `packaging/first-run.json` as the installer does | `--desktop-exe`, default `<CARGO_TARGET_DIR>\debug\battalion-desktop.exe` (`<checkout>\.qa-build\cargo-new`), or `--desktop-cdp <url>` for one already running |
 | phone | the emulator or phone `adb devices` lists; `--apk <file>` installs that APK first | the package `org.battalionos.os.dev` (`CONSIST_PHONE_PKG`) |
 
 The phone APK must be debuggable AND built with `--devtools` (tauri/devtools: a release WebView answers over adb only then). Build it on a shared target with
