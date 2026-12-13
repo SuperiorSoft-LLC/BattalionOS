@@ -52,8 +52,22 @@ use tungstenite::{Message, WebSocket};
 pub const LINK_ROUTE: &str = "/v1/peer";
 
 /// A byte stream a link runs on (a plain TCP socket, or TLS over one).
-pub trait Conn: Read + Write + Send {}
-impl<T: Read + Write + Send> Conn for T {}
+pub trait Conn: Read + Write + Send {
+    /// Make reads wait at most `d` (one `peers.pollMs`), on the socket this stream reads from. PAIR-QA: the dialer set it on a
+    /// `try_clone` handle, which on Windows did not reach the socket: its reads waited for the next frame, so every call the
+    /// other side made answered one ping (15 s) late.
+    fn set_poll(&self, d: Duration) -> io::Result<()>;
+}
+impl Conn for TcpStream {
+    fn set_poll(&self, d: Duration) -> io::Result<()> {
+        self.set_read_timeout(Some(d))
+    }
+}
+impl Conn for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn set_poll(&self, d: Duration) -> io::Result<()> {
+        self.sock.set_read_timeout(Some(d))
+    }
+}
 
 type Ws = WebSocket<Box<dyn Conn>>;
 
@@ -766,7 +780,6 @@ fn connect(url: &str, bearer: &str, s: &Settings) -> Result<Ws, DialError> {
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
     let _ = tcp.set_nodelay(true);
-    let control = tcp.try_clone().map_err(|_| DialError::Failed)?;
     let stream: Box<dyn Conn> = if tls {
         let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_string()).map_err(|_| DialError::Failed)?;
         let conn = rustls::ClientConnection::new(crate::tls::web_client_config(), name).map_err(|_| DialError::Failed)?;
@@ -784,7 +797,7 @@ fn connect(url: &str, bearer: &str, s: &Settings) -> Result<Ws, DialError> {
     req.headers_mut().insert("Authorization", auth.parse().map_err(|_| DialError::Failed)?);
     match tungstenite::client::client_with_config(req, stream, Some(ws_config(s.max_frame_bytes))) {
         Ok((ws, _)) => {
-            let _ = control.set_read_timeout(Some(Duration::from_millis(s.poll_ms.max(1))));
+            let _ = ws.get_ref().set_poll(Duration::from_millis(s.poll_ms.max(1)));
             Ok(ws)
         }
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r))) if r.status().as_u16() == UNAUTHORIZED => Err(DialError::Refused),

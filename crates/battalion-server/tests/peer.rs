@@ -648,3 +648,28 @@ fn the_gateways_file_routes_reach_a_peer_root() {
     assert_eq!(v["code"], "no_root", "{v}");
     let _ = l;
 }
+
+/// PAIR-QA (Infantry ticket d4f56b90): with the shipped ping (15 s) and poll, a call answers at once both ways. In the real
+/// two-OS run every peer call took one ping (15 s): an answer waited in the queue until the next frame woke the socket loop.
+#[test]
+fn a_call_answers_at_once_with_the_shipped_ping() {
+    let shipped = json!({"pairCodeTtlMs": 600000, "pairAttemptsPerMinute": 5});
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let listener = shell_at(a.path(), shipped.clone());
+    let gw = gateway(&listener);
+    let dialer = shell_at(b.path(), shipped);
+    dialer.core.vault.create(PASS).unwrap();
+    let start = call(&listener, "os_peer_pair_start", json!({"url": format!("http://{}", gw.addr())})).unwrap();
+    let id = call(&dialer, "os_peer_add", json!({"link": start["link"]})).unwrap()["id"].as_str().unwrap().to_string();
+    assert!(until(Duration::from_secs(10), || dialer.core.peer_links.is_online(&id) && listener.core.peer_links.is_online(&id)));
+    // Let both sides' first hello and ping pass, so the next call does not ride on them.
+    std::thread::sleep(Duration::from_millis(500));
+    let mut took = Vec::new();
+    for (who, side) in [("listener", &listener), ("dialer", &dialer), ("listener", &listener), ("dialer", &dialer)] {
+        let t = Instant::now();
+        side.core.peer_links.call(&id, "os_fs_list", json!({"path": ""})).unwrap();
+        took.push((who, t.elapsed()));
+    }
+    assert!(took.iter().all(|(_, t)| *t < Duration::from_secs(2)), "each call answers at once (one ping is 15 s): {took:?}");
+    drop(gw);
+}
