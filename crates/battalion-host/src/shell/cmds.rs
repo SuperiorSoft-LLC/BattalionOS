@@ -1700,7 +1700,14 @@ fn caller_path(api: &ShellApi, ctx: &ShellCtx, path: String) -> Result<(String, 
 /// The body of an install from a folder once the caller's path is checked ([`caller_path`]): a confirm gives back the path the
 /// caller named (over the network its Files path, never the server's own).
 fn install_given(api: &ShellApi, ctx: &ShellCtx, (real, given): (String, String), allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> Result<Value, String> {
-    let mut out = api.install_from_folder(ctx.principal.uid.as_str(), real, allow_unsigned, replace_catalog)?;
+    let mut out = api.install_from_folder(ctx.principal.uid.as_str(), real.clone(), allow_unsigned, replace_catalog)?;
+    // TRUST-1: a different-source prompt names the package as the caller knows it too, never the server's own path.
+    if out.get("source").and_then(Value::as_str) == Some(real.as_str()) {
+        out["source"] = Value::String(given.clone());
+        if let Some(m) = out.get("message").and_then(Value::as_str).map(|m| m.replace(real.as_str(), &given)) {
+            out["message"] = Value::String(m);
+        }
+    }
     if let Some(p) = out.get_mut("path") {
         *p = Value::String(given);
     }
