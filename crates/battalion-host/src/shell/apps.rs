@@ -178,6 +178,14 @@ impl ShellApi {
             .collect::<Vec<_>>()))
     }
 
+    /// SUP-PER-USER: the ONE rule for where a person's app worker lives: the owner's is `core.sup`, another user's is
+    /// `Supervisors::for_user` (the run folder `users/<uid>/run/<id>`). start, stop, status and health all ask this, on the
+    /// desktop and on bos-server alike. A user whose supervisor is not loaded yet gets a fresh one (their apps read `stopped`).
+    pub(crate) fn sup_of(&self, uid: &str) -> R<crate::supervisor::Supervisor> {
+        let uid = crate::UserId::new(uid).map_err(|e| e.to_string())?;
+        Ok(self.core.sups.for_user(&uid))
+    }
+
     /// The body of `os_start_app` for person `who`: another user's private app is refused (UR-5B); an update "Later" was chosen
     /// for is applied first (UPDATE-LIVE-1: the app is not running, nothing waits); the windows of its own come back.
     pub(crate) fn start_app(&self, who: &Principal, id: &str) -> R<AppStatus> {
@@ -185,7 +193,7 @@ impl ShellApi {
         if let Ok(Some(u)) = self.core.armory.apply_pending(id) {
             self.updated(who.uid.as_str(), &u);
         }
-        let s = self.core.sup.start(id).map_err(|e| e.to_string())?;
+        let s = self.sup_of(who.uid.as_str())?.start(id).map_err(|e| e.to_string())?;
         self.hooks().app_started(id);
         Ok(s)
     }
@@ -193,7 +201,7 @@ impl ShellApi {
     /// Stop app `id` the normal way (its `stop`, the timeout, then its job), clear its badge, close its windows and drop its file
     /// watches. BOS-EXIT-TASKBAR-2: also the desktop's exit of an app whose main window was closed.
     pub fn stop_app(&self, uid: &str, id: &str) -> R<AppStatus> {
-        let s = self.core.sup.stop(id).map_err(|e| e.to_string())?;
+        let s = self.sup_of(uid)?.stop(id).map_err(|e| e.to_string())?;
         if self.core.badges.set(id, None) {
             self.paint_badge(uid, id, None);
         }

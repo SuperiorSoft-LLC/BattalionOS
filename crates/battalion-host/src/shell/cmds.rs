@@ -198,14 +198,14 @@ fn now_ms() -> u64 {
 fn os_app_status(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     authorize_app_read(&ctx.label, &id)?;
-    let s = api.core.sup.status(&id).map_err(|e| e.to_string())?;
+    let s = api.sup_of(ctx.principal.uid.as_str())?.status(&id).map_err(|e| e.to_string())?;
     Ok(status_json(&s))
 }
 
 fn os_app_health(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let id: String = arg(a, "id")?;
     authorize_app_read(&ctx.label, &id)?;
-    let h = api.core.sup.health(&id).map_err(|e| e.to_string())?;
+    let h = api.sup_of(ctx.principal.uid.as_str())?.health(&id).map_err(|e| e.to_string())?;
     Ok(json!(format!("{h:?}")))
 }
 
