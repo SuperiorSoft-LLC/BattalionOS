@@ -254,6 +254,16 @@ impl Supervisor {
         Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()), os_url: Mutex::new(None) }) }
     }
 
+    /// SRV-WORKER-1: the page origin this supervisor names for app `id` (`BATTALION_UI_ORIGIN` of its process part): a dev app's
+    /// own dev server, else its kept page port. None when it has none. The gateway's process-part proxy presents it as `Origin`.
+    pub fn page_origin(&self, id: &str) -> Option<String> {
+        let paths = &self.inner.paths;
+        match crate::dev::load(paths, id).and_then(|d| d.dev_url) {
+            Some(u) => crate::dev::dev_url_origin(&u).ok(),
+            None => crate::uiport::origin_for(paths, id).ok(),
+        }
+    }
+
     /// BOS-P0-1: safe mode turns app `id` off for this run: every later `start` of it is refused with a plain reason.
     pub fn hold(&self, id: &str) {
         self.inner.held.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string());

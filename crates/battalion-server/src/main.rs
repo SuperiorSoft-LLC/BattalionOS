@@ -14,6 +14,11 @@
 use battalion_server::{login_on, start_core, Gateway, WebSettings};
 
 fn main() {
+    // SRV-WORKER-1: an app worker (this same program, started by the OS as `<exe> --bos-app-worker <library>` to run one app's
+    // process part) runs that library and nothing else, as on the desktop; before any argument parsing.
+    if let Some(code) = battalion_host::worker::run_if_worker() {
+        std::process::exit(code);
+    }
     if let Err(e) = run() {
         eprintln!("bos-server: {e}");
         std::process::exit(1);

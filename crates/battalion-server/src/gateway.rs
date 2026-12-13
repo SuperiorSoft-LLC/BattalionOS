@@ -59,6 +59,8 @@ pub(crate) struct Shared {
     pub redirects: Vec<Arc<dyn RedirectSignIn>>,
     /// The redirect sign-ins under way: (state, provider, started at).
     states: Mutex<Vec<(String, String, u64)>>,
+    /// SRV-WORKER-1: the process-part proxy's tokens ([`crate::procproxy`]).
+    pub proc_tokens: crate::procproxy::Tokens,
 }
 
 impl Shared {
@@ -236,6 +238,7 @@ impl Gateway {
             setup_lock: Mutex::new(()),
             redirects: opts.redirects,
             states: Mutex::new(Vec::new()),
+            proc_tokens: Default::default(),
         });
         shared.shell.telemetry().set_source(Arc::new(GatewaySource(Arc::downgrade(&shared))));
         let stop = Arc::new(AtomicBool::new(false));
@@ -315,6 +318,12 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
     }
     let _metered = Metered { shared: shared.clone(), class: route_class(&req.method, &req.path), start: Instant::now() };
     let head_only = req.method == "HEAD";
+    // SRV-WORKER-1: a page's own process part (`/_bos/proc/<token>/...` on its app host or sandbox path), forwarded there.
+    match crate::procproxy::route(&mut stream, &req, &shared) {
+        Some(crate::procproxy::Outcome::Reply(r)) => return finish(&mut stream, r, head_only),
+        Some(crate::procproxy::Outcome::Relayed) => return,
+        None => {}
+    }
     // WEB-5: an app host (`<app>--<uid>.<host>`) or a sandbox page (`/apps/...`) is answered before the shell's routes: it
     // serves an app's files only, and never reads the session cookie.
     if let Some(r) = crate::apps::app_host_route(&req, &shared).or_else(|| crate::apps::sandbox_route(&req, &shared)) {
@@ -410,6 +419,7 @@ fn route_class(method: &str, path: &str) -> &'static str {
         (_, "/v1/metrics") => "metrics",
         (_, "/v1/session" | "/v1/login" | "/v1/logout" | "/v1/lock" | "/v1/unlock" | "/v1/setup") => "signin",
         (_, p) if p.starts_with("/v1/auth/") => "signin",
+        (_, p) if p.contains("/_bos/proc/") => "proc",
         (_, p) if p.starts_with("/apps/") => "app",
         (_, p) if p == "/v1" || p.starts_with("/v1/") => "other",
         _ => "static",
@@ -553,6 +563,9 @@ pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site
             crate::apps::page(shared, ctx, site, &args)
         } else if cmd == "os_open_app_window" {
             crate::apps::open(shared, ctx, &args)
+        } else if cmd == "os_app_status" {
+            // SRV-WORKER-1: the process part's loopback url becomes the proxied url on the app's own page origin.
+            shared.shell.call(ctx, cmd, args).map(|v| crate::procproxy::status(shared, ctx, site, session, v))
         } else if cmd == "os_lock" {
             lock_session(shared, session)
         } else if cmd == "os_login_status" && session.is_some() {

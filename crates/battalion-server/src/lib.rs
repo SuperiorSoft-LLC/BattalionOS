@@ -12,6 +12,7 @@ pub mod http;
 #[cfg(feature = "load")]
 pub mod load;
 pub mod limiter;
+mod procproxy;
 pub mod sessions;
 pub mod settings;
 pub mod signin;

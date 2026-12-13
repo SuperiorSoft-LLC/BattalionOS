@@ -165,6 +165,8 @@ impl Reply {
 // status:begin
 /// The status of an answer that is not an error.
 pub const OK: u16 = 200;
+/// An answer with no body (SRV-WORKER-1: a sandbox page's CORS preflight to its process part).
+pub const NO_CONTENT: u16 = 204;
 /// A redirect (WEB-3's redirect sign-in).
 pub const FOUND: u16 = 302;
 // status:end
@@ -195,6 +197,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         101 => "Switching Protocols",
         200 => "OK",
+        204 => "No Content",
         302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",

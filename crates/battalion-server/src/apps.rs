@@ -85,7 +85,7 @@ pub fn mode(s: &WebSettings, name: &str) -> Result<Mode, ShellError> {
 
 /// The name app hosts hang under for a shell on `name`: a loopback address has no subdomains, so its apps use `localhost`
 /// (a browser resolves `*.localhost` to loopback); another IP address has none at all.
-fn app_base(name: &str) -> Option<String> {
+pub(crate) fn app_base(name: &str) -> Option<String> {
     if matches!(name, "127.0.0.1" | "[::1]") {
         Some("localhost".into())
     } else if is_ip(name) {
@@ -124,6 +124,25 @@ pub(crate) fn open(shared: &Shared, ctx: &ShellCtx, args: &Value) -> Result<Valu
     // UNIFY-WEB-2: the caller's side only: inside the desktop (browser access) the desktop's own window does not open it too.
     shared.shell.emit_caller(ctx, battalion_host::shell::events::APP_OPEN, id);
     Ok(Value::Null)
+}
+
+/// SRV-WORKER-1: the base url of app `id`'s page origin for person `uid` on a shell reached at `site` (no trailing slash), and the
+/// mode: `http(s)://<id>--<uid>.<base><port>` (subdomain) or `http(s)://<host>/apps/<uid>/<id>` (sandbox). The process-part proxy
+/// serves under it.
+pub(crate) fn app_base_url(shared: &Shared, site: &Site, uid: &str, id: &str) -> Result<(String, Mode), ShellError> {
+    let (name, port) = split_host(&site.host);
+    let scheme = if site.https { "https" } else { "http" };
+    match mode(&shared.settings, &name)? {
+        Mode::Subdomain => {
+            let base = app_base(&name).ok_or_else(|| ShellError::new("not_available", format!("app pages need a host name, not the address {name}")))?;
+            let label = format!("{id}{SEP}{uid}");
+            if label.len() > DNS_LABEL_MAX {
+                return Err(ShellError::new("not_available", format!("the app host '{label}' is longer than a host name part may be")));
+            }
+            Ok((format!("{scheme}://{label}.{base}{port}"), Mode::Subdomain))
+        }
+        Mode::Sandbox => Ok((format!("{scheme}://{}{SANDBOX_PREFIX}{uid}/{id}", site.host), Mode::Sandbox)),
+    }
 }
 
 /// `os_app_page {id}` on a server: `{id, version, origin, url, sandbox?, migrated}`. `origin` is the one the frame's messages must
@@ -200,7 +219,7 @@ fn pair_of(shared: &Shared, label: &str) -> Option<(String, String)> {
     found.next().is_none().then(|| (one.0.to_string(), one.1.to_string()))
 }
 
-fn person_and_app(shared: &Shared, uid: &str, app: &str) -> bool {
+pub(crate) fn person_and_app(shared: &Shared, uid: &str, app: &str) -> bool {
     registry(shared).is_some_and(|users| visible(shared, &users, uid, app))
 }
 
