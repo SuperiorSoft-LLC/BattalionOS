@@ -160,7 +160,7 @@ async function desktopUp() {
   }
   const port = 9300 + Math.floor(Math.random() * 300);
   const childEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(INFANTRY|AGENTHQ|BATTALION)_/.test(k)));
-  childEnv.BATTALION_HOME = home;
+  childEnv.BATTALION_HOME = home; // SANDBOX-FILES-1: the Files root is then <home>/BattalionOS Files, never the owner's own
   childEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
   const p = spawn(exe, [], { env: childEnv, detached: true, stdio: "ignore" });
   p.unref();

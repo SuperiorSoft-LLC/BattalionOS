@@ -136,9 +136,24 @@ impl Settings {
         match self.root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => Some(RootChoice { path: PathBuf::from(r), mark: false, skipped: vec![] }),
             None if cfg!(bos_mobile) => os_home.and_then(phone_root).map(|path| RootChoice { path, mark: false, skipped: vec![] }),
-            None => user_home().and_then(|h| choose_default_root(&h, self.default_root_tries)),
+            None => {
+                // SANDBOX-FILES-1: a home named by BATTALION_HOME keeps its own Files: BATTALION_FILES names the folder, else the
+                // default folder is picked inside that home, never in the person's real user folder. No BATTALION_HOME = unchanged.
+                if let Some(f) = env_nonempty("BATTALION_FILES") {
+                    return Some(RootChoice { path: PathBuf::from(f), mark: false, skipped: vec![] });
+                }
+                let home = match (env_nonempty("BATTALION_HOME"), os_home) {
+                    (Some(_), Some(h)) => Some(h.to_path_buf()),
+                    _ => user_home(),
+                };
+                home.and_then(|h| choose_default_root(&h, self.default_root_tries))
+            }
         }
     }
+}
+
+fn env_nonempty(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The user's home folder (`USERPROFILE` on Windows, `HOME` elsewhere).

@@ -130,4 +130,22 @@ fn fs_open_with_no_fs_root_creates_and_marks_the_dedicated_folder() {
     // Next start: the same folder, kept (marked), not "BattalionOS Files 2".
     let again = Fs::open(&paths).unwrap();
     assert_eq!(again.root(), fs.root());
+
+    // SANDBOX-FILES-1: BATTALION_HOME set (a sandbox) => the Files root is inside that home, never the user folder's.
+    let sandbox = tempfile::tempdir().unwrap();
+    let sp = Paths::new(sandbox.path().join("sbhome"));
+    std::fs::create_dir_all(sp.root()).unwrap();
+    // SAFETY: this test is the only one in this binary touching the environment.
+    unsafe { std::env::set_var("BATTALION_HOME", sp.root()) };
+    let sfs = Fs::open(&sp).unwrap();
+    assert_eq!(sfs.root(), std::fs::canonicalize(sp.root().join(DEFAULT_ROOT_NAME)).unwrap());
+    assert!(!sfs.root().starts_with(std::fs::canonicalize(home.path()).unwrap()), "not the user folder");
+    // BATTALION_FILES names the folder; an explicit fs.root still wins over both.
+    let named = sandbox.path().join("named-files");
+    unsafe { std::env::set_var("BATTALION_FILES", &named) };
+    assert_eq!(Fs::open(&sp).unwrap().root(), std::fs::canonicalize(&named).unwrap());
+    unsafe { std::env::remove_var("BATTALION_FILES") };
+    unsafe { std::env::remove_var("BATTALION_HOME") };
+    // Home not named by BATTALION_HOME: unchanged (the user folder).
+    assert_eq!(Fs::open(&paths).unwrap().root(), fs.root());
 }
