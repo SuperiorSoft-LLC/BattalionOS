@@ -457,8 +457,8 @@ pub async fn os_catalog(window: WebviewWindow, host: State<'_, Host>) -> R<Value
 }
 
 #[tauri::command]
-pub async fn os_install_app(window: WebviewWindow, host: State<'_, Host>, id: String, channel: Option<String>) -> R<Value> {
-    shell_call(&window, &host, "os_install_app", json!({"id": id, "channel": channel})).await
+pub async fn os_install_app(window: WebviewWindow, host: State<'_, Host>, id: String, channel: Option<String>, accept: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_install_app", json!({"id": id, "channel": channel, "accept": accept})).await
 }
 
 /// (BOS-19) The app a start from outside asked for (`--open <id>`), once: the shell calls this when it has loaded and when it
@@ -496,8 +496,8 @@ pub(crate) async fn after_change(host: &Host, change: battalion_host::shell::Cha
 /// once it is. `now` = "Update now" (the app checkpoints at once). An app that does not get ready in time is not an error: the
 /// answer is `{notReady: true, version, reason, etaMs}` and the shell offers "Update now" and "Later".
 #[tauri::command]
-pub async fn os_update_app(window: WebviewWindow, host: State<'_, Host>, id: String, now: Option<bool>) -> R<Value> {
-    shell_call(&window, &host, "os_update_app", json!({"id": id, "now": now})).await
+pub async fn os_update_app(window: WebviewWindow, host: State<'_, Host>, id: String, now: Option<bool>, accept: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_update_app", json!({"id": id, "now": now, "accept": accept})).await
 }
 
 /// UPDATE-LIVE-1 "Later" (WEB-1B: `ShellApi::update_later`), for the desktop's own callers (AUTO-UPDATE-1).
@@ -1591,8 +1591,8 @@ pub async fn os_pc_approval_answer(window: WebviewWindow, host: State<'_, Host>,
 /// `{ok, id, version, from, signing}`, `{cancelled}`, or `{confirm: "unsigned"|"replacesCatalog", message, path}`:
 /// call again with that `path` and `allowUnsigned` / `replaceCatalog` once the person agreed. UNIFY-4: a shell table body.
 #[tauri::command]
-pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>) -> R<Value> {
-    shell_call(&window, &host, "os_install_from_folder", json!({"path": path, "file": file, "allowUnsigned": allow_unsigned, "replaceCatalog": replace_catalog})).await
+pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>, path: Option<String>, file: Option<bool>, allow_unsigned: Option<bool>, replace_catalog: Option<bool>, accept: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_install_from_folder", json!({"path": path, "file": file, "allowUnsigned": allow_unsigned, "replaceCatalog": replace_catalog, "accept": accept})).await
 }
 
 /// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the host's folder picker.

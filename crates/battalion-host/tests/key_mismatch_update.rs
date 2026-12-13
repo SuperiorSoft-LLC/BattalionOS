@@ -127,7 +127,7 @@ fn the_owners_case_no_update_is_offered_that_the_pin_would_refuse() {
     let a = armory(&w.paths, vec![]);
     assert_eq!(offered(&a, "armory"), None, "no Update from another publisher");
     assert!(!a.check_update("armory", None).unwrap().newer);
-    assert!(matches!(a.update("armory", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)), "the pin still refuses it");
+    assert!(matches!(a.update("armory", &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))), "TRUST-1: the pin asks, never applies it silently");
     let sw = switches(&a);
     let o = &sw["armory"][0];
     assert_eq!((o.source.as_str(), o.version.as_deref(), o.newer, o.same_key, o.from_local_repo), ("local:Dev local repo", Some("1.1.0"), true, false, true));

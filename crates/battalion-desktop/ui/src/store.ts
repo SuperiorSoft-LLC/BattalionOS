@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // The shell's state, pure so every app state, offline and failed install are tested without a window. One owner: the model; the views
 // only read it through the selectors below. Nothing here names an app.
-import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady, SourceSwitch } from "./os";
+import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady, SourceAsk, SourceSwitch } from "./os";
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
-export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null };
+export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null } | { kind: "source"; op: ArmoryOp; source: string; fingerprint: string; message: string };
 
 export interface Model {
   /** False until the first installed list arrives (the desktop shows a loading state, not the first-run card). */
@@ -90,6 +90,8 @@ export type Action =
   | { type: "op-failed"; id: string; op: ArmoryOp; error: string }
   | { type: "op-dismissed"; id: string }
   | { type: "op-not-ready"; id: string; version: string; reason: string; etaMs: number | null }
+  /** TRUST-1: the app comes from another source; the person accepts it or not (nothing changed yet). */
+  | { type: "op-source"; id: string; op: ArmoryOp; source: string; fingerprint: string; message: string }
   | { type: "progress"; p: ArmoryProgress }
   | { type: "dismiss-first-run" }
   | { type: "view-open"; id: string }
@@ -125,7 +127,8 @@ export function reduce(m: Model, a: Action): Model {
     case "catalog-failed":
       return { ...m, catalogError: a.error, catalogLoading: false };
     case "install-started":
-      return { ...m, installs: { ...m.installs, [a.id]: { kind: "installing" } }, progress: without(m.progress, a.id) };
+      // TRUST-1: an accepted different-source prompt gives way to the install it answered.
+      return { ...m, installs: { ...m.installs, [a.id]: { kind: "installing" } }, ops: m.ops[a.id]?.kind === "source" ? without(m.ops, a.id) : m.ops, progress: without(m.progress, a.id) };
     case "install-done":
       return { ...m, installs: without(m.installs, a.id), progress: without(m.progress, a.id) };
     case "install-failed":
@@ -139,6 +142,8 @@ export function reduce(m: Model, a: Action): Model {
       return { ...m, ops: { ...m.ops, [a.id]: { kind: "failed", op: a.op, error: a.error } }, progress: without(m.progress, a.id) };
     case "op-not-ready":
       return { ...m, ops: { ...m.ops, [a.id]: { kind: "not-ready", op: "update", version: a.version, reason: a.reason, etaMs: a.etaMs } }, progress: without(m.progress, a.id) };
+    case "op-source":
+      return { ...m, installs: without(m.installs, a.id), ops: { ...m.ops, [a.id]: { kind: "source", op: a.op, source: a.source, fingerprint: a.fingerprint, message: a.message } }, progress: without(m.progress, a.id) };
     case "progress":
       return { ...m, progress: { ...m.progress, [a.p.id]: a.p } };
     case "dismiss-first-run":
@@ -396,14 +401,17 @@ export const pendingOf = (m: Model, id: string): string | null => m.installed.fi
 /** REF-UI-3: the one runner of an app op (install, update, rollback, remove): run it, ALWAYS reload the installed list (a failed
  *  install too, so the view shows what the host left), and keep the error for Retry when it fails. Only this app's phase changes.
  *  An install keeps its own phase (`installs`: the view's installing / failed); the other ops keep theirs in `ops`. */
-export interface OpFlow { run(id: string, op: ArmoryOp): Promise<NotReady | void>; listApps(): Promise<InstalledApp[]> }
+export interface OpFlow { run(id: string, op: ArmoryOp): Promise<NotReady | SourceAsk | void>; listApps(): Promise<InstalledApp[]> }
 export async function runAppOp(f: OpFlow, dispatch: (a: Action) => void, id: string, op: ArmoryOp, errText: (e: unknown) => string): Promise<boolean> {
   const install = op === "install";
   dispatch(install ? { type: "install-started", id } : { type: "op-started", id, op });
   let ok = true;
   try {
     const r = await f.run(id, op);
-    if (r && r.notReady) {
+    if (r && "confirm" in r) {
+      ok = false;
+      dispatch({ type: "op-source", id, op, source: r.source, fingerprint: r.fingerprint, message: r.message });
+    } else if (r && r.notReady) {
       ok = false;
       dispatch({ type: "op-not-ready", id, version: r.version, reason: r.reason, etaMs: r.etaMs ?? null });
     }

@@ -58,7 +58,7 @@ pub use catalog::{CatalogEntry, Listing};
 pub use sig::key_fingerprint;
 pub use folder::{Confirm, FolderInstalled, FolderOptions, LocalInstall, Signing, LOCAL_CHANNEL};
 pub use info::Offer;
-pub use origin::{LocalBuild, Origin, OriginKind, TrustedSource};
+pub use origin::{AcceptedApp, LocalBuild, Origin, OriginKind, TrustedSource};
 pub use localrepo::{LocalRepo, LocalRepoSetting, DEFAULT_REPO, LOCAL_LABEL};
 pub use actions::{ActionCall, ActionOffer, ACTION_OP};
 pub use pcsource::{parse_pair, PairPayload, PAIR_CODE_EXPIRED, PAIR_UNREACHABLE, PAIR_WRONG_PC, PcListing, PcRepoSettings, PcSource, PcStatus};
@@ -310,6 +310,15 @@ impl std::fmt::Display for ArmoryError {
     }
 }
 impl std::error::Error for ArmoryError {}
+impl ArmoryError {
+    /// TRUST-1: a [`Confirm::DifferentSource`] asked where the source is not known (the package check) names `source`.
+    pub fn from_source(self, source: &str) -> ArmoryError {
+        match self {
+            ArmoryError::NeedsConfirm(Confirm::DifferentSource { id, source: s, fingerprint }) if s.is_empty() => ArmoryError::NeedsConfirm(Confirm::DifferentSource { id, source: source.into(), fingerprint }),
+            e => e,
+        }
+    }
+}
 impl From<BadAppId> for ArmoryError {
     fn from(e: BadAppId) -> ArmoryError {
         ArmoryError::BadId(e.0)

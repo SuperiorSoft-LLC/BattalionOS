@@ -242,9 +242,10 @@ fn a_trusted_repo_never_grants_a_privilege_the_app_did_not_hold() {
     let a = owners_setup(&w);
     let dev_fp = key_fingerprint(&pub_b64(&w.dev_key)).unwrap();
     a.update_from("calendar", DEV, Some(&dev_fp), &UpdateOptions::default()).unwrap();
-    // Blog was never OS-owned: a Dev build asking for armory.manage is refused, trusted repo or not.
+    // Blog was never OS-owned: a Dev build asking for armory.manage is not taken silently, trusted repo or not (TRUST-1: the
+    // person is asked to accept that app from that source; nothing changes until they do).
     publish(&w.dev, "blog", "0.4.2", &json!({"permissions":["network","armory.manage"]}), &w.dev_key, true);
-    assert!(matches!(a.update_from("blog", DEV, None, &UpdateOptions::default()), Err(ArmoryError::Privileged { .. })));
+    assert!(matches!(a.update_from("blog", DEV, None, &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))));
     assert!(!a.holds_privileged("blog", "armory.manage"));
     assert_eq!(w.version("blog"), "0.3.3");
     // Revoked: the next build from the repo asks again.

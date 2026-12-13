@@ -596,6 +596,8 @@ fn a_good_schema_bump_updates_but_cannot_be_rolled_back_by_hand() {
 
 #[test]
 fn an_update_signed_with_another_key_is_refused_and_the_old_version_keeps_running() {
+    // TRUST-1: a package that does not verify against its own source's key is still refused; a catalog that now names another
+    // key asks the person (a different source) instead of refusing, and nothing changes until they accept.
     let w = World::new("upd-key");
     let a = running_v1(&w, "uk-one");
     w.publish(&Pkg { signer: 9, ..Pkg::new("uk-one", "2.0.0") });
@@ -603,7 +605,7 @@ fn an_update_signed_with_another_key_is_refused_and_the_old_version_keeps_runnin
     // The catalog swaps its key: the pinned one wins.
     *w.catalog_key.borrow_mut() = 9;
     w.write_catalog(&["uk-one"], (1, 1));
-    assert!(matches!(a.update("uk-one", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
+    assert!(matches!(a.update("uk-one", &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))));
     assert_eq!(w.current("uk-one").unwrap().version, "1.0.0");
     assert_eq!(version_answering(&w, "uk-one"), "1.0.0");
 }
@@ -1224,8 +1226,14 @@ fn a_plain_user_cannot_install_from_an_untrusted_source_and_nothing_is_downloade
     w.publish(&Pkg::new("demo-one", "1.0.0"));
     let a = w.armory();
     let e = a.install_scoped("demo-one", "stable", &who("user")).unwrap_err();
-    assert!(matches!(e, ArmoryError::Denied(_)), "{e}");
-    assert!(w.current("demo-one").is_none(), "refused before any install");
+    // TRUST-1: not refused for its source: the person is asked first, and nothing is downloaded before they accept.
+    assert!(matches!(e, ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. })), "{e}");
+    assert!(w.current("demo-one").is_none(), "asked before any install");
+    // Accepted: the private install goes ahead (recorded as the user's own).
+    let battalion_host::armory::ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { id, source, fingerprint }) = e else { unreachable!() };
+    a.accept_source(&id, &source, &fingerprint).unwrap();
+    a.install_scoped("demo-one", "stable", &who("user")).unwrap();
+    assert_eq!(w.current("demo-one").unwrap().owner.as_deref(), Some("sam"));
 }
 
 #[test]

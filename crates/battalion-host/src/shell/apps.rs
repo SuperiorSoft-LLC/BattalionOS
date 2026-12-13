@@ -41,9 +41,30 @@ fn folder_of(app: &crate::armory::InstalledApp) -> Value {
     from_folder.as_ref().map_or(Value::Null, |f| json!({"path": f.path, "signing": f.signing}))
 }
 
+/// TRUST-1: the person's "Accept" of an app from another source, sent back with the call it answers (`accept`: `{source,
+/// fingerprint}`, and `id` for an install from a folder, whose app is known only from the package).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Accept {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    pub fingerprint: String,
+}
+
+/// TRUST-1: the answer for a [`Confirm::DifferentSource`]: `{confirm: "differentSource", id, source, fingerprint, message}`.
+/// Called again with `accept: {source, fingerprint}` once the person accepted; nothing changed meanwhile.
+fn source_confirm(c: &crate::armory::Confirm) -> Option<Value> {
+    match c {
+        crate::armory::Confirm::DifferentSource { id, source, fingerprint } => Some(json!({"id": id, "confirm": "differentSource", "source": source, "fingerprint": fingerprint, "message": c.to_string()})),
+        _ => None,
+    }
+}
+
 fn update_err(id2: String, e: ArmoryError) -> R<Value> {
     match e {
         ArmoryError::NotReady { version, reason, eta_ms } => Ok(json!({"id": id2, "notReady": true, "version": version, "reason": reason, "etaMs": eta_ms})),
+        ArmoryError::NeedsConfirm(c) if source_confirm(&c).is_some() => Ok(source_confirm(&c).unwrap_or_default()),
         e => Err(e.to_string()),
     }
 }
@@ -190,11 +211,26 @@ impl ShellApi {
             Some(c) => c,
             None => a.find(&id).map(|e| crate::armory::default_channel(&e.app).to_string()).unwrap_or_else(|_| "stable".into()),
         };
-        let r = a.install_scoped(&id, &ch, who).map_err(|e| e.to_string());
+        let r = a.install_scoped(&id, &ch, who);
+        // TRUST-1: another source asks; nothing was installed, so nothing is announced.
+        if let Err(ArmoryError::NeedsConfirm(c)) = &r {
+            if let Some(v) = source_confirm(c) {
+                return Ok(v);
+            }
+        }
+        let r = r.map_err(|e| e.to_string());
         // REF-AFTER-3: announced on failure too, so a half state shows in the lists.
         self.after_change(who.uid.as_str(), if r.is_ok() { Change::Installed { id } } else { Change::Failed { id } });
         r?;
         Ok(json!({"ok": true}))
+    }
+
+    /// TRUST-1: record the person's "Accept" of app `id` (an install or update target; a folder install names its app in
+    /// `accept.id`) from another source, before the call it answers runs again. The gates then let that app under that key in.
+    pub fn accept_source(&self, id: Option<&str>, accept: Option<&Accept>) -> R<()> {
+        let Some(acc) = accept else { return Ok(()) };
+        let Some(id) = id.or(acc.id.as_deref()) else { return Err("accept names no app".into()) };
+        self.core.armory.accept_source(id, &acc.source, &acc.fingerprint).map_err(|e| e.to_string())
     }
 
     /// REF-AFTER-1: the one sequence after an app's files change, used by every install and update path: [`ShellApi::announce`]
@@ -409,8 +445,17 @@ impl ShellApi {
                     Confirm::ReplacesCatalog { .. } => "replacesCatalog",
                     Confirm::ReplacesPublisher { .. } => "replacesPublisher",
                     Confirm::TrustsSource { .. } => "trustsSource",
+                    Confirm::DifferentSource { .. } => "differentSource",
                 };
-                Ok(json!({"confirm": kind, "message": c.to_string(), "path": path}))
+                let mut out = json!({"confirm": kind, "message": c.to_string(), "path": path});
+                if let Some(Value::Object(more)) = source_confirm(&c) {
+                    for k in ["id", "source", "fingerprint"] {
+                        if let Some(v) = more.get(k) {
+                            out[k] = v.clone();
+                        }
+                    }
+                }
+                Ok(out)
             }
             Err(e) => Err(e.to_string()),
         }

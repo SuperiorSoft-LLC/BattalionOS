@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { noticesText, type NoticesState } from "./phoneNotices";
 import { AppIcon } from "./AppIcon";
-import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
+import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo, SourceAccept } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { tabSwitched } from "./pcNotices";
 import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
@@ -28,6 +28,8 @@ export interface ArmoryActions {
   setChannel(id: string, channel: string): void;
   /** KEY-MISMATCH-UPDATE-1: install another publisher's version and pin its key (after the fingerprint confirm). */
   switchSource?(id: string, source: string, fingerprint: string): void;
+  /** TRUST-1: the person accepted an app from another source: run `op` again with that answer. */
+  acceptSource?(id: string, op: ArmoryOp, accept: { source: string; fingerprint: string }): void;
   remove(id: string): void;
   /** Clears a failed action's error. */
   dismiss(id: string): void;
@@ -81,6 +83,18 @@ function OpError({ m, id, a }: { m: Model; id: string; a: ArmoryActions }) {
       </div>
     );
   }
+  if (op?.kind === "source") {
+    // TRUST-1: not a refusal: the app comes from another source. Accept = the same action with the answer; Cancel = nothing changes.
+    return (
+      <ConfirmBlock
+        label="Different source"
+        text={op.message}
+        confirm="Accept"
+        onConfirm={() => (a.acceptSource ? a.acceptSource(id, op.op, { source: op.source, fingerprint: op.fingerprint }) : a.dismiss(id))}
+        onCancel={() => a.dismiss(id)}
+      />
+    );
+  }
   if (op?.kind !== "failed") return null;
   const retry = { install: a.install, update: a.update, rollback: a.rollback, remove: a.remove }[op.op];
   return (
@@ -109,7 +123,7 @@ export interface FolderActions {
 
 /** ARMORY-LOCAL-2: run one folder install, asking for each confirm the host needs, then report. */
 function useFolderInstall(f: FolderActions | undefined, m: Model) {
-  const [ask, setAsk] = useState<{ req: FolderRequest; message: string; kind: "unsigned" | "replacesCatalog" } | null>(null);
+  const [ask, setAsk] = useState<{ req: FolderRequest; message: string; kind: "unsigned" | "replacesCatalog" | "differentSource"; accept?: SourceAccept } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -124,7 +138,7 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
     f.install(req).then(
       (r) => {
         setBusy(false);
-        if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm });
+        if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm, accept: r.confirm === "differentSource" ? { id: r.id, source: r.source, fingerprint: r.fingerprint } : undefined });
         else if ("ok" in r) {
           setAsk(null);
           f.settled?.(r.id);
@@ -142,7 +156,7 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
   const agree = () => {
     if (!ask) return;
     setAsk(null);
-    run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : { ...ask.req, replaceCatalog: true });
+    run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : ask.kind === "differentSource" ? { ...ask.req, accept: ask.accept } : { ...ask.req, replaceCatalog: true });
   };
   const view = (
     <>
@@ -154,13 +168,13 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
         </div>
       )}
       {ask && (
-        <div role="alertdialog" aria-label={ask.kind === "unsigned" ? "Unsigned local app" : "Replace the catalog app"} className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
-          <span className="font-medium">{ask.kind === "unsigned" ? "Unsigned local app" : "Replace the catalog app?"}</span>
+        <div role="alertdialog" aria-label={ask.kind === "unsigned" ? "Unsigned local app" : ask.kind === "differentSource" ? "Different source" : "Replace the catalog app"} className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
+          <span className="font-medium">{ask.kind === "unsigned" ? "Unsigned local app" : ask.kind === "differentSource" ? "Different source" : "Replace the catalog app?"}</span>
           <span>{ask.message}</span>
           <span className="truncate font-mono text-xs text-muted-foreground">{ask.req.path}</span>
           <div className="flex gap-2">
             <Button size="sm" variant={ask.kind === "unsigned" ? "destructive" : "default"} onClick={agree}>
-              {ask.kind === "unsigned" ? "Install anyway" : "Replace it"}
+              {ask.kind === "unsigned" ? "Install anyway" : ask.kind === "differentSource" ? "Accept" : "Replace it"}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setAsk(null)}>
               Cancel

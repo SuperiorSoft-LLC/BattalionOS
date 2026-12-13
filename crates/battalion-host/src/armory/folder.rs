@@ -48,6 +48,10 @@ pub enum Confirm {
     /// APP-COMPAT-1: the first update from a local repo whose key is not the app's: trust that repo (this fingerprint) as a
     /// developer source, once. Later builds from it apply like any update. `keeps`: the privileged permissions the app keeps.
     TrustsSource { id: String, source: String, fingerprint: String, keeps: Vec<String> },
+    /// TRUST-1: the app is not signed by BattalionOS's own key (another repo or key, or none): accept it from that source. `source`
+    /// is empty when the caller fills it in ([`ArmoryError::from_source`]); `fingerprint` is the key's, or
+    /// [`super::trust::UNSIGNED`].
+    DifferentSource { id: String, source: String, fingerprint: String },
 }
 
 impl std::fmt::Display for Confirm {
@@ -59,6 +63,14 @@ impl std::fmt::Display for Confirm {
             Confirm::ReplacesPublisher { id, source, fingerprint } => write!(f, "'{id}' from {source} is signed by another publisher (key {fingerprint}); switching replaces the installed app's publisher, confirm that fingerprint"),
             Confirm::TrustsSource { id, source, fingerprint, keeps } if keeps.is_empty() => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once), then its builds update like any update"),
             Confirm::TrustsSource { id, source, fingerprint, keeps } => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once). The app keeps its {} permission", keeps.join(", ")),
+            Confirm::DifferentSource { id, source, fingerprint } => {
+                let key = if fingerprint == super::trust::UNSIGNED { "unsigned".to_string() } else { format!("key {fingerprint}") };
+                if source.is_empty() {
+                    write!(f, "'{id}' comes from a different source ({key}). Accept it?")
+                } else {
+                    write!(f, "'{id}' comes from a different source: {source} ({key}). Accept it?")
+                }
+            }
         }
     }
 }
@@ -205,7 +217,7 @@ impl Armory {
             Ok(c) => c,
             Err(e) => {
                 let _ = remove_tree(&dir);
-                return Err(e);
+                return Err(e.from_source(&path.display().to_string()));
             }
         };
         let r = self.place_local(path, &checked.dir, &checked.manifest, checked.key, opts);

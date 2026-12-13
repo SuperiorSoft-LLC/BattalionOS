@@ -160,9 +160,9 @@ impl Armory {
     }
 
     /// UR-5: install `id` for `who`. A system-wide install (`os.apps.install`) leaves `current.json` without an owner. A plain
-    /// user holding only `os.apps.install.self` installs privately, from a trusted source only (a package signed with a key the
-    /// OS trusts, [`Armory::is_os_key`]); `current.json` then records the user as `owner`. No right, or an untrusted source for
-    /// a private install: refused before anything is downloaded.
+    /// user holding only `os.apps.install.self` installs privately; a source not signed with the OS key ([`Armory::is_os_key`])
+    /// asks first (TRUST-1, [`Confirm::DifferentSource`]); `current.json` then records the user as `owner`. No right: refused
+    /// before anything is downloaded.
     pub fn install_scoped(&self, id: &str, channel: &str, who: &crate::Principal) -> Result<Installed> {
         let scope = self.install_scope(id, who)?;
         let done = self.install(id, channel)?;
@@ -204,8 +204,10 @@ impl Armory {
             return Err(ArmoryError::Denied(format!("user '{}' may not install apps (needs os.apps.install or os.apps.install.self)", who.uid)));
         }
         let entry = self.find(id)?;
-        if !self.is_os_key(&entry.app.public_key) {
-            return Err(ArmoryError::Denied(format!("'{id}' comes from a source that is not trusted; a private install takes trusted sources only (an admin installs it system-wide)")));
+        // TRUST-1: another source is not refused: the person accepts it (once per app and key).
+        let fingerprint = trust::source_fingerprint(Some(&entry.app.public_key));
+        if !self.is_os_key(&entry.app.public_key) && !self.accepted_source(id, &fingerprint) {
+            return Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: id.into(), source: entry.source.clone(), fingerprint }));
         }
         Ok(InstallScope::Private(who.uid.to_string()))
     }
@@ -287,7 +289,7 @@ impl Armory {
             store::write_json(&path, &meta)?;
             Ok(done)
         });
-        self.end_new(&j, tx, id, &feed.version, r)
+        self.end_new(&j, tx, id, &feed.version, r).map_err(|e| e.from_source(&entry.source))
     }
 
     fn install_steps(&self, j: &Journal, tx: u64, app: &battalion_app_api::CatalogApp, feed: &battalion_app_api::Feed, plat: &battalion_app_api::FeedPlatform, channel: &str) -> Result<Installed> {

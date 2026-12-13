@@ -1218,16 +1218,18 @@ fn os_stop_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
 }
 
 fn os_install_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
-    let (id, channel): (String, Option<String>) = (arg(a, "id")?, arg(a, "channel")?);
+    let (id, channel, accept): (String, Option<String>, Option<super::apps::Accept>) = (arg(a, "id")?, arg(a, "channel")?, arg(a, "accept")?);
     authorize_shell(&ctx.label, "os_install_app")?;
     authorize_os(&ctx.label, &ctx.principal, "os_install_app")?;
+    api.accept_source(Some(&id), accept.as_ref())?;
     Ok(api.install_app(&ctx.principal, id, channel)?)
 }
 
 fn os_update_app(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
-    let (id, now): (String, Option<bool>) = (arg(a, "id")?, arg(a, "now")?);
+    let (id, now, accept): (String, Option<bool>, Option<super::apps::Accept>) = (arg(a, "id")?, arg(a, "now")?, arg(a, "accept")?);
     authorize_shell(&ctx.label, "os_update_app")?;
     authorize_os(&ctx.label, &ctx.principal, "os_update_app")?;
+    api.accept_source(Some(&id), accept.as_ref())?;
     Ok(api.update_app(ctx.principal.uid.as_str(), id, now)?)
 }
 
@@ -1717,6 +1719,8 @@ fn os_install_from_folder(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     }
     let (path, file): (Option<String>, Option<bool>) = (arg(a, "path")?, arg(a, "file")?);
     let (allow_unsigned, replace_catalog): (Option<bool>, Option<bool>) = (arg(a, "allowUnsigned")?, arg(a, "replaceCatalog")?);
+    let accept: Option<super::apps::Accept> = arg(a, "accept")?;
+    api.accept_source(None, accept.as_ref())?;
     let title = "Install an app from a folder".to_string();
     let what = if file.unwrap_or(false) { super::Pick::File { title, filter: Some(("BattalionOS app package".into(), vec!["bosapp".into()])) } } else { super::Pick::Folder { title } };
     let Some(checked) = shell_path(api, ctx, path, what)? else { return Ok(json!({"cancelled": true})) };
@@ -1840,6 +1844,14 @@ fn os_frame_armory(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     Ok(armory_call(api, ctx, &cmd, &args)?)
 }
 
+/// TRUST-1: the `accept` of an Armory call (`{source, fingerprint}`, `id` for a folder install), when given.
+fn accepted(args: &Value) -> Result<Option<super::apps::Accept>, String> {
+    match args.get("accept") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| format!("accept: {e}")),
+    }
+}
+
 /// The dispatch of one checked Armory call to the shell command bodies.
 fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Result<Value, String> {
     use super::armory_calls::{self as c, flag, need, text};
@@ -1847,8 +1859,16 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
     match cmd {
         c::LIST => api.list_apps(&ctx.principal),
         c::CATALOG => catalog(api),
-        c::INSTALL => api.install_app(&ctx.principal, target()?, text(args, "channel")),
-        c::UPDATE => api.update_app(ctx.principal.uid.as_str(), target()?, flag(args, "now")),
+        c::INSTALL => {
+            let id = target()?;
+            api.accept_source(Some(&id), accepted(args)?.as_ref())?;
+            api.install_app(&ctx.principal, id, text(args, "channel"))
+        }
+        c::UPDATE => {
+            let id = target()?;
+            api.accept_source(Some(&id), accepted(args)?.as_ref())?;
+            api.update_app(ctx.principal.uid.as_str(), id, flag(args, "now"))
+        }
         c::UPDATE_LATER => api.update_later(ctx.principal.uid.as_str(), target()?),
         c::ROLLBACK => api.rollback_app(ctx.principal.uid.as_str(), target()?),
         c::REMOVE => api.remove_app(&ctx.principal, target()?),
@@ -1857,7 +1877,7 @@ fn armory_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Resul
         c::UPDATE_LOCAL => api.update_app_local(ctx.principal.uid.as_str(), target()?, need(args, "source", cmd)?, text(args, "fingerprint")),
         c::BACK_TO_RELEASE => api.app_back_to_release(ctx.principal.uid.as_str(), target()?),
         // SEC-ARMORY-PATH: the same path rule as os_install_from_folder, checked before the Armory reads anything.
-        c::INSTALL_FROM_FOLDER => install_given(api, ctx, caller_path(api, ctx, need(args, "path", cmd)?)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog")),
+        c::INSTALL_FROM_FOLDER => api.accept_source(None, accepted(args)?.as_ref()).and_then(|()| install_given(api, ctx, caller_path(api, ctx, need(args, "path", cmd)?)?, flag(args, "allowUnsigned"), flag(args, "replaceCatalog"))),
         c::LOCAL_REPOS => Ok(local_repos(api)),
         c::LOCAL_REPO_ADD => local_repo_add(api, need(args, "name", cmd)?),
         c::LOCAL_REPO_RENAME => local_repo_rename(api, need(args, "name", cmd)?, need(args, "newName", cmd)?),

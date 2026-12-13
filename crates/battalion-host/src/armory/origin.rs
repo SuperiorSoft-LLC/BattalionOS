@@ -85,10 +85,24 @@ pub struct TrustedSource {
     pub since: u64,
 }
 
+/// TRUST-1: one app the person accepted from a source other than BattalionOS's own (`<home>/armory-trust.json` `apps`): app `id`
+/// signed by the key of `fingerprint` (or [`super::trust::UNSIGNED`]). `source` is what the prompt named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptedApp {
+    pub id: String,
+    pub source: String,
+    pub fingerprint: String,
+    /// Unix seconds.
+    pub since: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TrustFile {
     #[serde(default)]
     sources: Vec<TrustedSource>,
+    #[serde(default)]
+    apps: Vec<AcceptedApp>,
 }
 
 /// A newer build a local repo offers for an installed app.
@@ -134,6 +148,26 @@ impl Armory {
         let mut f = store::read_json::<TrustFile>(&self.trust_path()).ok().flatten().unwrap_or_default();
         f.sources.retain(|t| t.source != source);
         f.sources.push(TrustedSource { source: source.into(), fingerprint: fp.into(), since: now_secs() });
+        store::write_json(&self.trust_path(), &f)?;
+        Ok(())
+    }
+
+    /// TRUST-1: did the person accept app `id` signed by the key of `fp` (from a source other than BattalionOS's own)?
+    pub fn accepted_source(&self, id: &str, fp: &str) -> bool {
+        store::read_json::<TrustFile>(&self.trust_path()).ok().flatten().unwrap_or_default().apps.iter().any(|a| a.id == id && a.fingerprint.eq_ignore_ascii_case(fp.trim()))
+    }
+
+    /// TRUST-1: remember that the person accepted app `id` from `source`, signed by the key of `fp`. The next install or update
+    /// of that app under that key asks nothing; another key asks again.
+    pub fn accept_source(&self, id: &str, source: &str, fp: &str) -> Result<()> {
+        self.paths.app_dir(id)?;
+        let fp = fp.trim();
+        if fp.is_empty() {
+            return Err(ArmoryError::WrongState("no key fingerprint to accept".into()));
+        }
+        let mut f = store::read_json::<TrustFile>(&self.trust_path()).ok().flatten().unwrap_or_default();
+        f.apps.retain(|a| !(a.id == id && a.fingerprint.eq_ignore_ascii_case(fp)));
+        f.apps.push(AcceptedApp { id: id.into(), source: source.into(), fingerprint: fp.into(), since: now_secs() });
         store::write_json(&self.trust_path(), &f)?;
         Ok(())
     }

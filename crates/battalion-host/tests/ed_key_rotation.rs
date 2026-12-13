@@ -99,11 +99,11 @@ fn an_unrecorded_key_change_is_still_refused_and_a_recorded_rotation_updates_and
     // The publisher moved to a new key without a record: no update offered, the update refuses it (KEY-MISMATCH-UPDATE-1).
     release(&w.rel, "notes", "1.1.0", &new, &[]);
     assert!(!a.check_update("notes", None).unwrap().newer);
-    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
+    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))));
     // A record not signed by the pinned key (the new key vouching for itself) changes nothing.
     release(&w.rel, "notes", "1.1.0", &new, &[rotation(&old, &new, 2, &new)]);
     assert!(!a.check_update("notes", None).unwrap().newer);
-    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
+    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))));
     let cur = current(&w.paths, "notes");
     assert_eq!((cur.version.as_str(), cur.public_key.trim()), ("1.0.0", pub_b64(&old).as_str()));
 
@@ -119,7 +119,7 @@ fn an_unrecorded_key_change_is_still_refused_and_a_recorded_rotation_updates_and
     a.update("notes", &UpdateOptions::default()).unwrap();
     assert_eq!(current(&w.paths, "notes").version, "1.2.0");
     release(&w.rel, "notes", "1.3.0", &old, &[rotation(&old, &new, 2, &old)]);
-    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
+    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))));
     assert_eq!(current(&w.paths, "notes").public_key.trim(), pub_b64(&new));
 }
 
@@ -174,7 +174,7 @@ fn a_rollback_after_a_rotated_update_keeps_the_new_key() {
     // The old key cannot sign an update in, record or not; the new key's version is offered and applies.
     release(&w.rel, "notes", "1.2.0", &old, &[rotation(&old, &new, 2, &old)]);
     assert!(!a.check_update("notes", None).unwrap().newer);
-    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::KeyChanged)));
+    assert!(matches!(a.update("notes", &UpdateOptions::default()), Err(ArmoryError::NeedsConfirm(battalion_host::armory::Confirm::DifferentSource { .. }))));
     release(&w.rel, "notes", "1.1.0", &new, &[rotation(&old, &new, 2, &old)]);
     assert!(a.check_update("notes", None).unwrap().newer);
     a.update("notes", &UpdateOptions::default()).unwrap();

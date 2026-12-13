@@ -149,6 +149,16 @@ impl Armory {
         if rotated {
             aopts.key_policy = KeyPolicy::Rotated;
         }
+        // TRUST-1: another key (no recorded rotation) is never refused for that alone: the person accepts that source once for
+        // this app, then it updates in place under that key (data kept, like a switch). Declined: nothing changes.
+        if !rotated && !cur.public_key.trim().is_empty() && cur.public_key.trim() != key {
+            let fingerprint = trust::source_fingerprint(Some(&key));
+            if !self.accepted_source(id, &fingerprint) {
+                return Err(ArmoryError::NeedsConfirm(Confirm::DifferentSource { id: id.into(), source: entry.source.clone(), fingerprint }));
+            }
+            let source = entry.source.clone();
+            return self.move_to(id, cur, entry, super::switch::Move::LocalUpdate, opts).map_err(|e| e.from_source(&source));
+        }
         let ed_from = rotated.then(|| cur.public_key.clone());
         // The state and key are refused before anything is downloaded.
         self.check_apply(id, &cur, &key, None, &aopts)?;
@@ -180,6 +190,7 @@ impl Armory {
             }
             Ok(manifest)
         });
+        let r = r.map_err(|e| e.from_source(&entry.source));
         // COLL-SYNC-12: no longer "Local" once a folder install took its catalog entry's version (as a bundled copy does).
         if r.is_ok() && left_folder {
             if let Ok(d) = self.paths.app_dir(id) {

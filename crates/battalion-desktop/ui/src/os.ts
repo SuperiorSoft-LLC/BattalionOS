@@ -74,8 +74,15 @@ export type Signing = "trusted" | "ownKey" | "unsigned";
 export type FolderResult =
   | { ok: true; id: string; version: string; from?: string | null; signing: Signing }
   | { cancelled: true }
-  | { confirm: "unsigned" | "replacesCatalog"; message: string; path: string };
-export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean }
+  | { confirm: "unsigned" | "replacesCatalog"; message: string; path: string }
+  | ({ path: string } & SourceAsk);
+export interface FolderRequest { path?: string; file?: boolean; allowUnsigned?: boolean; replaceCatalog?: boolean; accept?: SourceAccept }
+/** TRUST-1: an app not signed by BattalionOS's own key (another repo or key, or none) is never refused for that alone: the host
+ *  answers this and changes nothing. "Accept" calls again with `accept`; the host remembers that app under that key. */
+export interface SourceAsk { confirm: "differentSource"; id: string; source: string; fingerprint: string; message: string }
+/** TRUST-1: the person's "Accept" sent back with the call it answers (`id`: a folder install's app). */
+export interface SourceAccept { id?: string; source: string; fingerprint: string }
+const sourceAsk = (r: unknown): SourceAsk | undefined => (r && (r as { confirm?: unknown }).confirm === "differentSource" ? (r as SourceAsk) : undefined);
 /** UPDATE-LIVE-1: what `os_update_app` answers when the running app did not get ready in time (the new version stays staged). */
 export interface NotReady { notReady: true; version: string; reason: string; etaMs?: number | null }
 export interface CatalogEntry { id: string; source: string; compatible: boolean; name?: string | null; publisher?: string | null; summary?: string | null; icon?: string | null; version?: string | null; unavailable?: string | null; /** LOCAL-REPO-1: from a local repo on this machine. */ fromLocalRepo?: boolean; label?: string | null; /** PCREPO-4: from a paired PC ("Your PC"). */ fromPc?: boolean; /** DEV-INSTALL-1: a test app from one of that PC's local repos: the fingerprint of its own publisher key. */ testKey?: string | null }
@@ -178,9 +185,10 @@ export interface Os {
   actionAnswer?(rid: string, approve: boolean): Promise<ActionAnswer>;
   /** CAL-AGENT-1: an agent asked for a write action (`os://action-request`); returns the unsubscribe. */
   onActionRequest?(cb: () => void): () => void;
-  install(id: string, channel?: string): Promise<void>;
-  /** Resolves with [NotReady] when the app did not get ready in time; `now` = "Update now". */
-  update(id: string, now?: boolean): Promise<NotReady | void>;
+  /** TRUST-1: resolves with [SourceAsk] when the app comes from another source; `accept` = the person's answer to it. */
+  install(id: string, channel?: string, accept?: SourceAccept): Promise<SourceAsk | void>;
+  /** Resolves with [NotReady] when the app did not get ready in time; `now` = "Update now". TRUST-1: [SourceAsk] as `install`. */
+  update(id: string, now?: boolean, accept?: SourceAccept): Promise<NotReady | SourceAsk | void>;
   /** "Later": the update applies by itself at the app's next start or idle moment. */
   updateLater(id: string): Promise<void>;
   /** ARMORY-CHANNEL-SWITCH: move an installed app to another listed channel. Installs nothing; an update still never downgrades. */
@@ -483,10 +491,10 @@ export const hostOs: Os = {
     const sub = tauri().event.listen("os://action-request", () => cb());
     return () => void sub.then((off) => off());
   },
-  install: async (id, channel) => void (await call("os_install_app", { id, channel })),
-  update: async (id, now) => {
-    const r = await call<Record<string, unknown>>("os_update_app", { id, now: now ?? false });
-    return r && r.notReady ? (r as unknown as NotReady) : undefined;
+  install: async (id, channel, accept) => sourceAsk(await call("os_install_app", { id, channel, accept })),
+  update: async (id, now, accept) => {
+    const r = await call<Record<string, unknown>>("os_update_app", { id, now: now ?? false, accept });
+    return r && r.notReady ? (r as unknown as NotReady) : sourceAsk(r);
   },
   updateLater: async (id) => void (await call("os_update_later", { id })),
   setChannel: async (id, channel) => void (await call("os_set_app_channel", { id, channel })),
