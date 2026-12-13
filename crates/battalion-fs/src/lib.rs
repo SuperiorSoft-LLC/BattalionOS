@@ -749,13 +749,9 @@ impl Fs {
     }
 
     /// Put the finished temp `tmp` at `target`: replacing a file (one rename) or, with `overwrite` false, only when nothing is
-    /// there (a hard link fails on an existing name, so the check and the create are one step). The temp is gone either way.
+    /// there ([`place_new`]: the check and the create are one step). The temp is gone either way.
     fn publish(tmp: &Path, target: &Path, overwrite: bool, is_dir: bool) -> Result<(), FsError> {
-        let r = if overwrite || is_dir {
-            std::fs::rename(tmp, target)
-        } else {
-            std::fs::hard_link(tmp, target).and_then(|_| std::fs::remove_file(tmp))
-        };
+        let r = if overwrite || is_dir { std::fs::rename(tmp, target) } else { place_new(tmp, target) };
         if r.is_err() {
             let _ = if is_dir { std::fs::remove_dir_all(tmp) } else { std::fs::remove_file(tmp) };
         }
@@ -1219,4 +1215,70 @@ mod tests {
         assert_eq!(display(Path::new(r"\\?\C:\x\y")), r"C:\x\y");
         assert_eq!(display(Path::new(r"\\?\UNC\srv\share\a")), r"\\srv\share\a");
     }
+
+    #[test]
+    fn place_new_creates_once_and_never_replaces() {
+        // PHONE-PARITY-1: the no-clobber create (hard link, or a rename that never replaces where links are refused).
+        let t = tempfile::Builder::new().prefix("bos-placenew-").tempdir().unwrap();
+        let (tmp, target) = (t.path().join(".a.tmp"), t.path().join("a.txt"));
+        std::fs::write(&tmp, b"one").unwrap();
+        super::place_new(&tmp, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one");
+        assert!(!tmp.exists(), "the temp is gone");
+        std::fs::write(&tmp, b"two").unwrap();
+        assert_eq!(super::place_new(&tmp, &target).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"one", "an existing file is never replaced");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rename_noreplace_refuses_an_existing_name() {
+        let t = tempfile::Builder::new().prefix("bos-noreplace-").tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert_eq!(super::rename_noreplace(&a, &b).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(&b).unwrap();
+        super::rename_noreplace(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"a");
+    }
+}
+
+/// Put file `tmp` at `target` only when nothing is there, the check and the create as one step; `tmp` is gone afterwards. A
+/// hard link does that where the file system allows links. PHONE-PARITY-1: an Android app may not make hard links (SELinux
+/// denies `link` to untrusted apps, so every new-file write of a page failed with PermissionDenied there), and FAT/exFAT have
+/// none: then a rename that never replaces ([`rename_noreplace`]) does the same. An existing `target` is AlreadyExists either way.
+fn place_new(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(tmp, target) {
+        Ok(()) => std::fs::remove_file(tmp),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(link_err) => match rename_noreplace(tmp, target) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Err(link_err),
+            r => r,
+        },
+    }
+}
+
+/// `rename(from, to)` that fails with AlreadyExists instead of replacing `to` (Linux and Android: renameat2 RENAME_NOREPLACE).
+/// Unsupported where the kernel or the file system has no such rename.
+#[cfg(any(target_os = "linux", all(bos_mobile, not(target_os = "ios"))))]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_NOREPLACE: libc::c_uint = 1;
+    let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
+    // SAFETY: two NUL-terminated paths that outlive the call; renameat2 reads them and keeps no pointer.
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), RENAME_NOREPLACE) };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOSYS) | Some(libc::EINVAL) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, e)),
+        _ => Err(e),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", all(bos_mobile, not(target_os = "ios")))))]
+fn rename_noreplace(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that never replaces on this platform"))
 }
