@@ -208,11 +208,17 @@ fn no_page() -> Reply {
     Reply::error("not_found", "no app page here")
 }
 
+/// The OS icon, served at `/favicon.ico` by the shell and by an app host (the tab icon; no browser request ends in a 404).
+pub(crate) fn favicon() -> Reply {
+    Reply { status: http::OK, content_type: "image/png", body: Body::Bytes(include_bytes!("../../battalion-desktop/icons/32x32.png").to_vec()), headers: vec![("Cache-Control", "public, max-age=86400".to_string())] }
+}
+
 /// The origins a shell on `base[:port]` may have, which alone may frame an app page (CSP `frame-ancestors`).
 fn ancestors(s: &WebSettings, base: &str, port: &str) -> String {
     let mut list = vec!["'self'".to_string()];
     if base == "localhost" {
-        for n in ["localhost", "127.0.0.1", "[::1]"] {
+        // Chromium rejects a bracketed IPv6 host in `frame-ancestors` ("does not support the source expression"), so `[::1]` is not listed.
+        for n in ["localhost", "127.0.0.1"] {
             list.push(format!("http://{n}{port}"));
         }
     } else {
@@ -281,6 +287,9 @@ pub(crate) fn app_host_route(req: &Request, shared: &Shared) -> Option<Reply> {
         if !same {
             return Some(Reply::error("origin", "a page of another origin may not call this host"));
         }
+    }
+    if req.path == "/favicon.ico" {
+        return Some(favicon());
     }
     if req.path == "/v1" || req.path.starts_with("/v1/") {
         return Some(Reply::error("not_found", "an app's host serves no API: the page talks to the OS through its frame"));

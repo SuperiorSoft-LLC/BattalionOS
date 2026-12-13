@@ -165,7 +165,10 @@ fn each_person_and_app_has_its_own_origin_and_the_app_host_serves_only_that_apps
     assert_eq!(page.status, 200, "{}", page.raw);
     assert!(page.text.contains("data-bos=\"scrollbars\"") && page.text.contains("<title>app</title>"));
     let csp = page.header("content-security-policy").unwrap();
-    assert!(csp.contains("default-src 'self'") && csp.contains(&format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port}")), "{csp}");
+    assert!(csp.contains("default-src 'self'") && csp.contains(&format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port};")) || csp.ends_with(&format!("http://127.0.0.1:{port}")), "{csp}");
+    assert!(!csp.contains("[::1]"), "{csp}");
+    let ico = send(addr, &host, "GET", "/favicon.ico", &[], None);
+    assert_eq!(ico.status, 200, "{}", ico.raw);
     assert!(!csp.contains("sandbox"), "{csp}");
     assert_eq!(send(addr, &host, "GET", "/ui/app.js", &[], None).text, "console.log(1)");
     // A root-absolute url resolves beside the entry page; nothing outside the app's version folder.

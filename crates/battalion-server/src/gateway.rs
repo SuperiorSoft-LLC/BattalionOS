@@ -368,7 +368,10 @@ fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             finish(&mut stream, r, head_only)
         }
         ("GET" | "HEAD", p) => {
-            let r = static_file(&shared, p);
+            let mut r = static_file(&shared, p);
+            if p == "/favicon.ico" && r.status == http::status_of("not_found") {
+                r = crate::apps::favicon();
+            }
             finish(&mut stream, r, head_only)
         }
         _ => finish(&mut stream, Reply::error("method_not_allowed", format!("{} is not served", req.method)), false),
