@@ -685,7 +685,7 @@ fn the_gateways_file_routes_reach_a_peer_root() {
     let _ = l;
 }
 
-/// PAIR-QA (Infantry ticket d4f56b90): with the shipped ping (15 s) and poll, a call answers at once both ways. In the real
+/// PAIR-QA (ticket d4f56b90): with the shipped ping (15 s) and poll, a call answers at once both ways. In the real
 /// two-OS run every peer call took one ping (15 s): an answer waited in the queue until the next frame woke the socket loop.
 #[test]
 fn a_call_answers_at_once_with_the_shipped_ping() {
