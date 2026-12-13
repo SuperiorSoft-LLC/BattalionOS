@@ -56,6 +56,18 @@ describe("add a computer", () => {
     expect(renderToStaticMarkup(h(AddSheet, { onPair: () => Promise.resolve(), onCancel: noop }))).toContain("data-peers-add-code");
     expect(renderToStaticMarkup(h(AddSheet, { onPair: () => Promise.resolve(), onCancel: noop, initialText: "battalion://peer?v=1&e=https%3A%2F%2Fa&k=1" }))).not.toContain("data-peers-add-code");
   });
+  it("names the other computer in the confirm when the link carries its name (PAIR-FU)", () => {
+    const link = "battalion://peer?v=1&e=https%3A%2F%2Fos.example&k=ABC&n=droplet-1";
+    expect(parseTarget(link, "")?.name).toBe("droplet-1");
+    const html = renderToStaticMarkup(h(AddSheet, { onPair: () => Promise.resolve(), onCancel: noop, initialText: link, initialConfirm: true }));
+    expect(html).toContain("droplet-1");
+    expect(html).toContain("https://os.example");
+    expect(html).toMatch(/Pair with .*droplet-1.*\(.*https:\/\/os\.example.*\)\?/);
+  });
+  it("keeps the pairing code on one line (PAIR-FU, phone width)", () => {
+    const html = renderToStaticMarkup(h(PairSheet, { offer: { code: "ABCD-EFGH-JKMN-PQRS", expiresAt: 10, url: null, link: null, name: "pc" }, now: 0, onCancel: noop }));
+    expect(html.match(/<p[^>]*data-peers-code[^>]*>/)?.[0]).toContain("whitespace-nowrap");
+  });
   it("confirms the address with Allow changes on before Pair", () => {
     const html = renderToStaticMarkup(h(AddSheet, { onPair: () => Promise.resolve(), onCancel: noop, initialText: "https://os.example", initialCode: "ABC", initialConfirm: true }));
     expect(html).toContain("Pair with <span class=\"font-medium break-all\">https://os.example</span>?");
@@ -81,7 +93,7 @@ describe("the list", () => {
     expect(html).toContain("Online");
     expect(html).toContain("Offline");
     expect(html).toContain("Last seen 5 min ago");
-    expect(html).toContain("Last seen now");
+    expect(html).toContain("Online now");
     expect(sortPeers([peer("al"), peer("zed", { status: "online" })]).map((p) => p.id)).toEqual(["zed", "al"]);
     expect(renderToStaticMarkup(h(PeerListView, { peers: [], now: 0, onRename: noop, onChanges: noop, onUnpair: noop }))).toContain("No computer is paired yet.");
   });

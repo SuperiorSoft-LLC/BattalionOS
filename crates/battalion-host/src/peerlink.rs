@@ -180,6 +180,11 @@ impl Links {
         lock(&self.table).get(id).and_then(|e| e.status).unwrap_or(Status::Offline)
     }
 
+    /// PAIR-FU: the pairing is gone (its record was dropped): the link table forgets it.
+    fn forget(&self, id: &str) {
+        lock(&self.table).remove(id);
+    }
+
     fn set_status(&self, id: &str, s: Status) {
         let before = lock(&self.table).entry(id.to_string()).or_default().status.replace(s);
         self.changed(id, before, s);
@@ -492,8 +497,16 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
         match ws.read() {
             Ok(Message::Text(t)) => {
                 last_rx = Instant::now();
+                touch_seen(api, id);
                 let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                 if v.get("bye").is_some() {
+                    // PAIR-FU (docs/pairing.md): the listener drops its record at once; a dialer keeps the row as "unpaired".
+                    if accepted && api.upgrade().is_some_and(|a| a.core.peers.forget_listener(id)) {
+                        links.forget(id);
+                        let _ = ws.close(None);
+                        let _ = ws.flush();
+                        break;
+                    }
                     links.set_status(id, Status::Unpaired);
                     ended = Status::Unpaired;
                     let _ = ws.close(None);
@@ -550,7 +563,10 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
                 let _ = ws.flush();
                 break;
             }
-            Ok(_) => last_rx = Instant::now(),
+            Ok(_) => {
+                last_rx = Instant::now();
+                touch_seen(api, id);
+            }
             Err(tungstenite::Error::Io(e)) if timed_out(&e) => {
                 if ws.flush().is_err_and(|e| !matches!(&e, tungstenite::Error::Io(io) if timed_out(io))) {
                     break;
@@ -561,6 +577,13 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
     }
     links.detach(id, &live, Status::Offline);
     ended
+}
+
+/// PAIR-FU: a frame (or pong) came: pairing `id` was seen now.
+fn touch_seen(api: &Weak<ShellApi>, id: &str) {
+    if let Some(a) = api.upgrade() {
+        a.core.peers.touch_seen(id, crate::peers::now_ms());
+    }
 }
 
 fn ws_config(max_frame_bytes: usize) -> WebSocketConfig {

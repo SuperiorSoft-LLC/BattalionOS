@@ -959,7 +959,7 @@ fn os_peer_pair_start(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let url = url.filter(|u| !u.trim().is_empty()).or_else(|| Some(peers.settings().public_url.clone()).filter(|u| !u.trim().is_empty()));
     let url = url.map(|u| crate::peers::check_url(&u)).transpose().map_err(peer_err)?;
     let (code, expires_at) = peers.start_pair(ctx.principal.uid.as_str(), now_ms());
-    let link = url.as_deref().map(|u| crate::peers::make_link(u, &code));
+    let link = url.as_deref().map(|u| crate::peers::make_link(u, &code, &api.core.peers.own_name()));
     Ok(json!({"code": code, "expiresAt": expires_at, "url": url, "link": link, "name": peers.own_name()}))
 }
 

@@ -332,9 +332,31 @@ fn unpair_on_the_dialer_says_bye_and_forgets_the_secret() {
     assert_eq!(r, json!({"removed": true, "secretRemoved": true}));
     assert!(heard.lock().unwrap().iter().any(|e| e["id"] == FILES_APP && e["root"] == id && e["status"] == "unpaired"), "{:?}", heard.lock().unwrap());
     assert!(root_entry(d, id).is_none(), "gone from the roots");
-    assert!(until(Duration::from_secs(3), || l.core.peer_links.status(id) == Status::Unpaired), "the listener hears bye: {:?}", l.core.peer_links.status(id));
+    // PAIR-FU (docs/pairing.md): the listener hears bye and drops its record at once (no "unpaired on the other side" row).
+    assert!(until(Duration::from_secs(3), || l.core.peers.get(id).is_none()), "the listener drops its record on bye");
+    assert_eq!(call(l, "os_peer_list", json!({})).unwrap()["peers"].as_array().unwrap().len(), 0);
     assert_eq!(l.core.peer_links.call(id, "os_fs_list", json!({})).unwrap_err().code, "unreachable");
     assert!(!d.core.peer_links.is_online(id));
+}
+
+#[test]
+fn a_live_link_keeps_last_seen_fresh_on_both_sides_and_saves_it_throttled() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    // Frames (the hello, then pings) mark each side's record seen without a call.
+    assert!(until(Duration::from_secs(3), || d.core.peers.get(id).is_some_and(|x| x.last_seen.is_some())), "the dialer's record is seen");
+    let first = l.core.peers.get(id).unwrap().last_seen.unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    l.core.peers.touch_seen(id, first + 10);
+    assert_eq!(l.core.peers.get(id).unwrap().last_seen, Some(first + 10), "kept in memory at every frame");
+    // The disk write is throttled (peers.lastSeenSaveMs): a touch right after the first write does not rewrite the file.
+    let file = p._dirs.0.path().join("os").join("peers").join("peers.json");
+    assert!(file.is_file(), "{file:?}");
+    l.core.peers.touch_seen(id, first + 20);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    l.core.peers.touch_seen(id, first + 30);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    assert_eq!(call(l, "os_peer_list", json!({})).unwrap()["peers"][0]["lastSeen"], json!(first + 30));
 }
 
 #[test]

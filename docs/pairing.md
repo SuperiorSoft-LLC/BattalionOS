@@ -35,7 +35,7 @@ already lists roots with a status dot and Retry, and copy between roots already 
 ## 2. What the owner sees
 
 1. **On the server** (any OS the other one can reach: `bos-server`, or a desktop with Browser access on): Settings >
-   **Paired computers** > **Pair a computer**. A sheet shows a link `battalion://peer?v=1&e=<https url>&k=<code>`, the
+   **Paired computers** > **Pair a computer**. A sheet shows a link `battalion://peer?v=1&e=<https url>&k=<code>&n=<this computer's name>`, the
    code in large type, a QR and a countdown ("Expires in 10:00", Cancel).
 2. **On the PC**: Settings > Paired computers > **Add a computer** (also offered in Files' existing "Connect…" dialog as
    "Another BattalionOS computer"). Paste the link, or the address and code. A confirm sheet: "Pair with **droplet-1**
@@ -128,7 +128,7 @@ check do not change; the paired OS still runs its own apps (nothing is copied or
 - **Settings** (`os.json` `peers`): `pairCodeTtlMs` 600000, `pairAttemptsPerMinute` 5, `callTimeoutMs` 30000, `pingMs`
   15000, `reconnectMaxMs` 60000 (the last two are for PAIR-2), `publicUrl` (the address put in the link), `name` (empty = the
   device name).
-- **Link.** `battalion://peer?v=1&e=<listener url>&k=<code>`. `e` is `https://...`, or `http://` on 127.0.0.1 / [::1] only.
+- **Link.** `battalion://peer?v=1&e=<listener url>&k=<code>&n=<listener name>` (`n` is optional: it lets the confirm say "Pair with <name> (<url>)?" before pairing; an address-and-code add shows the address, and the name after). `e` is `https://...`, or `http://` on 127.0.0.1 / [::1] only.
   A link with a newer `v` is `unsupported` ("update this computer").
 - **Commands** (all shell-only, right `os.peers.manage`; docs/commands.md): `os_peer_pair_start {url?}`,
   `os_peer_pair_cancel`, `os_peer_add {link | url+code, allowWrite?}`, `os_peer_list`, `os_peer_set {id, name?, grants?}`,
@@ -218,3 +218,11 @@ check do not change; the paired OS still runs its own apps (nothing is copied or
   a read-only badge when `writable` is false; "Connect…" > "Another BattalionOS computer" points to Settings > Paired computers
   (an app cannot open shell Settings; that would need a new command).
 - **Tests**: `crates/battalion-desktop/ui/test/pair-4.test.ts`; battalionos-files `test/peer.test.ts`.
+
+## PAIR-FU follow-ups (from PAIR-QA)
+
+- **Unpair on the other side.** On `bye` the **listener** drops its record at once (Settings and Files, with its grants). Only a
+  dialer keeps the row, as "Unpaired on the other side" (it got `bye`, or its bearer was refused with 401), so the person sees
+  why and removes it.
+- **Last seen.** Any frame or pong of a live link marks the record seen (memory); the file is written at most every
+  `peers.lastSeenSaveMs` (60000). A row shows "Online now" while online, else "Last seen <relative>".

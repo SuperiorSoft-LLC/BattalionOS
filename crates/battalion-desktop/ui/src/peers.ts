@@ -126,14 +126,16 @@ export function changesPatch(write: boolean): Record<string, { on: boolean; writ
  * What "Add a computer" will send, from what the person typed: a `battalion://peer?…` link, or an address and a code. Null when
  * neither is complete. The host checks the link itself; this only picks which form to send and shows the address to confirm.
  */
-export function parseTarget(linkOrUrl: string, code: string): { target: PeerTarget; url: string } | null {
+export function parseTarget(linkOrUrl: string, code: string): { target: PeerTarget; url: string; name?: string } | null {
   const t = linkOrUrl.trim();
   if (t.startsWith("battalion://peer")) {
     const q = t.indexOf("?");
     const params = new URLSearchParams(q >= 0 ? t.slice(q + 1) : "");
     const e = params.get("e"), k = params.get("k");
     if (!e || !k) return null;
-    return { target: { link: t }, url: e };
+    // `n`: the listener's own name, carried by the link so the confirm can name it before pairing (the url form cannot).
+    const name = params.get("n")?.trim();
+    return { target: { link: t }, url: e, ...(name ? { name } : {}) };
   }
   if (!/^https?:\/\/\S+$/.test(t) || !code.trim()) return null;
   return { target: { url: t, code: code.trim() }, url: t };

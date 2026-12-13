@@ -106,7 +106,7 @@ export function PeerListView({ peers, now, onRename, onChanges, onUnpair, initia
                   )}
                   <Chip tone={st.tone}><span aria-hidden className="mr-1">●</span>{st.text}</Chip>
                 </span>
-                <span className="text-xs text-muted-foreground" data-peer-seen>Last seen {lastSeenText(p, now)}</span>
+                <span className="text-xs text-muted-foreground" data-peer-seen>{p.status === "online" ? "Online now" : `Last seen ${lastSeenText(p, now)}`}</span>
               </div>
               {p.remoteName && p.remoteName !== p.name && <span className="text-xs text-muted-foreground">It calls itself {p.remoteName}{p.url ? ` · ${p.url}` : ""}</span>}
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -151,7 +151,7 @@ export function PairSheet({ offer, now, onCancel }: { offer: PairOffer; now: num
         <rect width={qr.size} height={qr.size} fill="#fff" />
         <path d={qr.d} fill="#000" />
       </svg>
-      <p className="font-mono text-3xl tracking-widest" aria-label="Pairing code" data-peers-code>{offer.code}</p>
+      <p className="max-w-full whitespace-nowrap font-mono text-3xl tracking-widest max-[430px]:text-2xl max-[430px]:tracking-normal" aria-label="Pairing code" data-peers-code>{offer.code}</p>
       {offer.link ? (
         <code className="max-w-full break-all text-center text-xs select-all" data-peers-link>{offer.link}</code>
       ) : (
@@ -190,7 +190,7 @@ export function AddSheet({ onPair, onCancel, initialText = "", initialCode = "",
     <div className="flex flex-col gap-3 rounded-lg border bg-card p-3" role="dialog" aria-label="Add a computer" data-peers-add-sheet>
       {confirm && parsed ? (
         <>
-          <p className="text-sm" data-peers-confirm>Pair with <span className="font-medium break-all">{parsed.url}</span>? You will see its Files as your account there; it will see <span className="font-medium">your</span> Files.</p>
+          <p className="text-sm" data-peers-confirm>Pair with {parsed.name ? <><span className="font-medium break-all" data-peers-confirm-name>{parsed.name}</span> (<span className="break-all">{parsed.url}</span>)</> : <span className="font-medium break-all">{parsed.url}</span>}? You will see its Files as your account there; it will see <span className="font-medium">your</span> Files.</p>
           <label className="flex items-center justify-between gap-2 text-sm">
             <span>Allow changes (it may add, change and delete your files)</span>
             <Switch checked={allowWrite} aria-label="Allow changes" data-peers-allow-write onCheckedChange={setAllowWrite} />

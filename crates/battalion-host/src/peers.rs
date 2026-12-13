@@ -66,6 +66,8 @@ pub struct Settings {
     pub max_calls_per_link: usize,
     /// PAIR-2: the largest frame a link takes (a file read's answer travels in one).
     pub max_frame_bytes: usize,
+    /// PAIR-FU: how often a live link's "last seen" is written to disk (it is kept fresh in memory at every frame).
+    pub last_seen_save_ms: u64,
     /// The address other computers reach this one at (`https://...`), put in the pairing link. Empty: the caller passes it
     /// (Browser access knows the address the page was opened at), else the link carries no address.
     pub public_url: String,
@@ -75,7 +77,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { pair_code_ttl_ms: 10 * 60_000, pair_attempts_per_minute: 5, call_timeout_ms: 30_000, ping_ms: 15_000, reconnect_max_ms: 60_000, reconnect_min_ms: 1_000, poll_ms: 50, max_calls_per_link: 16, max_frame_bytes: 16 << 20, public_url: String::new(), name: String::new() }
+        Settings { pair_code_ttl_ms: 10 * 60_000, pair_attempts_per_minute: 5, call_timeout_ms: 30_000, ping_ms: 15_000, reconnect_max_ms: 60_000, reconnect_min_ms: 1_000, poll_ms: 50, max_calls_per_link: 16, max_frame_bytes: 16 << 20, last_seen_save_ms: 60_000, public_url: String::new(), name: String::new() }
     }
 }
 
@@ -240,9 +242,13 @@ pub fn check_url(url: &str) -> Result<String, PeerError> {
 }
 
 /// The link a listener shows (`url` is checked; without one the code is shown alone).
-pub fn make_link(url: &str, code: &str) -> String {
+pub fn make_link(url: &str, code: &str, name: &str) -> String {
     let mut u = url::Url::parse(LINK_PREFIX).expect("constant url");
+    // `n` is the listener's own name: the other side's confirm names it ("Pair with <name> (<url>)?"). A reader may ignore it.
     u.query_pairs_mut().append_pair("v", &WIRE_VERSION.to_string()).append_pair("e", url).append_pair("k", code);
+    if !name.trim().is_empty() {
+        u.query_pairs_mut().append_pair("n", name.trim());
+    }
     u.to_string()
 }
 
@@ -273,6 +279,8 @@ struct PeersFile {
 
 struct Inner {
     list: Vec<Peer>,
+    /// When each pairing's `last_seen` was last written to disk (in memory only).
+    seen_saved: std::collections::HashMap<String, u64>,
     /// The live code and the person who opened it.
     codes: PairCodes<String>,
 }
@@ -284,7 +292,7 @@ pub struct Peers {
     inner: Mutex<Inner>,
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -298,7 +306,7 @@ impl Peers {
         let path = paths.peers_dir().join(PEERS_FILE);
         let list = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<PeersFile>(&b).ok()).map(|f| f.peers).unwrap_or_default();
         let codes = PairCodes::with_ttl(settings.pair_code_ttl_ms, settings.pair_attempts_per_minute as usize);
-        Peers { path, settings, inner: Mutex::new(Inner { list, codes }) }
+        Peers { path, settings, inner: Mutex::new(Inner { list, seen_saved: Default::default(), codes }) }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -377,6 +385,37 @@ impl Peers {
         }
         p.last_seen = Some(now);
         Some(p.clone())
+    }
+
+    /// PAIR-FU: the other side of pairing `id` unpaired (it said `bye`): this listener's record goes at once, with its grants.
+    /// Only a listener record: a dialer keeps its row as "unpaired" so the person sees why (and its secret is theirs to remove).
+    pub fn forget_listener(&self, id: &str) -> bool {
+        let mut g = self.lock();
+        if !g.list.iter().any(|p| p.id == id && p.side == Side::Listener) {
+            return false;
+        }
+        let list: Vec<Peer> = g.list.iter().filter(|q| q.id != id).cloned().collect();
+        if self.save(&list).is_err() {
+            return false;
+        }
+        g.list = list;
+        g.seen_saved.remove(id);
+        true
+    }
+
+    /// PAIR-FU: a frame came over pairing `id`'s link: it was seen `now`. Kept in memory at once; written to disk at most every
+    /// `peers.lastSeenSaveMs`.
+    pub fn touch_seen(&self, id: &str, now: u64) {
+        let mut g = self.lock();
+        let Some(p) = g.list.iter_mut().find(|p| p.id == id) else { return };
+        p.last_seen = Some(now);
+        let due = g.seen_saved.get(id).is_none_or(|t| now.saturating_sub(*t) >= self.settings.last_seen_save_ms);
+        if due {
+            let list = g.list.clone();
+            if self.save(&list).is_ok() {
+                g.seen_saved.insert(id.to_string(), now);
+            }
+        }
     }
 
     // ---- the dialer -------------------------------------------------------------------------------------------------------
@@ -680,7 +719,7 @@ mod tests {
 
     #[test]
     fn links_round_trip_and_only_safe_addresses_pass() {
-        let link = make_link("https://os.example.com", "ABCD-EFGH-JKMN-PQRS");
+        let link = make_link("https://os.example.com", "ABCD-EFGH-JKMN-PQRS", "droplet-1");
         assert!(link.starts_with("battalion://peer?v=1&e="));
         assert_eq!(parse_link(&link).unwrap(), Link { url: "https://os.example.com".into(), code: "ABCD-EFGH-JKMN-PQRS".into() });
         assert_eq!(parse_link("battalion://peer?v=2&e=https%3A%2F%2Fa&k=X").unwrap_err().code, "unsupported");
@@ -722,7 +761,7 @@ mod tests {
             }
         });
         let (code, _) = listener.start_pair("owner", now_ms());
-        let link = parse_link(&make_link(&format!("http://127.0.0.1:{port}"), &code)).unwrap();
+        let link = parse_link(&make_link(&format!("http://127.0.0.1:{port}"), &code, "listener")).unwrap();
         let v = dialer.pair_with(&vault, "owner", &link, true).unwrap();
         assert_eq!((v.name.as_str(), v.side), ("droplet-1", Side::Dialer));
         let on_listener = listener.list("owner");
