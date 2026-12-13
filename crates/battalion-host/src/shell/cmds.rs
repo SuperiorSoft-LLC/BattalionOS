@@ -1015,6 +1015,10 @@ fn os_peer_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     if grants.is_some() {
         api.core.peer_links.send_hello(&id, &api.core.peers.own_name(), crate::peerlink::grants_write(api, &id));
     }
+    // PAIR-QA: a new name shows in an open Files at once (its sidebar reads the roots again on the event).
+    if name.is_some() {
+        api.core.peer_links.tell_roots(&id);
+    }
     Ok(json!(view))
 }
 

@@ -485,8 +485,11 @@ fn a_paired_computer_is_its_own_root_in_files_browsed_read_and_copied_both_ways(
     assert_eq!((r["kind"].as_str(), r["status"].as_str(), r["writable"].as_bool(), r["trash"].as_bool()), (Some("peer"), Some("online"), Some(true), Some(false)), "{r}");
     assert_eq!(r["label"], name);
     // Renamed on this side: the root's label follows.
+    let heard = fs_events(d);
     call(d, "os_peer_set", json!({"id": id, "name": "Droplet"})).unwrap();
     assert_eq!(root_entry(d, id).unwrap()["label"], "Droplet");
+    // PAIR-QA: and an open Files is told (same status), so its sidebar reads the roots again and shows the new name.
+    assert!(until(Duration::from_secs(2), || heard.lock().unwrap().iter().any(|e| e["root"] == id && e["status"] == "online")), "{:?}", heard.lock().unwrap());
     // Browse and read the server from the PC...
     let v = fs(d, "os_fs_list", json!({"root": id, "path": "docs"})).unwrap();
     assert!(v.to_string().contains("on-server.txt"), "{v}");

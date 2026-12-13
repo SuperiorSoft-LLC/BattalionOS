@@ -208,19 +208,22 @@ impl Links {
     }
 
     /// PAIR-QA: a hello said whether this side may change the other computer's Files. When that changed on a live link (the
-    /// other side turned "Allow changes" off or on), the status hook is told again with the same status, so the apps that
-    /// listed roots read them again and show the root read-only (or writable) at once.
+    /// other side turned "Allow changes" off or on), the apps that listed roots are told (`tell_roots`) and show the root
+    /// read-only (or writable) at once.
     fn set_remote_write(&self, id: &str, write: bool) {
-        let (before, status) = {
-            let mut t = lock(&self.table);
-            let e = t.entry(id.to_string()).or_default();
-            (e.remote_write.replace(write), e.status.unwrap_or(Status::Offline))
-        };
+        let before = lock(&self.table).entry(id.to_string()).or_default().remote_write.replace(write);
         if before.is_some_and(|b| b != write) {
-            let hook = lock(&self.on_status).clone();
-            if let Some(h) = hook {
-                h(id, status);
-            }
+            self.tell_roots(id);
+        }
+    }
+
+    /// PAIR-QA: pairing `id`'s root changed without a status change (its `writable`, or its name on this side): the status
+    /// hook is told again with the same status, so the apps that listed roots read them again.
+    pub fn tell_roots(&self, id: &str) {
+        let status = lock(&self.table).get(id).and_then(|e| e.status).unwrap_or(Status::Offline);
+        let hook = lock(&self.on_status).clone();
+        if let Some(h) = hook {
+            h(id, status);
         }
     }
 
