@@ -607,3 +607,31 @@ fn two_users_run_the_same_app_apart() {
     assert!(sups.stop_all().is_empty());
     assert_eq!(h.state("app-a"), AppState::Stopped);
 }
+
+/// BUG reinstall: removing an app stops its worker for EVERY user and waits until each process is gone, so a reinstall at once
+/// starts clean. A user whose supervisor this OS run never made (a worker an earlier run left) is stopped too.
+#[test]
+fn stop_app_everywhere_ends_every_users_worker_before_returning() {
+    let h = Home::new("stop-everywhere");
+    let mut reg = battalion_host::userreg::Users::default();
+    reg.users.push(battalion_host::userreg::UserRecord { id: "sam".into(), name: "Sam".into(), role: "user".into(), created: 1, login: None, auth: vec![] });
+    battalion_host::userreg::save_users(&h.paths, &reg).unwrap();
+    h.install("app-a", &[], 10_000);
+    let sam = UserId::new("sam").unwrap();
+    let first = Supervisors::new(h.sup());
+    let a = first.owner().start("app-a").unwrap().pid.unwrap();
+    let b = first.for_user(&sam).start("app-a").unwrap().pid.unwrap();
+    // The first run's monitors are put to sleep (they would restart the app we end: the test's two OS runs share a process).
+    first.owner().pause("app-a");
+    first.for_user(&sam).pause("app-a");
+    // A second OS run over the same home: it has no supervisor for sam, only sam's run folder on disk.
+    let again = Supervisors::new(h.sup());
+    assert!(again.stop_app_everywhere("app-a").is_empty());
+    assert!(!process::pid_running(a) && !process::pid_running(b), "both workers are gone when the call returns");
+    // The reinstall right after starts clean for both.
+    for s in [again.owner().clone(), again.for_user(&sam)] {
+        assert_eq!(s.start("app-a").unwrap().state, "running");
+    }
+    assert!(again.stop_app_everywhere("app-a").is_empty());
+    assert!(again.stop_app_everywhere("never-installed").is_empty(), "an app nobody has is not an error");
+}

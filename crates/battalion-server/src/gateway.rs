@@ -580,6 +580,14 @@ pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site
             // SRV-WORKER-1: the process part's loopback url (both answer an app status) becomes the proxied url on the app's own
             // page origin.
             shared.shell.call(ctx, cmd, args).map(|v| crate::procproxy::status(shared, ctx, site, session, v))
+        } else if cmd == "os_remove_app" || cmd == "os_armory_remove" {
+            // The removed app's proxy tokens go with it (its worker was stopped by the shell before the files went).
+            let app = args.get("id").and_then(|v| v.as_str()).map(str::to_string);
+            let r = shared.shell.call(ctx, cmd, args);
+            if let (Ok(_), Some(app)) = (&r, app) {
+                shared.proc_tokens.drop_app(&app);
+            }
+            r
         } else if cmd == "os_lock" {
             lock_session(shared, session)
         } else if cmd == "os_login_status" && session.is_some() {

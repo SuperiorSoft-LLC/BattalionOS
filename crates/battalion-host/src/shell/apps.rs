@@ -364,6 +364,11 @@ impl ShellApi {
         super::access::app_label(&id).map_err(|e| e.to_string())?;
         self.core.armory.ensure_visible(&id, who).map_err(|e| e.to_string())?; // UR-5B
         self.hooks().close_app_surfaces(&id)?;
+        // Every user's worker of the app ends (and is waited for) before the files go: a reinstall at once must not meet the old
+        // worker still holding the app's port.
+        if let Some((u, e)) = self.core.sups.stop_app_everywhere(&id).into_iter().next() {
+            return Err(format!("could not stop '{id}' for {}: {e}", u.as_str()));
+        }
         let r = self.core.armory.remove(&id, &RemoveOptions::default()).map_err(|e| e.to_string());
         if r.is_ok() {
             self.on_removed(who.uid.as_str(), &id);

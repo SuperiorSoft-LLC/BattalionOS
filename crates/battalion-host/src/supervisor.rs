@@ -879,6 +879,29 @@ impl Supervisors {
         let sup = self.others.lock().unwrap_or_else(|p| p.into_inner()).get(uid).cloned();
         sup.map(|s| s.stop_all()).unwrap_or_default()
     }
+    /// BUG reinstall: app `id` is stopped for EVERY user and the call returns only when each of its worker processes is gone
+    /// (`stop` waits: polite end, then the tree kill, then a bounded wait), so a reinstall that follows never meets the old
+    /// worker still holding the app's port. The users are those with a supervisor now plus those with a run folder for the app on
+    /// disk (a worker an earlier OS run left). A user who never had the app is not an error. Returns (user, error) of failures.
+    pub fn stop_app_everywhere(&self, id: &str) -> Vec<(UserId, String)> {
+        let mut users: Vec<UserId> = self.others.lock().unwrap_or_else(|p| p.into_inner()).keys().cloned().collect();
+        if let Ok(rd) = std::fs::read_dir(self.owner.inner.paths.system().users_dir()) {
+            for e in rd.flatten() {
+                let Some(uid) = e.file_name().to_str().and_then(|n| UserId::new(n).ok()) else { continue };
+                if !uid.is_owner() && !users.contains(&uid) && e.path().join("run").join(id).is_dir() {
+                    users.push(uid);
+                }
+            }
+        }
+        let mut failed = Vec::new();
+        for uid in std::iter::once(UserId::owner()).chain(users) {
+            match self.for_user(&uid).stop(id) {
+                Ok(_) | Err(SupError::NotInstalled(_)) => {}
+                Err(e) => failed.push((uid, e.to_string())),
+            }
+        }
+        failed
+    }
     /// WEB-7: every app process of every user that is running now: (user, app, pid, restarts since stable). For the sampler.
     pub fn running(&self) -> Vec<(UserId, String, u32, u32)> {
         let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
