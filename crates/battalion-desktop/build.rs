@@ -160,6 +160,13 @@ const COMMANDS: &[&str] = &[
     "os_pc_pair_check",
     "os_pc_pair",
     "os_pc_unpair",
+    // PAIR-1: pairing two BattalionOS installs (docs/pairing.md).
+    "os_peer_pair_start",
+    "os_peer_pair_cancel",
+    "os_peer_add",
+    "os_peer_list",
+    "os_peer_set",
+    "os_peer_remove",
     "os_pc_auto_update",
     "os_developer_installs",
     "os_personal_requests",

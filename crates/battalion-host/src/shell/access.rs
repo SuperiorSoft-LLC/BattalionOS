@@ -142,6 +142,7 @@ const SETTINGS: &str = "os.settings";
 const LOGIN_RIGHT: &str = "os.login";
 const USERS: &str = "os.users.manage";
 const TELEMETRY: &str = "os.telemetry.read";
+const PEERS: &str = crate::peers::RIGHT;
 
 /// Every shell command (`authorize_shell` in this crate) and the rights it takes: the caller must hold ANY of the listed rights.
 /// An empty list = a signed-in user is enough. A guard test lists the source and fails when a command is missing here.
@@ -223,6 +224,12 @@ pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_pc_repo_test_notice", &[]),
     ("os_pc_sources", &[]),
     ("os_pc_unpair", &[TRUST]),
+    ("os_peer_add", &[PEERS]),
+    ("os_peer_list", &[PEERS]),
+    ("os_peer_pair_cancel", &[PEERS]),
+    ("os_peer_pair_start", &[PEERS]),
+    ("os_peer_remove", &[PEERS]),
+    ("os_peer_set", &[PEERS]),
     ("os_personal_answer", &[]),
     ("os_personal_requests", &[]),
     ("os_remove_app", &[INSTALL]),

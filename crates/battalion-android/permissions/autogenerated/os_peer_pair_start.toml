@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-peer-pair-start"
+description = "Enables the os_peer_pair_start command without any pre-configured scope."
+commands.allow = ["os_peer_pair_start"]
+
+[[permission]]
+identifier = "deny-os-peer-pair-start"
+description = "Denies the os_peer_pair_start command without any pre-configured scope."
+commands.deny = ["os_peer_pair_start"]

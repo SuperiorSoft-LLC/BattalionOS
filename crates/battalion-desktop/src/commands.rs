@@ -1636,6 +1636,42 @@ pub async fn os_pc_unpair(window: WebviewWindow, host: State<'_, Host>, id: Stri
     shell_call(&window, &host, "os_pc_unpair", json!({"id": id})).await
 }
 
+/// PAIR-1: show a pairing code (and link) another BattalionOS computer enters (right `os.peers.manage`).
+#[tauri::command]
+pub async fn os_peer_pair_start(window: WebviewWindow, host: State<'_, Host>, url: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_peer_pair_start", json!({"url": url})).await
+}
+
+/// PAIR-1: drop the live pairing code.
+#[tauri::command]
+pub async fn os_peer_pair_cancel(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_peer_pair_cancel", json!({})).await
+}
+
+/// PAIR-1: pair with the computer of a `battalion://peer` link (or its address and code); the secret goes to the keystore.
+#[tauri::command]
+pub async fn os_peer_add(window: WebviewWindow, host: State<'_, Host>, link: Option<String>, url: Option<String>, code: Option<String>, allow_write: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_peer_add", json!({"link": link, "url": url, "code": code, "allowWrite": allow_write})).await
+}
+
+/// PAIR-1: the computers the signed-in person paired, the live code's expiry and the capabilities a pairing can share.
+#[tauri::command]
+pub async fn os_peer_list(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_peer_list", json!({})).await
+}
+
+/// PAIR-1: rename a paired computer and/or change what it may do here (`grants`, per capability).
+#[tauri::command]
+pub async fn os_peer_set(window: WebviewWindow, host: State<'_, Host>, id: String, name: Option<String>, grants: Option<Value>) -> R<Value> {
+    shell_call(&window, &host, "os_peer_set", json!({"id": id, "name": name, "grants": grants})).await
+}
+
+/// PAIR-1: unpair: the record goes at once; a dialer also forgets its secret.
+#[tauri::command]
+pub async fn os_peer_remove(window: WebviewWindow, host: State<'_, Host>, id: String) -> R<Value> {
+    shell_call(&window, &host, "os_peer_remove", json!({"id": id})).await
+}
+
 /// `pcRepo.autoUpdate` on: update each app from a paired PC that has a newer version there. Off (the default): nothing; the
 /// phone asks through the usual Update button.
 #[tauri::command]

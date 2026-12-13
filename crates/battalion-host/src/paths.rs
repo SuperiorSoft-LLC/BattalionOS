@@ -245,6 +245,10 @@ impl SystemPaths {
     pub fn pc_repo_dir(&self) -> PathBuf {
         self.root.join("pc-repo")
     }
+    /// PAIR-1: the paired computers (`peers.json`).
+    pub fn peers_dir(&self) -> PathBuf {
+        self.root.join("peers")
+    }
     pub fn modules_dir(&self) -> PathBuf {
         self.root.join("modules")
     }

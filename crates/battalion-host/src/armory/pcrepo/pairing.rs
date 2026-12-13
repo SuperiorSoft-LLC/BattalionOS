@@ -7,116 +7,26 @@
 //!
 //! The code lives `pcRepo.pairCodeTtlMs` and is spent by the first attempt, right or wrong. Attempts are also limited per
 //! minute for all devices together (`pcRepo.pairAttemptsPerMinute`).
+//!
+//! PAIR-1: the code and the secret rules moved to [`crate::pairing`], shared with pairing two computers; the devices stay here.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const CODE_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE_SIZE: usize = 16;
-const GROUP: usize = 4;
-const SECRET_ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
-const SECRET_SIZE: usize = 32;
-const ID_SIZE: usize = 12;
-const MINUTE_MS: u64 = 60_000;
+// PAIR-1: the code, the secret format and the hashing are shared with OS-to-OS pairing (`crate::pairing`); re-exported here so
+// every phone call site is unchanged.
+pub use crate::pairing::{PairCodes, PairError, HASH_ALG_SHA256};
+pub(crate) use crate::pairing::same;
+#[cfg(test)]
+use crate::pairing::{hex, sha256};
+use crate::pairing::{new_id, new_secret, secret_matches, secret_shaped};
+
 pub const DEVICES_FILE: &str = "devices.json";
-/// CRYPTO-TAG-1: the `alg` of a device's stored secret hash, and what an absent `alg` means.
-pub const HASH_ALG_SHA256: &str = "sha256";
 /// SYNC-LIVE-1: the longest client string kept per device.
 pub const CLIENT_MAX: usize = 160;
 /// How stale `lastSeen` on disk may get before a request writes it again.
 const LAST_SEEN_WRITE_MS: u64 = 60_000;
-
-fn random_symbols(alphabet: &[u8], n: usize) -> String {
-    let mut b = vec![0u8; n];
-    getrandom::getrandom(&mut b).expect("OS random source");
-    b.iter().map(|x| alphabet[(x & 31) as usize] as char).collect()
-}
-
-pub(crate) fn sha256(s: &str) -> [u8; 32] {
-    Sha256::digest(s.as_bytes()).into()
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// Constant-time equality.
-pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairError {
-    NoLiveCode,
-    Expired,
-    Wrong,
-    TooMany,
-}
-
-impl PairError {
-    pub fn message(&self) -> &'static str {
-        match self {
-            PairError::NoLiveCode => "no pairing code is live on this PC: it was already used or has expired; open Pair a phone again",
-            PairError::Expired => "the pairing code expired; open Pair a phone again",
-            PairError::Wrong => "wrong pairing code; open Pair a phone again for a new one",
-            PairError::TooMany => "too many pairing attempts; wait a minute and open Pair a phone again",
-        }
-    }
-}
-
-pub struct PairCodes {
-    ttl_ms: u64,
-    per_minute: usize,
-    live: Option<([u8; 32], u64)>,
-    attempts: VecDeque<u64>,
-}
-
-impl PairCodes {
-    pub fn new(ttl_ms: u64, per_minute: usize) -> PairCodes {
-        PairCodes { ttl_ms, per_minute, live: None, attempts: VecDeque::new() }
-    }
-
-    /// A new code (replacing any live one) and its expiry time.
-    pub fn issue(&mut self, now: u64) -> (String, u64) {
-        let raw = random_symbols(CODE_ALPHABET, CODE_SIZE);
-        let expires = now + self.ttl_ms;
-        self.live = Some((sha256(&raw), expires));
-        (raw.as_bytes().chunks(GROUP).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join("-"), expires)
-    }
-
-    /// Drops the live code (the dialog closed, or sharing was turned off).
-    pub fn cancel(&mut self) {
-        self.live = None;
-    }
-
-    pub fn live_until(&self, now: u64) -> Option<u64> {
-        self.live.filter(|(_, e)| now < *e).map(|(_, e)| e)
-    }
-
-    /// `Ok` spends the code; every attempt spends it.
-    pub fn redeem(&mut self, code: &str, now: u64) -> Result<(), PairError> {
-        while self.attempts.front().is_some_and(|t| *t + MINUTE_MS <= now) {
-            self.attempts.pop_front();
-        }
-        if self.attempts.len() >= self.per_minute {
-            self.live = None;
-            return Err(PairError::TooMany);
-        }
-        self.attempts.push_back(now);
-        let Some((digest, expires)) = self.live.take() else { return Err(PairError::NoLiveCode) };
-        if now >= expires {
-            return Err(PairError::Expired);
-        }
-        let normal: String = code.to_ascii_uppercase().chars().filter(|c| c.is_ascii() && CODE_ALPHABET.contains(&(*c as u8))).collect();
-        if !same(&sha256(&normal), &digest) {
-            return Err(PairError::Wrong);
-        }
-        Ok(())
-    }
-}
 
 /// One paired device as stored (the hash only).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -212,9 +122,7 @@ pub struct Devices {
 
 /// A device name: 1 to 64 characters, no control characters.
 pub fn clean_name(name: &str) -> String {
-    let n: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    let n = n.trim().to_string();
-    if n.is_empty() { "Phone".into() } else { n }
+    crate::pairing::clean_name_or(name, "Phone")
 }
 
 impl Devices {
@@ -234,14 +142,14 @@ impl Devices {
 
     /// A new device; returns `(deviceId, secret)`. The secret is not kept.
     pub fn add(&mut self, name: &str, now: u64) -> io::Result<(String, String)> {
-        let mut id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
+        let mut id = new_id('d');
         while self.list.iter().any(|d| d.id == id) {
-            id = format!("d{}", random_symbols(SECRET_ALPHABET, ID_SIZE - 1));
+            id = new_id('d');
         }
-        let secret = random_symbols(SECRET_ALPHABET, SECRET_SIZE);
+        let (secret, hash) = new_secret();
         // PM decision, owner intent 12-08 (AUDIT-FIX-1, CODE-AUDIT-1 finding 2): kept on purpose: a newly paired phone approves installs and
         // app requests by default (the person turns either off per phone in Settings).
-        self.list.push(Device { id: id.clone(), name: clean_name(name), hash: hex(&sha256(&secret)), alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: true, approve_installs_set: false, approve_key: None, client: None, approve_requests: true });
+        self.list.push(Device { id: id.clone(), name: clean_name(name), hash, alg: Some(HASH_ALG_SHA256.into()), paired_at: now, last_seen: None, approve_installs: true, approve_installs_set: false, approve_key: None, client: None, approve_requests: true });
         self.save()?;
         Ok((id, secret))
     }
@@ -249,15 +157,11 @@ impl Devices {
     /// The device a bearer (`<deviceId>.<secret>`) names, when the secret is right. Marks it seen.
     pub fn authenticate(&mut self, bearer: &str, now: u64) -> Option<String> {
         let (id, secret) = bearer.trim().split_once('.')?;
-        if secret.len() != SECRET_SIZE || !secret.bytes().all(|c| SECRET_ALPHABET.contains(&c)) {
+        if !secret_shaped(secret) {
             return None;
         }
         let d = self.list.iter_mut().find(|d| d.id == id)?;
-        let want = match d.alg.as_deref().unwrap_or(HASH_ALG_SHA256) {
-            HASH_ALG_SHA256 => hex(&sha256(secret)),
-            _ => return None, // a hash this build cannot make: never a match
-        };
-        if !same(want.as_bytes(), d.hash.as_bytes()) {
+        if !secret_matches(secret, &d.hash, d.alg.as_deref()) {
             return None;
         }
         d.last_seen = Some(now);

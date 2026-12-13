@@ -24,6 +24,8 @@ pub const RIGHTS: &[&str] = &[
     "os.login",
     // WEB-7: read the System view (host, per-app cost, call latency, people); the owner and an admin hold it.
     "os.telemetry.read",
+    // PAIR-1: pair this OS with another and manage the pairings; the owner only by default (owner decision 2, 2026-12-13).
+    "os.peers.manage",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

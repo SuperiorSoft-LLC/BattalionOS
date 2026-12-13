@@ -69,6 +69,12 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_pc_pair_check", os_pc_pair_check),
     ("os_pc_pair", os_pc_pair),
     ("os_pc_unpair", os_pc_unpair),
+    ("os_peer_pair_start", os_peer_pair_start),
+    ("os_peer_pair_cancel", os_peer_pair_cancel),
+    ("os_peer_add", os_peer_add),
+    ("os_peer_list", os_peer_list),
+    ("os_peer_set", os_peer_set),
+    ("os_peer_remove", os_peer_remove),
     ("os_pc_collection_requests", os_pc_collection_requests),
     ("os_action_requests", os_action_requests),
     ("os_frame_action_take", os_frame_action_take),
@@ -935,6 +941,72 @@ fn os_pc_unpair(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
 pub fn pc_unpair(api: &ShellApi, id: String) -> Result<Value, String> {
     api.core.armory.pc_unpair(&id).map_err(|e| e.to_string())?;
     Ok(json!({"ok": true}))
+}
+
+// ---- PAIR-1: computers paired with this one (docs/pairing.md) ----------------------------------------------------------------
+// Shell-only, right `os.peers.manage`. A person sees and changes only the pairings they made. No answer carries a secret.
+
+fn peer_err(e: crate::peers::PeerError) -> ShellError {
+    e.to_string().into()
+}
+
+fn os_peer_pair_start(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_peer_pair_start")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_peer_pair_start")?;
+    let url: Option<String> = arg(a, "url")?;
+    let peers = &api.core.peers;
+    // The address the other computer dials: the caller's (Browser access knows it), else the setting, else none (code only).
+    let url = url.filter(|u| !u.trim().is_empty()).or_else(|| Some(peers.settings().public_url.clone()).filter(|u| !u.trim().is_empty()));
+    let url = url.map(|u| crate::peers::check_url(&u)).transpose().map_err(peer_err)?;
+    let (code, expires_at) = peers.start_pair(ctx.principal.uid.as_str(), now_ms());
+    let link = url.as_deref().map(|u| crate::peers::make_link(u, &code));
+    Ok(json!({"code": code, "expiresAt": expires_at, "url": url, "link": link, "name": peers.own_name()}))
+}
+
+fn os_peer_pair_cancel(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_peer_pair_cancel")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_peer_pair_cancel")?;
+    api.core.peers.cancel_pair();
+    Ok(json!({"ok": true}))
+}
+
+fn os_peer_add(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_peer_add")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_peer_add")?;
+    let (link, url, code, allow_write): (Option<String>, Option<String>, Option<String>, Option<bool>) = (arg(a, "link")?, arg(a, "url")?, arg(a, "code")?, arg(a, "allowWrite")?);
+    let link = match (link, url, code) {
+        (Some(l), _, _) => crate::peers::parse_link(&l).map_err(peer_err)?,
+        (None, Some(u), Some(c)) if !c.trim().is_empty() => crate::peers::Link { url: crate::peers::check_url(&u).map_err(peer_err)?, code: c.trim().to_string() },
+        _ => return Err("give the pairing link, or the computer's address and code [bad_args]".into()),
+    };
+    let vault = api.core.vault.for_user(&ctx.principal.uid);
+    let view = api.core.peers.pair_with(&vault, ctx.principal.uid.as_str(), &link, allow_write.unwrap_or(true)).map_err(peer_err)?;
+    Ok(json!(view))
+}
+
+fn os_peer_list(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_peer_list")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_peer_list")?;
+    let peers = &api.core.peers;
+    let caps: Vec<Value> = crate::peers::CAPABILITIES.iter().map(|c| json!({"id": c.id, "available": c.available})).collect();
+    Ok(json!({"peers": peers.list(ctx.principal.uid.as_str()), "pairingUntil": peers.pair_live_until(now_ms()), "capabilities": caps, "name": peers.own_name()}))
+}
+
+fn os_peer_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_peer_set")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_peer_set")?;
+    let (id, name, grants): (String, Option<String>, Option<BTreeMap<String, crate::peers::Grant>>) = (arg(a, "id")?, arg(a, "name")?, arg(a, "grants")?);
+    let view = api.core.peers.set(ctx.principal.uid.as_str(), &id, name.as_deref(), grants.as_ref()).map_err(peer_err)?;
+    Ok(json!(view))
+}
+
+fn os_peer_remove(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_peer_remove")?;
+    authorize_os(&ctx.label, &ctx.principal, "os_peer_remove")?;
+    let id: String = arg(a, "id")?;
+    let vault = api.core.vault.for_user(&ctx.principal.uid);
+    let (removed, secret_removed) = api.core.peers.remove(&vault, ctx.principal.uid.as_str(), &id).map_err(peer_err)?;
+    Ok(json!({"removed": removed, "secretRemoved": secret_removed}))
 }
 
 // ---- OS-GAP-NET-1: the origins each app may reach ---------------------------------------------------------------------------

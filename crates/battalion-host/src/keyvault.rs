@@ -355,6 +355,15 @@ impl KeyVault {
         Ok(AppVault { ks: self.ks.clone(), prefix: format!("app/{id}/") })
     }
 
+    /// PAIR-1: the vault as the OS itself keeps one family of records (`os/<scope>/`), apart from every app's names
+    /// (`app/<id>/`). `scope` is lower-case letters only; no app reaches it.
+    pub fn os_scope(&self, scope: &str) -> Result<AppVault, VaultError> {
+        if scope.is_empty() || !scope.bytes().all(|c| c.is_ascii_lowercase()) {
+            return Err(VaultError::BadName);
+        }
+        Ok(AppVault { ks: self.ks.clone(), prefix: format!("os/{scope}/") })
+    }
+
     /// Forget everything app `id` kept (its removal with "delete its data"). Needs the vault unlocked; `0` when it kept nothing.
     pub fn forget_app(&self, id: &str) -> Result<usize, VaultError> {
         let a = self.app(id)?;
