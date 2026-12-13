@@ -19,8 +19,8 @@
 #
 # Environment (all optional):
 #   DEVLOOP_NAME (devloop-bos)  DEVLOOP_PORT (8820)  DEVLOOP_IMAGE (setup1-bos-server:dev)
-#   DEVLOOP_STATE (C:/Users/antho/BattalionOS/.qa-build/devloop: web root, packages, binary hand-off, module builds)
-#   DEVLOOP_APPS  (C:/Users/antho/BattalionOS/.qa-build/linux-apps-cache)
+#   DEVLOOP_STATE (<checkout>/.qa-build/devloop: web root, packages, binary hand-off, module builds)
+#   DEVLOOP_APPS  (<checkout>/.qa-build/linux-apps-cache)
 #   DEVLOOP_KEY   (~/.bos-dev/weblive-dev.key: the dev signing key the image trusts; read from the file, never printed)
 #   DEVLOOP_RUST_IMAGE (rust:1-bookworm: the builder; the same Debian as the image's runtime)
 set -euo pipefail
@@ -33,8 +33,8 @@ hostpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else p
 NAME="${DEVLOOP_NAME:-devloop-bos}"
 PORT="${DEVLOOP_PORT:-8820}"
 IMAGE="${DEVLOOP_IMAGE:-setup1-bos-server:dev}"
-STATE="${DEVLOOP_STATE:-C:/Users/antho/BattalionOS/.qa-build/devloop}"
-APPS="${DEVLOOP_APPS:-C:/Users/antho/BattalionOS/.qa-build/linux-apps-cache}"
+STATE="${DEVLOOP_STATE:-$(hostpath "$repo")/.qa-build/devloop}"
+APPS="${DEVLOOP_APPS:-$(hostpath "$repo")/.qa-build/linux-apps-cache}"
 KEY="${DEVLOOP_KEY:-$HOME/.bos-dev/weblive-dev.key}"
 RUST_IMAGE="${DEVLOOP_RUST_IMAGE:-rust:1-bookworm}"
 BUILDER="$NAME-builder"
