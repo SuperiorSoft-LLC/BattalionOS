@@ -1,0 +1,60 @@
+# CONSIST-1: the browser part of the consistency check (packaging/consistency/check.mjs, docs/consistency.md) on every pull request.
+# It builds the dev bos-server image (no bundled apps, as packaging/server/check.sh builds it), runs it on 127.0.0.1 with a random owner
+# password, and runs the check with --no-desktop --no-phone: the command-table guards, the OS bar of the browser version, its store
+# versions and its shell. The desktop and the phone run on the owner's machine (they need a Windows desktop build and an emulator).
+# Nothing is pushed: the image stays on the runner. The report is a workflow artifact.
+name: consistency
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: consistency-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CONSIST_OUT: ${{ runner.temp }}/consist
+      BOS_URL: http://127.0.0.1:18820
+      BOS_PASSWORD_FILE: ${{ runner.temp }}/owner-password
+      # The dev image carries no apps: the window checks run only the OS bar (parity.spec.mjs with an empty app list).
+      BOS_APPS: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libraries (the desktop crate's guards compile it)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev file
+      - name: Playwright and its Chromium
+        run: |
+          npm i -g playwright@1
+          npx -y playwright@1 install --with-deps chromium
+      - name: Build and start the dev bos-server
+        run: |
+          set -euo pipefail
+          docker build -f packaging/server/Dockerfile --build-arg ALLOW_NO_BUNDLED=1 -t bos-server:consist .
+          node -e 'require("fs").writeFileSync(process.argv[1], require("crypto").randomBytes(18).toString("base64url") + "\n", { mode: 0o600 })' "$BOS_PASSWORD_FILE"
+          docker run -d --name bos-consist -p 127.0.0.1:18820:8080 -v "$BOS_PASSWORD_FILE:/run/consist/owner-password:ro" \
+            -e BOS_OWNER_PASSWORD_FILE=/run/consist/owner-password bos-server:consist
+          for i in $(seq 1 120); do curl -fsS -m 3 "$BOS_URL/v1/health" >/dev/null 2>&1 && exit 0; sleep 1; done
+          docker logs --tail 50 bos-consist; exit 1
+      - name: Consistency check (browser)
+        run: NODE_PATH="$(npm root -g)" node packaging/consistency/check.mjs --no-desktop --no-phone
+      - name: Server log on failure
+        if: failure()
+        run: docker logs --tail 200 bos-consist || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consistency-report
+          path: ${{ runner.temp }}/consist
+          if-no-files-found: warn
+          retention-days: 14

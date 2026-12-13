@@ -1,0 +1,37 @@
+{
+  "_doc": "CONSIST-1: the ONLY differences allowed between desktop, browser and phone. Each entry: check (apps, shell.startMenu, shell.settings, shell.tray, windows), item (the exact entry, or *), and either only (the item may appear on just these platforms) or missing (the item may be absent on these platforms), plus the reason a platform physically cannot do it. Anything not listed here is a FAIL. docs/consistency.md says how to add one.",
+  "allowed": [
+    {
+      "check": "windows",
+      "item": "*",
+      "missing": [
+        "phone"
+      ],
+      "reason": "Owner rule 2026-12-12: how windows open on mobile is an allowed difference. A phone screen shows one app at a time, full screen; there is no window to move, resize, minimize or maximize."
+    },
+    {
+      "check": "shell.settings",
+      "item": "Browser access",
+      "missing": [
+        "browser"
+      ],
+      "reason": "Settings > Browser access makes the desktop serve the browser version of itself (UNIFY-WEB-1). The browser IS that served version: a browser tab cannot run a server for other browsers."
+    },
+    {
+      "check": "shell.startMenu",
+      "item": "Connect to PC",
+      "only": [
+        "phone"
+      ],
+      "reason": "Pairing is phone-to-PC: the phone connects to a PC to reach its apps. The desktop IS that PC, and the browser version is served by it, so neither has a PC to connect to."
+    },
+    {
+      "check": "shell.settings",
+      "item": "Your phone",
+      "missing": [
+        "phone"
+      ],
+      "reason": "Settings > Your phone pairs a phone with this PC (the PC side of the pairing). On the phone there is no phone to pair; its side of the same pairing is Start > Connect to PC."
+    }
+  ]
+}

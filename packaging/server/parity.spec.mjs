@@ -177,18 +177,33 @@ try {
     });
 
     await check(`${APP}: resize from an edge`, async () => {
-      // The right edge, or the left one when a window wider than the page runs past its right side (a small desktop window).
+      // CONSIST-1: grow the window by 80px from an edge that has room (the right one, else the left one; else shrink), check its width, then
+      // drag the edge back. Growing does not depend on the width the OS remembered from an earlier run (shrinking stops at the
+      // window's minimum width), and dragging back leaves the window as it was.
+      const E = '[data-win-resize="e"], [data-win-resize="East"], [data-win-resize="right"]';
+      const W = '[data-win-resize="w"], [data-win-resize="West"], [data-win-resize="left"]';
+      // No room on either side (a window almost as wide as the desk): shrink from the right edge instead, then grow it back.
       const b = await box();
-      const right = await frame().locator('[data-win-resize="e"], [data-win-resize="East"], [data-win-resize="right"]').first().boundingBox();
-      const useRight = right && right.x + right.width / 2 < pageW - 2;
-      const e = useRight ? right : await frame().locator('[data-win-resize="w"], [data-win-resize="West"], [data-win-resize="left"]').first().boundingBox();
-      expect(e, "no resize edge");
-      await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(e.x + e.width / 2 + (useRight ? -80 : 80), e.y + e.height / 2, { steps: 8 });
-      await page.mouse.up();
-      await page.waitForTimeout(400);
-      expect(Math.abs((await box()).width - (b.width - 80)) < 4, `width ${(await box()).width}, wanted ${b.width - 80} (${useRight ? "right" : "left"} edge)`);
+      const right = await frame().locator(E).first().boundingBox();
+      const roomRight = right && right.x + right.width / 2 + 80 < pageW - 2;
+      const roomLeft = b.x > 82;
+      const useRight = roomRight || !roomLeft;
+      const sel = useRight ? E : W;
+      const dir = roomRight ? 80 : roomLeft ? -80 : -80;
+      const want = roomRight || roomLeft ? b.width + 80 : b.width - 80;
+      const drag = async (dx) => {
+        const e = await frame().locator(sel).first().boundingBox();
+        expect(e, "no resize edge");
+        await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(e.x + e.width / 2 + dx, e.y + e.height / 2, { steps: 8 });
+        await page.mouse.up();
+        await page.waitForTimeout(400);
+      };
+      await drag(dir);
+      const got = (await box()).width;
+      await drag(-dir);
+      expect(Math.abs(got - want) < 4, `width ${got}, wanted ${want} (${useRight ? "right" : "left"} edge)`);
     });
 
     await check(`${APP}: close ends the window and its taskbar entry`, async () => {

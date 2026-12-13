@@ -6,29 +6,35 @@
 #   app (org.battalionos.os) and has its own data and pairing. Signed with the Android DEBUG key (~/.android/debug.keystore,
 #   made by the Android Gradle plugin); the release keystore is never read. arm64 only (every current phone).
 #
-# Usage: scripts/android-dev-build.sh [--build-dir <dir>] [--keep-build] [--no-install]
+# Usage: scripts/android-dev-build.sh [--build-dir <dir>] [--keep-build] [--no-install] [--wasm] [--devtools]
 #   --build-dir   put the cargo target dir (<dir>/cargo) and the app's Gradle build dir (<dir>/gradle) there, e.g. on
 #                 another disk; also $BOS_DEV_BUILD_DIR. Removed after the build unless --keep-build.
 #   --keep-build  keep the Gradle and cargo aarch64 outputs (faster rebuilds); by default only the APK is kept
 #   --no-install  do not adb-install even when a phone is connected
+#   --wasm        build the wasm module runtime in (OS-MODULES-1)
+#   --devtools    QA only (CONSIST-1): tauri/devtools, so the WebView answers over adb (packaging/consistency/check.mjs); with
+#                 ORG_GRADLE_PROJECT_bosDebuggable=true. Never for a phone build handed to anyone.
 # Output: <out>/BattalionOS-Dev-<shortsha>.apk and its sha256 (out: $BOS_DEV_APK_DIR, default
 #         "$USERPROFILE/BattalionOS Files/Dev/builds/android").
 # Needs: Rust target aarch64-linux-android, cargo-tauri 2, pnpm, a JDK 17+, the Android SDK with an NDK
 #        ($ANDROID_HOME / $NDK_HOME, default %LOCALAPPDATA%/Android/Sdk and its newest ndk/).
 set -euo pipefail
 
-keep=0; install=1; feat=(); build_dir="${BOS_DEV_BUILD_DIR:-}"
+keep=0; install=1; feat=(); wasm=0; devtools=0; build_dir="${BOS_DEV_BUILD_DIR:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-dir) [ $# -ge 2 ] || { echo "android-dev-build: --build-dir needs a folder" >&2; exit 2; }; build_dir="$2"; shift ;;
     --keep-build) keep=1 ;;
     --no-install) install=0 ;;
-    --wasm) feat=(--features wasm) ;;  # OS-MODULES-1: build the wasm module runtime in
+    --wasm) wasm=1 ;;  # OS-MODULES-1: build the wasm module runtime in
+    --devtools) devtools=1 ;;  # CONSIST-1: QA only. The WebView answers over adb's devtools socket (tauri/devtools)
     *) echo "android-dev-build: unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
 
+fl=(); [ "$wasm" = 1 ] && fl+=(wasm); [ "$devtools" = 1 ] && fl+=(tauri/devtools)
+[ ${#fl[@]} -gt 0 ] && feat=(--features "${fl[*]}")
 root="$(cd "$(dirname "$0")/.." && pwd)"
 crate="$root/crates/battalion-android"
 android="$crate/gen/android"
@@ -36,7 +42,8 @@ sha="$(git -C "$root" rev-parse --short HEAD)"
 dirty="$(git -C "$root" status --porcelain -- crates | head -1)"
 [ -n "$dirty" ] && echo "android-dev-build: note: crates/ has uncommitted changes; the APK is named after $sha but includes them"
 
-target_dir="$root/target"; app_build="$android/app/build"
+# CONSIST-1: a CARGO_TARGET_DIR already set (a shared QA target) is where cargo writes; the fallback below reads the .so there.
+target_dir="${CARGO_TARGET_DIR:-$root/target}"; app_build="$android/app/build"
 if [ -n "$build_dir" ]; then
   case "$build_dir" in /|[A-Za-z]:|[A-Za-z]:/|[A-Za-z]:\\|/[A-Za-z]|/[A-Za-z]/) echo "android-dev-build: --build-dir must be a folder, not a drive root" >&2; exit 2 ;; esac
   mkdir -p "$build_dir"
