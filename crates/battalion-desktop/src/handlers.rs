@@ -37,7 +37,6 @@ macro_rules! bos_handlers {
             $crate::commands::os_pc_repo_test_notice,
             $crate::commands::os_pc_repo_device_approve,
             $crate::commands::os_pc_repo_approvals,
-            $crate::commands::os_notice_click,
             $crate::commands::os_path_get,
             $crate::commands::os_path_set_folders,
             $crate::commands::os_path_outside_terminals,
@@ -68,6 +67,8 @@ macro_rules! __bos_handlers {
                 $crate::commands::os_open_app_window,
                 $crate::commands::os_close_app_window,
                 $crate::commands::os_badge,
+                // PHONE-PARITY-1: the in-OS notice tray is on the phone too; bring_to_front is a no-op there.
+                $crate::commands::os_notice_click,
                 $crate::commands::os_show_desktop,
                 $crate::commands::os_catalog,
                 $crate::commands::os_install_from_folder,

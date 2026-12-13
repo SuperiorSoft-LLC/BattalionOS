@@ -176,6 +176,8 @@ fn main() {
     if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("android" | "ios")) {
         println!("cargo:rustc-cfg=bos_mobile");
     }
+    // PHONE-PARITY-1: a QA build's dev OS publisher key (osupdate.rs `QA_OS_PUBKEY`); a normal build leaves it unset.
+    println!("cargo:rerun-if-env-changed=BOS_QA_OS_PUBKEY");
     #[cfg(feature = "gui")]
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)))
         .expect("tauri build");

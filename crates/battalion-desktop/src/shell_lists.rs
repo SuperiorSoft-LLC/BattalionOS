@@ -40,7 +40,6 @@ pub const DESKTOP_ONLY: &[(&str, &str)] = &[
 pub const NOT_ON_MOBILE: &[(&str, &str)] = &[
     // The desktop's own window (W).
     ("os_main_inset", "measures the native OS window against its monitor's work area; a phone's one window has none"),
-    ("os_notice_click", "brings the native main window forward; the phone keeps its own notice view"),
     // Feature `localRepos`: a folder of this machine as an app source (a phone has no such folders).
     ("os_local_repos", "feature localRepos, absent on a phone"),
     ("os_local_repo_add", "feature localRepos, absent on a phone"),

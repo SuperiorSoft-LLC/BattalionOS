@@ -7,6 +7,7 @@
 #   made by the Android Gradle plugin); the release keystore is never read. arm64 only (every current phone).
 #
 # Usage: scripts/android-dev-build.sh [--build-dir <dir>] [--keep-build] [--no-install] [--wasm] [--devtools]
+#                                     [--bundled <dir>] [--os-key <file>]
 #   --build-dir   put the cargo target dir (<dir>/cargo) and the app's Gradle build dir (<dir>/gradle) there, e.g. on
 #                 another disk; also $BOS_DEV_BUILD_DIR. Removed after the build unless --keep-build.
 #   --keep-build  keep the Gradle and cargo aarch64 outputs (faster rebuilds); by default only the APK is kept
@@ -14,13 +15,21 @@
 #   --wasm        build the wasm module runtime in (OS-MODULES-1)
 #   --devtools    QA only (CONSIST-1): tauri/devtools, so the WebView answers over adb (packaging/consistency/check.mjs); with
 #                 ORG_GRADLE_PROJECT_bosDebuggable=true. Never for a phone build handed to anyone.
+#   --bundled     PHONE-PARITY-1: carry the OS's core apps (packaging/bundled-apps.json: the Armory, Files) from a package
+#                 cache, as a release APK does (android-release.yml, BOS_BUNDLED_DIR). <dir> holds <id>/<id>-<ver>-<platform>.bosapp
+#                 (+ .minisig), e.g. .qa-build/win-apps-cache. Only a page-only package is taken (no native process or tool):
+#                 its content is the same on every platform (templates/page-app/scripts/package.mjs), so it is carried as
+#                 <id>-<ver>-android-aarch64.bosapp with the same bytes and signature; nothing is repackaged.
+#   --os-key      QA only (PHONE-PARITY-1): compile <file> (a minisign .pub, or its key line) in as the OS publisher key
+#                 (BOS_QA_OS_PUBKEY, battalion-desktop osupdate.rs), so --bundled packages signed with the dev key install
+#                 as the OS's own, as on the dev bos-server image. The APK then also checks OS updates against that key.
 # Output: <out>/BattalionOS-Dev-<shortsha>.apk and its sha256 (out: $BOS_DEV_APK_DIR, default
 #         "$USERPROFILE/BattalionOS Files/Dev/builds/android").
 # Needs: Rust target aarch64-linux-android, cargo-tauri 2, pnpm, a JDK 17+, the Android SDK with an NDK
 #        ($ANDROID_HOME / $NDK_HOME, default %LOCALAPPDATA%/Android/Sdk and its newest ndk/).
 set -euo pipefail
 
-keep=0; install=1; feat=(); wasm=0; devtools=0; build_dir="${BOS_DEV_BUILD_DIR:-}"
+keep=0; install=1; feat=(); wasm=0; devtools=0; build_dir="${BOS_DEV_BUILD_DIR:-}"; bundled=""; os_key=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-dir) [ $# -ge 2 ] || { echo "android-dev-build: --build-dir needs a folder" >&2; exit 2; }; build_dir="$2"; shift ;;
@@ -28,6 +37,8 @@ while [ $# -gt 0 ]; do
     --no-install) install=0 ;;
     --wasm) wasm=1 ;;  # OS-MODULES-1: build the wasm module runtime in
     --devtools) devtools=1 ;;  # CONSIST-1: QA only. The WebView answers over adb's devtools socket (tauri/devtools)
+    --bundled) [ $# -ge 2 ] || { echo "android-dev-build: --bundled needs a folder" >&2; exit 2; }; bundled="$2"; shift ;;
+    --os-key) [ $# -ge 2 ] || { echo "android-dev-build: --os-key needs a file" >&2; exit 2; }; os_key="$2"; shift ;;
     *) echo "android-dev-build: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -52,6 +63,36 @@ if [ -n "$build_dir" ]; then
   export CARGO_TARGET_DIR="$target_dir"
   export ORG_GRADLE_PROJECT_bosBuildDir="$(cygpath -w "$app_build" 2>/dev/null || echo "$app_build")"
   echo "android-dev-build: build outputs in $build_dir"
+fi
+
+# PHONE-PARITY-1: the core apps, carried like a release APK's (crates/battalion-android/build.rs reads BOS_BUNDLED_DIR).
+carry_dir=""
+if [ -n "$bundled" ]; then
+  [ -d "$bundled" ] || { echo "android-dev-build: --bundled $bundled is not a folder" >&2; exit 2; }
+  carry_dir="$(mktemp -d "${TMPDIR:-/tmp}/bos-carried.XXXXXX")"
+  ids="$(sed -n 's/.*"id": *"\([a-z0-9-]*\)".*/\1/p' "$root/packaging/bundled-apps.json")"
+  for id in $ids; do
+    pkg="$(ls "$bundled/$id"/"$id"-*.bosapp "$bundled"/"$id"-*.bosapp 2>/dev/null | sort -V | tail -1 || true)"
+    [ -n "$pkg" ] || { echo "android-dev-build: --bundled $bundled has no package of $id" >&2; exit 1; }
+    [ -f "$pkg.minisig" ] || { echo "android-dev-build: $pkg has no .minisig (a package is never carried unsigned)" >&2; exit 1; }
+    manifest="$(unzip -p "$pkg" app.json)" || { echo "android-dev-build: $pkg has no app.json" >&2; exit 1; }
+    if grep -q '"process"\|"cli"' <<<"$manifest"; then
+      echo "android-dev-build: $id has a native part; carry its android-aarch64 package (packaging/fetch-bundled.ps1 -Platform android-aarch64)" >&2; exit 1
+    fi
+    ver="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' <<<"$manifest" | head -1)"
+    [ -n "$ver" ] || { echo "android-dev-build: $pkg names no version" >&2; exit 1; }
+    cp -f "$pkg" "$carry_dir/$id-$ver-android-aarch64.bosapp"
+    cp -f "$pkg.minisig" "$carry_dir/$id-$ver-android-aarch64.bosapp.minisig"
+    echo "android-dev-build: carries $id $ver ($(basename "$pkg"))"
+  done
+  export BOS_BUNDLED_DIR="$(cygpath -m "$carry_dir" 2>/dev/null || echo "$carry_dir")"
+fi
+if [ -n "$os_key" ]; then
+  [ -f "$os_key" ] || { echo "android-dev-build: --os-key $os_key is not a file" >&2; exit 2; }
+  key_line="$(grep -v '^untrusted comment' "$os_key" | tr -d '\r' | grep -m1 '^RW')"
+  [ -n "$key_line" ] || { echo "android-dev-build: --os-key $os_key holds no minisign public key line" >&2; exit 2; }
+  export BOS_QA_OS_PUBKEY="$key_line"
+  echo "android-dev-build: QA build, OS publisher key $key_line"
 fi
 
 # The SDK and NDK: the env when set, else the usual Windows (Android Studio) location.
@@ -112,6 +153,7 @@ if ! (cd "$crate" && cargo tauri android build --apk --target aarch64 ${feat[@]+
   fi
 fi
 rm -f "$log"
+[ -n "$carry_dir" ] && rm -rf "$carry_dir"
 # tauri-build rewrites its generated schemas and permission files (line endings); put them back when they were clean.
 [ -z "$dirty" ] && git -C "$root" checkout -q -- crates/battalion-android/gen crates/battalion-android/permissions
 

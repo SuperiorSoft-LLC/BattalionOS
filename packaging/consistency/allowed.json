@@ -27,6 +27,14 @@
     },
     {
       "check": "shell.settings",
+      "item": "Path",
+      "missing": [
+        "phone"
+      ],
+      "reason": "Settings > Path sets the user PATH that terminals and outside programs read (feature terminal). Android gives an app no user terminal and no PATH another program reads, so the phone has nothing for this page to set (NOT_ON_MOBILE: os_path_*, os_terminal_open)."
+    },
+    {
+      "check": "shell.settings",
       "item": "Your phone",
       "missing": [
         "phone"

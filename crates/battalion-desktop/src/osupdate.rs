@@ -26,10 +26,19 @@ pub fn feed_from(config: &str, platform: &str) -> Option<OsFeed> {
     Some(OsFeed { url, pubkey, platform: platform.into() })
 }
 
+/// PHONE-PARITY-1: the key a QA build trusts as the OS publisher's instead of `tauri.conf.json`'s, compiled in from
+/// `BOS_QA_OS_PUBKEY` (scripts/android-dev-build.sh `--os-key`, the dev key the cached app packages are signed with), as the dev
+/// bos-server image does by naming its dev key in a throwaway `tauri.conf.json` (packaging/server/build-dev-image.sh). Fixed at
+/// build time: no environment variable or file changes it at run time. A normal build leaves it unset.
+pub const QA_OS_PUBKEY: Option<&str> = option_env!("BOS_QA_OS_PUBKEY");
+
 /// The feed this build uses.
 pub fn feed() -> Option<OsFeed> {
     #[allow(unused_mut)]
     let mut f = feed_from(CONFIG, PLATFORM)?;
+    if let Some(k) = QA_OS_PUBKEY.map(str::trim).filter(|k| !k.is_empty()) {
+        f.pubkey = k.to_string();
+    }
     #[cfg(feature = "test-update")]
     {
         if let Ok(u) = std::env::var("BATTALION_OS_UPDATE_FEED") {
@@ -118,6 +127,14 @@ pub fn helper_flags(breakaway: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_normal_build_trusts_the_config_key_only() {
+        // PHONE-PARITY-1: only a QA build (BOS_QA_OS_PUBKEY at build time) names another OS key; this one does not.
+        if QA_OS_PUBKEY.is_none() && std::env::var_os("BATTALION_OS_UPDATE_PUBKEY").is_none() {
+            assert_eq!(feed().map(|f| f.pubkey), feed_from(CONFIG, PLATFORM).map(|f| f.pubkey));
+        }
+    }
 
     #[test]
     fn the_feed_and_the_key_are_data_in_the_config() {

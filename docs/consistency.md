@@ -43,8 +43,14 @@ The phone APK must be debuggable AND built with `--devtools` (tauri/devtools: a 
 
 ```
 ORG_GRADLE_PROJECT_bosDebuggable=true CARGO_TARGET_DIR=<shared target> BOS_DEV_APK_DIR=<out>/android/apk \
-  scripts/android-dev-build.sh --keep-build --no-install --wasm --devtools
+  scripts/android-dev-build.sh --keep-build --no-install --wasm --devtools \
+  --bundled <checkout>/.qa-build/win-apps-cache --os-key <dev key .pub>
 ```
+
+PHONE-PARITY-1: `--bundled` makes the APK carry the OS's core apps (packaging/bundled-apps.json: the Armory, Files) from the
+same package cache the desktop installs, as a release APK carries them; `--os-key` names the dev key those packages are signed
+with as the APK's OS publisher key, as the dev bos-server image does. Without them the phone has no Armory app and the apps row
+FAILs.
 
 Options: `--no-browser`, `--no-desktop`, `--no-phone` (with no emulator attached the phone is SKIP by itself; `--phone` makes
 that a FAIL), `--no-guards`, `--no-windows`, `--out <dir>` (never the D: drive). Environment: `BOS_URL`, `BOS_PASSWORD_FILE`,

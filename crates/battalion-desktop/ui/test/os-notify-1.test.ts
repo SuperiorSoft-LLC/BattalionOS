@@ -81,11 +81,13 @@ describe("the shell wires it", () => {
     expect(os).toContain('listen("os://os-notice"');
     expect(os).toContain('call("os_notice_click", { id, tag, route })');
   });
-  it("App draws the toasts and the tray bell on the desktop only (the phone keeps its own view)", () => {
+  it("App draws the toasts and the tray bell on every platform (PHONE-PARITY-1: the phone too)", () => {
     const app = appSrc;
-    expect(app).toContain("useOsNotices(os, !phone, setNotice, () => openSyncRef.current())");
-    expect(app).toContain("{!phone && <OsNoticeToasts n={osNotices} />}");
-    expect(app).toContain("{!phone && <OsNoticeTray n={osNotices} />}");
+    expect(app).toContain("useOsNotices(os, true, setNotice, () => openSyncRef.current())");
+    expect(app).toContain("<OsNoticeToasts n={osNotices} />");
+    expect(app).not.toContain("!phone && <OsNoticeToasts");
+    expect(app).toContain("<OsNoticeTray n={osNotices} />");
+    expect(app).not.toContain("!phone && <OsNoticeTray");
   });
 });
 

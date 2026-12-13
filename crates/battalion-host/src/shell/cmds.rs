@@ -1424,11 +1424,9 @@ fn os_keystore_settings(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
 
 // ---- frame files, open with, notices, phone calls -------------------------------------------------------------------------
 
-/// COLL-SYNC-6: what an app that declares no collection is told on a phone.
-const PHONE_FS_REFUSAL: &str = "files are not available on this device yet [permission]";
-
-/// COLL-SYNC-6: true on the phone (Android), where a page's file calls reach `Collections/<slug>/` of its declared slugs only.
-fn phone_scope_only() -> bool {
+/// COLL-SYNC-12: true on the phone, where a change inside a collection is marked for its debounced sync round with the PC.
+/// PHONE-PARITY-1: only that; which file calls a page may make is the same on every platform (see [`os_frame_fs`]).
+fn phone_syncs() -> bool {
     cfg!(bos_mobile)
 }
 
@@ -1449,11 +1447,12 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let cmd = crate::fs::COMMANDS.iter().chain(crate::fs::WRITE_COMMANDS).find(|c| **c == cmd).copied().ok_or_else(|| format!("'{cmd}' is not a file call [bad_args]"))?;
     let args = a.get_mut("args").map(Value::take).unwrap_or(Value::Null);
     // OPEN-WITH-1: a file handed to this app by "open with" may be read and stat'ed on its one-file grant, without files.read.
-    // COLL-SYNC-6: on a phone a page's file calls are only its declared collections (never the whole phone root, whatever
-    // `files.read` says); the permission and the open-with grant do not widen it. An app that declares none is "not available".
-    let denied = if phone_scope_only() { Some(PHONE_FS_REFUSAL.to_string()) } else { frame_allowed(api, &id, cmd).err() };
-    if let Some(e) = denied {
-        if phone_scope_only() || !api.opens().get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
+    // PHONE-PARITY-1 (owner: "the OS behaves consistently on all platforms"): the phone answers like the desktop. `files.read` /
+    // `files.write` reach the OS root (on a phone its own `<app data>/BattalionOS`), the open-with grant its one file, and an app
+    // without them still has its declared collections. Before, a phone refused every app that declared no collection
+    // (COLL-SYNC-6's interim scope), so Blog 0.4.2 could not list Collections/authors/records there.
+    if let Err(e) = frame_allowed(api, &id, cmd) {
+        if !api.opens().get_or_insert_with(Default::default).grant_allows(&id, cmd, &args) {
             // COLL-SYNC-2: without the whole-root permission, an app still has its declared collections.
             let paths = user_paths(api, ctx);
             let declared = super::manifest::manifest_of(&paths, &id)?.collections;
@@ -1507,7 +1506,7 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         }
     }
     // COLL-SYNC-12: on the phone, a change inside a collection is marked for its debounced round (`sync.run_due`).
-    let touched = if phone_scope_only() { super::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
+    let touched = if phone_syncs() { super::frame_calls::changed_collections(cmd, &args) } else { Vec::new() };
     let fs = crate::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
     let out = api.local_fs_call(&ctx.principal.uid, &paths, &fs, &id, cmd, &args)?;
     // MOD-SYNC-1: marked through the `sync.` module (`sync.local_change`), not the engine. On its own thread: a call that arrives
