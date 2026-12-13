@@ -5,7 +5,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AddSheet, PairSheet, PeerListView, PeersDenied, PeersSettings } from "../src/PeersSettings";
-import { allowsChanges, changesPatch, errorCode, isNoRight, lastSeenText, parseTarget, refusalText, sortPeers, statusView, type PairOffer, type PeerRow, type PeersApi } from "../src/peers";
+import { allowsChanges, changesPatch, errorCode, isNoRight, lastSeenText, pageAddress, parseTarget, refusalText, sortPeers, statusView, type PairOffer, type PeerRow, type PeersApi } from "../src/peers";
 import { hostOs } from "../src/os";
 
 const peer = (id: string, over: Partial<PeerRow> = {}): PeerRow => ({
@@ -31,6 +31,16 @@ describe("pairing code", () => {
     const html = renderToStaticMarkup(h(PairSheet, { offer: offer({ link: null, url: null }), now: 0, onCancel: noop }));
     expect(html).toContain("data-peers-no-link");
     expect(html).not.toContain("data-peers-link");
+  });
+});
+
+describe("the address in the link", () => {
+  it("is the page's origin in a browser when https or loopback, else left to the host", () => {
+    expect(pageAddress({ protocol: "https:", hostname: "os.example", origin: "https://os.example" })).toBe("https://os.example");
+    expect(pageAddress({ protocol: "http:", hostname: "127.0.0.1", origin: "http://127.0.0.1:8820" })).toBe("http://127.0.0.1:8820");
+    expect(pageAddress({ protocol: "http:", hostname: "192.168.1.5", origin: "http://192.168.1.5" })).toBeUndefined();
+    expect(pageAddress({ protocol: "tauri:", hostname: "localhost", origin: "tauri://localhost" })).toBeUndefined();
+    expect(pageAddress(undefined)).toBeUndefined();
   });
 });
 

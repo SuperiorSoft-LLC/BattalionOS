@@ -139,6 +139,18 @@ export function parseTarget(linkOrUrl: string, code: string): { target: PeerTarg
   return { target: { url: t, code: code.trim() }, url: t };
 }
 
+/**
+ * The address the other computer can dial, from the page's own location: in a browser the shell is served by this OS, so its
+ * origin is that address when it is https (or http on loopback, as the host allows). Undefined in the desktop window
+ * (tauri:// origin) or on a plain http LAN address: the host then uses `peers.publicUrl`, else offers the code only.
+ */
+export function pageAddress(loc: { protocol: string; hostname: string; origin: string } | undefined = (globalThis as { location?: Location }).location): string | undefined {
+  if (!loc) return undefined;
+  if (loc.protocol === "https:") return loc.origin;
+  if (loc.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]", "::1"].includes(loc.hostname)) return loc.origin;
+  return undefined;
+}
+
 /** The list order: online first, then by name. */
 export function sortPeers(rows: PeerRow[]): PeerRow[] {
   const rank = (p: PeerRow) => (p.status === "online" ? 0 : 1);

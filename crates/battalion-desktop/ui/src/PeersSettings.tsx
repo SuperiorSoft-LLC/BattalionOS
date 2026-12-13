@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Monitor } from "lucide-react";
 import { Button, Chip, ConfirmBlock, Field, Input, Switch } from "../kit";
 import { countdown, qrPath } from "./pcRepo";
-import { allowsChanges, changesPatch, isNoRight, lastSeenText, parseTarget, refusalText, sortPeers, statusView, type PairOffer, type PeerList, type PeerRow, type PeersApi } from "./peers";
+import { allowsChanges, changesPatch, isNoRight, lastSeenText, pageAddress, parseTarget, refusalText, sortPeers, statusView, type PairOffer, type PeerList, type PeerRow, type PeersApi } from "./peers";
 
 /** How often the card reads the list again (the status of each link lives in the host's memory; reading it is cheap). */
 export const PEERS_REFRESH_MS = 5000;
@@ -42,7 +42,7 @@ export function PeersSettings({ api, refreshMs = PEERS_REFRESH_MS }: { api: Peer
   const run = (p: Promise<unknown>) => p.then(() => (setError(null), load()), (e) => setError(refusalText(e)));
   if (denied) return <PeersDenied />;
   if (!list) return <p className="text-sm text-muted-foreground" role="status">{error ?? "Reading…"}</p>;
-  const start = () => void api.start().then((o) => (setError(null), setNow(Date.now()), setOfferBase(list.peers.length), setOffer(o)), (e) => setError(refusalText(e)));
+  const start = () => void api.start(pageAddress()).then((o) => (setError(null), setNow(Date.now()), setOfferBase(list.peers.length), setOffer(o)), (e) => setError(refusalText(e)));
   const cancel = () => (setOffer(null), void run(api.cancel()));
   return (
     <div className="flex flex-col gap-3" data-peers-settings>
@@ -145,7 +145,7 @@ export function PairSheet({ offer, now, onCancel }: { offer: PairOffer; now: num
   const expired = now >= offer.expiresAt;
   return (
     <div className="flex flex-col items-center gap-3 rounded-lg border bg-card p-3" role="dialog" aria-label="Pair a computer" data-peers-offer>
-      <p className="text-center text-sm">On the other computer: Settings &gt; Paired computers &gt; Add a computer. Paste this link{offer.link ? "" : " (or this computer's address)"} and the code.</p>
+      <p className="text-center text-sm">On the other computer: Settings &gt; Paired computers &gt; Add a computer. {offer.link ? "Paste this link (it carries the code)." : "Type this computer's address and the code."}</p>
       <svg role="img" aria-label="Pairing QR code" viewBox={`0 0 ${qr.size} ${qr.size}`} className="size-48 rounded-md" shapeRendering="crispEdges">
         {/* A QR code needs dark on light in both themes. */}
         <rect width={qr.size} height={qr.size} fill="#fff" />
