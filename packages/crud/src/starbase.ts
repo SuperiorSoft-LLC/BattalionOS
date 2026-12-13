@@ -17,7 +17,7 @@
 import { KIND_OPTION_RULES } from "./kinds";
 import { BUILTIN_CHECKS, checkValues, ID, readRecord, slugify, type CrudRecord, type Values } from "./records";
 import { BUILTIN_FIELD_TYPES, parseCollection, type Collection } from "./schema";
-import { StoreError, type ListResult, type RecordStore, type StoreOptions, type UpdateOptions } from "./stores";
+import { StoreError, type ListResult, type OsCall, type RecordStore, type StoreOptions, type UpdateOptions } from "./stores";
 
 /** What the store needs of an HTTP answer (a fetch `Response` has it). */
 export interface StarbaseResponse {
@@ -28,6 +28,24 @@ export interface StarbaseResponse {
 
 /** The one HTTP call the store makes: `fetch`, or a test's fake. */
 export type StarbaseFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<StarbaseResponse>;
+
+/**
+ * A `StarbaseFetch` through the OS (`net.fetch`, permission `net.user-origins`): the way an app page under BattalionOS
+ * reaches a server address the person typed, which its fixed CSP `connect-src` does not allow. The origin must be
+ * granted first (`net.request_origin`, the OS's own prompt). A refusal of the OS (an origin not granted) rejects, which
+ * the store reports as no answer (`io`, with the OS's text).
+ */
+export function starbaseOsFetch(os: OsCall): StarbaseFetch {
+  return async (url, init) => {
+    const r = (await os("os_cap_call", { cmd: "net.fetch", args: { url, method: init.method, headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}) } })) as {
+      status: number;
+      headers?: Record<string, string>;
+      body?: string;
+    };
+    const headers = r.headers ?? {};
+    return { status: r.status, headers: { get: (n) => headers[n.toLowerCase()] ?? null }, text: async () => r.body ?? "" };
+  };
+}
 
 /** Where StarBase is and how to sign in. */
 export interface StarbaseConnection {
@@ -300,6 +318,13 @@ function humanize(name: string): string {
   return s ? s[0]!.toUpperCase() + s.slice(1) : name;
 }
 
+/** "Pages" -> "Page", "Categories" -> "Category"; anything else stays as it is (a label, not grammar). */
+function singular(label: string): string {
+  if (/[^aeiou]ies$/i.test(label)) return label.slice(0, -3) + "y";
+  if (/[^s]s$/i.test(label) && !/(us|is)$/i.test(label)) return label.slice(0, -1);
+  return label;
+}
+
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 function put(o: Record<string, unknown>, key: string, v: unknown) {
   if (v !== undefined) o[key] = v;
@@ -388,6 +413,7 @@ export function starbaseCollection(def: unknown): StarbaseCollectionResult {
     format: 1,
     slug: slugify(name) || name,
     label: humanize(name),
+    labelSingular: singular(humanize(name)),
     ...(title ? { titleField: title.name } : {}),
     fields,
   };

@@ -17,6 +17,15 @@ const store = starbaseStore({ ...conn, collection: info.result!.collection, name
 // <CollectionProvider collection={info.result!.collection} store={store}> ... every view works as over fsStore.
 ```
 
+**Under BattalionOS** an app page's CSP allows only its own origin, so a StarBase address the person types cannot be
+fetched from the page. Ask the OS for the origin, then send every call through it (permission `net.user-origins` in
+`app.json`; no CORS needed on StarBase):
+
+```ts
+const r = await bos.call("os_cap_call", { cmd: "net.request_origin", args: { url: baseUrl, reason: "..." } }); // the OS's prompt
+if (r.granted) conn.fetch = starbaseOsFetch((cmd, args) => bos.call(cmd, args)); // net.fetch for every call
+```
+
 An app that ships its own CRUD definition (a `cms/crud/<name>.json` twin) passes it as `collection` and skips the schema
 call. A collection with a `tags` field needs `kinds={EXTRA_KINDS}` on the provider.
 
@@ -26,7 +35,7 @@ call. A collection with a `tags` field needs `kinds={EXTRA_KINDS}` on the provid
 | `collection` | (required) | The SDK collection the records are checked against. |
 | `name` | `collection.slug` | The StarBase collection name (it may hold `_`; a slug may not). |
 | `token` | none | A bearer, or a function asked before every call. None: anonymous (public reads only). |
-| `fetch` | the page's `fetch` | The HTTP call (a test fake, a proxy). |
+| `fetch` | the page's `fetch` | The HTTP call: `starbaseOsFetch(os)` under the OS, a test fake, a proxy. |
 | `pageSize` | 100 | Records per list call (StarBase's largest page). |
 | `createRetries` | 1 | A create that got no answer is sent again with the same `Idempotency-Key`. |
 | `checks`, `beforeWrite` | as every store | Run before every write, as in `fsStore`. |

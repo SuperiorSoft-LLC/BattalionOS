@@ -3,7 +3,7 @@
 // (docs/crud/STARBASE.md): paging by cursor, ETag versions, If-Match, Idempotency-Key, partial PATCH, error bodies.
 import { describe, expect, it } from "vitest";
 import {
-  loadCollection, starbaseCollection, starbaseCollections, starbaseDocToRecord, starbaseError, starbaseStore, StoreError,
+  loadCollection, starbaseCollection, starbaseCollections, starbaseDocToRecord, starbaseError, starbaseOsFetch, starbaseStore, StoreError,
   type StarbaseFetch, type StarbaseResponse,
 } from "../src/index";
 
@@ -336,7 +336,7 @@ describe("starbaseCollection", () => {
     const r = starbaseCollection(pagesDef);
     expect(r.name).toBe("pages");
     expect(r.skipped).toEqual([]);
-    expect(r.collection).toMatchObject({ format: 1, slug: "pages", label: "Pages", titleField: "title" });
+    expect(r.collection).toMatchObject({ format: 1, slug: "pages", label: "Pages", labelSingular: "Page", titleField: "title" });
     expect(r.collection.fields).toEqual([
       { name: "title", label: "Title", required: true, type: "text", maxLength: 200 },
       { name: "slug", label: "Slug", type: "text", maxLength: 64, pattern: "[a-z][a-z0-9-]{0,63}", unique: true, slugFrom: "title" },
@@ -374,6 +374,9 @@ describe("starbaseCollection", () => {
     ] });
     expect(r.collection.slug).toBe("blog-posts");
     expect(r.collection.label).toBe("Blog posts");
+    expect(r.collection.labelSingular).toBe("Blog post");
+    expect(starbaseCollection({ name: "categories", fields: [{ name: "t", type: "text" }] }).collection.labelSingular).toBe("Category");
+    expect(starbaseCollection({ name: "status", fields: [{ name: "t", type: "text" }] }).collection.labelSingular).toBe("Status");
     expect(r.collection.titleField).toBe("name");
     expect(r.collection.fields).toEqual([
       { name: "name", label: "Name", type: "text", maxLength: 80 },
@@ -407,5 +410,26 @@ describe("starbaseCollections", () => {
     expect(list[0]!.result!.collection.fields.map((f) => f.name)).toEqual(["title"]);
     expect(list[1]!.result).toBeUndefined();
     expect(list[1]!.problem).toContain("blobs");
+  });
+});
+
+describe("starbaseOsFetch", () => {
+  it("sends each call through the OS's net.fetch and reads its answer", async () => {
+    const sent: unknown[] = [];
+    const fetch = starbaseOsFetch(async (cmd, args) => {
+      sent.push([cmd, args]);
+      return { status: 201, statusText: "Created", headers: { etag: '"1"', "content-type": "application/json" }, body: JSON.stringify({ id: "a1", created_at: "t", updated_at: "t", title: "Hi" }), url: "x" };
+    });
+    const s = starbaseStore({ baseUrl: base, collection: pages, fetch, token: "tok", idempotencyKey: () => "k1" });
+    expect(await s.create({ title: "Hi" })).toMatchObject({ id: "a1", title: "Hi", slug: "hi" });
+    expect(sent).toEqual([["os_cap_call", { cmd: "net.fetch", args: {
+      url: "http://sb.test/api/v1/c/pages", method: "POST",
+      headers: { Accept: "application/json", "Idempotency-Key": "k1", Authorization: "Bearer tok", "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Hi", slug: "hi" }),
+    } }]]);
+  });
+  it("an origin the OS refuses is io with the OS's text", async () => {
+    const s = starbaseStore({ baseUrl: base, collection: pages, fetch: starbaseOsFetch(async () => { throw new Error("origin not granted [origin]"); }) });
+    await expect(s.list()).rejects.toMatchObject({ code: "io", message: expect.stringContaining("origin not granted [origin]") });
   });
 });
