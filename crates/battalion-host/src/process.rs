@@ -178,7 +178,8 @@ pub fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// A helper command (taskkill, ps, kill) with no console window and no stdio.
+/// A helper command (taskkill) with no console window and no stdio.
+#[cfg(windows)]
 fn helper(program: &str) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -229,8 +230,39 @@ fn start_token(pid: u32) -> Option<String> {
     }
 }
 
-#[cfg(unix)]
+/// SRV-WORKER-1: on Linux the token is read from `/proc/<pid>/stat` (its state and start time in clock ticks since boot), so no
+/// `ps` is needed: the server image (Debian slim) has no procps, and every worker read as gone at once ("exited before it was
+/// ready", an empty log). `ps` stays the answer where there is no `/proc` (macOS).
+#[cfg(target_os = "linux")]
 fn start_token(pid: u32) -> Option<String> {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => proc_stat_token(&stat),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None, // gone
+        Err(_) => ps_start_token(pid),
+    }
+}
+
+/// The token of one `/proc/<pid>/stat` line: `None` for a zombie (or a line that is not one), else `proc:<starttime>`. The
+/// program name (field 2) is in parentheses and may hold spaces or `)`, so the fields are counted after its LAST `)`.
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_token(stat: &str) -> Option<String> {
+    let after = &stat[stat.rfind(')')? + 1..];
+    let mut f = after.split_whitespace();
+    let state = f.next()?; // field 3
+    if state.starts_with(['Z', 'X', 'x']) {
+        return None; // a zombie, or dead
+    }
+    let start = f.nth(18)?; // field 22: starttime
+    Some(format!("proc:{start}"))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn start_token(pid: u32) -> Option<String> {
+    ps_start_token(pid)
+}
+
+#[cfg(unix)]
+fn ps_start_token(pid: u32) -> Option<String> {
     let out = Command::new("ps").args(["-o", "stat=,lstart=", "-p", &pid.to_string()]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || text.is_empty() || text.starts_with('Z') {
@@ -268,9 +300,15 @@ pub fn kill_tree(id: &ProcId) {
     }
     #[cfg(unix)]
     {
-        // The process leads its own group (see `group`): signal the whole group.
-        let _ = helper("kill").args(["-KILL", "--", &format!("-{}", id.pid)]).status();
-        let _ = helper("kill").args(["-KILL", &id.pid.to_string()]).status();
+        // The process leads its own group (see `group`): signal the whole group, then the process. SRV-WORKER-1: the signal is
+        // sent by the OS itself (libc `kill`, as job.rs does), not by a `kill` program: the server image has none.
+        if let Ok(pid) = libc::pid_t::try_from(id.pid) {
+            // SAFETY: kill(2) with a pid we started and just confirmed is still that process; no memory is touched.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
     }
 }
 
@@ -596,5 +634,22 @@ mod wait_gone_tests {
             assert!(wait_gone(&id, Duration::from_secs(10)));
             assert!(child.try_wait().unwrap().is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod proc_stat_tests {
+    use super::proc_stat_token;
+
+    /// SRV-WORKER-1: the start time is field 22, counted after the program name's last `)`; a zombie has none.
+    #[test]
+    fn the_token_of_a_proc_stat_line() {
+        let line = "4242 (bos-server) S 1 4242 4242 0 -1 4194560 75 0 0 0 0 0 0 0 20 0 1 0 12118148 2695168 288";
+        assert_eq!(proc_stat_token(line).as_deref(), Some("proc:12118148"));
+        let odd = "7 (a b) c)) R 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 1";
+        assert_eq!(proc_stat_token(odd).as_deref(), Some("proc:99"));
+        assert_eq!(proc_stat_token("9 (x) Z 1 9 9 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0"), None);
+        assert_eq!(proc_stat_token("9 (x) S 1"), None);
+        assert_eq!(proc_stat_token("garbage"), None);
     }
 }
