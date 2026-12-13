@@ -11,7 +11,12 @@ cd "$(git rev-parse --show-toplevel)"
 ZERO=0000000000000000000000000000000000000000
 ALLOW_ID='^[0-9]*\+?[A-Za-z0-9._-]+@users\.noreply\.github\.com$'
 fail=0
-report() { echo "SCAN FAIL [$1] $2"; fail=1; }
+ALLOW_FILE="$(dirname "$0")/scan-allow.txt"
+# A finding listed verbatim in scan-allow.txt is a known fixture and is skipped; everything else fails.
+report() {
+  if [ -f "$ALLOW_FILE" ] && printf '%s\t%s\n' "$1" "$2" | grep -qFx -f <(grep -v '^#' "$ALLOW_FILE"); then return; fi
+  echo "SCAN FAIL [$1] $2"; fail=1
+}
 
 SECRET='AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(password|passwd|secret|token|api[_-]?key)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"' ]{8,}["'"'"']'
 EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
@@ -32,14 +37,14 @@ check_text() {
 
 scan_tree() {
   local s; s=$(mktemp)
-  git grep -InI --no-color -e '' -- . ':!scripts/scan' | sed -E 's/^([^:]*):[0-9]+:/\1\t/' > "$s"
+  git grep -InI --no-color -e '' -- . ':!scripts/scan' ':!scripts/scan-allow.txt' | sed -E 's/^([^:]*):[0-9]+:/\1\t/' > "$s"
   check_text "$s"; rm -f "$s"
 }
 scan_range() {
   local r=$1 s
   local d=$r; case $r in *..*) ;; *) d="4b825dc642cb6eb9a060e54bf8d69288fbee4904..$r";; esac
   s=$(mktemp)
-  git diff --no-color -U0 "$d" -- . ':!scripts/scan' | awk -v OFS='\t' '/^\+\+\+ /{f=substr($2,3);next} /^\+/{print f, substr($0,2)}' > "$s"
+  git diff --no-color -U0 "$d" -- . ':!scripts/scan' ':!scripts/scan-allow.txt' | awk -v OFS='\t' '/^\+\+\+ /{f=substr($2,3);next} /^\+/{print f, substr($0,2)}' > "$s"
   check_text "$s"; rm -f "$s"
   while read -r sha a c; do
     for id in "$a" "$c"; do grep -Eq "$ALLOW_ID" <<<"$id" || report author "$sha identity $id"; done

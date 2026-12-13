@@ -1,0 +1,36 @@
+# scripts/scan allow-list. One finding per line: <rule><TAB><finding exactly as scan prints it after "SCAN FAIL [rule] ">.
+# Line rules (secret, private-ip, private-host, user-path): "<file><TAB><line text>". email: the matched token.
+# author: "<full sha> identity <address>". Every entry is a known test fixture or an already-public commit
+# (ticket d4129d26 / 96d2aa60). Anything not listed here still fails; add a line only with a reason in the commit.
+author	2ac36a9045afd3cca2432a59792b7407d186e563 identity pm@infantry.local
+author	42eb71491edf0c147d717435ef5ee8aa9f1d9e8c identity anthonylgordon25@gmail.com
+author	8ca453e4d8c8df74f6e651c3b7c7d787422210ab identity anthonylgordon25@gmail.com
+author	9c4f0fd939a87981a97043428121128ab7ddbf97 identity anthonylgordon25@gmail.com
+author	a7fb531eb44f0664a7cb468ceb721a80754ea657 identity anthonylgordon25@gmail.com
+author	ae792b04b49048d5df5d0afb6b1fc45b459614df identity pm@infantry.local
+author	be851c278ee32caeaf45ef7aae135d95b348b152 identity anthonylgordon25@gmail.com
+email	128x128@2x.png
+email	pw@a.example
+private-host	crates/battalion-desktop/src/browser_access.rs	            "lan": saved.lan,
+private-host	crates/battalion-desktop/src/browser_access.rs	            Some(r) => (true, urls_of(r.gateway.addr().port(), r.settings.lan)),
+private-host	crates/battalion-desktop/src/browser_access.rs	        Ok(()) => battalion_host::oslog::line(format!("browser access: serving on port {}{}", s.port, if s.lan { " (LAN)" } else { "" })),
+private-host	crates/battalion-desktop/src/browser_access.rs	        assert_eq!((s.enabled, s.port, s.lan), (false, DEFAULT_PORT, false));
+private-host	crates/battalion-desktop/src/browser_access.rs	        assert_eq!((s.enabled, s.port, s.lan), (true, DEFAULT_PORT, false));
+private-host	crates/battalion-desktop/src/browser_access.rs	        s.lan = v.as_bool().ok_or_else(|| bad("lan is true or false"))?;
+private-host	crates/battalion-desktop/src/browser_access.rs	    if s.lan {
+private-host	crates/battalion-desktop/src/browser_access.rs	    web.listen = format!("{}:{}", if s.lan { "0.0.0.0" } else { "127.0.0.1" }, s.port);
+private-host	crates/battalion-desktop/ui/src/BrowserAccessSettings.tsx	        <Switch checked={state.lan} disabled={busy} aria-label="Allow other devices on this network" onCheckedChange={(lan) => change({ lan })} />
+private-host	crates/battalion-server/tests/signin.rs	    assert_eq!(firstrun::open_address(&paths, "0.0.0.0:8080", Some("http://box.lan:8814/")), Some("http://box.lan:8814/".to_string()));
+private-ip	crates/battalion-desktop/ui/test/pair-4.test.ts	    expect(pageAddress({ protocol: "http:", hostname: "192.168.1.5", origin: "http://192.168.1.5" })).toBeUndefined();
+private-ip	crates/battalion-host/src/telemetry/tests.rs	    for bad in ["C:\\Users\\sam\\secret.txt", "/home/sam/notes.md", "files.read /etc/passwd", "10.0.0.7", "fe80::1", "a:b:c:d:e:f:1:2", "[::1]:8080", "Sam@Example.com", "GET /v1/files/a b", ""] {
+private-ip	crates/battalion-host/src/telemetry/tests.rs	    for needle in ["secret", "passwd", "10.0.0.7", "::1", "Example", "/home", "C:", "\\\\", "/v1/files", "@"] {
+private-ip	crates/battalion-server/src/gateway.rs	        for no in ["evil.example", "evil.example:8080", "127.0.0.1.evil.example", "10.0.0.1:8080"] {
+private-ip	crates/battalion-server/src/procproxy.rs	        assert_eq!(loopback_authority("http://10.0.0.2:4100"), None);
+secret	crates/battalion-desktop/ui/test/setup-2.test.ts	    expect(sent).toEqual([{ path: "/v1/setup", body: { user: "anthony-test", password: "a-password-1" } }]);
+secret	crates/battalion-server/src/load.rs	        LoadOptions { users: 10, duration: Duration::from_secs(60), think_ms: 200, read_timeout_ms: 30_000, password: "load-test-pw-1".into(), quantiles: [0.5, 0.95, 0.99], top_calls: 12 }
+secret	crates/battalion-server/tests/signin.rs	    assert_eq!(send(addr, "POST", "/v1/setup", &[origin(addr)], Some(&json!({"user": "intruder", "password": "another-password"}))).code(), Some("not_available"));
+user-path	crates/battalion-desktop/src/instance.rs	        let long = Path::new("/Users/someone/Library/Application Support/BattalionOS-sandboxes/a-very-long-sandbox-folder-name/os");
+user-path	crates/battalion-desktop/src/instance.rs	        let short = Path::new("/home/u/.local/share/BattalionOS");
+user-path	crates/battalion-host/src/paths.rs	        assert_eq!(w, Path::new("C:\\Users\\u\\AppData\\Local").join("SuperiorSoft").join("BattalionOS"));
+user-path	crates/battalion-host/src/paths.rs	        let w = default_home_for(HomeOs::Windows, Path::new("C:\\Users\\u\\AppData\\Local"));
+user-path	crates/battalion-host/src/telemetry/tests.rs	    for bad in ["C:\\Users\\sam\\secret.txt", "/home/sam/notes.md", "files.read /etc/passwd", "10.0.0.7", "fe80::1", "a:b:c:d:e:f:1:2", "[::1]:8080", "Sam@Example.com", "GET /v1/files/a b", ""] {
