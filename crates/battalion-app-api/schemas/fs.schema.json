@@ -5,7 +5,8 @@
     "FsCall": { "enum": ["os_fs_list", "os_fs_stat", "os_fs_read", "os_fs_watch", "os_fs_unwatch", "os_fs_roots", "os_fs_write", "os_fs_mkdir", "os_fs_rename", "os_fs_copy", "os_fs_trash", "os_fs_delete", "os_fs_cancel"] },
     "FsErrorCode": { "enum": ["no_root", "bad_path", "leaves_root", "not_found", "not_a_folder", "not_a_file", "not_text", "too_many_watches", "no_such_watch", "bad_args", "io", "is_root", "exists", "too_large", "not_empty", "unauthorized", "origin", "busy", "no_route", "unsupported", "unreachable", "cancelled", "permission", "not_available", "timeout"] },
     "FsRootId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
-    "FsRootKind": { "enum": ["local", "remote"] },
+    "FsRootKind": { "enum": ["local", "remote", "peer"] },
+    "FsRootStatus": { "enum": ["online", "offline", "connecting", "locked", "unpaired"] },
     "FsRoot": {
       "type": "object",
       "required": ["id", "label", "kind", "writable", "trash"],
@@ -14,7 +15,19 @@
         "label": { "type": "string" },
         "kind": { "$ref": "#/$defs/FsRootKind" },
         "writable": { "type": "boolean" },
-        "trash": { "type": "boolean" }
+        "trash": { "type": "boolean" },
+        "status": { "$ref": "#/$defs/FsRootStatus" }
+      }
+    },
+    "FsRootsArgs": { "type": "object", "properties": { "retry": { "$ref": "#/$defs/FsRootId" } } },
+    "FsRootStatusEvent": {
+      "type": "object",
+      "required": ["bos", "event", "root", "status"],
+      "properties": {
+        "bos": { "const": 1 },
+        "event": { "const": "os_fs_root_status" },
+        "root": { "$ref": "#/$defs/FsRootId" },
+        "status": { "$ref": "#/$defs/FsRootStatus" }
       }
     },
     "FsKind": { "enum": ["file", "dir", "link"] },

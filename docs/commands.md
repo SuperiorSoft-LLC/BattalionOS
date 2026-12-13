@@ -494,7 +494,7 @@ root. An "open with" grant is of the local root only: a call naming another root
 
 | Page message `cmd` | Args | Permission | Result |
 |---|---|---|---|
-| `os_fs_roots` | | `files.read` | `[{id, label, kind: "local"\|"remote", writable, trash}]`, `local` ("This device") first. No url and no token |
+| `os_fs_roots` | `retry?` | `files.read` | `[{id, label, kind: "local"\|"remote"\|"peer", writable, trash, status?}]`, `local` ("This device") first, then remote roots, then (PAIR-3) the caller's paired computers. No url and no token. `retry: <peer root>` reconnects that computer's link now (a dialer waiting out its backoff dials at once); the answer is the list as it is then |
 
 A remote root is a `bos-fs-service` (`tools/fs-service`, docs/plans/FS-REMOTE-PLAN.md) the host calls over HTTP:
 `os.json` `{"fs": {"roots": [{"id": "nas", "label": "Home NAS", "url": "http://127.0.0.1:47310", "tokenFile": "nas.token", "timeoutMs": 30000}]}}`.
@@ -510,6 +510,20 @@ A remote root is a `bos-fs-service` (`tools/fs-service`, docs/plans/FS-REMOTE-PL
   event with `root` added (a local root's event is unchanged). `os_fs_unwatch` ends it; at most `fs.watchMax` remote watches an
   app; closing the frame ends them all.
 - The shell route is the same `os_frame_fs`; `os://frame-fs-changed` carries `root` for a remote watch.
+
+**Peer roots (PAIR-3, docs/pairing.md section 8).** A paired BattalionOS computer is a root of `kind: "peer"`: one per pairing the
+caller made (another person's pairings are never listed for them), `id` = the pairing id, `label` = the name it has on this side
+(renamable with `os_peer_set`). Its calls go over the pairing's link and run on the far side as the person who paired there, on
+their own Files.
+
+- `status`: `online`, `offline`, `connecting`, `locked` (unlock your keystore) or `unpaired`, from memory (never a probe). A call with
+  no live link answers `unreachable` at once; on a live one it waits at most `peers.callTimeoutMs` (`timeout`).
+- `writable`: what the far side's grant allows (sent by it when the link opens and again when the grant changes); the far side
+  checks every changing call all the same (`permission`). `trash: false`: `os_fs_trash` is `unsupported` (delete-only, as a remote root).
+- `os_fs_watch {root}` is served by the far side; its changes come back over the link as the same `os_fs_changed` event with `root`.
+- Copy and move with another `toRoot`, upload and download (`/v1/upload`, `/v1/files` `?root=`) work as on a remote root.
+- A status change: `os://frame-fs-changed` `{id, root, status}` to each app of that person that listed roots; the shell sends the
+  app's frame `{bos: 1, event: "os_fs_root_status", root, status}`.
 
 
 ### Copy and move between roots, append (FS-REMOTE-3)

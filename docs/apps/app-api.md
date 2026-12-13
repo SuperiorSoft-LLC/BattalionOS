@@ -25,13 +25,14 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.fs.stat(path?)` | `os_fs_stat` | `files.read` |
 | `bos.fs.read(path, {offset?, length?, as?})`, `readText(path)`, `readBytes(path)` | `os_fs_read` (readText/readBytes read every chunk) | `files.read` |
 | `bos.fs.watch(path, fn)` -> `stop()` | `os_fs_watch`, `os_fs_changed` events, `os_fs_unwatch` | `files.read` |
-| `bos.fs.roots()` -> `FsRoot[]` | `os_fs_roots` (`local` first; a remote root's url and token stay with the OS) | `files.read` |
+| `bos.fs.roots({retry?})` -> `FsRoot[]` | `os_fs_roots` (`local` first; a remote root's url and token stay with the OS; PAIR-3: a paired computer is `kind: "peer"` with a `status`, `retry` reconnects it) | `files.read` |
+| `bos.fs.onRootStatus(fn)` -> `off()` | `os_fs_root_status` events (PAIR-3): a peer root went online, offline, ... (after the page listed roots) | `files.read` |
 | `bos.fs.root(id)` -> `FsApi` | every call above with `root: id` (`"local"` = the OS root, sent without `root`) | as the call |
 | `bos.fs.write(path, data, {as?, overwrite?, append?})`, `writeText`, `writeBytes`, `appendText` | `os_fs_write` | `files.write` |
 | `bos.fs.copy(from, to, {toRoot?, job?, onProgress?})`, `rename(from, to, {...})` | `os_fs_copy` / `os_fs_rename`; with another `toRoot` the OS copies (or moves) between roots in chunks (FS-REMOTE-3) | `files.write` |
 | `bos.fs.cancel(job)` | `os_fs_cancel` (FS-REMOTE-3): stops a running cross-root job, which then fails with `cancelled` | `files.write` |
 | `bos.fs.mkdir`, `rename`, `copy`, `trash`, `delete(path, {recursive?})` | `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete` | `files.write` |
-| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote", writable, trash}]`, local first | `files.read` |
+| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote" \| "peer", writable, trash, status?}]`, local first | `files.read` |
 | `bos.store.get(key)`, `set(key, value)`, `delete(key)`, `list(prefix?)` | `os_store_*` (the app's own store) | none |
 | `bos.notify(title, text?, {tag?, route?})` | `os_notify` | `notifications` |
 | `bos.badge(count?, text?)` | `os_badge` | none |

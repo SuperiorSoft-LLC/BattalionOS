@@ -21,13 +21,19 @@ pub(crate) struct FrameState {
     /// THEIR Files root, never the host session's.
     watches: Mutex<Option<HashMap<String, (Paths, crate::fs::Watches)>>>,
     poller: AtomicBool,
-    /// FS-REMOTE-2: every app's open remote watches: app id -> [(watch id, stream)]. Dropping one ends its stream.
-    remote: Mutex<Option<HashMap<String, Vec<(String, crate::roots::RemoteWatch)>>>>,
+    /// FS-REMOTE-2: every app's open remote watches: app id -> [(watch id, stream)]. Dropping one ends its stream. PAIR-3: a
+    /// peer root's watch ([`crate::roots::PeerWatch`]) is kept here too.
+    remote: Mutex<Option<HashMap<String, Vec<(String, Box<dyn Send>)>>>>,
     remote_seq: AtomicU64,
     /// FS-REMOTE-3: every app's running cross-root jobs that have a page-given `job` id: (app id, job) -> its cancel flag.
     jobs: Mutex<Option<HashMap<(String, String), Arc<AtomicBool>>>>,
     /// OPEN-WITH-1: the files "open with" handed to apps in this OS session (pending paths, one-file grants).
     pub(crate) opens: Mutex<Option<crate::openwith::Opens>>,
+    /// PAIR-3: the apps that listed roots, per person (uid -> app ids): each is told when one of that person's peer roots
+    /// changes status. An app leaves it when its frame closes.
+    root_listeners: Mutex<HashMap<String, std::collections::HashSet<String>>>,
+    /// PAIR-3: the link table's status hook is set (once).
+    peer_hook: AtomicBool,
 }
 
 /// FS-REMOTE-3: the longest `job` id a page may give.
@@ -98,13 +104,38 @@ impl ShellApi {
         before != list.len()
     }
 
+    /// PAIR-3: app `id` of person `uid` listed roots: it is told `os://frame-fs-changed` `{id, root, status}` each time one of
+    /// that person's peer roots changes status (the Files sidebar shows Offline at once). The link's hook is set once.
+    pub(crate) fn listen_roots(&self, uid: &str, id: &str) {
+        lock(&self.core.frame.root_listeners).entry(uid.to_string()).or_default().insert(id.to_string());
+        if self.core.frame.peer_hook.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(me) = self.arc() else { return };
+        let me = Arc::downgrade(&me);
+        self.core.peer_links.on_status(Arc::new(move |peer, status| {
+            let Some(api) = me.upgrade() else { return };
+            let Some(p) = api.core.peers.get(peer) else { return };
+            let apps: Vec<String> = lock(&api.core.frame.root_listeners).get(&p.uid).map(|s| s.iter().cloned().collect()).unwrap_or_default();
+            for app in apps {
+                api.emit_user(&p.uid, events::FRAME_FS_CHANGED, json!({"id": app, "root": peer, "status": status}));
+            }
+        }));
+    }
+
     /// FS-REMOTE-2: a file call of app `id` on a remote root (`args.root` names one of `roots`). The call is made by the host,
     /// with the token it reads; the page gets the answer or the same `<text> [<code>]` refusal. A watch's changes come as the
-    /// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app.
+    /// same `os://frame-fs-changed` event, with `root`. At most `fs.watchMax` remote watches an app. PAIR-3: a peer root the
+    /// same way, over its link.
     pub(crate) fn remote_fs(&self, uid: &str, paths: &Paths, roots: &crate::roots::Roots, id: &str, cmd: &'static str, args: &Value) -> R<Value> {
         use crate::fs::{UNWATCH, WATCH};
         use crate::roots::Target;
-        let Ok(Target::Remote(r)) = roots.target(args) else { return Err("no such root [no_root]".into()) };
+        let target = roots.target(args).map_err(|e| e.to_string())?;
+        let root_id = match &target {
+            Target::Remote(r) => r.id.clone(),
+            Target::Peer(p) => p.id.clone(),
+            Target::Local => return Err("no such root [no_root]".into()),
+        };
         match cmd {
             WATCH => {
                 let max = crate::fs::Settings::load(paths).watch_max;
@@ -115,12 +146,15 @@ impl ShellApi {
                 }
                 let wid = format!("r{}", self.core.frame.remote_seq.fetch_add(1, Ordering::Relaxed) + 1);
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                let (ev, app_id, w2, root, uid) = (self.events().clone(), id.to_string(), wid.clone(), r.id.clone(), uid.to_string());
-                let stream = r
-                    .watch(&path, move |c| {
-                        ev.publish_shell_user(&uid, None, events::FRAME_FS_CHANGED, json!({"id": app_id, "watch": w2, "root": root, "path": c["path"], "change": c["change"]}));
-                    })
-                    .map_err(|e| e.to_string())?;
+                let (ev, app_id, w2, root, uid) = (self.events().clone(), id.to_string(), wid.clone(), root_id, uid.to_string());
+                let on_change = move |c: Value| {
+                    ev.publish_shell_user(&uid, None, events::FRAME_FS_CHANGED, json!({"id": app_id, "watch": w2, "root": root, "path": c["path"], "change": c["change"]}));
+                };
+                let stream: Box<dyn Send> = match &target {
+                    Target::Remote(r) => Box::new(r.watch(&path, on_change).map_err(|e| e.to_string())?),
+                    Target::Peer(p) => Box::new(p.watch(&path, on_change).map_err(|e| e.to_string())?),
+                    Target::Local => unreachable!("checked above"),
+                };
                 lock(&self.core.frame.remote).get_or_insert_with(Default::default).entry(id.to_string()).or_default().push((wid.clone(), stream));
                 Ok(json!({"watch": wid}))
             }
@@ -133,7 +167,11 @@ impl ShellApi {
                     Err(format!("{e} [{}]", e.code()))
                 }
             }
-            _ => r.call(cmd, args).map_err(|e| e.to_string()),
+            _ => match &target {
+                Target::Remote(r) => r.call(cmd, args).map_err(|e| e.to_string()),
+                Target::Peer(p) => p.call(cmd, args).map_err(|e| e.to_string()),
+                Target::Local => unreachable!("checked above"),
+            },
         }
     }
 
@@ -178,10 +216,8 @@ impl ShellApi {
             let local = crate::fs::open_for(paths).map_err(|e| format!("{e} [{}]", e.code()))?;
             let le = LocalEnd(&local);
             let end = |v: Value| -> R<&dyn End> {
-                Ok(match roots.target(&json!({"root": v})).map_err(|e| e.to_string())? {
-                    Target::Local => &le as &dyn End,
-                    Target::Remote(r) => r as &dyn End,
-                })
+                let t: Target<'_> = roots.target(&json!({"root": v})).map_err(|e| e.to_string())?;
+                Ok(t.end().unwrap_or(&le as &dyn End))
             };
             let src = end(args.get("root").cloned().unwrap_or(Value::Null))?;
             let dst = end(args.get("toRoot").cloned().unwrap_or(Value::Null))?;
@@ -212,6 +248,10 @@ impl ShellApi {
         // FS-REMOTE-2: its remote watch streams end too.
         if let Some(m) = lock(&self.core.frame.remote).as_mut() {
             m.remove(id);
+        }
+        // PAIR-3: it is no longer told about peer root status.
+        for apps in lock(&self.core.frame.root_listeners).values_mut() {
+            apps.remove(id);
         }
         // FS-REMOTE-3: its running cross-root jobs stop (each removes its own temp; no source is touched).
         if let Some(m) = lock(&self.core.frame.jobs).as_ref() {

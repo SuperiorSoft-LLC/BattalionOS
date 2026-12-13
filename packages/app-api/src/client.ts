@@ -2,7 +2,7 @@
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: the promise client. Every method is one documented OS call (docs/commands.md); errors are typed (errors.ts).
 import { toError } from "./errors";
-import type { FsChangedEvent, FsCopy, FsEncoding, FsProgressEvent, FsEntry, FsList, FsRead, FsRoot, FsRootId, FsStat, FsWatch, FsWrite } from "./fs.gen";
+import type { FsChangedEvent, FsCopy, FsEncoding, FsProgressEvent, FsEntry, FsList, FsRead, FsRoot, FsRootId, FsRootStatusEvent, FsRootsArgs, FsStat, FsWatch, FsWrite } from "./fs.gen";
 import type { ActionCall } from "./actions.gen";
 import type { OpenWithResult } from "./open.gen";
 import type { Transport } from "./transport";
@@ -172,8 +172,11 @@ export interface FsApi {
   /** FS-REMOTE-5: the root this api's calls name (`undefined` = the OS's own root, "local"). */
   readonly rootId: FsRootId | undefined;
   /** FS-REMOTE-5: the file roots this page may name (`os_fs_roots`), the OS's own root ("local") first. A remote root's
-   *  url and token stay with the OS. */
-  roots(): Promise<FsRoot[]>;
+   *  url and token stay with the OS. PAIR-3: a paired computer is a root of kind "peer" with a `status`; `retry` names one to
+   *  reconnect now (Files' "Retry"), and the answer is the list as it is then. */
+  roots(opts?: FsRootsArgs): Promise<FsRoot[]>;
+  /** PAIR-3: a peer root's status changed (online, offline, ...); told after this page listed roots once. Returns the unsubscribe. */
+  onRootStatus(fn: (e: FsRootStatusEvent) => void): () => void;
   /** FS-REMOTE-5: the same api with every call on root `id` (`"local"` or `undefined` = the OS's own root). */
   root(id: FsRootId | undefined): FsApi;
   list(path?: string, opts?: { cursor?: string; limit?: number }): Promise<FsList>;
@@ -296,7 +299,11 @@ export function createBos(transport: Transport, backend: BackendKind = "os"): Bo
     };
     const fs: FsApi = {
       rootId: r,
-      roots: () => call<FsRoot[]>("os_fs_roots", {}),
+      roots: (o = {}) => call<FsRoot[]>("os_fs_roots", opt({ retry: o.retry })),
+      onRootStatus: (fn) =>
+        transport.listen((m) => {
+          if (m.event === "os_fs_root_status" && typeof m.root === "string") fn(m as unknown as FsRootStatusEvent);
+        }),
       root: (id) => makeFs(id),
       list: (path, o = {}) => call<FsList>("os_fs_list", opt({ root: r, path, cursor: o.cursor, limit: o.limit })),
       async listAll(path) {

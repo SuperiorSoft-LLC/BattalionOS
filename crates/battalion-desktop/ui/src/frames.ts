@@ -298,7 +298,7 @@ export function closedFrames(before: readonly string[], after: readonly string[]
   return before.filter((id) => !now.has(id));
 }
 
-/** FS-API-1: the host's `os://frame-fs-changed` event (`{id, watch, path, change}`; FS-REMOTE-2: `root` on a remote root's) for the frame of app `id` only, without `id`. */
+/** FS-API-1: the host's `os://frame-fs-changed` event (`{id, watch, path, change}`; FS-REMOTE-2: `root` on a remote root's; PAIR-3: `{id, root, status}` when a peer root's status changes) for the frame of app `id` only, without `id`. */
 export function fsEventFor(frames: readonly FrameEntry[], payload: unknown): { to: unknown; origin: string; message: Record<string, unknown> } | null {
   const p = payload as Record<string, unknown> | null;
   if (!p || typeof p !== "object" || typeof p.id !== "string") return null;
@@ -306,6 +306,11 @@ export function fsEventFor(frames: readonly FrameEntry[], payload: unknown): { t
   if (typeof p.job === "string" && p.progress && typeof p.progress === "object") {
     const pf = frames.find((f) => f.id === p.id && f.window != null);
     return pf ? { to: pf.window, origin: pf.origin, message: { bos: 1, event: "os_fs_progress", job: p.job, ...(p.progress as Record<string, unknown>) } } : null;
+  }
+  // PAIR-3: a peer root's status changed (`{id, root, status}`): the Files sidebar shows Offline at once.
+  if (typeof p.root === "string" && typeof p.status === "string" && typeof p.watch !== "string") {
+    const sf = frames.find((f) => f.id === p.id && f.window != null);
+    return sf ? { to: sf.window, origin: sf.origin, message: { bos: 1, event: "os_fs_root_status", root: p.root, status: p.status } } : null;
   }
   if (typeof p.watch !== "string") return null;
   const frame = frames.find((f) => f.id === p.id && f.window != null);

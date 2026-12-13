@@ -284,6 +284,21 @@ describe("FS-API-1 file calls", () => {
     expect(fsEventFor(frames, { id: "nobody", watch: "w-1" })).toBeNull();
     expect(fsEventFor(frames, null)).toBeNull();
   });
+  it("PAIR-3: a peer root's status change goes to that app's frame only, as os_fs_root_status", () => {
+    const e = fsEventFor(frames, { id: "app-b", root: "p0abc", status: "offline" });
+    expect(e?.to).toBe(winB);
+    expect(e?.message).toEqual({ bos: 1, event: "os_fs_root_status", root: "p0abc", status: "offline" });
+    expect(fsEventFor(frames, { id: "nobody", root: "p0abc", status: "online" })).toBeNull();
+    // A watch's change on a peer root stays a change event (it has a watch id).
+    expect(fsEventFor(frames, { id: "app-b", watch: "r2", root: "p0abc", path: "a", change: "created" })?.message).toMatchObject({ event: "os_fs_changed", root: "p0abc" });
+  });
+  it("PAIR-3: os_fs_roots with retry goes to the host with its args", async () => {
+    const seen: unknown[] = [];
+    const { be } = backend();
+    be.fs = async (id, cmd, args) => (seen.push([id, cmd, args]), [{ id: "local" }]);
+    await answer(frames, from(winA, "http://127.0.0.1:5001", msg("os_fs_roots", { retry: "p0abc" })), be);
+    expect(seen).toEqual([["app-a", "os_fs_roots", { retry: "p0abc" }]]);
+  });
   it("FS-REMOTE-2: a remote watch's event carries its root; os_fs_roots goes to the host", async () => {
     expect(fsEventFor(frames, { id: "app-b", watch: "r1", root: "nas", path: "a", change: "changed" })?.message).toEqual({ bos: 1, event: "os_fs_changed", watch: "r1", root: "nas", path: "a", change: "changed" });
     const seen: string[] = [];

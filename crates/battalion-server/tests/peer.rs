@@ -4,6 +4,11 @@
 //! bearer and Origin rules, calls both ways over the one socket the dialer opened, grants enforced on the serving side, no
 //! chaining, offline after missed pings, `unreachable` at once with no link, a call timeout, unpair closing the socket from
 //! either side, a bearer the listener no longer knows, and the locked-vault default (the secret read while unlocked, then held).
+//!
+//! PAIR-3: the paired computer as a peer root in Files (`os_frame_fs` of an installed app, as a page calls it): listed only for
+//! the person who paired, browse and read both ways, copy both ways (the host's cross-root copy), writes refused when the far
+//! side's grant has changes off (and `writable` follows it), a watch whose changes come back over the link, offline with a
+//! status event and `unreachable` at once, Retry, and the gateway's `/v1/files` and `/v1/upload` over a peer root.
 
 #[path = "../../battalion-host/src/test_home.rs"]
 mod test_home;
@@ -126,10 +131,15 @@ struct Pair {
 }
 
 fn paired() -> Pair {
+    paired_with(fast())
+}
+
+/// [`paired`] with the dialer's `peers` settings given.
+fn paired_with(dialer_peers: Value) -> Pair {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let listener = shell_at(a.path(), fast());
     let gw = gateway(&listener);
-    let dialer = shell_at(b.path(), fast());
+    let dialer = shell_at(b.path(), dialer_peers);
     dialer.core.vault.create(PASS).unwrap();
     let start = call(&listener, "os_peer_pair_start", json!({"url": format!("http://{}", gw.addr())})).unwrap();
     let view = call(&dialer, "os_peer_add", json!({"link": start["link"]})).unwrap();
@@ -417,4 +427,224 @@ fn after_a_restart_the_link_waits_locked_until_the_keystore_is_unlocked_then_hol
     for f in bearer_files {
         assert!(!std::fs::read_to_string(&f).unwrap_or_default().contains(&secret), "{}", f.display());
     }
+}
+
+// ---- PAIR-3: the peer root in Files -------------------------------------------------------------------------------------------
+
+/// The app a page of Files would be: installed (stopped), with files.read and files.write.
+const FILES_APP: &str = "files-probe";
+
+fn install_files_app(api: &ShellApi) {
+    let paths = &api.core.paths;
+    let vdir = paths.version_dir(FILES_APP, "1.0.0").unwrap();
+    std::fs::create_dir_all(vdir.join("ui")).unwrap();
+    std::fs::write(vdir.join("ui/index.html"), "<!doctype html>").unwrap();
+    let manifest = json!({
+        "manifest": 1, "id": FILES_APP, "name": "Files Probe", "version": "1.0.0", "contract": {"min": 1, "max": 1},
+        "ui": {"entry": "ui/index.html"}, "permissions": ["files.read", "files.write"]
+    });
+    std::fs::write(vdir.join("app.json"), manifest.to_string()).unwrap();
+    let cur = battalion_host::Current { version: "1.0.0".into(), previous: None, state: battalion_host::AppState::Stopped, public_key: String::new(), owner: None };
+    battalion_host::store::write_json(&paths.current_json(FILES_APP).unwrap(), &cur).unwrap();
+}
+
+/// A file call of the Files app's page (`os_frame_fs`), as the owner.
+fn fs(api: &ShellApi, cmd: &str, args: Value) -> Result<Value, String> {
+    call(api, "os_frame_fs", json!({"id": FILES_APP, "cmd": cmd, "args": args}))
+}
+
+/// The root `id` of `os_fs_roots`.
+fn root_entry(api: &ShellApi, id: &str) -> Option<Value> {
+    fs(api, "os_fs_roots", json!({})).unwrap().as_array().unwrap().iter().find(|r| r["id"] == id).cloned()
+}
+
+/// The Files events the owner's shell hears (`os://frame-fs-changed` payloads).
+fn fs_events(api: &ShellApi) -> Arc<std::sync::Mutex<Vec<Value>>> {
+    let heard: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let h = heard.clone();
+    api.events().listen(Arc::new(move |e: &battalion_host::caps::Event| {
+        if e.kind == battalion_host::shell::events::FRAME_FS_CHANGED && e.for_shell_user(access::MAIN, Some("owner")) {
+            h.lock().unwrap().push(e.data.clone());
+        }
+    }));
+    heard
+}
+
+#[test]
+fn a_paired_computer_is_its_own_root_in_files_browsed_read_and_copied_both_ways() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    install_files_app(l);
+    install_files_app(d);
+    std::fs::create_dir_all(files_of(l).join("docs")).unwrap();
+    std::fs::write(files_of(l).join("docs/on-server.txt"), "server").unwrap();
+    std::fs::write(files_of(d).join("on-pc.txt"), "pc").unwrap();
+    // The dialer's Files lists the server as its own computer: kind peer, the name it has here, online, changes allowed.
+    let name = call(d, "os_peer_list", json!({})).unwrap()["peers"][0]["name"].clone();
+    let r = root_entry(d, id).expect("the peer root is listed");
+    assert_eq!((r["kind"].as_str(), r["status"].as_str(), r["writable"].as_bool(), r["trash"].as_bool()), (Some("peer"), Some("online"), Some(true), Some(false)), "{r}");
+    assert_eq!(r["label"], name);
+    // Renamed on this side: the root's label follows.
+    call(d, "os_peer_set", json!({"id": id, "name": "Droplet"})).unwrap();
+    assert_eq!(root_entry(d, id).unwrap()["label"], "Droplet");
+    // Browse and read the server from the PC...
+    let v = fs(d, "os_fs_list", json!({"root": id, "path": "docs"})).unwrap();
+    assert!(v.to_string().contains("on-server.txt"), "{v}");
+    let v = fs(d, "os_fs_read", json!({"root": id, "path": "docs/on-server.txt"})).unwrap();
+    assert_eq!(v["data"], "server", "{v}");
+    // ...and the PC from the server, over the same socket (the server lists the PC as a peer root too).
+    assert_eq!(root_entry(l, id).unwrap()["kind"], "peer");
+    let v = fs(l, "os_fs_read", json!({"root": id, "path": "on-pc.txt"})).unwrap();
+    assert_eq!(v["data"], "pc", "{v}");
+    // Copy local -> peer and peer -> local (the host's cross-root copy, with a job), and a move.
+    fs(d, "os_fs_copy", json!({"from": "on-pc.txt", "to": "docs/from-pc.txt", "toRoot": id, "job": "j1"})).unwrap();
+    assert_eq!(std::fs::read_to_string(files_of(l).join("docs/from-pc.txt")).unwrap(), "pc");
+    fs(d, "os_fs_copy", json!({"root": id, "from": "docs", "to": "server-docs", "toRoot": "local"})).unwrap();
+    assert_eq!(std::fs::read_to_string(files_of(d).join("server-docs/on-server.txt")).unwrap(), "server");
+    fs(l, "os_fs_rename", json!({"from": "docs/from-pc.txt", "to": "back.txt", "toRoot": id})).unwrap();
+    assert!(!files_of(l).join("docs/from-pc.txt").exists());
+    assert_eq!(std::fs::read_to_string(files_of(d).join("back.txt")).unwrap(), "pc");
+    // A copy inside the peer root is its own one-step call on the far side; a write and a delete land there.
+    fs(d, "os_fs_copy", json!({"root": id, "from": "docs/on-server.txt", "to": "docs/copy.txt", "toRoot": id})).unwrap();
+    assert!(files_of(l).join("docs/copy.txt").exists());
+    fs(d, "os_fs_write", json!({"root": id, "path": "w.txt", "data": "hi"})).unwrap();
+    assert_eq!(std::fs::read_to_string(files_of(l).join("w.txt")).unwrap(), "hi");
+    fs(d, "os_fs_delete", json!({"root": id, "path": "w.txt"})).unwrap();
+    assert!(!files_of(l).join("w.txt").exists());
+    // The far side's rules hold: no way out of the person's Files, no trash on a peer root.
+    let e = fs(d, "os_fs_read", json!({"root": id, "path": "../os/os.json"})).unwrap_err();
+    assert!(e.contains("[bad_path]") || e.contains("[leaves_root]"), "{e}");
+    assert!(fs(d, "os_fs_trash", json!({"root": id, "path": "docs/copy.txt"})).unwrap_err().contains("[unsupported]"));
+}
+
+#[test]
+fn a_peer_root_is_listed_only_for_the_person_who_paired() {
+    let p = paired();
+    let (d, id) = (&p.dialer, p.id.as_str());
+    let core = &d.core;
+    let mine = battalion_host::roots::Roots::load(&core.paths).with_peers(&core.peers, &core.peer_links, "owner");
+    assert!(mine.peer(id).is_some());
+    let anns = battalion_host::roots::Roots::load(&core.paths).with_peers(&core.peers, &core.peer_links, "ann");
+    assert!(anns.peers.is_empty() && !anns.list().to_string().contains(id), "{}", anns.list());
+    assert_eq!(anns.target(&json!({"root": id})).err().unwrap().code, "no_root");
+}
+
+#[test]
+fn with_changes_off_on_the_far_side_writes_are_refused_and_the_root_is_not_writable() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    install_files_app(d);
+    std::fs::write(files_of(l).join("keep.txt"), "x").unwrap();
+    call(l, "os_peer_set", json!({"id": id, "grants": {"files": {"on": true, "write": false}}})).unwrap();
+    // The far side's new hello reaches the PC at once: its root is shown read-only.
+    assert!(until(Duration::from_secs(5), || root_entry(d, id).unwrap()["writable"] == false), "{:?}", root_entry(d, id));
+    for (cmd, args) in [("os_fs_write", json!({"root": id, "path": "x.txt", "data": "no"})), ("os_fs_mkdir", json!({"root": id, "path": "dir"})), ("os_fs_delete", json!({"root": id, "path": "keep.txt"}))] {
+        let e = fs(d, cmd, args).unwrap_err();
+        assert!(e.contains("[permission]"), "{cmd}: {e}");
+    }
+    // A copy onto it is refused too, and leaves nothing behind.
+    std::fs::write(files_of(d).join("a.txt"), "a").unwrap();
+    assert!(fs(d, "os_fs_copy", json!({"from": "a.txt", "to": "a.txt", "toRoot": id})).unwrap_err().contains("[permission]"));
+    assert_eq!(std::fs::read_dir(files_of(l)).unwrap().count(), 1, "only keep.txt");
+    // Reads still work; changes back on, writes work again.
+    assert!(fs(d, "os_fs_read", json!({"root": id, "path": "keep.txt"})).is_ok());
+    call(l, "os_peer_set", json!({"id": id, "grants": {"files": {"on": true, "write": true}}})).unwrap();
+    assert!(until(Duration::from_secs(5), || root_entry(d, id).unwrap()["writable"] == true));
+    fs(d, "os_fs_write", json!({"root": id, "path": "x.txt", "data": "yes"})).unwrap();
+}
+
+#[test]
+fn a_watch_on_a_peer_root_hears_the_far_sides_changes_over_the_link() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    install_files_app(d);
+    // The far side's poll every 100 ms (its Files settings), so the test does not wait the default second.
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(l.core.paths.os_json()).unwrap()).unwrap();
+    doc["fs"]["watchPollMs"] = json!(100);
+    std::fs::write(l.core.paths.os_json(), doc.to_string()).unwrap();
+    std::fs::create_dir_all(files_of(l).join("inbox")).unwrap();
+    let heard = fs_events(d);
+    let w = fs(d, "os_fs_watch", json!({"root": id, "path": "inbox"})).unwrap()["watch"].as_str().unwrap().to_string();
+    std::fs::write(files_of(l).join("inbox/new.txt"), "n").unwrap();
+    let got = |h: &[Value]| h.iter().any(|e| e["id"] == FILES_APP && e["watch"] == w && e["root"] == id && e["path"].as_str().is_some_and(|p| p.contains("new.txt")));
+    assert!(until(Duration::from_secs(10), || got(&heard.lock().unwrap())), "{:?}", heard.lock().unwrap());
+    // Unwatch: no more changes come.
+    fs(d, "os_fs_unwatch", json!({"root": id, "watch": w})).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    heard.lock().unwrap().clear();
+    std::fs::write(files_of(l).join("inbox/later.txt"), "l").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!heard.lock().unwrap().iter().any(|e| e["watch"] == w), "{:?}", heard.lock().unwrap());
+}
+
+#[test]
+fn offline_is_told_at_once_answers_at_once_and_retry_reconnects() {
+    // A long backoff, so only Retry brings the link back quickly.
+    let mut slow = fast();
+    slow["reconnectMaxMs"] = json!(60000);
+    let p = paired_with(slow);
+    let Pair { _dirs, listener: l, gw, dialer: d, id, .. } = p;
+    install_files_app(d.as_ref());
+    let heard = fs_events(&d);
+    assert_eq!(root_entry(&d, &id).unwrap()["status"], "online");
+    // Online: Retry drops the socket and the dialer opens a new one.
+    let before = d.core.peer_links.socket_of(&id);
+    fs(&d, "os_fs_roots", json!({"retry": id})).unwrap();
+    assert!(until(Duration::from_secs(5), || d.core.peer_links.is_online(&id) && d.core.peer_links.socket_of(&id) != before));
+    assert!(fs(&d, "os_fs_roots", json!({"retry": "nosuchpeer"})).unwrap_err().contains("[no_root]"));
+    // The server goes away: the PC's Files hears Offline (an event for the app that listed roots), and calls answer at once.
+    let addr = gw.addr();
+    drop(gw);
+    assert!(until(Duration::from_secs(5), || heard.lock().unwrap().iter().any(|e| e["id"] == FILES_APP && e["root"] == id.as_str() && e["status"] == "offline")), "{:?}", heard.lock().unwrap());
+    let t = Instant::now();
+    let e = fs(&d, "os_fs_list", json!({"root": id, "path": ""})).unwrap_err();
+    assert!(e.contains("[unreachable]") && t.elapsed() < Duration::from_millis(500), "{e} in {:?}", t.elapsed());
+    assert!(fs(&d, "os_fs_watch", json!({"root": id, "path": ""})).unwrap_err().contains("[unreachable]"));
+    assert_ne!(root_entry(&d, &id).unwrap()["status"], "online");
+    // Let the backoff grow past what the test waits, bring the server back on the same address, and Retry: online now.
+    std::thread::sleep(Duration::from_secs(3));
+    let gw2 = Gateway::start(l.clone(), WebSettings { listen: addr.to_string(), ..WebSettings::default() }, false).unwrap();
+    heard.lock().unwrap().clear();
+    let t = Instant::now();
+    fs(&d, "os_fs_roots", json!({"retry": id})).unwrap();
+    assert!(until(Duration::from_secs(2), || d.core.peer_links.is_online(&id)), "Retry dials at once ({:?}): {:?}", t.elapsed(), d.core.peer_links.status(&id));
+    assert!(until(Duration::from_secs(2), || heard.lock().unwrap().iter().any(|e| e["root"] == id.as_str() && e["status"] == "online")));
+    assert!(fs(&d, "os_fs_list", json!({"root": id, "path": ""})).is_ok());
+    drop(gw2);
+}
+
+/// One raw HTTP exchange: the status and the body bytes.
+fn http_raw(addr: SocketAddr, raw: &[u8]) -> (u16, Vec<u8>) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.write_all(raw).unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    let head_end = out.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(out.len());
+    let status = String::from_utf8_lossy(&out[..head_end]).split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, out[head_end..].to_vec())
+}
+
+#[test]
+fn the_gateways_file_routes_reach_a_peer_root() {
+    let p = paired();
+    let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
+    let addr = p.gw.addr();
+    std::fs::write(files_of(d).join("pc.bin"), b"pc-bytes").unwrap();
+    // A browser on the server downloads from the PC and lists its root...
+    let (st, body) = http_raw(addr, format!("GET /v1/files/pc.bin?root={id} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes());
+    assert_eq!((st, body.as_slice()), (200, b"pc-bytes".as_slice()), "{}", String::from_utf8_lossy(&body));
+    let (st, v) = http(addr, &format!("GET /v1/files/?root={id} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"));
+    assert_eq!(st, 200, "{v}");
+    assert!(v.to_string().contains("pc.bin"), "{v}");
+    // ...and uploads to it (chunks into a temp name there, renamed in).
+    let mut req = format!("POST /v1/upload?root={id}&path=up.txt HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nX-BOS-CSRF: 1\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nConnection: close\r\n\r\n").into_bytes();
+    req.extend_from_slice(b"hello");
+    let (st, body) = http_raw(addr, &req);
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(std::fs::read_to_string(files_of(d).join("up.txt")).unwrap(), "hello");
+    // Unknown root: no_root, never another person's computer.
+    let (_, v) = http(addr, &format!("GET /v1/files/?root=nosuchpeer HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"));
+    assert_eq!(v["code"], "no_root", "{v}");
+    let _ = l;
 }

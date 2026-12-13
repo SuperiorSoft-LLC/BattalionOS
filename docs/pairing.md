@@ -1,6 +1,6 @@
 # Pairing two BattalionOS installs (PAIR series)
 
-Status: design OK'd by the owner 2026-12-13 with the recommended defaults (section 5); PAIR-1 is built (section 6), PAIR-2 is built (section 7). Written
+Status: design OK'd by the owner 2026-12-13 with the recommended defaults (section 5); PAIR-1 is built (section 6), PAIR-2 is built (section 7), PAIR-3 is built (section 8). Written
 as PAIR-0 (Infantry ticket b0949977, read at `battalion-os-integrate` 0751304), brought into this repo by PAIR-1 and checked
 against `web-series` 0198039: every file below exists there. Where this page and the code disagree, the code wins.
 
@@ -91,7 +91,7 @@ contract (additive; apps that do not know it treat it as remote).
 |---|---|---|
 | PAIR-1 | M | **Built.** Host: shared `pairing` module (moved from pcrepo, phone tests unchanged), `peers.json` store, settings `peers.*`, right `os.peers.manage`, the generic grant model (files only), commands `os_peer_pair_start`/`_cancel`, `os_peer_add`, `os_peer_list`, `os_peer_set {name, grants}`, `os_peer_remove` (commands.md, capabilities, commands_frozen). |
 | PAIR-2 | M | **Built** (section 7). The link: gateway `POST /v1/peer/pair` and `GET /v1/peer`; the two-way frame dispatcher; dialer (reconnect, ping, bye); the far side's principal; every call through `Peers::allows`. |
-| PAIR-3 | S | `Peer` root in `Roots` (call and watch over the link, status from the link table, per-person listing); `/v1/files` and upload over a peer root. |
+| PAIR-3 | S | **Built** (section 8). `Peer` root in `Roots` (call and watch over the link, status from the link table, per-person listing); `/v1/files` and upload over a peer root. |
 | PAIR-4 | M | UI: shell Settings > Paired computers (sheets above); Files app (battalionos-files): computer icon for `kind: "peer"` and "Another BattalionOS computer" in Connect. |
 | PAIR-QA | S | One real-window run, section 5. |
 
@@ -174,3 +174,31 @@ check do not change; the paired OS still runs its own apps (nothing is copied or
 - **For PAIR-3**: a `Peer` root calls `ShellCore::peer_links.call(id, cmd, args)` (errors are `peerlink::CallError`, the
   far side's code and text) and takes its status from `peer_links.status(id)` / `is_online(id)`; watch over the link and a
   status event for the Files sidebar are still to build.
+
+## 8. What PAIR-3 built (code: `crates/battalion-host/src/roots.rs` `Peer`, `crates/battalion-host/src/peerlink.rs`)
+
+- **The root.** `Roots::with_peers(peers, links, uid)` adds the person's own pairings (only theirs) as roots of `kind: "peer"`
+  after the remote ones: `id` = the pairing id, `label` = the name on this side (`os_peer_set {name}` renames it), `trash: false`,
+  `status` from `Links::status` (memory, never a probe), `writable` from the far side's hello. `Target::Peer`; `Peer::call` goes
+  through `Links::call` (no link: `unreachable` at once, with a `locked` / `unpaired` text when that is why). The far side's
+  refusals keep their code when a page knows it (`fs.schema.json` `FsErrorCode`), else `io`, with its text.
+- **Used by** `os_frame_fs` (every `os_fs_*` with `root`), the cross-root copy and move (`xfer::End for Peer`, so `os_fs_cancel`
+  of the calling host stops it), and the gateway's `/v1/files` and `/v1/upload` (`?root=`).
+- **Watch over the link.** The far side serves `os_fs_watch` / `os_fs_unwatch` on the pairing person's Files (a watch table per
+  socket, looked at every `fs.watchPollMs` of that person, gone when the socket closes) and sends each change as
+  `{event: "fs", payload: {watch, path, change}}`; the near side hands it on as `os://frame-fs-changed` with `root`. `os_fs_roots`
+  and `os_fs_cancel` stay `unsupported` across the link (no chaining; a cancel belongs to the host that runs the copy).
+- **Grants on the near side.** The hello now carries `files: {write}` (what the other computer may do here) and is sent again when
+  `os_peer_set` changes the grants; the other side shows it as `writable`. `v` stays 1 (the field is additive; an older side ignores it).
+- **Status and Retry.** `Links::on_status` is told every real change; the shell sends `os://frame-fs-changed` `{id, root, status}` to
+  the apps of that person that listed roots (frames get `os_fs_root_status`; `bos.fs.onRootStatus`). Retry is
+  `os_fs_roots {retry: <id>}` (no new command): `Links::reconnect` drops a live socket, and a dialer waiting out its backoff dials
+  at once.
+- **Tests**: `crates/battalion-server/tests/peer.rs` (6 more): the root in Files both ways (browse, read, copy, move, write,
+  delete), per-person listing, changes off on the far side (writes refused, `writable` false), a watch across, offline (event,
+  `unreachable` at once) and Retry, `/v1/files` and `/v1/upload` over a peer root.
+- **For PAIR-4** (UI): Files (battalionos-files) draws `kind: "peer"` with a computer icon and `status` (greyed "Offline · Retry"
+  calling `bos.fs.roots({retry: id})`, `bos.fs.onRootStatus` to update at once), a read-only badge when `writable` is false, and
+  "Another BattalionOS computer" in Connect; shell Settings > Paired computers (section 2). Not built here: a watch does not survive
+  a reconnect (the page opens it again on the `online` status event), and the near side does not cancel a same-root copy running on
+  the far side.

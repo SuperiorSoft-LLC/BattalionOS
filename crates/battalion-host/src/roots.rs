@@ -16,6 +16,13 @@
 //!   A service that cannot be reached is `unreachable`.
 //! - A remote watch is one `POST /v1/watch` stream (SSE); each `data:` event is handed on as the same frame event, with `root`.
 //!
+//! - PAIR-3: a **peer** root is a paired BattalionOS computer (docs/pairing.md): one per pairing the person made (another
+//!   person's pairings are not listed for them), id = the pairing id, label = the name this side gives it. Its calls go over the
+//!   pairing's link (`crate::peerlink::Links::call`) and run on the far side as the person who paired there, on their Files. Its
+//!   status (`online`, `offline`, `connecting`, `locked`, `unpaired`) comes from the link table in memory, never a probe, and a
+//!   call with no link answers `unreachable` at once. `writable` is what the far side's last hello said (its grant is checked
+//!   there all the same). A watch is served by the far side; its changes come back over the same socket.
+//!
 //! Knows no app and no root by name; `local` is the reserved id of the OS root.
 
 use crate::fs::{OsPaths, ROOTS, TRASH, UNWATCH, WATCH};
@@ -249,16 +256,130 @@ pub fn without_root(args: &Value) -> Value {
     a
 }
 
+/// PAIR-3: what `os_fs_roots` calls a peer root's kind.
+pub const PEER_KIND: &str = "peer";
+
+/// PAIR-3: a paired computer as a root (see the module text).
+pub struct Peer {
+    pub id: String,
+    pub label: String,
+    links: Arc<crate::peerlink::Links>,
+}
+
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer").field("id", &self.id).field("label", &self.label).finish_non_exhaustive()
+    }
+}
+
+impl Peer {
+    pub fn new(id: &str, label: &str, links: Arc<crate::peerlink::Links>) -> Peer {
+        Peer { id: id.to_string(), label: label.to_string(), links }
+    }
+
+    /// The link's status now (from memory).
+    pub fn status(&self) -> crate::peerlink::Status {
+        self.links.status(&self.id)
+    }
+
+    /// Whether the far side lets this one change its Files (its last hello; true until one is heard, the far side checks).
+    pub fn writable(&self) -> bool {
+        self.links.remote_write(&self.id).unwrap_or(true)
+    }
+
+    /// The refusal of a call made while there is no link, by status (at once, never a wait).
+    fn down(&self) -> Option<RootError> {
+        use crate::peerlink::Status;
+        match self.status() {
+            Status::Locked => Some(RootError::new("unreachable", format!("'{}' waits for your keystore: unlock it to connect", self.label))),
+            Status::Unpaired => Some(RootError::new("unreachable", format!("'{}' is no longer paired with this computer", self.label))),
+            _ if !self.links.is_online(&self.id) => Some(RootError::new("unreachable", format!("'{}' is offline", self.label))),
+            _ => None,
+        }
+    }
+
+    /// The far side's refusal in the page's form: its code when a page knows it, else `io`, with its text.
+    fn refusal(e: crate::peerlink::CallError) -> RootError {
+        let code = if KNOWN_CODES.contains(&e.code.as_str()) { e.code.as_str() } else { "io" };
+        RootError::new(code, e.message)
+    }
+
+    /// One file call on the far side (`root` is taken out of `args`: the far side has only its own Files). Watches are
+    /// [`Peer::watch`]; `os_fs_trash` is refused as on a remote root (a peer root is delete-only).
+    pub fn call(&self, cmd: &str, args: &Value) -> Result<Value, RootError> {
+        if cmd == WATCH || cmd == UNWATCH || cmd == ROOTS {
+            return Err(RootError::new("bad_args", format!("'{cmd}' is not sent to a paired computer this way")));
+        }
+        if cmd == TRASH {
+            return Err(RootError::new("unsupported", "this root has no trash; remove it with os_fs_delete"));
+        }
+        if let Some(e) = self.down() {
+            return Err(e);
+        }
+        let mut a = without_root(args);
+        if let Some(o) = a.as_object_mut() {
+            o.remove("toRoot");
+            o.remove("job");
+        }
+        self.links.call(&self.id, cmd, a).map_err(Peer::refusal)
+    }
+
+    /// Open a watch of `path` on the far side; each change comes to `on_change` as `{path, change}` until the returned
+    /// [`PeerWatch`] is dropped or the link closes.
+    pub fn watch(&self, path: &str, on_change: impl Fn(Value) + Send + Sync + 'static) -> Result<PeerWatch, RootError> {
+        if let Some(e) = self.down() {
+            return Err(e);
+        }
+        let v = self.links.call(&self.id, WATCH, json!({"path": path})).map_err(Peer::refusal)?;
+        let far = v.get("watch").and_then(Value::as_str).ok_or_else(|| RootError::new("io", format!("'{}' gave a watch without an id", self.label)))?.to_string();
+        match self.links.subscribe(&self.id, &far, Arc::new(on_change)) {
+            Some(generation) => Ok(PeerWatch { links: self.links.clone(), id: self.id.clone(), far, generation }),
+            None => Err(RootError::new("unreachable", format!("'{}' went offline", self.label))),
+        }
+    }
+}
+
+/// PAIR-3: an open watch on a paired computer; dropping it stops handing changes on and tells the far side to unwatch.
+pub struct PeerWatch {
+    links: Arc<crate::peerlink::Links>,
+    id: String,
+    far: String,
+    generation: u64,
+}
+
+impl Drop for PeerWatch {
+    fn drop(&mut self) {
+        if self.links.unsubscribe(&self.id, &self.far, self.generation) {
+            self.links.send_only(&self.id, UNWATCH, json!({"watch": self.far}));
+        }
+    }
+}
+
 /// Where a call goes.
 pub enum Target<'a> {
     Local,
     Remote(&'a Remote),
+    /// PAIR-3: a paired computer.
+    Peer(&'a Peer),
+}
+
+impl<'a> Target<'a> {
+    /// The root as one end of a cross-root copy (`None`: the local root, which the caller opens).
+    pub fn end(&self) -> Option<&'a dyn crate::xfer::End> {
+        match *self {
+            Target::Local => None,
+            Target::Remote(r) => Some(r as &dyn crate::xfer::End),
+            Target::Peer(p) => Some(p as &dyn crate::xfer::End),
+        }
+    }
 }
 
 /// The roots of this OS: `local`, then the good entries of `fs.roots`, in their order.
 #[derive(Debug, Default)]
 pub struct Roots {
     pub remotes: Vec<Remote>,
+    /// PAIR-3: the person's paired computers ([`Roots::with_peers`]).
+    pub peers: Vec<Peer>,
     /// Entries that were refused (bad id, a non-loopback url, a repeated id...), with the reason. Never shown to a page.
     pub refused: Vec<String>,
 }
@@ -289,11 +410,31 @@ impl Roots {
         out
     }
 
-    /// `os_fs_roots`: `[{id, label, kind, writable, trash}]`, local first. No url and no token.
+    /// PAIR-3: add person `uid`'s paired computers (only theirs) as peer roots, after the remote ones. A pairing whose id a
+    /// remote root already uses is left out (and listed in `refused`).
+    pub fn with_peers(mut self, peers: &crate::peers::Peers, links: &Arc<crate::peerlink::Links>, uid: &str) -> Roots {
+        for p in peers.list(uid) {
+            if !valid_id(&p.id) || p.id == LOCAL || self.remotes.iter().any(|r| r.id == p.id) {
+                self.refused.push(format!("paired computer '{}' has an id another root uses", p.name));
+                continue;
+            }
+            self.peers.push(Peer::new(&p.id, &p.name, links.clone()));
+        }
+        self
+    }
+
+    /// `os_fs_roots`: `[{id, label, kind, writable, trash}]`, local first; PAIR-3: peer roots last, with `status`. No url and no
+    /// token.
     pub fn list(&self) -> Value {
         let mut v = vec![json!({"id": LOCAL, "label": LOCAL_LABEL, "kind": "local", "writable": true, "trash": cfg!(windows)})];
         v.extend(self.remotes.iter().map(|r| json!({"id": r.id, "label": r.label, "kind": "remote", "writable": true, "trash": false})));
+        v.extend(self.peers.iter().map(|p| json!({"id": p.id, "label": p.label, "kind": PEER_KIND, "writable": p.writable(), "trash": false, "status": p.status()})));
         Value::Array(v)
+    }
+
+    /// PAIR-3: the peer root `id`, if the person has one.
+    pub fn peer(&self, id: &str) -> Option<&Peer> {
+        self.peers.iter().find(|p| p.id == id)
     }
 
     /// The root `args.root` names: missing, `null` or `"local"` is the local root; an unknown id is `no_root`.
@@ -301,7 +442,7 @@ impl Roots {
         match args.get("root") {
             None | Some(Value::Null) => Ok(Target::Local),
             Some(Value::String(s)) if s == LOCAL => Ok(Target::Local),
-            Some(Value::String(s)) => self.remotes.iter().find(|r| r.id == *s).map(Target::Remote).ok_or_else(|| RootError::new("no_root", format!("no root '{}'", if valid_id(s) { s.as_str() } else { "?" }))),
+            Some(Value::String(s)) => self.remotes.iter().find(|r| r.id == *s).map(Target::Remote).or_else(|| self.peer(s).map(Target::Peer)).ok_or_else(|| RootError::new("no_root", format!("no root '{}'", if valid_id(s) { s.as_str() } else { "?" }))),
             Some(_) => Err(RootError::new("bad_args", "root must be a string")),
         }
     }

@@ -42,6 +42,13 @@ impl End for Remote {
     }
 }
 
+/// PAIR-3: a paired computer's Files.
+impl End for crate::roots::Peer {
+    fn call(&self, cmd: &str, args: &Value) -> Result<Value, RootError> {
+        crate::roots::Peer::call(self, cmd, args)
+    }
+}
+
 /// The bounds of one transfer (from the OS's `fs` settings).
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {

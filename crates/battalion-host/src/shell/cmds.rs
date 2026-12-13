@@ -1011,6 +1011,10 @@ fn os_peer_set(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_os(&ctx.label, &ctx.principal, "os_peer_set")?;
     let (id, name, grants): (String, Option<String>, Option<BTreeMap<String, crate::peers::Grant>>) = (arg(a, "id")?, arg(a, "name")?, arg(a, "grants")?);
     let view = api.core.peers.set(ctx.principal.uid.as_str(), &id, name.as_deref(), grants.as_ref()).map_err(peer_err)?;
+    // PAIR-3: the other computer hears the new grant at once (its peer root's `writable`); the check stays here.
+    if grants.is_some() {
+        api.core.peer_links.send_hello(&id, &api.core.peers.own_name(), crate::peerlink::grants_write(api, &id));
+    }
     Ok(json!(view))
 }
 
@@ -1566,8 +1570,22 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     let paths = user_paths(api, ctx);
     // FS-REMOTE-2: `os_fs_roots`, and a call that names a remote root (`args.root`), go to `crate::roots`; the host holds the
     // token and the page sees only the answer. No `root` (or "local") is the code below, unchanged.
-    let roots = crate::roots::Roots::load(&paths);
+    // PAIR-3: and the person's own paired computers (peer roots), never another person's.
+    let uid = ctx.principal.uid.as_str();
+    let roots = crate::roots::Roots::load(&paths).with_peers(&api.core.peers, &api.core.peer_links, uid);
     if cmd == crate::fs::ROOTS {
+        // PAIR-3: `retry: <peer root>` drops that link's socket so the dialer opens a new one now (Files' "Retry"); the answer
+        // is the list, with the status as it is now. This app is told each later status change of the person's peer roots.
+        match args.get("retry") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(r)) => {
+                let p = roots.peer(r).ok_or_else(|| format!("no paired computer '{}' [no_root]", if crate::roots::valid_id(r) { r.as_str() } else { "?" }))?;
+                api.core.peer_links.reconnect(&p.id);
+                api.dial_peers();
+            }
+            Some(_) => return Err("retry must be a root id [bad_args]".into()),
+        }
+        api.listen_roots(uid, &id);
         return Ok(roots.list());
     }
     let rerr = |e: crate::roots::RootError| e.to_string();
@@ -1594,7 +1612,7 @@ fn os_frame_fs(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
             }
         }
     }
-    if let crate::roots::Target::Remote(_) = roots.target(&args).map_err(rerr)? {
+    if !matches!(roots.target(&args).map_err(rerr)?, crate::roots::Target::Local) {
         return Ok(api.remote_fs(ctx.principal.uid.as_str(), &paths, &roots, &id, cmd, &args)?);
     }
     // A remote watch id passed to os_fs_unwatch without its root still ends that watch.

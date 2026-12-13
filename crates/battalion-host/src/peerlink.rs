@@ -12,7 +12,11 @@
 //! {"id": 7, "ok": true, "value": ...}                 its answer
 //! {"id": 7, "ok": false, "code": "...", "error": ".."}
 //! {"bye": true}                                       this end unpaired: the other drops the link and stops dialing
+//! {"event": "fs", "payload": {"watch", "path", "change"}}  PAIR-3: a change under a watch this end serves for the other
 //! ```
+//!
+//! PAIR-3: a hello also carries `files: {write}`, what the other end may do here (its `files` grant's `write`), and is sent
+//! again when that grant changes; the other end shows it as its peer root's `writable` (the grant is still checked here).
 //!
 //! **Serving a call** ([`serve_call`]): [`Peers::allows`] first (unknown command `unsupported`, capability off or a changing
 //! call with changes off `permission`); then it runs as the person who paired on this side ([`Transport::Remote`]), on that
@@ -106,12 +110,26 @@ struct Live {
     bye: AtomicBool,
     /// The listener's side (a gateway accepted it), so a gateway that stops closes it.
     accepted: bool,
+    /// PAIR-3: the watches this side serves for the other one (the pairing person's scoped home and its watches). They end
+    /// with the socket.
+    served: Mutex<Option<(crate::paths::Paths, crate::fs::Watches)>>,
+    /// PAIR-3: how often the served watches are looked at (that person's `fs.watchPollMs`, read at the first watch); 0 = none.
+    watch_poll_ms: AtomicU64,
+    /// PAIR-3: the watches this side opened on the other one: its watch id -> where each change goes.
+    subs: Mutex<HashMap<String, OnChange>>,
 }
+
+/// Where a change under a watch over the link goes.
+pub type OnChange = Arc<dyn Fn(Value) + Send + Sync>;
+/// PAIR-3: told every time a pairing's status changes (`(id, new status)`), outside the table's lock.
+pub type OnStatus = Arc<dyn Fn(&str, Status) + Send + Sync>;
 
 #[derive(Default)]
 struct Entry {
     status: Option<Status>,
     live: Option<Arc<Live>>,
+    /// PAIR-3: whether the other computer lets this one change its Files (from its last hello); `None` until one came.
+    remote_write: Option<bool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -128,11 +146,15 @@ pub struct Links {
     dialing: Mutex<HashSet<String>>,
     generation: AtomicU64,
     started: AtomicBool,
+    /// PAIR-3: the status hook (the shell tells the Files sidebar).
+    on_status: Mutex<Option<OnStatus>>,
+    /// PAIR-3: the pairings whose dialer should stop waiting and dial now (a Files "Retry").
+    kicked: Mutex<HashSet<String>>,
 }
 
 impl Links {
     pub fn new(settings: Settings) -> Links {
-        Links { settings, table: Mutex::default(), secrets: Mutex::default(), dialing: Mutex::default(), generation: AtomicU64::new(0), started: AtomicBool::new(false) }
+        Links { settings, table: Mutex::default(), secrets: Mutex::default(), dialing: Mutex::default(), generation: AtomicU64::new(0), started: AtomicBool::new(false), on_status: Mutex::default(), kicked: Mutex::default() }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -145,7 +167,84 @@ impl Links {
     }
 
     fn set_status(&self, id: &str, s: Status) {
-        lock(&self.table).entry(id.to_string()).or_default().status = Some(s);
+        let before = lock(&self.table).entry(id.to_string()).or_default().status.replace(s);
+        self.changed(id, before, s);
+    }
+
+    /// PAIR-3: set the status hook (one per host; a later call replaces it).
+    pub fn on_status(&self, f: OnStatus) {
+        *lock(&self.on_status) = Some(f);
+    }
+
+    /// Tell the hook when the status really changed (no entry before counts as offline).
+    fn changed(&self, id: &str, before: Option<Status>, now: Status) {
+        if before.unwrap_or(Status::Offline) == now {
+            return;
+        }
+        let hook = lock(&self.on_status).clone();
+        if let Some(h) = hook {
+            h(id, now);
+        }
+    }
+
+    /// PAIR-3: whether the other computer of pairing `id` lets this one change its Files, from its last hello (`None`: no hello
+    /// heard yet in this process).
+    pub fn remote_write(&self, id: &str) -> Option<bool> {
+        lock(&self.table).get(id).and_then(|e| e.remote_write)
+    }
+
+    /// PAIR-3: send pairing `id`'s other computer a new hello (this side's grant for it changed). No socket: nothing to do; the
+    /// next socket starts with one.
+    pub fn send_hello(&self, id: &str, own_name: &str, write: bool) {
+        if let Some(l) = lock(&self.table).get(id).and_then(|e| e.live.clone()) {
+            let _ = l.out.send(hello(own_name, write));
+        }
+    }
+
+    /// PAIR-3: send a call whose answer nobody waits for (an unwatch from a watch being dropped). No socket: nothing to do.
+    pub fn send_only(&self, id: &str, cmd: &str, args: Value) {
+        if let Some(l) = lock(&self.table).get(id).and_then(|e| e.live.clone()) {
+            let n = l.next.fetch_add(1, Ordering::SeqCst);
+            let _ = l.out.send(json!({"id": n, "cmd": cmd, "args": args}).to_string());
+        }
+    }
+
+    /// PAIR-3: send the changes under far watch `watch` of pairing `id` to `f`, on the socket open now; its number, for
+    /// [`Links::unsubscribe`]. No socket: `None`.
+    pub fn subscribe(&self, id: &str, watch: &str, f: OnChange) -> Option<u64> {
+        let l = lock(&self.table).get(id).and_then(|e| e.live.clone())?;
+        lock(&l.subs).insert(watch.to_string(), f);
+        Some(l.generation)
+    }
+
+    /// PAIR-3: stop handing on far watch `watch` of pairing `id` (opened on socket `generation`); true when that socket is still
+    /// the open one (so the far side should be told to unwatch).
+    pub fn unsubscribe(&self, id: &str, watch: &str, generation: u64) -> bool {
+        match lock(&self.table).get(id).and_then(|e| e.live.clone()) {
+            Some(l) if l.generation == generation => lock(&l.subs).remove(watch).is_some(),
+            _ => false,
+        }
+    }
+
+    /// PAIR-3: start serving a watch of `rel` for pairing `id`'s other computer, on `home`'s Files (the pairing person's).
+    fn serve_watch(&self, id: &str, home: &crate::paths::Paths, fs: &crate::fs::Fs, rel: &str) -> Result<String, CallError> {
+        let l = lock(&self.table).get(id).and_then(|e| e.live.clone()).ok_or_else(|| CallError::new("unreachable", "the link closed"))?;
+        let mut served = lock(&l.served);
+        let (_, ws) = served.get_or_insert_with(|| (home.clone(), Default::default()));
+        let w = ws.add(fs, PEER_WATCHER, rel).map_err(|e| CallError::new(e.code(), e.to_string()))?;
+        l.watch_poll_ms.store(fs.settings.watch_poll_ms.max(1), Ordering::SeqCst);
+        Ok(w)
+    }
+
+    /// PAIR-3: stop serving watch `w` for pairing `id`.
+    fn serve_unwatch(&self, id: &str, w: &str) -> Result<(), CallError> {
+        let l = lock(&self.table).get(id).and_then(|e| e.live.clone()).ok_or_else(|| CallError::new("unreachable", "the link closed"))?;
+        let mut served = lock(&l.served);
+        let e = crate::fs::FsError::NoSuchWatch;
+        match served.as_mut() {
+            Some((_, ws)) => ws.remove(PEER_WATCHER, w).map_err(|e| CallError::new(e.code(), e.to_string())),
+            None => Err(CallError::new(e.code(), e.to_string())),
+        }
     }
 
     /// Whether pairing `id` has an open socket now.
@@ -187,8 +286,9 @@ impl Links {
     }
 
     /// Close `id`'s socket without unpairing (no `bye`): the dialer opens a new one at once, with the secret it holds (a Files
-    /// "Retry", a link that looks stuck). False when there was no socket.
+    /// "Retry", a link that looks stuck). False when there was no socket. PAIR-3: a dialer waiting out its backoff dials now.
     pub fn reconnect(&self, id: &str) -> bool {
+        lock(&self.kicked).insert(id.to_string());
         match lock(&self.table).get(id).and_then(|e| e.live.clone()) {
             Some(l) => {
                 l.close.store(true, Ordering::SeqCst);
@@ -215,13 +315,27 @@ impl Links {
 
     /// A new socket for `id`; an older one of the same pairing is closed (the newest wins).
     fn attach(&self, id: &str, out: mpsc::Sender<String>, accepted: bool) -> Arc<Live> {
-        let live = Arc::new(Live { generation: self.generation.fetch_add(1, Ordering::SeqCst), out, pending: Mutex::default(), next: AtomicU64::new(0), close: AtomicBool::new(false), bye: AtomicBool::new(false), accepted });
-        let mut t = lock(&self.table);
-        let e = t.entry(id.to_string()).or_default();
-        if let Some(old) = e.live.replace(live.clone()) {
-            old.close.store(true, Ordering::SeqCst);
-        }
-        e.status = Some(Status::Online);
+        let live = Arc::new(Live {
+            generation: self.generation.fetch_add(1, Ordering::SeqCst),
+            out,
+            pending: Mutex::default(),
+            next: AtomicU64::new(0),
+            close: AtomicBool::new(false),
+            bye: AtomicBool::new(false),
+            accepted,
+            served: Mutex::default(),
+            watch_poll_ms: AtomicU64::new(0),
+            subs: Mutex::default(),
+        });
+        let before = {
+            let mut t = lock(&self.table);
+            let e = t.entry(id.to_string()).or_default();
+            if let Some(old) = e.live.replace(live.clone()) {
+                old.close.store(true, Ordering::SeqCst);
+            }
+            e.status.replace(Status::Online)
+        };
+        self.changed(id, before, Status::Online);
         live
     }
 
@@ -229,23 +343,53 @@ impl Links {
     /// unless a newer socket took over or the other side unpaired.
     fn detach(&self, id: &str, live: &Live, ended: Status) {
         lock(&live.pending).clear();
-        let mut t = lock(&self.table);
-        if let Some(e) = t.get_mut(id) {
-            if e.live.as_ref().is_some_and(|l| l.generation == live.generation) {
-                e.live = None;
-                if e.status != Some(Status::Unpaired) {
-                    e.status = Some(ended);
+        lock(&live.subs).clear();
+        *lock(&live.served) = None;
+        let mut change = None;
+        {
+            let mut t = lock(&self.table);
+            if let Some(e) = t.get_mut(id) {
+                if e.live.as_ref().is_some_and(|l| l.generation == live.generation) {
+                    e.live = None;
+                    if e.status != Some(Status::Unpaired) {
+                        change = Some(e.status.replace(ended));
+                    }
                 }
             }
+        }
+        if let Some(before) = change {
+            self.changed(id, before, ended);
+        }
+    }
+
+    /// PAIR-3: look at the watches this side serves on socket `live` of `id`; each change goes to the other side as an `fs`
+    /// event frame.
+    fn poll_served(live: &Live) {
+        let mut served = lock(&live.served);
+        let Some((home, ws)) = served.as_mut() else { return };
+        if ws.is_empty() {
+            return;
+        }
+        let Ok(fs) = crate::fs::open_for(home) else { return };
+        for (_, w, c) in ws.poll(&fs) {
+            let _ = live.out.send(json!({"event": "fs", "payload": {"watch": w, "path": c["path"], "change": c["change"]}}).to_string());
         }
     }
 }
 
 // ---- the socket ---------------------------------------------------------------------------------------------------------------
 
-/// The other side's hello, as far as this side reads it.
-fn hello(own_name: &str) -> String {
-    json!({"hello": {"v": WIRE_VERSION, "name": own_name}}).to_string()
+/// This side's hello: its name and (PAIR-3) whether the other side may change its Files here.
+fn hello(own_name: &str, write: bool) -> String {
+    json!({"hello": {"v": WIRE_VERSION, "name": own_name, "files": {"write": write}}}).to_string()
+}
+
+/// The app id the watches a side serves for its peer are kept under (one table per socket, so one id is enough).
+const PEER_WATCHER: &str = "peer";
+
+/// PAIR-3: whether this side lets pairing `id`'s other computer change its Files (its `files` grant: on and write).
+pub fn grants_write(api: &ShellApi, id: &str) -> bool {
+    api.core.peers.allows(id, crate::fs::WRITE).is_ok()
 }
 
 fn timed_out(e: &io::Error) -> bool {
@@ -266,12 +410,14 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
     let s = &links.settings;
     let (tx, rx) = mpsc::channel::<String>();
     let live = links.attach(id, tx.clone(), accepted);
-    let own = api.upgrade().map(|a| a.core.peers.own_name()).unwrap_or_default();
+    let (own, write) = api.upgrade().map(|a| (a.core.peers.own_name(), grants_write(&a, id))).unwrap_or_default();
     let inflight = Arc::new(AtomicUsize::new(0));
     let ping = Duration::from_millis(s.ping_ms.max(1));
     let (mut last_rx, mut last_ping) = (Instant::now(), Instant::now());
     let mut ended = Status::Offline;
-    let mut first = Some(hello(&own));
+    let mut first = Some(hello(&own, write));
+    // PAIR-3: the served watches are looked at every `fs.watchPollMs` of the pairing person's Files (read when the first comes).
+    let mut last_watch_poll = Instant::now();
     'link: loop {
         // The host stopped (its shell is gone): the link ends with it.
         if api.strong_count() == 0 {
@@ -289,6 +435,14 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
         for f in first.take().into_iter().chain(rx.try_iter()) {
             if ws.send(Message::text(f)).is_err() {
                 break 'link;
+            }
+        }
+        // PAIR-3: the watches served for the other side.
+        let every = live.watch_poll_ms.load(Ordering::SeqCst);
+        if every > 0 {
+            if last_watch_poll.elapsed() >= Duration::from_millis(every) {
+                last_watch_poll = Instant::now();
+                Links::poll_served(&live);
             }
         }
         // Two pings with nothing heard back: the other side is gone.
@@ -311,6 +465,20 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
                     let _ = ws.close(None);
                     let _ = ws.flush();
                     break;
+                }
+                if let Some(h) = v.get("hello") {
+                    if let Some(w) = h.get("files").and_then(|f| f.get("write")).and_then(Value::as_bool) {
+                        lock(&links.table).entry(id.to_string()).or_default().remote_write = Some(w);
+                    }
+                    continue;
+                }
+                if v.get("event").and_then(Value::as_str) == Some("fs") {
+                    let p = v.get("payload").cloned().unwrap_or(Value::Null);
+                    let sub = p.get("watch").and_then(Value::as_str).and_then(|w| lock(&live.subs).get(w).cloned());
+                    if let Some(f) = sub {
+                        f(json!({"path": p.get("path").cloned().unwrap_or(Value::Null), "change": p.get("change").cloned().unwrap_or(Value::Null)}));
+                    }
+                    continue;
                 }
                 if let Some(cmd) = v.get("cmd").and_then(Value::as_str) {
                     let call_id = v.get("id").cloned().unwrap_or(Value::Null);
@@ -342,7 +510,7 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
                         let _ = p.send(r);
                     }
                 }
-                // A hello needs no answer (each side sends its own); a newer side keeps speaking v1.
+                // A hello needs no answer (each side sends its own, again when its grant changes); a newer side keeps speaking v1.
             }
             Ok(Message::Close(_)) => {
                 let _ = ws.flush();
@@ -397,7 +565,7 @@ pub fn serve_call(api: &ShellApi, id: &str, cmd: &str, mut args: Value) -> Resul
     let ctx = ShellCtx { principal, label: access::MAIN.to_string(), transport: Transport::Remote };
     let cap = CAPABILITIES.iter().find(|c| cmd.starts_with(c.prefix)).map(|c| c.id).unwrap_or_default();
     match cap {
-        FILES => files_call(api, &ctx, cmd, &args),
+        FILES => files_call(api, id, &ctx, cmd, &args),
         _ => Err(CallError::new("unsupported", format!("{cmd} cannot be called by a paired computer"))),
     }
 }
@@ -416,17 +584,29 @@ fn principal_of(api: &ShellApi, uid: &str) -> Result<crate::Principal, CallError
     Ok(p)
 }
 
-/// `files`: the `os_fs_*` call on the caller's own Files. A watch needs events back across the link and a listing of roots
-/// would chain: both wait for PAIR-3.
-fn files_call(api: &ShellApi, ctx: &ShellCtx, cmd: &str, args: &Value) -> Result<Value, CallError> {
+/// `files`: the `os_fs_*` call on the caller's own Files. PAIR-3: a watch is served over the link (its changes go back as `fs`
+/// event frames; it ends with the socket). A listing of roots would chain, and a cancel belongs to the side that runs the copy
+/// (a cross-root copy is done by the calling host in chunks): both stay `unsupported`.
+fn files_call(api: &ShellApi, id: &str, ctx: &ShellCtx, cmd: &str, args: &Value) -> Result<Value, CallError> {
     use crate::fs::{CANCEL, ROOTS, UNWATCH, WATCH};
-    if [ROOTS, WATCH, UNWATCH, CANCEL].contains(&cmd) {
-        return Err(CallError::new("unsupported", format!("{cmd} is not served to a paired computer yet")));
+    if [ROOTS, CANCEL].contains(&cmd) {
+        return Err(CallError::new("unsupported", format!("{cmd} is not served to a paired computer")));
     }
     let paths = ctx.principal.scoped(&api.core.paths);
     let err = |e: crate::fs::FsError| CallError::new(e.code(), e.to_string());
     let fs = crate::fs::open_for(&paths).map_err(err)?;
-    fs.call(cmd, args).map_err(err)
+    match cmd {
+        WATCH => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+            Ok(json!({"watch": api.core.peer_links.serve_watch(id, &paths, &fs, path)?}))
+        }
+        UNWATCH => {
+            let w = args.get("watch").and_then(Value::as_str).ok_or_else(|| CallError::new("bad_args", "os_fs_unwatch needs a watch"))?;
+            api.core.peer_links.serve_unwatch(id, w)?;
+            Ok(Value::Null)
+        }
+        _ => fs.call(cmd, args).map_err(err),
+    }
 }
 
 // ---- the dialer -------------------------------------------------------------------------------------------------------------
@@ -468,12 +648,17 @@ impl ShellApi {
     }
 }
 
-/// Sleep `d` in poll slices; false when the pairing is gone or the host stopped meanwhile.
+/// Sleep `d` in poll slices; false when the pairing is gone or the host stopped meanwhile. PAIR-3: a Retry
+/// ([`Links::reconnect`]) ends the wait at once.
 fn wait(api: &Weak<ShellApi>, id: &str, d: Duration, poll: Duration) -> bool {
     let until = Instant::now() + d;
     loop {
         match api.upgrade() {
-            Some(a) if a.core.peers.get(id).is_some() => {}
+            Some(a) if a.core.peers.get(id).is_some() => {
+                if lock(&a.core.peer_links.kicked).remove(id) {
+                    return true;
+                }
+            }
             _ => return false,
         }
         let left = until.saturating_duration_since(Instant::now());
@@ -534,6 +719,7 @@ fn dial_loop(api: Weak<ShellApi>, links: Arc<Links>, id: String) {
             }
         };
         let url = peer.url.clone().unwrap_or_default();
+        lock(&links.kicked).remove(&id);
         links.set_status(&id, Status::Connecting);
         drop(a);
         match connect(&url, &bearer, &s) {

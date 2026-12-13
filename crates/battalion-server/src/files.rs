@@ -11,6 +11,7 @@
 //! - UNIFY-5: both routes take `root=<id>` (as `os_fs_*` do): a remote root (`fs.roots`) is read and written through its own
 //!   `os_fs_*` calls in chunks, so the browser reaches it with the same two routes. An upload lands in a temp name beside the
 //!   target and is renamed in (a failed one is deleted); a download streams chunk by chunk.
+//! - PAIR-3: a peer root (one of the person's own paired computers) the same way, over its link.
 //!
 //! A person sees only their own Files: the root is looked up from the session's person on every request.
 
@@ -18,7 +19,8 @@ use crate::gateway::{percent_decode, Shared};
 use crate::http::{self, Body, Reply, Request};
 use crate::signin;
 use battalion_host::fs::{Fs, FsError};
-use battalion_host::roots::{Remote, RootError, Roots, Target};
+use battalion_host::roots::{RootError, Roots, Target};
+use battalion_host::xfer::End;
 use battalion_host::Paths;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -29,8 +31,8 @@ use std::net::TcpStream;
 /// Bytes in a megabyte (`fs.maxUploadMb` counts in them).
 const BYTES_PER_MB: u64 = 1024 * 1024; // not-a-limit: the size of a megabyte, a unit
 
-/// The person's Files: their `Fs`, or the reply that refuses the request.
-fn files_of(req: &Request, shared: &Shared, post: bool) -> Result<(Paths, Fs), Reply> {
+/// The person's Files: their scoped home, their `Fs` and (PAIR-3) their uid, or the reply that refuses the request.
+fn files_of(req: &Request, shared: &Shared, post: bool) -> Result<(Paths, Fs, String), Reply> {
     let principal = if shared.gate() {
         let s = if post { signin::signed_post(req, shared)? } else { signin::signed(req, shared)? };
         if s.row.locked {
@@ -42,7 +44,7 @@ fn files_of(req: &Request, shared: &Shared, post: bool) -> Result<(Paths, Fs), R
     };
     let home = principal.scoped(&shared.shell.core.paths);
     let fs = battalion_host::fs::open_for(&home).map_err(refuse)?;
-    Ok((home, fs))
+    Ok((home, fs, principal.uid.as_str().to_string()))
 }
 
 fn refuse(e: FsError) -> Reply {
@@ -51,7 +53,7 @@ fn refuse(e: FsError) -> Reply {
 
 /// `POST /v1/upload`.
 pub(crate) fn upload(stream: &mut TcpStream, req: &Request, shared: &Shared) -> Reply {
-    let (home, fs) = match files_of(req, shared, true) {
+    let (home, fs, uid) = match files_of(req, shared, true) {
         Ok(f) => f,
         Err(r) => return r,
     };
@@ -71,9 +73,9 @@ pub(crate) fn upload(stream: &mut TcpStream, req: &Request, shared: &Shared) -> 
     // The head's leftover bytes are the start of the body; the rest streams from the socket. Nothing is held in memory.
     let have = (req.rest.len() as u64).min(len) as usize;
     let mut body = std::io::Cursor::new(&req.rest[..have]).chain(&mut *stream);
-    match root_of(req, &home) {
+    match root_of(req, shared, &home, &uid) {
         Err(r) => return r,
-        Ok(Some(remote)) => return upload_remote(&fs, &remote, &path, &mut body, len, overwrite),
+        Ok(Some(remote)) => return upload_remote(&fs, remote.as_ref(), &path, &mut body, len, overwrite),
         Ok(None) => {}
     }
     match fs.write_stream(&path, &mut body, len, overwrite) {
@@ -84,13 +86,13 @@ pub(crate) fn upload(stream: &mut TcpStream, req: &Request, shared: &Shared) -> 
 
 /// `GET /v1/files/<path>`: the file as an attachment, or a folder's entries.
 pub(crate) fn download(req: &Request, shared: &Shared) -> Reply {
-    let (home, fs) = match files_of(req, shared, false) {
+    let (home, fs, uid) = match files_of(req, shared, false) {
         Ok(f) => f,
         Err(r) => return r,
     };
     let Some(path) = percent_decode(req.path.strip_prefix("/v1/files").unwrap_or("")) else { return Reply::error("bad_request", "the path does not decode") };
     let rel = path.trim_matches('/');
-    match root_of(req, &home) {
+    match root_of(req, shared, &home, &uid) {
         Err(r) => return r,
         Ok(Some(remote)) => return download_remote(req, &fs, remote, rel),
         Ok(None) => {}
@@ -111,17 +113,26 @@ pub(crate) fn download(req: &Request, shared: &Shared) -> Reply {
     }
 }
 
-/// The remote root `?root=` names; `None` for the local root (missing or `local`).
-fn root_of(req: &Request, home: &Paths) -> Result<Option<Remote>, Reply> {
+/// A root other than the local one, as the routes use it.
+type OtherRoot = Box<dyn End + Send>;
+
+/// The remote (or PAIR-3: peer) root `?root=` names; `None` for the local root (missing or `local`). Only person `uid`'s own
+/// paired computers are roots here.
+fn root_of(req: &Request, shared: &Shared, home: &Paths, uid: &str) -> Result<Option<OtherRoot>, Reply> {
     let Some(id) = req.query("root").and_then(percent_decode).filter(|r| r != battalion_host::roots::LOCAL) else { return Ok(None) };
-    let roots = Roots::load(home);
+    let core = &shared.shell.core;
+    let roots = Roots::load(home).with_peers(&core.peers, &core.peer_links, uid);
     match roots.target(&json!({"root": id})) {
-        Ok(Target::Remote(_)) => {}
         Ok(Target::Local) => return Ok(None),
+        Ok(_) => {}
         Err(e) => return Err(refuse_root(e)),
     }
-    // `Remote` is not `Clone`: take the one the id names out of the loaded set.
-    Ok(roots.remotes.into_iter().find(|r| r.id == id))
+    // A root is not `Clone`: take the one the id names out of the loaded set.
+    let Roots { remotes, peers, .. } = roots;
+    if let Some(r) = remotes.into_iter().find(|r| r.id == id) {
+        return Ok(Some(Box::new(r)));
+    }
+    Ok(peers.into_iter().find(|p| p.id == id).map(|p| Box::new(p) as OtherRoot))
 }
 
 fn refuse_root(e: RootError) -> Reply {
@@ -138,7 +149,7 @@ fn b64() -> base64::engine::GeneralPurpose {
 }
 
 /// `POST /v1/upload?root=<remote>`: chunks into a temp name beside the target, then renamed in.
-fn upload_remote(fs: &Fs, remote: &Remote, path: &str, body: &mut dyn Read, len: u64, overwrite: bool) -> Reply {
+fn upload_remote(fs: &Fs, remote: &dyn End, path: &str, body: &mut dyn Read, len: u64, overwrite: bool) -> Reply {
     let max = fs.settings.max_upload_mb.saturating_mul(BYTES_PER_MB);
     if len > max {
         return Reply::error("too_large", format!("more than {} MB (fs.maxUploadMb)", fs.settings.max_upload_mb));
@@ -174,7 +185,7 @@ fn upload_remote(fs: &Fs, remote: &Remote, path: &str, body: &mut dyn Read, len:
 }
 
 /// A remote file as an attachment (read in chunks while it is sent), or a remote folder's entries.
-fn download_remote(req: &Request, fs: &Fs, remote: Remote, rel: &str) -> Reply {
+fn download_remote(req: &Request, fs: &Fs, remote: OtherRoot, rel: &str) -> Reply {
     let stat = match remote.call("os_fs_stat", &json!({"path": rel})) {
         Ok(v) => v,
         Err(e) => return refuse_root(e),
@@ -200,7 +211,7 @@ fn download_remote(req: &Request, fs: &Fs, remote: Remote, rel: &str) -> Reply {
 
 /// Reads a remote file through `os_fs_read` one chunk at a time.
 struct RemoteReader {
-    remote: Remote,
+    remote: OtherRoot,
     path: String,
     offset: u64,
     size: u64,

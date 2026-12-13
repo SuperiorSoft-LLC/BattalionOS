@@ -51,7 +51,7 @@ fn remote_roots(url: &str, token: &str) -> (tempfile::TempDir, Roots) {
 fn on<'a>(roots: &'a Roots, root: &str) -> &'a battalion_host::roots::Remote {
     match roots.target(&json!({"root": root})).unwrap() {
         Target::Remote(r) => r,
-        Target::Local => panic!("local"),
+        _ => panic!("not a remote root"),
     }
 }
 
