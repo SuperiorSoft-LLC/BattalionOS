@@ -563,8 +563,9 @@ pub(crate) fn run_call(shared: &Shared, ctx: &ShellCtx, site: &crate::apps::Site
             crate::apps::page(shared, ctx, site, &args)
         } else if cmd == "os_open_app_window" {
             crate::apps::open(shared, ctx, &args)
-        } else if cmd == "os_app_status" {
-            // SRV-WORKER-1: the process part's loopback url becomes the proxied url on the app's own page origin.
+        } else if cmd == "os_app_status" || cmd == "os_start_app" {
+            // SRV-WORKER-1: the process part's loopback url (both answer an app status) becomes the proxied url on the app's own
+            // page origin.
             shared.shell.call(ctx, cmd, args).map(|v| crate::procproxy::status(shared, ctx, site, session, v))
         } else if cmd == "os_lock" {
             lock_session(shared, session)

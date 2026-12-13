@@ -177,6 +177,7 @@ fn a_process_part_runs_under_bos_server_and_its_page_reaches_it_through_its_own_
     // Fix 1: the worker is the bos-server program; the process part becomes ready.
     let st = call(addr, &owner, "os_start_app", json!({"id": "demo"}));
     assert_eq!(st.status, 200, "{}", st.raw);
+    assert!(st.body["value"]["url"].as_str().is_some_and(|u| u.contains("/_bos/proc/")), "{}", st.raw);
     let s = call(addr, &owner, "os_app_status", json!({"id": "demo"}));
     assert_eq!(s.status, 200, "{}", s.raw);
     assert_eq!(s.body["value"]["state"], "running", "{}", s.raw);
