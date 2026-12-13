@@ -40,12 +40,6 @@ pub const DESKTOP_ONLY: &[(&str, &str)] = &[
 pub const NOT_ON_MOBILE: &[(&str, &str)] = &[
     // The desktop's own window (W).
     ("os_main_inset", "measures the native OS window against its monitor's work area; a phone's one window has none"),
-    // Feature `localRepos`: a folder of this machine as an app source (a phone has no such folders).
-    ("os_local_repos", "feature localRepos, absent on a phone"),
-    ("os_local_repo_add", "feature localRepos, absent on a phone"),
-    ("os_local_repo_rename", "feature localRepos, absent on a phone"),
-    ("os_local_repo_remove", "feature localRepos, absent on a phone"),
-    ("os_local_repo_link", "feature localRepos, absent on a phone (and a phone has no general folder pick)"),
     // "My apps" served to paired phones: a role (the PC side). The phone is the client side (os_pc_sources, os_pc_pair ...).
     ("os_pc_repo_status", "the PC side of pairing (pcRepo role); a phone is the client side"),
     ("os_pc_repo_set", "the PC side of pairing (pcRepo role); a phone is the client side"),

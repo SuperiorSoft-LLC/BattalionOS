@@ -132,12 +132,14 @@ fn os_platform_is_the_hosts_answer_for_every_client() {
     assert_eq!(desktop["platform"], std::env::consts::OS);
     assert_eq!(features(&desktop), DESKTOP_FEATURES);
 
-    // A phone: no terminal, tray or local repos (before UNIFY-2 the client advertised the desktop's list on Android).
+    // A phone: no terminal or tray (before UNIFY-2 the client advertised the desktop's list on Android). LOCALREPO-PHONE-1: local
+    // repos are on the phone too (kept in its own Files), the same as on the desktop.
     let phone = shell_with(&paths, Box::new(Kind(HostKind::Mobile))).call(&main, "os_platform", Value::Null).unwrap();
     assert_eq!(features(&phone), MOBILE_FEATURES);
-    for absent in ["terminal", "localRepos", "tray"] {
+    for absent in ["terminal", "tray"] {
         assert!(!features(&phone).iter().any(|f| f == absent), "a phone answers {absent}: {phone}");
     }
+    assert!(features(&phone).iter().any(|f| f == "localRepos"), "{phone}");
 
     // groupWindows follows os.json; the login window may ask (the session may be locked then); an unknown label may not.
     std::fs::write(paths.os_json(), r#"{"taskbar":{"groupWindows":false}}"#).unwrap();

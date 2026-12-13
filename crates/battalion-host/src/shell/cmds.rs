@@ -212,11 +212,21 @@ fn os_open_with_defaults(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     Ok(api.core.openwith("openwith.defaults", json!({}))?)
 }
 
-fn os_fs_info(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+fn os_fs_info(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_fs_info")?;
     let paths = user_paths(api, ctx);
-    let fs = crate::fs::open_for(&paths).map_err(|e| format!("{e} [{}]", e.code()))?;
-    Ok(json!({"root": crate::fs::display(fs.root())}))
+    let err = |e: crate::fs::FsError| format!("{e} [{}]", e.code());
+    let fs = crate::fs::open_for(&paths).map_err(err)?;
+    let mut out = json!({"root": crate::fs::display(fs.root())});
+    // LOCALREPO-PHONE-1: with `path`, one page of that folder of the caller's own Files (the shell's in-app picker on a host
+    // with no folder dialog of its own: a phone). The Files rules check it (a path out of the root is refused).
+    let (path, cursor): (Option<String>, Option<String>) = (arg(a, "path")?, arg(a, "cursor")?);
+    if let Some(path) = path {
+        let page = fs.list(&path, cursor.as_deref(), None).map_err(err)?;
+        out["entries"] = page.get("entries").cloned().unwrap_or_else(|| json!([]));
+        out["cursor"] = page.get("cursor").cloned().unwrap_or(Value::Null);
+    }
+    Ok(out)
 }
 
 fn os_frame_store(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
@@ -1691,9 +1701,15 @@ fn caller_path(api: &ShellApi, ctx: &ShellCtx, path: String) -> Result<(String, 
     if ctx.transport == crate::Transport::Local {
         return Ok((path.clone(), path));
     }
+    let real = files_path(api, ctx, &path)?;
+    Ok((real, path))
+}
+
+/// `path` in the caller's own Files, resolved and checked by the Files rules (one that leaves the root is refused): the real path.
+fn files_path(api: &ShellApi, ctx: &ShellCtx, path: &str) -> Result<String, String> {
     let fs = crate::fs::open_for(&user_paths(api, ctx)).map_err(|e| format!("{e} [{}]", e.code()))?;
-    let real = fs.resolve(&path).map_err(|e| format!("{e} [{}]", e.code()))?;
-    Ok((real.to_string_lossy().into_owned(), path))
+    let real = fs.resolve(path).map_err(|e| format!("{e} [{}]", e.code()))?;
+    Ok(real.to_string_lossy().into_owned())
 }
 
 /// The body of an install from a folder once the caller's path is checked ([`caller_path`]): a confirm gives back the path the
@@ -1737,7 +1753,12 @@ fn os_install_from_folder(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
 fn os_local_repo_link(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
     authorize_shell(&ctx.label, "os_local_repo_link")?;
     authorize_os(&ctx.label, &ctx.principal, "os_local_repo_link")?;
-    let (name, path): (String, Option<String>) = (arg(a, "name")?, arg(a, "path")?);
+    let (name, path, in_files): (String, Option<String>, Option<bool>) = (arg(a, "name")?, arg(a, "path")?, arg(a, "inFiles")?);
+    // LOCALREPO-PHONE-1: `inFiles`: `path` is a folder of the caller's own Files (the in-app picker's answer on a phone), resolved
+    // and checked by the Files rules like a path over the network.
+    if let (Some(path), Some(true)) = (path.as_ref(), in_files) {
+        return Ok(api.local_repo_link(name, files_path(api, ctx, path)?)?);
+    }
     let what = super::Pick::Folder { title: "Choose a local repo folder (with catalog.json)".into() };
     let Some((real, _)) = shell_path(api, ctx, path, what)? else { return Ok(json!({"cancelled": true})) };
     Ok(api.local_repo_link(name, real)?)

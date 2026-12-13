@@ -35,6 +35,7 @@ export function FilePicker({ api, kind, title, done }: { api: FilesApi; kind: Pi
   }, [folder, load]);
 
   const upload = (file: File) => {
+    if (!api.upload) return;
     setBusy(true);
     api.upload(joinPath(folder, file.name), file).then(
       () => {
@@ -53,8 +54,8 @@ export function FilePicker({ api, kind, title, done }: { api: FilesApi; kind: Pi
   return (
     <AppDialog open onOpenChange={(o) => !o && !busy && done(null)} title={title} description={folder ? `In ${folder}` : "In your Files"} footer={
       <>
-        <input ref={input} type="file" hidden data-upload-input onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
-        <Button variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload className="size-4" /> Upload</Button>
+        {api.upload && <input ref={input} type="file" hidden data-upload-input onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />}
+        {api.upload && <Button variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload className="size-4" /> Upload</Button>}
         <Button variant="ghost" onClick={() => done(null)}>Cancel</Button>
         {kind === "folder" && <Button disabled={busy} onClick={() => done(folder)} data-pick-here>Choose this folder</Button>}
       </>

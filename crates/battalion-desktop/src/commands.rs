@@ -292,8 +292,8 @@ pub async fn os_frame_open_file_take(window: WebviewWindow, host: State<'_, Host
 
 /// FS-API-1: the OS root folder for the OS settings (`{root}`: its real path, created when missing). Main only.
 #[tauri::command]
-pub async fn os_fs_info(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
-    shell_call(&window, &host, "os_fs_info", json!({})).await
+pub async fn os_fs_info(window: WebviewWindow, host: State<'_, Host>, path: Option<String>, cursor: Option<String>) -> R<Value> {
+    shell_call(&window, &host, "os_fs_info", json!({"path": path, "cursor": cursor})).await
 }
 
 /// APP-API-1: a store call of an app's page in a frame (`os_store_get`, `os_store_set`, `os_store_delete`, `os_store_list`). The store
@@ -1597,8 +1597,8 @@ pub async fn os_install_from_folder(window: WebviewWindow, host: State<'_, Host>
 
 /// Add a folder kept elsewhere (a local checkout with catalog.json) as a local repo: `path`, else the host's folder picker.
 #[tauri::command]
-pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, name: String, path: Option<String>) -> R<Value> {
-    shell_call(&window, &host, "os_local_repo_link", json!({"name": name, "path": path})).await
+pub async fn os_local_repo_link(window: WebviewWindow, host: State<'_, Host>, name: String, path: Option<String>, in_files: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_local_repo_link", json!({"name": name, "path": path, "inFiles": in_files})).await
 }
 
 // ---- PCREPO-4: "Your PC", the phone's paired PC as an Armory source ---------------------------------------------------------------

@@ -193,7 +193,8 @@ MSI step only and keep a second state machine. Option A (our state machine plus 
 | Notices | `os_frame_notify`, `os_take_os_notices` | **yes** after 1.1 (`os_frame_notify` loses its `cfg`) |
 | Auto-update of apps | `os_auto_update_get/set` | **yes** |
 | PC repo (the PC serves phones) | `os_pc_repo_*` (12) | **role, not platform.** Off on the phone by the `pcRepo` feature (the phone is the client side, `os_pc_sources` and so on) |
-| Local repos, Path, terminal | `os_local_repo_*` (6), `os_path_get/set_folders`, `os_path_outside_terminals`, `os_terminal_open`, `os_term_*` | **no:** feature `localRepos`, `terminal` absent on mobile |
+| Local repos | `os_local_repos`, `os_local_repo_*` | **yes** (LOCALREPO-PHONE-1): a phone keeps a local repo in its own Files; "Add folder..." opens the in-app Files picker (`os_fs_info {path}`, `os_local_repo_link {inFiles}`) |
+| Path, terminal | `os_path_get/set_folders`, `os_path_outside_terminals`, `os_terminal_open`, `os_term_*` | **no:** feature `terminal` absent on mobile |
 | Desktop-only W | `os_main_inset`, `os_notice_click`, `os_update_set_channel` | `os_update_set_channel` **yes** after 2.2; the other two W, no |
 
 The phone also registers `os_update_abort` (desktop has none: it joins the shared state machine, 2.2).

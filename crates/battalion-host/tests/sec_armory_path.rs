@@ -2,6 +2,7 @@
 //! SEC-ARMORY-PATH (found by UNIFY-4): over the network `os_armory_install_from_folder` takes a path in the caller's own Files
 //! only, by the same rule as `os_install_from_folder`, checked before the Armory reads anything; on this device a path is the
 //! device's own, as before. And `os_guest_set` is refused on a phone (Q2: no guest sign-in on one person's device).
+//! LOCALREPO-PHONE-1: a phone links a local repo from its own Files (`inFiles`), checked by the same Files rules.
 
 mod common;
 
@@ -261,4 +262,47 @@ fn remote_source_is_only_a_configured_source_never_read_and_desktop_local_is_unc
         assert!(line.contains(&format!("lists '{ARMORY}'")) || line.contains("is not a local repo"), "{line}");
     }
     assert_eq!(over_net, on_desk, "a configured source answers the same over the network as on the desktop");
+}
+
+/// LOCALREPO-PHONE-1: a phone links a local repo kept in its own Files. Its in-app picker lists the person's Files through
+/// `os_fs_info {path}` and sends the folder as a Files path (`inFiles`), checked by the Files rules like a path over the network:
+/// a path out of the root is refused before anything is read; one inside is linked and listed.
+#[test]
+fn a_phone_links_a_local_repo_from_its_own_files_and_the_files_rules_check_the_path() {
+    let t = common::TestDir::new("bos-localrepo-phone-1");
+    let paths = home(&t);
+    let os = DeviceKey::generate().unwrap();
+    let phone = shell(&t, &paths, &os, Box::new(Kind(HostKind::Mobile)));
+    let local = ShellCtx { principal: Principal::owner(), label: access::MAIN.into(), transport: Transport::Local };
+    let files = paths.root().parent().unwrap().join("owner-files");
+    std::fs::create_dir_all(files.join("Dev/my-repo")).unwrap();
+    std::fs::write(files.join("Dev/my-repo/catalog.json"), r#"{"catalog":1,"apps":[]}"#).unwrap();
+    let outside = t.path().join("outside-repo");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("catalog.json"), "{}").unwrap();
+
+    // The picker's listing: the folder of the person's Files, never past its root.
+    let info = phone.call(&local, "os_fs_info", json!({"path": "Dev"})).unwrap();
+    assert!(info["root"].is_string(), "{info}");
+    assert!(info["entries"].as_array().unwrap().iter().any(|e| e["name"] == "my-repo" && e["kind"] == "dir"), "{info}");
+    assert!(phone.call(&local, "os_fs_info", json!({"path": "../.."})).is_err());
+    assert!(phone.call(&local, "os_fs_info", json!({})).unwrap().get("entries").is_none(), "no path: the root only, as before");
+
+    // A Files path that leaves the root is refused by the Files rules, before the Armory reads the folder.
+    let link = |name: &str, path: &str| phone.call(&local, "os_local_repo_link", json!({"name": name, "path": path, "inFiles": true}));
+    for bad in ["../outside-repo", "..", outside.to_string_lossy().as_ref()] {
+        let e = link("bad", bad).expect_err(bad);
+        assert!(!e.message.contains("catalog"), "{bad}: refused by the Files rules, not read: {e:?}");
+    }
+    // Inside the Files: linked and listed, like a folder picked on the desktop.
+    let r = link("Phone", "Dev/my-repo").unwrap();
+    assert_eq!(r["linked"], true, "{r}");
+    let repos = phone.call(&local, "os_local_repos", json!({})).unwrap();
+    assert!(repos["repos"].as_array().unwrap().iter().any(|r| r["name"] == "Phone"), "{repos}");
+    // No path on a phone: the host has no folder dialog, so the client picks (the shell then opens its in-app picker).
+    let e = phone.call(&local, "os_local_repo_link", json!({"name": "Other"})).unwrap_err();
+    assert!(e.message.contains("client_picks") || e.message.contains("not_available"), "{e:?}");
+    // Remove works the same on the phone: the link goes, the folder stays.
+    phone.call(&local, "os_local_repo_remove", json!({"name": "Phone"})).unwrap();
+    assert!(files.join("Dev/my-repo/catalog.json").is_file());
 }

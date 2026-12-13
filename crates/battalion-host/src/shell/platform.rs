@@ -27,9 +27,10 @@ pub enum HostKind {
 pub const DESKTOP_FEATURES: &[&str] = &["osUpdate", "tray", "openWith", "localRepos", "pcLink", "nativeDialogs", "nativeWindows", "terminal", "osLock"];
 #[cfg(not(windows))]
 pub const DESKTOP_FEATURES: &[&str] = &["osUpdate", "tray", "openWith", "localRepos", "pcLink", "nativeDialogs", "nativeWindows", "terminal"];
-/// A phone: its own OS update (the APK feed), open-with, and pairing with a PC. No tray, terminal, local repos, native dialogs
-/// (the pickers refuse there today) or native windows (one window).
-pub const MOBILE_FEATURES: &[&str] = &["osUpdate", "openWith", "pcLink"];
+/// A phone: its own OS update (the APK feed), open-with, pairing with a PC and local repos (LOCALREPO-PHONE-1: a folder in the
+/// phone's own Files, picked with the OS's in-app Files picker). No tray, terminal, native dialogs (the pickers refuse there
+/// today) or native windows (one window).
+pub const MOBILE_FEATURES: &[&str] = &["osUpdate", "openWith", "localRepos", "pcLink"];
 /// A server refuses every one of them (`docs/web-version.md` 1.2): the browser has its own picker and downloads.
 pub const SERVER_FEATURES: &[&str] = &[];
 
@@ -70,10 +71,12 @@ mod tests {
     #[test]
     fn each_kind_answers_its_own_features() {
         assert!(DESKTOP_FEATURES.contains(&"terminal") && DESKTOP_FEATURES.contains(&"tray") && DESKTOP_FEATURES.contains(&"localRepos"));
-        for absent in ["terminal", "localRepos", "tray", "nativeWindows", "nativeDialogs"] {
+        for absent in ["terminal", "tray", "nativeWindows", "nativeDialogs"] {
             assert!(!MOBILE_FEATURES.contains(&absent), "a phone must not advertise {absent}");
         }
         assert!(MOBILE_FEATURES.iter().all(|f| DESKTOP_FEATURES.contains(f)), "a phone feature the desktop lacks is a new feature name");
+        // LOCALREPO-PHONE-1: local repos behave the same on every platform (a phone keeps them in its own Files).
+        assert!(MOBILE_FEATURES.contains(&"localRepos"));
         assert!(SERVER_FEATURES.is_empty());
         // WEB-FIX-10: only a Windows desktop watches the OS session lock; a server or a phone never says it does.
         assert_eq!(DESKTOP_FEATURES.contains(&"osLock"), cfg!(windows));

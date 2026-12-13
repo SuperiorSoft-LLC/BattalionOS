@@ -216,7 +216,7 @@ export interface Os {
   /** BOS-25: the native calls for the app of a frame (`os_frame_*`); the host checks the manifest permission. */
   framePickFolder(id: string, title?: string): Promise<string | null>;
   framePickFile(id: string, title?: string): Promise<string | null>;
-  /** WEB-6: a browser host's files (list, upload, download URL); present only there. The in-app picker is drawn over it. */
+  /** WEB-6: the person's Files for the in-app picker drawn over it: a browser's over HTTP (list, upload, download URL); LOCALREPO-PHONE-1: on a device host listed through os_fs_info (no upload). */
   webFiles?: import("./webFiles").FilesApi;
   frameOpenExternal(id: string, url: string): Promise<void>;
   frameLoginOpen(id: string, url: string): Promise<void>;
@@ -393,6 +393,33 @@ const tauri = (): Tauri => {
 };
 const call = <T,>(cmd: string, args?: Record<string, unknown>) => tauri().core.invoke(cmd, args) as Promise<T>;
 
+/** A host with no folder dialog of its own: a phone answers `[not_available]`, a server `[client_picks]` (UNIFY-4). */
+const NO_HOST_PICKER = /\[(not_available|client_picks)\]/;
+const noHostPicker = (e: unknown): boolean =>
+  ["not_available", "client_picks"].includes(String((e as { code?: unknown } | null)?.code ?? "")) || NO_HOST_PICKER.test(e instanceof Error ? e.message : String(e));
+
+/**
+ * ARMORY-LOCAL-2 "Add folder...": list a folder holding catalog.json as a local repo. No `path`: the host's folder dialog; a host
+ * without one (LOCALREPO-PHONE-1: a phone, a browser) gets the OS's in-app picker over the person's own Files, and the folder chosen
+ * there is sent as a Files path (`inFiles`), checked by the host's Files rules. Cancelling either picker does nothing.
+ */
+export async function linkLocalRepo(
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>,
+  picker: import("./webFiles").PickerHost,
+  name: string,
+  path?: string,
+): Promise<void> {
+  try {
+    await invoke("os_local_repo_link", { name, path });
+    return;
+  } catch (e) {
+    if (path !== undefined || !noHostPicker(e)) throw e;
+  }
+  const inFiles = await picker.request("folder", "Choose a local repo folder (with catalog.json)");
+  if (inFiles === null) return;
+  await invoke("os_local_repo_link", { name, path: inFiles, inFiles: true });
+}
+
 type TauriWindow = { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; startDragging(): Promise<void>; startResizeDragging(d: string): Promise<void>; isMaximized(): Promise<boolean>; onResized(cb: () => void): Promise<() => void> };
 const win = (): TauriWindow => {
   const w = tauri().window;
@@ -461,7 +488,7 @@ export const hostOs: Os = {
   addLocalRepo: async (name) => void (await call("os_local_repo_add", { name })),
   renameLocalRepo: async (name, newName) => void (await call("os_local_repo_rename", { name, newName })),
   removeLocalRepo: async (name) => void (await call("os_local_repo_remove", { name })),
-  linkLocalRepo: async (name, path) => void (await call("os_local_repo_link", { name, path })),
+  linkLocalRepo: (name, path) => linkLocalRepo(call, pickerHost, name, path),
   installFromFolder: (req) => call<FolderResult>("os_install_from_folder", { ...req }),
   pcSources: () => call<PcSourcesInfo>("os_pc_sources"),
   pcPairCheck: (payload) => call<{ name: string; endpoints: string[] }>("os_pc_pair_check", { payload }),
@@ -590,6 +617,15 @@ export const hostOs: Os = {
     return () => void sub.then((off) => off());
   },
   fsInfo: () => call("os_fs_info"),
+  // LOCALREPO-PHONE-1: the person's own Files for the in-app picker (FilePicker) on a host with no folder dialog of its own (a
+  // phone): listed by the shell through os_fs_info. No upload here (the files are already on this device). The browser's own
+  // replaces it (createWebOs: over HTTP, with upload).
+  webFiles: {
+    list: async (folder, cursor) => {
+      const r = await call<{ entries?: import("./webFiles").FileEntry[]; cursor?: string | null }>("os_fs_info", { path: folder, ...(cursor ? { cursor } : {}) });
+      return { entries: r.entries ?? [], cursor: r.cursor ?? null };
+    },
+  },
   frameOpenWith: (id, args) => call("os_frame_open_with", { id, args }),
   openWithPick: (path, appId, always) => call("os_open_with_pick", { path, appId, always }),
   openWithDefaults: (clear) => call("os_open_with_defaults", clear ? { clear } : {}),

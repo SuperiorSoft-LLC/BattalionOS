@@ -21,11 +21,6 @@ macro_rules! bos_handlers {
         $crate::__bos_handlers!(
             // Desktop only: NOT_ON_MOBILE (shell_lists.rs), each with its reason.
             $crate::commands::os_main_inset,
-            $crate::commands::os_local_repos,
-            $crate::commands::os_local_repo_add,
-            $crate::commands::os_local_repo_rename,
-            $crate::commands::os_local_repo_remove,
-            $crate::commands::os_local_repo_link,
             $crate::commands::os_pc_repo_status,
             $crate::commands::os_pc_repo_set,
             $crate::commands::os_pc_repo_pair,
@@ -71,6 +66,12 @@ macro_rules! __bos_handlers {
                 $crate::commands::os_notice_click,
                 $crate::commands::os_show_desktop,
                 $crate::commands::os_catalog,
+                // LOCALREPO-PHONE-1: local repos on the phone too (a folder in the phone's Files; Add folder... picks there).
+                $crate::commands::os_local_repos,
+                $crate::commands::os_local_repo_add,
+                $crate::commands::os_local_repo_rename,
+                $crate::commands::os_local_repo_remove,
+                $crate::commands::os_local_repo_link,
                 $crate::commands::os_install_from_folder,
                 $crate::commands::os_pc_collection_requests,
                 $crate::commands::os_pc_collection_answer,

@@ -16,10 +16,10 @@ export interface FileEntry {
 export interface FilesApi {
   /** One page of a folder's entries (`""` is the root). */
   list(folder: string, cursor?: string | null): Promise<{ entries: FileEntry[]; cursor: string | null }>;
-  /** Send `data` to `path` in the person's Files. */
-  upload(path: string, data: Blob, overwrite?: boolean): Promise<void>;
+  /** Send `data` to `path` in the person's Files. Absent on a host whose Files are on this device (a phone): no Upload button. */
+  upload?(path: string, data: Blob, overwrite?: boolean): Promise<void>;
   /** The URL that downloads `path` (an attachment). */
-  downloadUrl(path: string): string;
+  downloadUrl?(path: string): string;
 }
 
 /** `a/b` -> `a/b/c`; the root is `""`. */
@@ -52,7 +52,7 @@ async function read<T>(r: Response): Promise<T> {
   return j.value as T;
 }
 
-export function createFilesApi(env: FilesEnv): FilesApi {
+export function createFilesApi(env: FilesEnv): Required<FilesApi> {
   const f = env.fetch ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
   return {
     async list(folder, cursor) {
