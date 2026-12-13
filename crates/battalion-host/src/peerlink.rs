@@ -207,6 +207,23 @@ impl Links {
         lock(&self.table).get(id).and_then(|e| e.remote_write)
     }
 
+    /// PAIR-QA: a hello said whether this side may change the other computer's Files. When that changed on a live link (the
+    /// other side turned "Allow changes" off or on), the status hook is told again with the same status, so the apps that
+    /// listed roots read them again and show the root read-only (or writable) at once.
+    fn set_remote_write(&self, id: &str, write: bool) {
+        let (before, status) = {
+            let mut t = lock(&self.table);
+            let e = t.entry(id.to_string()).or_default();
+            (e.remote_write.replace(write), e.status.unwrap_or(Status::Offline))
+        };
+        if before.is_some_and(|b| b != write) {
+            let hook = lock(&self.on_status).clone();
+            if let Some(h) = hook {
+                h(id, status);
+            }
+        }
+    }
+
     /// PAIR-3: send pairing `id`'s other computer a new hello (this side's grant for it changed). No socket: nothing to do; the
     /// next socket starts with one.
     pub fn send_hello(&self, id: &str, own_name: &str, write: bool) {
@@ -482,7 +499,7 @@ fn run(api: &Weak<ShellApi>, links: &Arc<Links>, id: &str, mut ws: Ws, accepted:
                 }
                 if let Some(h) = v.get("hello") {
                     if let Some(w) = h.get("files").and_then(|f| f.get("write")).and_then(Value::as_bool) {
-                        lock(&links.table).entry(id.to_string()).or_default().remote_write = Some(w);
+                        links.set_remote_write(id, w);
                     }
                     continue;
                 }

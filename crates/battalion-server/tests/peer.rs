@@ -535,9 +535,14 @@ fn with_changes_off_on_the_far_side_writes_are_refused_and_the_root_is_not_writa
     let (l, d, id) = (&p.listener, &p.dialer, p.id.as_str());
     install_files_app(d);
     std::fs::write(files_of(l).join("keep.txt"), "x").unwrap();
+    // PAIR-QA: Files listed the roots (so it hears their events) while changes were on.
+    let heard = fs_events(d);
+    assert_eq!(root_entry(d, id).unwrap()["writable"], true);
     call(l, "os_peer_set", json!({"id": id, "grants": {"files": {"on": true, "write": false}}})).unwrap();
     // The far side's new hello reaches the PC at once: its root is shown read-only.
     assert!(until(Duration::from_secs(5), || root_entry(d, id).unwrap()["writable"] == false), "{:?}", root_entry(d, id));
+    // PAIR-QA: and the app that listed roots is told (the same status, online), so it reads them again without a reopen.
+    assert!(until(Duration::from_secs(5), || heard.lock().unwrap().iter().any(|e| e["root"] == id && e["status"] == "online")), "{:?}", heard.lock().unwrap());
     for (cmd, args) in [("os_fs_write", json!({"root": id, "path": "x.txt", "data": "no"})), ("os_fs_mkdir", json!({"root": id, "path": "dir"})), ("os_fs_delete", json!({"root": id, "path": "keep.txt"}))] {
         let e = fs(d, cmd, args).unwrap_err();
         assert!(e.contains("[permission]"), "{cmd}: {e}");
