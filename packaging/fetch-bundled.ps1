@@ -9,6 +9,9 @@
 #   path     CM-A7: an app kept IN this repository (`path`, no `repo`; none today: SVC-APP-1 moved Services to its own repo): built from this checkout (the OS's
 #            own commit), packed with templates/page-app/scripts/package.mjs and signed with the same key as `build`.
 #            pnpm 11, as the app repos build with (npx pnpm@11), whatever pnpm the OS build uses
+# RELEASE-0.2.21: an app entry may carry `"route": "build"` (or "release") to override -Route auto for that app. Files has
+# releases signed with the apps publisher key (STORE-1), not the OS key, so the OS builds its bundled copy from the pinned
+# `ref` and signs it with the OS key, as for an app with no release; installs then update from the catalog (apps key).
 # Every package is then checked against the OS public key (verify-minisig.mjs). An app that cannot be had, or does not
 # verify, stops the script with an error: a release never ships without one of its preinstalled apps.
 #
@@ -82,10 +85,16 @@ try {
         Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force $dir | Out-Null
         $how = $null
+        $r = $Route
+        if ($app.route) {
+            if ($app.route -notin @('release', 'build')) { throw "$($app.id): bundled-apps.json route '$($app.route)' is not release or build" }
+            if ($Route -ne 'auto' -and $Route -ne $app.route) { throw "$($app.id): -Route $Route conflicts with its bundled-apps.json route '$($app.route)'" }
+            $r = $app.route
+        }
         if ($app.path) { $how = Get-FromPath $app $dir }
-        elseif ($Route -ne 'build') { $how = Get-FromRelease $app $dir }
+        elseif ($r -ne 'build') { $how = Get-FromRelease $app $dir }
         if (-not $how) {
-            if ($Route -eq 'release') { throw "$($app.id): $($app.repo) has no release" }
+            if ($r -eq 'release') { throw "$($app.id): $($app.repo) has no release" }
             $how = Get-ByBuild $app $dir
         }
         $pkgs = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match "^$([regex]::Escape($app.id))-\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?-$plat\.bosapp$" })

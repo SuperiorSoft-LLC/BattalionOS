@@ -49,7 +49,8 @@ BOS-PREINSTALL-1: Files is preinstalled the same way. `bundled-apps.json` names 
 `fetch-bundled.ps1 -OutDir <folder>` gathers them: each from its repo's latest release (made by that repo's
 `release.yml`, signed in CI with the OS updater key), or, while a repo has no release, its public repo at the pinned
 commit built and signed with the key in `BOS_APP_SIGNING_KEY`. Each package is checked against the OS key
-(`verify-minisig.mjs`). A release run without `-Bundled`, or with one of those apps missing, fails; only a
+(`verify-minisig.mjs`). An entry with `"route": "build"` is always built at its `ref` and signed with the OS key, even
+when its repo has releases: Files (RELEASE-0.2.21), whose releases are signed with the apps publisher key since STORE-1. A release run without `-Bundled`, or with one of those apps missing, fails; only a
 `-TestBuild` may leave them out (with a warning). `os-desktop-release.yml` runs both steps. The apps update on
 their own afterwards, from their catalog entries (battalionOS-apps), with no OS release.
 

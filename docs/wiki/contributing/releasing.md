@@ -9,7 +9,9 @@ Workflow: `.github/workflows/os-desktop-release.yml`. Started by pushing an anno
 (the tag message becomes the release notes), or by hand with a version.
 
 1. Gathers the bundled apps (`packaging/fetch-bundled.ps1`): each from its own repo's latest release, verified against
-   the OS publisher key. A release without them fails.
+   the OS publisher key. A release without them fails. An app whose releases are signed with another key (Files: the
+   apps publisher key, STORE-1) carries `"route": "build"` in `packaging/bundled-apps.json`: the OS builds it at its pinned
+   `ref` and signs it with the OS key.
 2. Runs `packaging/release-suites.ps1`, which builds one MSI per suite with `packaging/release-os.ps1`, signs each with
    the updater (minisign) key, and writes `latest.json`.
 3. Publishes to the GitHub release `v<version>`, marked latest. The default suite's MSI is also published as
