@@ -34,6 +34,14 @@ pub struct LaunchSettings {
     pub update_wait_os_ms: u64,
     /// OS update helper: how long the new version has to start healthy before the update is rolled back.
     pub update_health_ms: u64,
+    /// APPS-COME-BACK-1: the apps that were running when the last run ended without its Exit (killed, crashed, rolled back by
+    /// the update helper) are started again at this start. false = only the apps an OS update stopped. Default: on, off on a
+    /// phone (the system ends the OS there all the time, and its apps are pages).
+    pub resume_after_kill: bool,
+    /// How many times the start tries to bring back each app that has to run again.
+    pub resume_tries: u32,
+    /// The wait between two of those tries.
+    pub resume_retry_ms: u64,
 }
 
 impl Default for LaunchSettings {
@@ -46,6 +54,9 @@ impl Default for LaunchSettings {
             healthy_after_ms: 10_000,
             update_wait_os_ms: 60_000,
             update_health_ms: 120_000,
+            resume_after_kill: cfg!(not(bos_mobile)),
+            resume_tries: 4,
+            resume_retry_ms: 5_000,
         }
     }
 }
@@ -83,7 +94,7 @@ pub struct BootPlan {
 }
 
 pub fn boot_json(paths: &Paths) -> std::path::PathBuf {
-    paths.root().join("boot.json")
+    paths.boot_json()
 }
 
 /// The record as it is now. An unreadable record reads as none (a torn file must never stop the OS from starting).

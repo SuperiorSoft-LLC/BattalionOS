@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { answer } from "../src/frames";
 import page from "../src/window.tsx?raw";
-import { chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE, type NativeEventsOs, type NativeOs } from "../src/nativeWindow";
+import { popInCall, chromeCall, forwardNativeEvents, identity, nativeBackend, NATIVE_FRAME_STYLE, type NativeEventsOs, type NativeOs } from "../src/nativeWindow";
 
 const me = { app: "demo-app", wid: "w-demo-app-3", title: "Chat", origin: "http://127.0.0.1:4100", src: "http://127.0.0.1:4100/session/e7" };
 
@@ -145,7 +145,7 @@ describe("native window host page", () => {
   });
 
   it("WINDOW-MODEL-2: the host page wires the shell's own host calls and events into the frame", () => {
-    expect(page).toContain("nativeBackend(me, (cmd, args) => tauri().core.invoke(cmd, args), hostOs)");
+    expect(page).toContain("nativeBackend(me, (cmd, args) => hostOs.invoke(cmd, args), hostOs)");
     expect(page).toContain("forwardNativeEvents(hostOs, entries, post)");
     // BOS-WINCHROME-1: the bar's buttons go through chromeCall (the OS's call), never the app's own os_win_* call.
     expect(page).toContain("chromeCall(me,");
@@ -158,6 +158,16 @@ describe("native window host page", () => {
     expect(NATIVE_FRAME_STYLE).not.toHaveProperty("flex");
     expect(page).toContain("style={NATIVE_FRAME_STYLE}");
     // Decorations are off: the page starts the native resize from the frame's edge strips.
-    expect(page).toMatch(/onResizeStart=\{\(edge\) => void tauri\(\)\.window\.getCurrentWindow\(\)\.startResizeDragging\(edge\)\}/);
+    expect(page).toMatch(/onResizeStart=\{\(edge\) => void hostOs\.currentWindow\(\)\.startResizeDragging\(edge\)\}/);
+  });
+
+  it("WIN-POPIN-1: the bar docks the window back into the OS: os_shell_win_pop_in for its own app and wid, with a button on the bar", async () => {
+    const calls: unknown[][] = [];
+    const invoke = async (cmd: string, args?: Record<string, unknown>) => (calls.push([cmd, args]), { wid: "w-demo-app-9", kind: "float" });
+    await popInCall(me, invoke);
+    expect(calls).toEqual([["os_shell_win_pop_in", { id: "demo-app", wid: "w-demo-app-3" }]]);
+    await expect(popInCall(me, async () => { throw new Error("refused"); })).rejects.toThrow("refused");
+    expect(page).toContain("Dock back into BattalionOS");
+    expect(page).toContain("popInCall(me");
   });
 });

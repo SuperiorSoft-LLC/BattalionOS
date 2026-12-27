@@ -132,7 +132,7 @@ pub fn os_env_remove(scrub: &[String]) -> Vec<String> {
 /// own job from before it reads its first line (it does nothing until the handshake below), with
 /// its stdin held by us.
 pub fn spawn_worker(spec: &WorkerSpec) -> io::Result<Worker> {
-    let nonce = random_token();
+    let nonce = random_token()?;
     let mut env = spec.env.clone();
     env.push((crate::worker::NONCE_ENV.to_string(), nonce.clone()));
     let Spawned { mut child, job } = spawn(&Spec {
@@ -178,7 +178,8 @@ pub fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// A helper command (taskkill, ps, kill) with no console window and no stdio.
+/// A helper command (taskkill) with no console window and no stdio.
+#[cfg(windows)]
 fn helper(program: &str) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -199,10 +200,13 @@ mod sys {
     extern "system" {
         pub fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
         pub fn GetProcessTimes(h: *mut c_void, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
+        pub fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
     }
     pub use crate::win32::{CloseHandle, OpenProcess};
     pub const QUERY_LIMITED: u32 = 0x1000;
     pub const STILL_ACTIVE: u32 = 259;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const WAIT_TIMEOUT: u32 = 258;
 }
 
 /// `None` when the process does not exist (or cannot be queried).
@@ -226,8 +230,39 @@ fn start_token(pid: u32) -> Option<String> {
     }
 }
 
-#[cfg(unix)]
+/// SRV-WORKER-1: on Linux the token is read from `/proc/<pid>/stat` (its state and start time in clock ticks since boot), so no
+/// `ps` is needed: the server image (Debian slim) has no procps, and every worker read as gone at once ("exited before it was
+/// ready", an empty log). `ps` stays the answer where there is no `/proc` (macOS).
+#[cfg(target_os = "linux")]
 fn start_token(pid: u32) -> Option<String> {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => proc_stat_token(&stat),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None, // gone
+        Err(_) => ps_start_token(pid),
+    }
+}
+
+/// The token of one `/proc/<pid>/stat` line: `None` for a zombie (or a line that is not one), else `proc:<starttime>`. The
+/// program name (field 2) is in parentheses and may hold spaces or `)`, so the fields are counted after its LAST `)`.
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_token(stat: &str) -> Option<String> {
+    let after = &stat[stat.rfind(')')? + 1..];
+    let mut f = after.split_whitespace();
+    let state = f.next()?; // field 3
+    if state.starts_with(['Z', 'X', 'x']) {
+        return None; // a zombie, or dead
+    }
+    let start = f.nth(18)?; // field 22: starttime
+    Some(format!("proc:{start}"))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn start_token(pid: u32) -> Option<String> {
+    ps_start_token(pid)
+}
+
+#[cfg(unix)]
+fn ps_start_token(pid: u32) -> Option<String> {
     let out = Command::new("ps").args(["-o", "stat=,lstart=", "-p", &pid.to_string()]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || text.is_empty() || text.starts_with('Z') {
@@ -265,9 +300,15 @@ pub fn kill_tree(id: &ProcId) {
     }
     #[cfg(unix)]
     {
-        // The process leads its own group (see `group`): signal the whole group.
-        let _ = helper("kill").args(["-KILL", "--", &format!("-{}", id.pid)]).status();
-        let _ = helper("kill").args(["-KILL", &id.pid.to_string()]).status();
+        // The process leads its own group (see `group`): signal the whole group, then the process. SRV-WORKER-1: the signal is
+        // sent by the OS itself (libc `kill`, as job.rs does), not by a `kill` program: the server image has none.
+        if let Ok(pid) = libc::pid_t::try_from(id.pid) {
+            // SAFETY: kill(2) with a pid we started and just confirmed is still that process; no memory is touched.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
     }
 }
 
@@ -367,18 +408,42 @@ pub fn tree_of_exe(rows: &[ProcRow], exe: &Path) -> Vec<u32> {
     }
 }
 
-/// Wait until the process is gone or `timeout` passed. True = gone.
+/// Waits up to `timeout` for the process to be gone: not running, and (Windows) done tearing down, so the files it held (its
+/// loaded libraries, its working folder) can be removed. `false` when the time passes first.
 pub fn wait_gone(id: &ProcId, timeout: Duration) -> bool {
     let end = Instant::now() + timeout;
     loop {
         if !is_alive(id) {
-            return true;
+            return torn_down(id, end.saturating_duration_since(Instant::now()));
         }
         if Instant::now() >= end {
             return false;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// FIX-ARMORY-FLAKE-1: Windows gives a process its exit code before it has let go of its images and handles; only the
+/// signalled process object says that is done. `true` when there is no such process (any more).
+#[cfg(windows)]
+fn torn_down(id: &ProcId, timeout: Duration) -> bool {
+    use sys::*;
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE | QUERY_LIMITED, 0, id.pid);
+        if h.is_null() {
+            return true;
+        }
+        let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        let reused = !id.start.is_empty() && GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0 && (((c.hi as u64) << 32) | c.lo as u64).to_string() != id.start;
+        let done = reused || WaitForSingleObject(h, timeout.as_millis().min(u32::MAX as u128 - 1) as u32) != WAIT_TIMEOUT;
+        CloseHandle(h);
+        done
+    }
+}
+
+#[cfg(unix)]
+fn torn_down(_id: &ProcId, _timeout: Duration) -> bool {
+    true
 }
 
 /// One loopback HTTP/1.1 call. Returns (status, body). `base` is the ready file's `url`.
@@ -471,6 +536,7 @@ mod tree_tests {
         ProcRow { pid, ppid, exe: exe.map(PathBuf::from) }
     }
 
+    #[cfg(windows)] // Windows paths and its case-insensitive file names
     #[test]
     fn the_tree_is_the_program_file_and_its_descendants_never_the_image_name() {
         let os = r"D:\Apps\BattalionOS\battalion-desktop.exe";
@@ -524,15 +590,66 @@ The app is already running with this data. End it, then press Retry.
     }
 }
 
-/// 32 hex characters from the OS-seeded hasher: a per-start secret for the stop call.
-pub fn random_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for i in 0..2u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i ^ std::process::id() as u64);
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        out.push_str(&format!("{:016x}", h.finish()));
+/// 32 hex characters (128 bits) from the OS random source: a per-start secret for the stop call and (SVC-APP-2) the app's
+/// credential at the OS capabilities. CRYPTO-HYGIENE-1 R3: fails
+/// closed. There is no fallback to a hasher seeded from the pid and the clock: no random source means no token.
+pub fn random_token() -> io::Result<String> {
+    random_token_from(|b| getrandom::getrandom(b).map_err(|e| io::Error::other(format!("no OS random source for a token: {e}"))))
+}
+
+fn random_token_from(fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<String> {
+    let mut b = [0u8; 16];
+    fill(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::{random_token, random_token_from};
+
+    /// CRYPTO-HYGIENE-1 R3: 128 random bits as hex, and no token at all when the random source fails (no pid/clock fallback).
+    #[test]
+    fn the_token_is_random_and_fails_closed() {
+        let (a, b) = (random_token().unwrap(), random_token().unwrap());
+        assert!(a.len() == 32 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a != b);
+        let failed = random_token_from(|_| Err(std::io::Error::other("no random source")));
+        assert!(failed.is_err());
+        assert_eq!(random_token_from(|b| { b.fill(0xab); Ok(()) }).unwrap(), "ab".repeat(16));
     }
-    out
+}
+
+#[cfg(all(test, windows))]
+mod wait_gone_tests {
+    use super::*;
+
+    /// FIX-ARMORY-FLAKE-1: once `wait_gone` says gone, the process has finished tearing down (its handle is signalled).
+    #[test]
+    fn a_gone_process_has_finished_exiting() {
+        for _ in 0..20 {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "pause"]).stdin(Stdio::piped()).stdout(Stdio::null());
+            let mut child = quiet(&mut c).spawn().unwrap();
+            let id = ProcId { pid: child.id(), start: start_token_of(child.id()).unwrap() };
+            child.kill().unwrap();
+            assert!(wait_gone(&id, Duration::from_secs(10)));
+            assert!(child.try_wait().unwrap().is_some());
+        }
+    }
+}
+
+#[cfg(test)]
+mod proc_stat_tests {
+    use super::proc_stat_token;
+
+    /// SRV-WORKER-1: the start time is field 22, counted after the program name's last `)`; a zombie has none.
+    #[test]
+    fn the_token_of_a_proc_stat_line() {
+        let line = "4242 (bos-server) S 1 4242 4242 0 -1 4194560 75 0 0 0 0 0 0 0 20 0 1 0 12118148 2695168 288";
+        assert_eq!(proc_stat_token(line).as_deref(), Some("proc:12118148"));
+        let odd = "7 (a b) c)) R 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 1";
+        assert_eq!(proc_stat_token(odd).as_deref(), Some("proc:99"));
+        assert_eq!(proc_stat_token("9 (x) Z 1 9 9 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0"), None);
+        assert_eq!(proc_stat_token("9 (x) S 1"), None);
+        assert_eq!(proc_stat_token("garbage"), None);
+    }
 }

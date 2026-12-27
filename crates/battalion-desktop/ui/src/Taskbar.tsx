@@ -2,7 +2,7 @@
 // The taskbar: Start on the left, one button per live app (running dot, badge when it failed). The Start menu lists the installed
 // apps, opens the Armory and exits BattalionOS. On a phone (AND-UI-1) the bar is the app switcher: it scrolls sideways, the buttons are
 // finger sized, and Start spans the screen's width.
-import { Boxes, LayoutGrid, Lock, Power, Settings, Wrench, X } from "lucide-react";
+import { Boxes, LayoutGrid, Lock, Monitor, Power, RefreshCw, Settings, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, Button, Separator } from "../kit";
 import { AppIcon } from "./AppIcon";
@@ -54,7 +54,7 @@ export function AppMenu({ app, background, phone, onEnd }: { app: string; backgr
   );
 }
 
-export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onRepair, onExit, start, onStart: setStart, phone = false, onSettings, onWin, onEnd, onLock, tray }: { /** CM-UI3: "Lock keystore now" in Start (only while the keystore is unlocked). */ onLock?: () => void; /** CM-UI3: the status area at the bar's right end (the keystore's lock indicator). */ tray?: ReactNode; onEnd?: (id: string) => void; onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; /** BOS-ARMORY-APP-1: "Repair Armory" (the desktop). */ onRepair?: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
+export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onArmory, onConnectPc, onCheckOs, onRepair, onExit, start, onStart: setStart, phone = false, onSettings, onWin, onEnd, onLock, tray, computers }: { /** SWITCH-1: the computer menu (this computer and the paired ones), shown in Start. */ computers?: ReactNode; /** CM-UI3: "Lock keystore now" in Start (only while the keystore is unlocked). */ onLock?: () => void; /** CM-UI3: the status area at the bar's right end (the keystore's lock indicator). */ tray?: ReactNode; onEnd?: (id: string) => void; onWin?: (id: string, wid: string, op: WinOp) => void; items: BarItem[]; installedIds: string[]; label: (id: string) => string; icon: (id: string) => string | null; onOpen: (id: string) => void; onTask: (id: string) => void; onArmory: () => void; /** BOS-ARMORY-APP-1: "Repair Armory" (the desktop). */ onRepair?: () => void; /** ARMORY-PC-1: "Connect to PC" (a phone): Armory > Your PC, in the Armory app when it serves it. */ onConnectPc?: () => void; /** PHONE-UPDATE-SAFE-1: "Check for OS updates" (the host's own check, never through the Armory app). */ onCheckOs?: () => void; onExit: () => void; start: boolean; onStart: (open: boolean) => void; phone?: boolean; onSettings?: () => void }) {
   const menu = useRef<HTMLDivElement>(null);
   // WM-3: the app whose window list is open (one at a time; Start closes it).
   const [list, setList] = useState<string | null>(null);
@@ -96,7 +96,7 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
       {menued && onEnd && !start && <AppMenu app={label(menued.id)} background={menued.background === true} phone={phone} onEnd={() => { setMenuFor(null); onEnd(menued.id); }} />}
       {listed && !start && !menued && <WindowList app={label(listed.id)} appIcon={icon(listed.id)} windows={listed.windows} phone={phone} onWin={(wid, op) => winOp(listed.id, wid, op)} />}
       {start && (
-        <div role="menu" aria-label="Start" className={`absolute z-20 flex flex-col gap-1 rounded-lg border bg-popover p-2 shadow-lg ${phone ? "inset-x-2 bottom-16 max-h-[70vh] overflow-y-auto" : "bottom-12 left-2 w-64"}`}>
+        <div role="menu" aria-label="Start" className={`absolute z-20 flex flex-col gap-1 overflow-y-auto rounded-lg border bg-popover p-2 shadow-lg *:shrink-0 ${phone ? "inset-x-2 bottom-16 max-h-[70vh]" : "bottom-12 left-2 max-h-[calc(100vh-4rem)] w-64"}`}>
           <Button variant="ghost" className="justify-start" role="menuitem" onClick={pick(onArmory)}>
             <Boxes /> Armory
           </Button>
@@ -105,6 +105,20 @@ export function Taskbar({ items, installedIds, label, icon, onOpen, onTask, onAr
               <Wrench /> Repair Armory
             </Button>
           )}
+          {/* APPS-LATEST-1 (owner 12-12: one Armory only): Start has ONE Armory entry on every platform. It opens the Armory app, or
+              the built-in panel when the app is missing or broken (armoryOpenTarget); the "missing" / "not working" notices also
+              open the built-in panel. No second Armory item while the app works. */}
+          {onConnectPc && (
+            <Button variant="ghost" className="justify-start" role="menuitem" onClick={pick(onConnectPc)} data-start-connect-pc>
+              <Monitor /> Connect to PC
+            </Button>
+          )}
+          {onCheckOs && (
+            <Button variant="ghost" className="justify-start text-muted-foreground" role="menuitem" onClick={pick(onCheckOs)} data-start-check-os>
+              <RefreshCw /> Check for OS updates
+            </Button>
+          )}
+          {computers}
           <Separator />
           <div className="px-2 pt-1 text-[11px] uppercase tracking-wide text-muted-foreground">Apps</div>
           {installedIds.length === 0 && <div className="px-2 py-1 text-xs text-muted-foreground">Nothing installed yet.</div>}

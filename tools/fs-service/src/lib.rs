@@ -73,7 +73,8 @@ impl Config {
     ///                          the compose file publishes it on 127.0.0.1 only)
     ///   FS_SERVICE_TOKEN_FILE  a file holding the token (preferred), or FS_SERVICE_TOKEN; at least 32 characters; required
     ///   FS_SERVICE_ORIGINS     comma list of browser origins allowed by CORS (default: none, so no browser page may call it)
-    ///   FS_SERVICE_SETTINGS    JSON of the `fs` settings of os.json (readMaxBytes, writeMaxBytes, listMax, watchMax, ...)
+    ///   FS_SERVICE_SETTINGS    JSON of the `fs` settings of os.json (readMaxBytes, writeMaxBytes, listMax, watchMax, ...);
+    ///                          `private`: folders to hide (default: none)
     ///   FS_SERVICE_MAX_CONNS   the most requests handled at once, open watch streams included (default 32)
     pub fn from_env() -> Result<Config, String> {
         let token = match (env("FS_SERVICE_TOKEN_FILE"), env("FS_SERVICE_TOKEN")) {
@@ -82,10 +83,7 @@ impl Config {
             (None, None) => return Err("no token: set FS_SERVICE_TOKEN_FILE (or FS_SERVICE_TOKEN); there is no anonymous access".into()),
         };
         check_token(&token)?;
-        let settings: Settings = match env("FS_SERVICE_SETTINGS") {
-            Some(j) => serde_json::from_str(&j).map_err(|e| format!("FS_SERVICE_SETTINGS is not valid: {e}"))?,
-            None => Settings::default(),
-        };
+        let settings = settings_from(env("FS_SERVICE_SETTINGS").as_deref())?;
         let max_conns = match env("FS_SERVICE_MAX_CONNS") {
             Some(n) => n.parse().ok().filter(|n| *n > 0).ok_or("FS_SERVICE_MAX_CONNS must be a whole number above 0")?,
             None => DEFAULT_MAX_CONNS,
@@ -100,6 +98,20 @@ impl Config {
             max_conns,
         })
     }
+}
+
+/// `FS_SERVICE_SETTINGS`. FS-PRIVATE-1: the OS's default `private` folders are places in BattalionOS Files; a served folder hides
+/// only what its own settings name.
+pub fn settings_from(json: Option<&str>) -> Result<Settings, String> {
+    let bad = |e: serde_json::Error| format!("FS_SERVICE_SETTINGS is not valid: {e}");
+    let given: Value = json.map_or(Ok(json!({})), serde_json::from_str).map_err(bad)?;
+    let named = given.get("private").is_some();
+    let mut s: Settings = serde_json::from_value(given).map_err(bad)?;
+    if !named {
+        s.private.clear();
+    }
+    s.private = s.private.iter().map(|p| battalion_fs::private::clean(p, s.max_path_chars).map_err(|e| format!("FS_SERVICE_SETTINGS private '{p}': {e}"))).collect::<Result<_, _>>()?;
+    Ok(s)
 }
 
 /// `a, b/` -> `["a", "b"]`: an origin never has a trailing slash.
@@ -178,7 +190,7 @@ pub fn status_of(code: &str) -> u16 {
     match code {
         "bad_path" | "bad_args" | "not_text" => 400,
         "unauthorized" => 401,
-        "leaves_root" | "origin" => 403,
+        "leaves_root" | "private" | "origin" => 403,
         "not_found" | "no_such_watch" | "no_route" => 404,
         "not_a_folder" | "not_a_file" | "exists" | "not_empty" | "is_root" => 409,
         "too_large" => 413,
@@ -233,7 +245,7 @@ fn call(svc: &Svc, cmd: &str, args: &Value) -> Result<Value, (String, String)> {
     }
     if cmd == TRASH {
         // Delete-only on a remote root (owner default, FS-REMOTE-1): no recycle bin here, and none is faked.
-        return Err(("unsupported".into(), "this root has no trash; remove it with os_fs_delete".into()));
+        return Err(("unsupported".into(), "there is no recycle bin there; use Delete instead".into()));
     }
     let mut v = svc.fs.call(cmd, args).map_err(fs_err)?;
     if cmd == STAT {

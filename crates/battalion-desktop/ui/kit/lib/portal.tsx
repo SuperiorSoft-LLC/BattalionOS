@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Where the kit's floating parts (dialogs, selects, menus, tooltips) render: document.body, unless an ancestor names
 // another element with <PortalContainer>. A page that needs its dialogs inside its own

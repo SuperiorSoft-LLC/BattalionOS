@@ -1,0 +1,56 @@
+[package]
+name = "battalion-server"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "bos-server: the OS core with no window, served over HTTP and one WebSocket (/v1)"
+
+[[bin]]
+name = "bos-server"
+path = "src/main.rs"
+
+[dependencies]
+# UNIFY-WEB-1: no default features here, so the desktop that links this crate keeps its own `pq-tls` switch; bos-server turns it on.
+battalion-host = { path = "../battalion-host", default-features = false }
+battalion-app-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# WEB-2: the request head of the gateway's own small HTTP/1.1 server (already in the tree through hyper).
+httparse = "1"
+# WEB-2: the /v1/ws frames on a std TcpStream (sync, one thread per connection, the gateway does the HTTP upgrade itself).
+tungstenite = "0.29"
+# WEB-3: session ids and CSRF tokens (the same crates battalion-host already uses).
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+zeroize = "1"
+# BUG-HUNT-2: the shell's own page files, sent compressed (already in the tree through battalion-host).
+flate2 = "1"
+
+[target.'cfg(unix)'.dependencies]
+# SEC-REVIEW-1: O_NOFOLLOW for the files the apply step takes from the server's user.
+libc = "0.2"
+
+[dev-dependencies]
+# REMOTE-APPS-1: an ordinary web app, opened in every place an app can be.
+ordinary-app = { path = "../../fixtures/ordinary-app" }
+tempfile = "3"
+# PEER-UPDATE-1: the tests sign a package with a throwaway key (the crates battalion-host already uses).
+ed25519-dalek = "2"
+blake2 = "0.10"
+regex = "1"
+# UNIFY-5: a real bos-fs-service in the process, the remote root the upload and download routes reach.
+bos-fs-service = { path = "../../tools/fs-service" }
+tiny_http = "0.12"
+
+[features]
+default = ["pq-tls"]
+# PQ-TLS-1, forwarded (UNIFY-WEB-1): on for bos-server as before; the desktop passes its own choice.
+pq-tls = ["battalion-host/pq-tls"]
+# WEB-7: `bos-server load` (a test driver that signs N test users in against a test home and replays a call mix). Dev only.
+load = []
+# DEV-LOOP-1: the module runtime (wasmtime) and the live module watcher, for a DEV server only (packaging/server/devloop.sh
+# `core`). With it, a module signed with this build's OS key and dropped into `<home>/modules` swaps in while the server runs.
+# MOD-HEADLESS-1: the same feature starts the module feed timer (`start_module_feeds`). Off by default: the shipped image loads no
+# module file, as before.
+wasm = ["battalion-host/wasm"]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // WM-5: `osBackend`, the window calls under BattalionOS. A page in an OS frame sends the bridge message
 // `{bos: 1, id, cmd, args}` to its parent and gets `{bos: 1, id, ok, result | error}`; `os_win` events come the same way

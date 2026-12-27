@@ -79,7 +79,7 @@ describe("the idle lock control", () => {
 });
 
 const form = (more: Partial<VaultForm>): VaultForm => ({
-  kind: "create", min: 8, pass: "", setPass: () => {}, confirm: "", setConfirm: () => {}, busy: false, error: null, clearError: () => {},
+  kind: "create", min: 8, stayOpen: false, setStayOpen: () => {}, pass: "", setPass: () => {}, confirm: "", setConfirm: () => {}, busy: false, error: null, clearError: () => {},
   check: { ok: false, problem: null }, ready: false, submit: () => {}, ...more,
 });
 const ks = (s: VaultStatus | null): Keystore => ({
@@ -99,6 +99,16 @@ describe("rendered states", () => {
     expect(html).toContain("cannot be opened by anyone");
     expect(html).not.toMatch(/Remember on this device/);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-keystore-submit[^>]*>Create keystore<\/button>/);
+  });
+  it("unlock: the stay-open box is there, off or on as remembered; create has none; the label says it stays open", () => {
+    const off = renderToStaticMarkup(h(UnlockBody, { f: form({ kind: "unlock" }), why: null }));
+    expect(off).toContain("data-keystore-stay-open");
+    expect(off).toContain("Stay open until I lock it or close BattalionOS");
+    expect(off).not.toMatch(/checked=""/);
+    expect(renderToStaticMarkup(h(UnlockBody, { f: form({ kind: "unlock", stayOpen: true }), why: null }))).toMatch(/checked=""/);
+    expect(renderToStaticMarkup(h(CreateBody, { f: form({}), why: null }))).not.toContain("data-keystore-stay-open");
+    expect(lockLabel(status({ unlocked: true, stayOpen: true }))).toContain("staying open until you lock it or close");
+    expect(renderToStaticMarkup(h(KeystoreSettings, { ks: ks(status({ unlocked: true, stayOpen: true })) }))).toContain("Unlocked, staying open");
   });
   it("unlock: why it was asked, one field, and the wrong-passphrase answer", () => {
     const f = form({ kind: "unlock", pass: "x", ready: true, error: vaultErrorText("wrong-passphrase: wrong passphrase") });

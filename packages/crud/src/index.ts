@@ -15,3 +15,5 @@ export { applyOsTheme, followOsTheme, isDarkColor } from "./theme";
 export { mount, type MountOptions, type Mounted } from "./mount";
 export * from "./access";
 export * from "./markdown";
+// CRUD-SB-1: the optional StarBase store (records in a StarBase CMS collection over its REST API).
+export * from "./starbase";

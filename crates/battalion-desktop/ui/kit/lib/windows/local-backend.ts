@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // WM-5: `localBackend`, the in-page window manager for standalone Tauri and the browser. It runs the OS's own rules
 // (battalion-desktop win_calls.rs / windows.rs): focus instead of a duplicate key, saved state wins over the given
 // bounds, z order, halves/quarters snap, focus restores a minimized window, a minimized window saves its last open
 // state. Geometry is kept per key in `localStorage`. Only `inline` exists here: `float` and `native` answer `inline`.
-import { clampBox, snapBox, type Surface } from "../geometry";
+import { dockBox, gripBox, snapBox, type Surface } from "../geometry";
 import type { WinCall, WindowsBackend } from "./backend";
 import type { Opened, Rect, SnapZone, WinEvent, WindowBadge, WindowInfo, WindowState } from "./types.gen";
 
@@ -120,12 +120,14 @@ export class LocalWindowManager implements WindowsBackend {
         if (!ZONES.includes(zone)) throw new Error("os_win_snap needs a zone: left, right, tl, tr, bl or br");
         w.state = { snap: zone };
         w.bounds = snapBox(zone, this.surfaceOf());
-        this.remember(w);
+        this.remember(w, w.bounds);
         this.emit({ change: "state", wid: w.wid, state: w.state, bounds: w.bounds });
         return { state: w.state, bounds: w.bounds };
       }
       case "os_win_set": {
         const w = this.own(cmd, args);
+        // OS-WINMODE-1: the local manager draws inline windows only, which are always a `window` (as the OS rules).
+        if (args.presentation !== undefined && args.presentation !== "window") throw new Error(`os_win_set: presentation '${String(args.presentation)}' needs a float window`);
         if (typeof args.title === "string") w.title = args.title;
         if (typeof args.icon === "string") w.icon = args.icon;
         if ("badge" in args) {
@@ -135,8 +137,11 @@ export class LocalWindowManager implements WindowsBackend {
         if (typeof args.attention === "boolean") w.attention = args.attention;
         const b = rect(args.bounds);
         if (b) {
+          const own = this.saved()[w.key]?.bounds ?? w.bounds;
+          const was = w.bounds;
+          const pick = (k: keyof Rect) => (b[k] === was[k] ? own[k] : b[k]);
           w.bounds = b;
-          this.remember(w);
+          this.remember(w, { x: pick("x"), y: pick("y"), w: pick("w"), h: pick("h") });
           this.emit({ change: "state", wid: w.wid, state: w.state, bounds: w.bounds });
         }
         return null;
@@ -153,20 +158,20 @@ export class LocalWindowManager implements WindowsBackend {
       return { wid: open.wid, kind: open.kind, state: open.state, bounds: open.bounds, restored: false };
     }
     const saved = this.saved()[key];
-    const bounds = saved?.bounds ?? rect(args.bounds) ?? DEFAULT_BOUNDS;
+    const bounds = saved?.bounds ?? dockBox(rect(args.bounds) ?? DEFAULT_BOUNDS, this.surfaceOf());
     const w: WindowInfo = {
       wid: `w-local-${++this.n}`,
       key,
       kind: "inline",
       title: str(args.title) ?? "",
       state: saved?.state ?? state(args.state) ?? "normal",
-      bounds: clampBox(bounds, this.surfaceOf()),
+      bounds: gripBox(bounds, this.surfaceOf()),
       z: ++this.z,
     };
     const icon = str(args.icon);
     if (icon) w.icon = icon;
     this.table.set(w.wid, w);
-    this.remember(w);
+    this.remember(w, bounds);
     return { wid: w.wid, kind: w.kind, state: w.state, bounds: w.bounds, restored: saved !== undefined };
   }
 
@@ -192,11 +197,13 @@ export class LocalWindowManager implements WindowsBackend {
   }
 
   /** Keep `key`'s geometry. A minimized window keeps its last open state. */
-  private remember(w: WindowInfo) {
+  /** Keep the window's state, and `own`: the bounds the person (or the app) chose. Without it the kept ones stay: `w.bounds` may be
+   *  cut down to a small surface, and that is never saved. */
+  private remember(w: WindowInfo, own?: Rect) {
     if (!this.storage) return;
     const all = this.saved();
     const keep = w.state === "minimized" ? (all[w.key]?.state ?? "normal") : w.state;
-    all[w.key] = { bounds: w.bounds, state: keep };
+    all[w.key] = { bounds: own ?? all[w.key]?.bounds ?? w.bounds, state: keep };
     try {
       this.storage.setItem(this.storeKey, JSON.stringify(all));
     } catch {

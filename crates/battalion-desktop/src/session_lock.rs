@@ -1,44 +1,51 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CM-UI3: lock the key vault when the OS session locks (CLOUD-MANAGER 4.6: "locked on OS lock").
+//! The OS session locking and unlocking (CM-UI3; SVC-APP-2: told to apps). The host decides what follows: the OS keystore locks
+//! when `keystore.lockOnOsLock` is on, and every app hears it (the `session` event at the OS capabilities, `os_session` in its
+//! page's frame).
 //!
 //! Windows: a message-only window on its own thread registers for session notifications (`WTSRegisterSessionNotification`,
-//! this session only) and calls the handler on `WM_WTSSESSION_CHANGE` / `WTS_SESSION_LOCK` (Win+L, the screen lock, a switch of
-//! user). The handler decides what to do (the host locks the vault when `services.lockOnOsLock` is on). Other systems: nothing is
-//! watched yet ([`watch`] answers false); Android locks the vault with the app's own lifecycle when that host gains a vault.
+//! this session only) and calls the handler on `WM_WTSSESSION_CHANGE` with `WTS_SESSION_LOCK` (Win+L, the screen lock, a switch
+//! of user) or `WTS_SESSION_UNLOCK`. Other systems: nothing is watched yet ([`watch`] answers false).
 
-/// The session change that means "the OS session locked" (the pure part, tested without a window).
-pub fn is_session_lock(msg: u32, wparam: usize) -> bool {
-    msg == WM_WTSSESSION_CHANGE && wparam == WTS_SESSION_LOCK
+/// What a window message says about the session: `Some(true)` locked, `Some(false)` unlocked, `None` anything else (the pure part,
+/// tested without a window).
+pub fn session_change(msg: u32, wparam: usize) -> Option<bool> {
+    match (msg, wparam) {
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => Some(true),
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => Some(false),
+        _ => None,
+    }
 }
 
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WTS_SESSION_LOCK: usize = 0x7;
+const WTS_SESSION_UNLOCK: usize = 0x8;
 
-/// Start watching; `on_lock` runs on the watcher's thread each time the session locks. Once per process (a second call is
-/// refused). Answers whether the watch is running.
+/// Start watching; `on_change(locked)` runs on the watcher's thread each time the session locks (`true`) or unlocks (`false`).
+/// Once per process (a second call is refused). Answers whether the watch is running.
 #[cfg(windows)]
-pub fn watch(on_lock: impl Fn() + Send + Sync + 'static) -> bool {
+pub fn watch(on_change: impl Fn(bool) + Send + Sync + 'static) -> bool {
     use std::sync::OnceLock;
-    static HANDLER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
-    if HANDLER.set(Box::new(on_lock)).is_err() {
+    static HANDLER: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+    if HANDLER.set(Box::new(on_change)).is_err() {
         return false;
     }
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
     std::thread::Builder::new()
         .name("bos-session-lock".into())
-        .spawn(move || win::run(tx, |msg, wparam| {
-            if is_session_lock(msg, wparam) {
-                if let Some(h) = HANDLER.get() {
-                    h();
+        .spawn(move || {
+            win::run(tx, |msg, wparam| {
+                if let (Some(locked), Some(h)) = (session_change(msg, wparam), HANDLER.get()) {
+                    h(locked);
                 }
-            }
-        }))
+            })
+        })
         .is_ok()
         && rx.recv().unwrap_or(false)
 }
 
 #[cfg(not(windows))]
-pub fn watch(_on_lock: impl Fn() + Send + Sync + 'static) -> bool {
+pub fn watch(_on_change: impl Fn(bool) + Send + Sync + 'static) -> bool {
     false
 }
 
@@ -91,19 +98,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_session_lock_counts() {
-        assert!(is_session_lock(0x02B1, 7));
-        // WTS_SESSION_UNLOCK (8), a logon (5), another message with wparam 7.
-        assert!(!is_session_lock(0x02B1, 8));
-        assert!(!is_session_lock(0x02B1, 5));
-        assert!(!is_session_lock(0x0010, 7));
+    fn a_lock_and_an_unlock_count_and_nothing_else() {
+        assert_eq!(session_change(0x02B1, 7), Some(true));
+        assert_eq!(session_change(0x02B1, 8), Some(false));
+        // A logon (5), a remote connect (3), another message with wparam 7.
+        assert_eq!(session_change(0x02B1, 5), None);
+        assert_eq!(session_change(0x02B1, 3), None);
+        assert_eq!(session_change(0x0010, 7), None);
     }
 
     #[cfg(windows)]
     #[test]
     fn the_watch_registers_on_windows() {
         // A test process has a session; the registration itself is the proof the hook can run here.
-        assert!(watch(|| {}));
-        assert!(!watch(|| {}), "once per process");
+        assert!(watch(|_| {}));
+        assert!(!watch(|_| {}), "once per process");
     }
 }

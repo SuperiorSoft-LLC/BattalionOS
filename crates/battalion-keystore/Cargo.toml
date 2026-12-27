@@ -3,7 +3,7 @@ name = "battalion-keystore"
 version.workspace = true
 edition.workspace = true
 license = "MPL-2.0"
-description = "CM-A6: the OS-owned key vault under <home>/keystore/ (Argon2id + XChaCha20-Poly1305); sign, ssh_sign and public only, never key bytes"
+description = "The BattalionOS keystore (CM-A6, generic since SVC-APP-2): a passphrase-sealed vault of named ed25519 keys (one use each: minisign or SSH) and small values (Argon2id + XChaCha20-Poly1305); keys sign, never leave"
 
 [dependencies]
 serde.workspace = true

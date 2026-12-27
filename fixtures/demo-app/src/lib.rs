@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! Fixture app for contract v1, as a library (app ABI 1). BattalionOS runs it on its own worker:
 //! `battalion_app_run` blocks until `battalion_app_stop` is called.
 //!
@@ -41,6 +41,9 @@ struct Prep {
 }
 static PREP: OnceLock<Prep> = OnceLock::new();
 
+/// ENGINE-ACTIONS-1 fixture: the secret and the state folder `POST /actions/v1/call` needs (set when the app runs).
+static ACTIONS: OnceLock<(String, std::path::PathBuf)> = OnceLock::new();
+
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
@@ -79,6 +82,7 @@ fn run(ctx: Context) -> i32 {
     let delay = |default: u64| Duration::from_millis(arg(&ctx.args, "--delay-ms").and_then(|v| v.parse().ok()).unwrap_or(default));
     let token = std::fs::read_to_string(&ctx.token_file).unwrap_or_default().trim().to_string();
     let ready_file = ctx.ready_file.clone();
+    let _ = ACTIONS.set((token.clone(), std::path::PathBuf::from(&ctx.state_dir)));
     let prepare = matches!(mode.as_str(), "prepare" | "prepare-never");
     if prepare {
         let _ = std::fs::create_dir_all(&ctx.state_dir);
@@ -244,6 +248,36 @@ fn serve(mut stream: TcpStream, counter: &AtomicU64, ui_origin: Option<&str>) {
                 }
             }
         }
+        // ENGINE-ACTIONS-1: the OS hands an agent's action to the engine: `{rid, action, args, previewOf?}` with the app's token.
+        // `echo` (a read) answers its arguments, `write.plan` (the preview of `write`) answers the plan, `write` appends the
+        // arguments to `actions.log` in the state folder (what a test reads to see that the write ran, and how many times).
+        ["POST", "/actions/v1/call"] => {
+            let mut body = vec![0u8; length.min(64 * 1024)];
+            let _ = std::io::Read::read_exact(&mut reader, &mut body);
+            let Some((token, state)) = ACTIONS.get() else { return reply(&mut stream, "503 Service Unavailable", "{\"ok\":false}") };
+            if bearer.as_deref() != Some(token.as_str()) {
+                return reply(&mut stream, "401 Unauthorized", "{\"ok\":false,\"error\":\"no token\"}");
+            }
+            let call: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let (action, args) = (call["action"].as_str().unwrap_or_default().to_string(), call["args"].clone());
+            let answer = match action.as_str() {
+                "echo" => serde_json::json!({"ok": true, "value": {"echo": args, "engine": std::process::id()}}),
+                "write.plan" => serde_json::json!({"ok": true, "value": {"summary": format!("Write {args}"), "changes": [{"text": format!("append {args}"), "kind": "add"}], "warnings": []}}),
+                "write" => {
+                    use std::io::Write as _;
+                    let _ = std::fs::create_dir_all(state);
+                    match std::fs::OpenOptions::new().create(true).append(true).open(state.join("actions.log")) {
+                        Ok(mut f) => {
+                            let _ = writeln!(f, "{args}");
+                            serde_json::json!({"ok": true, "value": {"wrote": args}})
+                        }
+                        Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
+                    }
+                }
+                other => serde_json::json!({"ok": false, "error": format!("no action '{other}'")}),
+            };
+            reply(&mut stream, "200 OK", &answer.to_string());
+        }
         // What the demo page asks over fetch: allowed (with CORS for exactly that origin) only from the origin the OS named.
         ["GET", "/api/origin"] => match (origin.as_deref(), ui_origin) {
             (Some(o), Some(u)) if o == u => {
@@ -256,6 +290,18 @@ fn serve(mut stream: TcpStream, counter: &AtomicU64, ui_origin: Option<&str>) {
         ["GET", "/extra.js"] => {
             let body = "window.__demoExtra = 'loaded from the app';";
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+        // PROC-CALL-1: an app whose work takes a while: `/slow/<ms>` answers after that long.
+        ["GET", p] if p.starts_with("/slow/") => {
+            std::thread::sleep(Duration::from_millis(p["/slow/".len()..].parse().unwrap_or(0)));
+            reply(&mut stream, "200 OK", "{\"slow\":true}");
+        }
+        // An app socket that stays open: what comes in is sent back, until the other end closes.
+        ["GET", "/hold"] => {
+            let _ = write!(stream, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+            // On the handle that reads: on Windows a clone keeps its own limit.
+            let _ = reader.get_ref().set_read_timeout(None);
+            let _ = std::io::copy(&mut reader, &mut stream);
         }
         ["GET", "/ws"] => match (origin.as_deref(), ui_origin) {
             (Some(o), Some(u)) if o == u => {

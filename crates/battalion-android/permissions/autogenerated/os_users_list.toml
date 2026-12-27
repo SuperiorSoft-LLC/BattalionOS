@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-users-list"
+description = "Enables the os_users_list command without any pre-configured scope."
+commands.allow = ["os_users_list"]
+
+[[permission]]
+identifier = "deny-os-users-list"
+description = "Denies the os_users_list command without any pre-configured scope."
+commands.deny = ["os_users_list"]

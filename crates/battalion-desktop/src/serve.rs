@@ -1,72 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One loopback file server per app window (the origin fallback, see docs/commands.md "Origin").
 //! Each app gets its own port, so its web origin (`http://127.0.0.1:<port>`) is its own; the window's
-//! data_directory separates the rest. It serves only files under the app's version folder, GET/HEAD only, and the OS libraries
-//! (`battalion_host::sdk`, CRUD-7) at `/_bos/sdk/...` when the app ships nothing at that path.
+//! data_directory separates the rest. It serves the files under the app's version folder (GET/HEAD), and the OS libraries
+//! (`battalion_host::sdk`, CRUD-7) at `/_bos/sdk/...` when the app ships nothing at that path. Everything else goes to the app's own
+//! program while it runs (REMOTE-APPS-1, docs/remote-apps.md): one address, as on any web host.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+// WEB-5: the page-file rules are shared with bos-server's app hosts (one copy, in battalion-host).
+pub use battalion_host::pagefiles::{csp_for, csp_with_script, resolve, with_os_scrollbars, with_own_cookies, Refused, OS_SCROLLBARS_CSS, OWN_COOKIES_JS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    BadEncoding,
-    Traversal,
-    Missing,
-    Outside,
-}
-
-fn pct_decode(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let h = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// Map a request path to a file under `root`, or refuse. Refuses `..`, backslashes, drive letters,
-/// NUL, double-encoding and anything whose real path leaves `root` (symlinks, junctions).
-pub fn resolve(root: &Path, request_path: &str) -> Result<PathBuf, Refused> {
-    let path = request_path.split(['?', '#']).next().unwrap_or("");
-    let dec = pct_decode(path).ok_or(Refused::BadEncoding)?;
-    // Decoding again must change nothing: no %252e%252e tricks.
-    if dec.contains('%') {
-        return Err(Refused::BadEncoding);
-    }
-    if dec.contains('\\') || dec.contains('\0') || dec.contains(':') {
-        return Err(Refused::Traversal);
-    }
-    let rel = dec.trim_start_matches('/');
-    let mut p = root.to_path_buf();
-    for c in Path::new(rel).components() {
-        match c {
-            Component::Normal(n) => p.push(n),
-            Component::CurDir => {}
-            _ => return Err(Refused::Traversal),
-        }
-    }
-    let real = p.canonicalize().map_err(|_| Refused::Missing)?;
-    let real_root = root.canonicalize().map_err(|_| Refused::Missing)?;
-    if !real.starts_with(&real_root) {
-        return Err(Refused::Outside);
-    }
-    if real.is_dir() {
-        return Err(Refused::Missing);
-    }
-    Ok(real)
-}
 
 fn mime(p: &Path) -> &'static str {
     match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
@@ -121,8 +68,9 @@ impl AppServer {
                         let (root, page_dir, connect, app_url) = (root.clone(), page_dir.clone(), connect.clone(), app_url.clone());
                         std::thread::spawn(move || {
                             // The app's own url is read per request: an app that restarts listens on a new port.
-                            let csp = csp_for(&connect, app_url.as_ref().and_then(|f| f()).as_deref());
-                            let _ = handle(s, &root, page_dir.as_deref(), port, &csp);
+                            let url = app_url.as_ref().and_then(|f| f());
+                            let csp = csp_for(&connect, url.as_deref());
+                            let _ = handle(s, &root, page_dir.as_deref(), port, &csp, url);
                         });
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
@@ -137,36 +85,6 @@ impl AppServer {
     pub fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
-}
-
-/// The page's Content-Security-Policy: its own origin, plus (when given) the app's own url for everything the app serves to its
-/// page (its scripts, which is how code the app serves reaches the page; styles; images; fonts; fetch; its socket).
-pub fn csp_for(connect: &[String], app_url: Option<&str>) -> String {
-    let clean = |u: &str| !u.contains([';', '\r', '\n', ',', ' ']);
-    let app = app_url.map(|u| u.trim_end_matches('/')).filter(|u| clean(u));
-    let list = |base: &str, extra: &[&str]| {
-        let mut s = String::from(base);
-        for e in app.iter().copied().chain(extra.iter().copied()) {
-            s.push(' ');
-            s.push_str(e);
-        }
-        s
-    };
-    let ws = app.map(|u| u.replacen("http", "ws", 1));
-    let mut connect_src = list("connect-src 'self'", &ws.iter().map(String::as_str).collect::<Vec<_>>());
-    for u in connect.iter().filter(|u| !u.contains([';', '\r', '\n', ','])) {
-        connect_src.push(' ');
-        connect_src.push_str(u);
-    }
-    [
-        "default-src 'self'".to_string(),
-        list("script-src 'self'", &[]),
-        list("style-src 'self' 'unsafe-inline'", &[]),
-        list("img-src 'self' data:", &[]),
-        list("font-src 'self' data:", &[]),
-        connect_src,
-    ]
-    .join("; ")
 }
 
 /// A kept port may still be held for a moment by the server this one replaces (an update): try again for about a second.
@@ -203,66 +121,57 @@ fn reply(s: &mut TcpStream, code: u16, text: &str, ctype: &str, csp: &str, body:
     Ok(())
 }
 
-/// SCROLL-1: the OS default scrollbar style, the same for every app page (see scrollbars.css for the override rules).
-pub const OS_SCROLLBARS_CSS: &str = include_str!("scrollbars.css");
-
-/// An app page with the OS scrollbar style as the first thing in its `<head>` (or the very first thing when it has no
-/// head), so every style of the app comes later and, being outside the `bos-default` layer, wins.
-pub fn with_os_scrollbars(page: &[u8]) -> Vec<u8> {
-    let tag = format!("<style data-bos=\"scrollbars\">{OS_SCROLLBARS_CSS}</style>");
-    let lower = String::from_utf8_lossy(page).to_ascii_lowercase();
-    // After `<head ...>` when there is one; else after the doctype; else at the start.
-    let at = match lower.find("<head") {
-        Some(i) if lower[i + 5..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) => lower[i..].find('>').map(|j| i + j + 1),
-        _ => None,
-    }
-    .or_else(|| lower.trim_start().starts_with("<!doctype").then(|| lower.find('>').map(|j| j + 1)).flatten())
-    .unwrap_or(0);
-    let mut out = Vec::with_capacity(page.len() + tag.len());
-    out.extend_from_slice(&page[..at]);
-    out.extend_from_slice(tag.as_bytes());
-    out.extend_from_slice(&page[at..]);
-    out
-}
-
-fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp: &str) -> std::io::Result<()> {
+fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp: &str, app_url: Option<String>) -> std::io::Result<()> {
     s.set_nonblocking(false)?;
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut buf = [0u8; 8192];
-    let mut n = 0;
-    while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-        let k = s.read(&mut buf[n..])?;
-        if k == 0 {
-            break;
-        }
-        n += k;
-    }
-    let req = String::from_utf8_lossy(&buf[..n]).to_string();
-    let mut lines = req.split("\r\n");
-    let first = lines.next().unwrap_or("");
-    let mut it = first.split(' ');
-    let (method, target) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+    let limits = battalion_server::WebSettings::default();
+    s.set_read_timeout(Some(Duration::from_millis(limits.read_timeout_ms)))?;
+    let req = match battalion_server::http::read_head(&mut s, &limits) {
+        Ok(r) => r,
+        Err(battalion_server::http::ReadError::Answer(r)) => return r.write(&mut s, false),
+        Err(battalion_server::http::ReadError::Gone) => return Ok(()),
+    };
+    let (method, target) = (req.method.as_str(), req.path.as_str());
     let want = format!("127.0.0.1:{port}");
-    let host_ok = lines.filter_map(|l| l.split_once(':')).any(|(k, v)| k.eq_ignore_ascii_case("host") && v.trim() == want);
     let head = method == "HEAD";
-    let r = if !host_ok {
-        reply(&mut s, 421, "Misdirected Request", "text/plain", csp, b"bad host", head)
-    } else if method != "GET" && !head {
+    let reads = method == "GET" || head;
+    if req.header("host") != Some(&want) {
+        let r = reply(&mut s, 421, "Misdirected Request", "text/plain", csp, b"bad host", head);
+        let _ = s.shutdown(Shutdown::Both);
+        return r;
+    }
+    // `/` is the entry page, as on any web host (`index.html` beside it, when the entry has another name).
+    let target = if target == "/" && page_dir.is_some() { "/index.html" } else { target };
+    let found = match resolve(root, target) {
+        Err(Refused::Missing) => page_dir.map(|d| resolve(&root.join(d), target)).unwrap_or(Err(Refused::Missing)),
+        other => other,
+    };
+    // CRUD-7: an OS library (`/_bos/sdk/<lib>/<major>/<file>`) when the app ships nothing at that path: the app always wins.
+    let sdk = match &found {
+        Err(Refused::Missing) => battalion_host::sdk::lookup(target),
+        _ => None,
+    };
+    // REMOTE-APPS-1: what is no file of the app is for its own program, here as in a browser and through a paired computer's link.
+    let file = reads && req.header("upgrade").is_none() && (found.is_ok() || sdk.is_some());
+    if let Some(url) = app_url.filter(|_| !file) {
+        let body = req.header("content-length").is_some_and(|n| n != "0");
+        if let Some(r) = battalion_server::pass(&mut s, &req, &want, "this app", &url, csp.to_string()) {
+            r.write(&mut s, head)?;
+            if body {
+                battalion_server::http::drain(&mut s, Duration::from_millis(limits.read_timeout_ms));
+            }
+        }
+        return Ok(());
+    }
+    let r = if !reads {
         reply(&mut s, 405, "Method Not Allowed", "text/plain", csp, b"GET only", false)
     } else {
-        let found = match resolve(root, target) {
-            Err(Refused::Missing) => page_dir.map(|d| resolve(&root.join(d), target)).unwrap_or(Err(Refused::Missing)),
-            other => other,
-        };
-        // CRUD-7: an OS library (`/_bos/sdk/<lib>/<major>/<file>`) when the app ships nothing at that path: the app always wins.
-        let sdk = match &found {
-            Err(Refused::Missing) => battalion_host::sdk::lookup(target),
-            _ => None,
-        };
         match (found, sdk) {
             (_, Some(f)) => reply(&mut s, 200, "OK", mime(Path::new(f.name)), csp, f.bytes, head),
             (Ok(p), None) => match std::fs::read(&p) {
-                Ok(b) if mime(&p).starts_with("text/html") => reply(&mut s, 200, "OK", mime(&p), csp, &with_os_scrollbars(&b), head),
+                Ok(b) if mime(&p).starts_with("text/html") => {
+                    let csp = csp_with_script(csp, OWN_COOKIES_JS);
+                    reply(&mut s, 200, "OK", mime(&p), &csp, &with_own_cookies(&with_os_scrollbars(&b)), head)
+                }
                 Ok(b) => reply(&mut s, 200, "OK", mime(&p), csp, &b, head),
                 Err(_) => reply(&mut s, 404, "Not Found", "text/plain", csp, b"not found", head),
             },
@@ -277,6 +186,7 @@ fn handle(mut s: TcpStream, root: &Path, page_dir: Option<&Path>, port: u16, csp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     fn tree() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
@@ -383,13 +293,13 @@ mod tests {
     #[test]
     fn the_page_may_load_its_own_apps_content_and_nothing_else() {
         let c = csp_for(&["https://api.example".to_string()], Some("http://127.0.0.1:4000/"));
-        assert!(c.contains("script-src 'self' http://127.0.0.1:4000;"), "{c}");
+        assert!(c.contains("script-src 'self' http://127.0.0.1:4000 blob:;"), "{c}");
         assert!(c.contains("connect-src 'self' http://127.0.0.1:4000 ws://127.0.0.1:4000 https://api.example"), "{c}");
         assert!(c.starts_with("default-src 'self';"));
         assert!(!c.contains("*") && !c.contains("unsafe-eval"));
         // Without an app url the page may load its own origin only (the old policy).
         let p = csp_for(&[], None);
-        assert_eq!(p, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'");
+        assert_eq!(p, "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'");
         // A value that could split the header is dropped.
         assert!(!csp_for(&[], Some("http://x; script-src *")).contains("script-src *"));
     }
@@ -432,7 +342,7 @@ mod tests {
         let (h, body) = split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.js"));
         assert!(h.starts_with("HTTP/1.1 200"), "{h}");
         assert!(h.contains("Content-Type: text/javascript"), "{h}");
-        assert!(h.contains("Content-Security-Policy: default-src 'self'; script-src 'self';"), "the same policy as the app's own files: {h}");
+        assert!(h.contains("Content-Security-Policy: default-src 'self'; script-src 'self' blob:;"), "the same policy as the app's own files: {h}");
         assert_eq!(body, os.bytes);
         let (h, _) = split(&get(&srv, "/_bos/sdk/crud/1/battalion-crud.css"));
         assert!(h.contains("Content-Type: text/css"), "{h}");

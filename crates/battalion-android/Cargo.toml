@@ -12,8 +12,8 @@ name = "battalion_android_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-battalion-desktop = { path = "../battalion-desktop" }
-battalion-host = { path = "../battalion-host" }
+battalion-desktop = { path = "../battalion-desktop", default-features = false, features = ["gui"] }
+battalion-host = { path = "../battalion-host", default-features = false }
 tauri = { version = "2.12.6", features = [] }
 serde_json.workspace = true
 
@@ -21,11 +21,28 @@ serde_json.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
+# ANDROID-FIX-1: the Tauri add-ons battalion-desktop registers on a phone (boot.rs `native_steps`) are direct deps of the app
+# crate too. tauri-build wires an add-on's Android library (tauri.settings.gradle) only from DEP_*_ANDROID_LIBRARY_PATH, which cargo
+# hands to the build script of a crate that depends on the add-on directly; without these the APK has the Rust half and not the
+# Kotlin class (ClassNotFoundException at launch). mobile_cfg_guard keeps the two lists equal.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+
 [features]
+default = ["pq-tls"]
+# PQ-TLS-1: the host's rustls on aws-lc-rs with the hybrid X25519MLKEM768; off = ring, classic groups only.
+pq-tls = ["battalion-host/pq-tls", "battalion-desktop/pq-tls"]
+# OS-MODULES-1: load signed .wasm OS modules from <phone home>/modules (same module.wasm bytes as the desktop). Off = compiled-in only.
+wasm = ["battalion-host/wasm", "battalion-desktop/wasm"]
 # BOS-AND-SELFUPDATE-1 proof builds only: read the OS feed named at build time by BOS_ANDROID_TEST_FEED (loopback http).
 test-update = []
 # BOS-AND-SAFE-1 proof builds only: BOS_CRASH_TEST=rust at build time panics in the setup on every start (the crash guard's test).
 crash-test = []
+
+[dev-dependencies]
+# TEST-HYGIENE-1: test scratch folders that remove themselves.
+tempfile = "3"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

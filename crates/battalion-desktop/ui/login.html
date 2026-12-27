@@ -1,2 +1,20 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-<!doctype html><meta charset="utf-8"><title>Sign in</title><body><p>Sign-in placeholder.</p></body>
+<!doctype html>
+<html lang="en" class="dark">
+  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Sign in</title>
+    <style>
+      html,body{margin:0;height:100%;background:#0e0f12;color:#e5e7eb;font:14px system-ui,sans-serif}
+      #root{height:100%;display:grid;place-items:center}
+      .card{width:min(360px,90vw);background:#16181d;border:1px solid #2a2d35;border-radius:12px;padding:24px;box-sizing:border-box}
+      h1{font-size:18px;margin:0 0 4px}
+      .sub{color:#9ca3af;margin:0 0 16px}
+      label{display:block;color:#9ca3af;margin:12px 0 4px}
+      select,input{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #2a2d35;background:#0e0f12;color:#e5e7eb;font:inherit}
+      button{margin-top:16px;width:100%;padding:9px;border:0;border-radius:8px;background:#3b82f6;color:#fff;font:inherit;cursor:pointer}
+      button:disabled{opacity:.6;cursor:default}
+      .err{color:#f87171;min-height:1.2em;margin:10px 0 0}
+    </style>
+  </head>
+  <!-- UR-7: the login window (label `login`): pick a person, type their password (os_login_users / os_login_submit, src/login.ts). -->
+  <body><div id="root"></div><script type="module" src="/src/login.ts"></script></body>
+</html>

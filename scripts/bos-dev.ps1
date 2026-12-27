@@ -24,6 +24,7 @@ param(
   [string]$InstanceId = 'org.battalionos.desktop.dev',  # its own single-instance id, so two dev OSes (two -DevRoot) run side by side; use with its own -OsTargetDir
   [string]$OsTargetDir = '',  # default: %LOCALAPPDATA%\bos-dev-target\os (its own folder, outside every checkout)
   [string]$Open = '',          # an app id the OS window opens at start (its `--open <id>`)
+  [string]$OsVersion = '',     # BOS-TERM-2: the version this dev OS reports (e.g. 0.2.18, so an app with that minOs installs); default tauri.conf.json's
   [int]$MinFreeGb = 8,         # a debug OS build needs room: below this the start stops with one line
   [switch]$OsWatch,
   [switch]$Stop,
@@ -120,7 +121,7 @@ if ($LocalRepo) {
   $lrPub = Join-Path $LocalRepoRoot 'keys\local-test.key.pub'
   if (-not (Test-Path $lrPub)) { Fail "no local repo key at $lrPub. Make it first: scripts/local-os-repo.ps1 keys" }
   $lrBase = "http://127.0.0.1:$LocalRepoPort"
-  $TestUpdateEnv += @("BATTALION_OS_UPDATE_FEED=$lrBase/os/latest.json", "BATTALION_OS_UPDATE_PUBKEY=$([Convert]::ToBase64String([IO.File]::ReadAllBytes($lrPub)))", "BATTALION_OS_UPDATE_PRERELEASE_LIST=$lrBase/os/releases.json")
+  $TestUpdateEnv += @("BATTALION_OS_UPDATE_FEED=$lrBase/os/latest-http.json", "BATTALION_OS_UPDATE_PUBKEY=$([Convert]::ToBase64String([IO.File]::ReadAllBytes($lrPub)))", "BATTALION_OS_UPDATE_PRERELEASE_LIST=$lrBase/os/releases.json")
   # The catalog: armory.sources and the loopback-http developer setting, every other key of os.json kept.
   $osJson = Join-Path $DevRoot 'os\os.json'
   $cfg = if (Test-Path $osJson) { Get-Content $osJson -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
@@ -140,6 +141,11 @@ if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
   Write-Host 'Installing the OS screens packages (first start only)...'
   if ((Invoke-Logged (Join-Path $logs 'pnpm-install.log') pnpm --dir $ui install --frozen-lockfile) -ne 0) { Fail "pnpm install failed (no network?). See $(Join-Path $logs 'pnpm-install.log'), fix it, and run this again." }
 }
+# UNIFY-WEB-2: the browser shell Settings > Browser access serves (a debug build finds ui\dist-web); built once when missing.
+if (-not (Test-Path (Join-Path $ui 'dist-web\index.html'))) {
+  Write-Host 'Building the browser shell for Browser access (first start only)...'
+  if ((Invoke-Logged (Join-Path $logs 'ui-web.log') pnpm --dir $ui build:web) -ne 0) { Write-Host "bos-dev: the browser shell did not build (Browser access will answer 404 at /); see $(Join-Path $logs 'ui-web.log')" -ForegroundColor Yellow }
+}
 $psi = [Diagnostics.ProcessStartInfo]::new('cmd.exe', "/c pnpm exec vite --host 127.0.0.1 --port $uiPort --strictPort > `"$(Join-Path $logs 'ui.log')`" 2>&1")
 $psi.WorkingDirectory = $ui; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
 $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true   # the log files get the output; the terminal (or a pipe reading this script) is not held open by it
@@ -150,7 +156,10 @@ for ($i = 0; $i -lt 150 -and -not $up -and -not $vite.HasExited; $i++) { try { $
 if (-not $up) { Stop-Tree $vite.Id; Fail "the screens' dev server did not start on port $uiPort (taken, or a build error). Run this again; details: $(Join-Path $logs 'ui.log')" }
 
 # 2. The OS: dev feature, its own identity and target folder; the window loads the dev server.
-$env:TAURI_CONFIG = (@{ identifier = $InstanceId; build = @{ devUrl = "http://127.0.0.1:$uiPort" } } | ConvertTo-Json -Compress -Depth 5)
+if ($OsVersion -and $OsVersion -notmatch '^\d+\.\d+\.\d+$') { Stop-Tree $vite.Id; Fail "-OsVersion '$OsVersion': a version like 0.2.18" }
+$tauriCfg = @{ identifier = $InstanceId; build = @{ devUrl = "http://127.0.0.1:$uiPort" } }
+if ($OsVersion) { $tauriCfg.version = $OsVersion }
+$env:TAURI_CONFIG = ($tauriCfg | ConvertTo-Json -Compress -Depth 5)
 $env:CARGO_TARGET_DIR = $OsTargetDir
 $built = Test-Path (Join-Path $OsTargetDir 'debug\battalion-desktop.exe')
 function Build-Os {

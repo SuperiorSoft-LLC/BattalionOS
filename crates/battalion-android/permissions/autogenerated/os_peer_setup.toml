@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-peer-setup"
+description = "Enables the os_peer_setup command without any pre-configured scope."
+commands.allow = ["os_peer_setup"]
+
+[[permission]]
+identifier = "deny-os-peer-setup"
+description = "Denies the os_peer_setup command without any pre-configured scope."
+commands.deny = ["os_peer_setup"]

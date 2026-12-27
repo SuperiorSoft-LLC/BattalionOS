@@ -4,7 +4,7 @@
 // action goes on after). The phone sibling is KeystoreSheet.phone.tsx; both share the bodies and the form logic below. Theme tokens
 // only, so light and dark follow the OS theme.
 import { KeyRound, Lock, TriangleAlert } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { AppDialog, Button, Field, Input, RefusalBanner } from "../kit";
 import { createCheck, DEFAULT_MIN_CHARS, LOST_WARNING, passphraseStrength, unlockReason, vaultErrorText } from "./keystore";
 import type { Keystore } from "./useKeystore";
@@ -16,6 +16,11 @@ export function useVaultForm(kind: "create" | "unlock", ks: Keystore) {
   const min = ks.status?.minPassphraseChars ?? DEFAULT_MIN_CHARS;
   const [pass, setPass] = useState("");
   const [confirm, setConfirm] = useState("");
+  // KEEP-OPEN-1: starts from the box as the person last left it; only the choice is remembered (by the host), never the passphrase.
+  const [stayOpen, setStayOpen] = useState(ks.status?.stayOpenChoice === true);
+  const open = ks.sheet !== null;
+  const choice = ks.status?.stayOpenChoice === true;
+  useEffect(() => { if (open) setStayOpen(choice); }, [open, choice]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const check = createCheck(pass, confirm, min);
@@ -25,7 +30,7 @@ export function useVaultForm(kind: "create" | "unlock", ks: Keystore) {
     if (!ready || busy) return;
     setBusy(true);
     setError(null);
-    (kind === "create" ? ks.create(pass) : ks.unlock(pass)).then(
+    (kind === "create" ? ks.create(pass) : ks.unlock(pass, stayOpen)).then(
       () => setBusy(false),
       (err) => {
         setBusy(false);
@@ -34,7 +39,7 @@ export function useVaultForm(kind: "create" | "unlock", ks: Keystore) {
       },
     );
   };
-  return { kind, min, pass, setPass, confirm, setConfirm, busy, error, clearError: () => setError(null), check, ready, submit };
+  return { kind, min, stayOpen, setStayOpen, pass, setPass, confirm, setConfirm, busy, error, clearError: () => setError(null), check, ready, submit };
 }
 export type VaultForm = ReturnType<typeof useVaultForm>;
 
@@ -56,13 +61,13 @@ function StrengthHint({ pass }: { pass: string }) {
 }
 
 /** First use: a new passphrase twice, the rule, the strength hint and the warning. */
-export function CreateBody({ f, why }: { f: VaultForm; why: string | null }) {
+export function CreateBody({ f, why, line }: { f: VaultForm; why: string | null; line?: string }) {
   return (
     <div className="flex flex-col gap-4 text-sm" data-keystore-sheet="create">
       <form id={FORM_ID} onSubmit={f.submit} className="flex flex-col gap-4">
       <p className="flex items-start gap-2">
         <KeyRound className="mt-0.5 size-4 shrink-0" />
-        <span>{why ? unlockReason(why) : "BattalionOS keeps your server keys and SSH identity in a keystore on this device, sealed by a passphrase only you know."}</span>
+        <span>{line ?? (why ? unlockReason(why) : "BattalionOS keeps the keys and secrets of your apps in a keystore on this device, sealed by a passphrase only you know. Apps never see the passphrase.")}</span>
       </p>
       <Field id="ks-new" label="Passphrase" hint={`At least ${f.min} characters. A few unrelated words are easy to remember and hard to guess.`}>
         <Input id="ks-new" type="password" autoComplete="new-password" autoFocus value={f.pass} disabled={f.busy} onChange={(e) => { f.setPass(e.target.value); f.clearError(); }} aria-describedby="ks-strength" />
@@ -87,17 +92,24 @@ export function CreateBody({ f, why }: { f: VaultForm; why: string | null }) {
 }
 
 /** Unlock: the one passphrase field, and why it was asked. */
-export function UnlockBody({ f, why }: { f: VaultForm; why: string | null }) {
+export function UnlockBody({ f, why, line }: { f: VaultForm; why: string | null; line?: string }) {
   return (
     <div className="flex flex-col gap-4 text-sm" data-keystore-sheet="unlock">
       <form id={FORM_ID} onSubmit={f.submit} className="flex flex-col gap-4">
       <p className="flex items-start gap-2">
         <Lock className="mt-0.5 size-4 shrink-0" />
-        <span>{unlockReason(why)}</span>
+        <span>{line ?? unlockReason(why)}</span>
       </p>
       <Field id="ks-pass" label="Passphrase">
         <Input id="ks-pass" type="password" autoComplete="current-password" autoFocus value={f.pass} disabled={f.busy} onChange={(e) => { f.setPass(e.target.value); f.clearError(); }} />
       </Field>
+      <label htmlFor="ks-stay-open" className="flex items-start gap-2 text-sm" data-keystore-stay-open>
+        <input id="ks-stay-open" type="checkbox" className="mt-0.5 size-4 shrink-0" checked={f.stayOpen} disabled={f.busy} onChange={(e) => f.setStayOpen(e.target.checked)} />
+        <span>
+          Stay open until I lock it or close BattalionOS
+          <span className="block text-xs text-muted-foreground">Checked: it does not lock itself when idle. Lock still locks it, and so does closing. Unchecked: it locks after the idle time in Settings.</span>
+        </span>
+      </label>
       </form>
       {/* Outside the form: its Dismiss button must not submit it. */}
       {f.error && <RefusalBanner text={f.error} onDismiss={f.clearError} />}
@@ -126,7 +138,7 @@ export function KeystoreSheet({ ks }: KeystoreSheetProps) {
   if (!ks.sheet) return null;
   return (
     <AppDialog open onOpenChange={(open) => !open && !f.busy && ks.cancel()} title={sheetTitle(kind)} description={kind === "create" ? "First use: seal your keys" : "Your keys are locked"} footer={<SheetButtons f={f} cancel={ks.cancel} />}>
-      {kind === "create" ? <CreateBody f={f} why={ks.sheet.why} /> : <UnlockBody f={f} why={ks.sheet.why} />}
+      {kind === "create" ? <CreateBody f={f} why={ks.sheet.why} line={ks.sheet.line} /> : <UnlockBody f={f} why={ks.sheet.why} line={ks.sheet.line} />}
     </AppDialog>
   );
 }

@@ -6,7 +6,7 @@
 //! test build (cargo feature `test-update`) lets `BATTALION_OS_UPDATE_FEED` and `BATTALION_OS_UPDATE_PUBKEY` replace them: a
 //! release build has no such door, so no environment variable can point the OS at another feed or another key.
 
-use battalion_host::armory::osupdate::{OsFeed, OsUpdate};
+use battalion_host::armory::osupdate::OsFeed;
 use serde_json::Value;
 
 const CONFIG: &str = include_str!("../tauri.conf.json");
@@ -26,10 +26,19 @@ pub fn feed_from(config: &str, platform: &str) -> Option<OsFeed> {
     Some(OsFeed { url, pubkey, platform: platform.into() })
 }
 
+/// PHONE-PARITY-1: the key a QA build trusts as the OS publisher's instead of `tauri.conf.json`'s, compiled in from
+/// `BOS_QA_OS_PUBKEY` (scripts/android-dev-build.sh `--os-key`, the dev key the cached app packages are signed with), as the dev
+/// bos-server image does by naming its dev key in a throwaway `tauri.conf.json` (packaging/server/build-dev-image.sh). Fixed at
+/// build time: no environment variable or file changes it at run time. A normal build leaves it unset.
+pub const QA_OS_PUBKEY: Option<&str> = option_env!("BOS_QA_OS_PUBKEY");
+
 /// The feed this build uses.
 pub fn feed() -> Option<OsFeed> {
     #[allow(unused_mut)]
     let mut f = feed_from(CONFIG, PLATFORM)?;
+    if let Some(k) = QA_OS_PUBKEY.map(str::trim).filter(|k| !k.is_empty()) {
+        f.pubkey = k.to_string();
+    }
     #[cfg(feature = "test-update")]
     {
         if let Ok(u) = std::env::var("BATTALION_OS_UPDATE_FEED") {
@@ -72,12 +81,29 @@ pub fn test_poll_secs() -> Option<u64> {
     None
 }
 
-/// What the Armory shows about the OS.
-#[derive(Default)]
-pub struct OsUpdateState {
-    pub available: Option<OsUpdate>,
-    /// An install is running: a second one is refused.
-    pub installing: bool,
+/// UNIFY-7: the state, the moves and the error codes are the host's one OS-update state machine.
+pub use battalion_host::osupdate::{short_error, update_error_code, OsUpdateState, MAX_ERROR_CHARS};
+
+#[cfg(test)]
+mod local_channel_2_tests {
+    use super::*;
+    use battalion_host::armory::ArmoryError;
+
+    #[test]
+    fn a_refused_installer_and_a_failed_download_carry_their_own_codes() {
+        assert_eq!(update_error_code(&ArmoryError::BadSignature("signed by key X".into())), "update_refused");
+        assert_eq!(update_error_code(&ArmoryError::ShaMismatch), "update_refused");
+        assert_eq!(update_error_code(&ArmoryError::Feed("down".into())), "update_failed");
+    }
+
+    #[test]
+    fn a_problem_is_one_short_line() {
+        assert_eq!(short_error("a\n  b\tc"), "a b c");
+        let long = "x".repeat(MAX_ERROR_CHARS + 50);
+        let s = short_error(&long);
+        assert_eq!(s.chars().count(), MAX_ERROR_CHARS);
+        assert!(s.ends_with("..."));
+    }
 }
 
 /// How long the OS waits for the installer helper to say it is running before it gives up, starts its apps again and shows the
@@ -101,6 +127,14 @@ pub fn helper_flags(breakaway: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_normal_build_trusts_the_config_key_only() {
+        // PHONE-PARITY-1: only a QA build (BOS_QA_OS_PUBKEY at build time) names another OS key; this one does not.
+        if QA_OS_PUBKEY.is_none() && std::env::var_os("BATTALION_OS_UPDATE_PUBKEY").is_none() {
+            assert_eq!(feed().map(|f| f.pubkey), feed_from(CONFIG, PLATFORM).map(|f| f.pubkey));
+        }
+    }
 
     #[test]
     fn the_feed_and_the_key_are_data_in_the_config() {

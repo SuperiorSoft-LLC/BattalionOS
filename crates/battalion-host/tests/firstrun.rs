@@ -93,15 +93,14 @@ impl Pkg {
 }
 
 struct World {
-    root: PathBuf,
+    root: common::TestDir,
     paths: Paths,
     catalog_key: std::cell::RefCell<u8>,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-armory-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-armory-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
         std::fs::create_dir_all(root.join("pkgs")).unwrap();
@@ -391,7 +390,7 @@ fn kill_child(w: &World, id: &str, at: &str) -> i32 {
     let log = std::fs::File::create(w.root.join(format!("child-{at}.log"))).unwrap();
     std::process::Command::new(std::env::current_exe().unwrap())
         .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
-        .env("BOS_CHILD_ROOT", &w.root)
+        .env("BOS_CHILD_ROOT", w.root.path())
         .env("BOS_CHILD_ID", id)
         .env("BATTALION_KILL_AT", at)
         .stdin(std::process::Stdio::null())

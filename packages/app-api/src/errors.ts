@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // APP-API-1: typed errors. The OS answers a refused call with a message that ends in its stable code, `... [leaves_root]`
 // (docs/commands.md). `toError` turns that message into one of these classes, so an app writes `if (e instanceof NotFoundError)`.
@@ -89,9 +89,10 @@ const BY_CODE: Record<string, new (m: string, call: string) => BosError> = {
 export function toError(call: string, raw: unknown): BosError {
   if (raw instanceof BosError) return raw;
   const text = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "the OS refused the call";
-  const m = /\s*\[([a-z_]+)\]\s*$/.exec(text);
+  const m = /\s*\[([a-z_-]+)\]\s*$/.exec(text);
   if (m) {
-    const code = m[1]!;
+    // OS-GAP-NET-1: the OS capabilities' codes are written with `-` (`bad-args`, `local-address`); the client's with `_`.
+    const code = m[1]!.replace(/-/g, "_");
     const message = text.slice(0, m.index);
     if (code === "permission") return new PermissionError(message, call, PERMISSION_NAME.exec(message)?.[1] ?? null);
     if (code === "not_available") return new NotAvailableError(message, call);

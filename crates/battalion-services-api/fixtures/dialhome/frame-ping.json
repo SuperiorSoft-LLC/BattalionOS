@@ -1,8 +1,0 @@
-{
-  "direction": "manager->api",
-  "frame": {
-    "type": "ping",
-    "v": 1
-  },
-  "type": "ping"
-}

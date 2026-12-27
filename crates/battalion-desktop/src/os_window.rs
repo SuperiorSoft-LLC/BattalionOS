@@ -9,6 +9,9 @@ use std::path::Path;
 use tauri::image::Image;
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
+/// PAIR-FIX-1: an app's sign-in window shows another site's page: neither it nor a frame in it has the desktop's bridge.
+pub const NO_BRIDGE: &str = "delete window.__TAURI__;";
+
 /// The icon of a window: the app's own icon file when it has one Tauri can read, else the OS icon.
 pub fn icon<R: Runtime, M: Manager<R>>(manager: &M, app_icon: Option<&Path>) -> Option<Image<'static>> {
     if let Some(i) = app_icon.and_then(|p| Image::from_path(p).ok()) {
@@ -28,5 +31,20 @@ pub fn builder<'a, R: Runtime, M: Manager<R>>(manager: &'a M, label: &str, url: 
     };
     #[cfg(not(desktop))]
     let _ = app_icon;
+    // FAR-LOCK-1: a window made while the session is locked comes into view after the unlock.
+    #[cfg(desktop)]
+    let b = if crate::cover::want(label) { b.visible(false) } else { b };
+    // LOCK-PERSON-1: a page of someone who is not at the screen opens no window of its own over another person's desktop.
+    #[cfg(desktop)]
+    let b = {
+        let label = label.to_string();
+        b.on_new_window(move |_, _| if crate::cover::hidden(&label) { tauri::webview::NewWindowResponse::Deny } else { tauri::webview::NewWindowResponse::Allow })
+    };
+    // OS-REFUSED-1 (QA): a test build with BOS_QA_CDP_PORT set opens a WebView2 DevTools port; never in a release build.
+    #[cfg(windows)]
+    let b = match crate::webview2::qa_browser_args() {
+        Some(args) => b.additional_browser_args(&args),
+        None => b,
+    };
     Ok(b)
 }

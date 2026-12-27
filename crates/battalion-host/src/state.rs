@@ -106,6 +106,10 @@ pub struct Current {
     /// minisign key pinned at first install.
     #[serde(default, rename = "publicKey")]
     pub public_key: String,
+    /// UR-5: who installed it. `None` = a system-wide install (every user sees it); `Some(uid)` = installed privately for that
+    /// user. Older files have none, which reads as system-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 impl Current {

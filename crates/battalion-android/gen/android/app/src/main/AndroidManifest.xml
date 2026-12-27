@@ -63,6 +63,22 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="battalion" android:host="pair" />
             </intent-filter>
+            <!-- DEV-INSTALL-1: "Open with" / Share a `.bosapp` (Files, a download, another app): copied into the OS home and handed to
+                 the Armory, which has the host check it and the person confirm (Developer installs must be on; MainActivity.kt
+                 `bosPackage`). A package file has no registered MIME type, so the generic ones are offered. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-bosapp" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-bosapp" />
+            </intent-filter>
         </activity>
 
 

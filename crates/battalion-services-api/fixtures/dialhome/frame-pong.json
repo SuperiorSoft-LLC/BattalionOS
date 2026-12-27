@@ -1,8 +1,0 @@
-{
-  "direction": "api->manager",
-  "frame": {
-    "type": "pong",
-    "v": 1
-  },
-  "type": "pong"
-}

@@ -11,7 +11,7 @@ export function KeystoreSheetPhone({ ks }: KeystoreSheetProps) {
   return (
     <AppDialog open onOpenChange={(open) => !open && !f.busy && ks.cancel()} title={sheetTitle(kind)} footer={<SheetButtons f={f} cancel={ks.cancel} className="grid w-full auto-cols-fr grid-flow-col gap-2 [&>button]:h-11" />}>
       <div className="max-h-[50dvh] overflow-y-auto" data-keystore-phone>
-        {kind === "create" ? <CreateBody f={f} why={ks.sheet.why} /> : <UnlockBody f={f} why={ks.sheet.why} />}
+        {kind === "create" ? <CreateBody f={f} why={ks.sheet.why} line={ks.sheet.line} /> : <UnlockBody f={f} why={ks.sheet.why} line={ks.sheet.line} />}
       </div>
     </AppDialog>
   );

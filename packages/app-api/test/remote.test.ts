@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // FS-REMOTE-4: the remote backend. Against the real bos-fs-service (tools/fs-service, run by cargo on 127.0.0.1:0 with a
 // temp root): list/read/write/watch, typed errors, a bad token, CORS. Plus the parts that need no service.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";

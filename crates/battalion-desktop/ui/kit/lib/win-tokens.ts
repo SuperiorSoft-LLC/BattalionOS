@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // OS-WINDOW-1 §3 (WM-4): the window chrome's theme tokens. The OS owns them: it pushes the current set to every app frame
 // as `{bos:1, event:"os_theme", tokens}` at start and on a light/dark change. The defaults derive from the OS bar

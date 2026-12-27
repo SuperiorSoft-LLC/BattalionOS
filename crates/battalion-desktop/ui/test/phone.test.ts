@@ -17,6 +17,10 @@ describe("layout", () => {
     expect(layoutFor(null, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("desktop");
     expect(layoutFor(undefined)).toBe("desktop");
   });
+  it("a server's platform says nothing of the browser's device: the agent decides (UNIFY-2)", () => {
+    expect(layoutFor("server", "Mozilla/5.0 (Linux; Android 15)")).toBe("phone");
+    expect(layoutFor("server", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("desktop");
+  });
 });
 
 describe("back", () => {

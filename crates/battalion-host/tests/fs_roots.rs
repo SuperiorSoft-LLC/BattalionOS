@@ -51,7 +51,7 @@ fn remote_roots(url: &str, token: &str) -> (tempfile::TempDir, Roots) {
 fn on<'a>(roots: &'a Roots, root: &str) -> &'a battalion_host::roots::Remote {
     match roots.target(&json!({"root": root})).unwrap() {
         Target::Remote(r) => r,
-        Target::Local => panic!("local"),
+        _ => panic!("not a remote root"),
     }
 }
 
@@ -242,13 +242,14 @@ fn ref_err_2_fs_error_codes_are_one_list() {
         match e {
             FsError::NoRoot(_) | FsError::BadPath(_) | FsError::LeavesRoot | FsError::NotFound | FsError::NotAFolder | FsError::NotAFile
             | FsError::NotText | FsError::TooManyWatches(_) | FsError::NoSuchWatch | FsError::BadArgs(_) | FsError::Io(_) | FsError::IsRoot
-            | FsError::Exists | FsError::TooLarge(_) | FsError::NotEmpty => {}
+            | FsError::Exists | FsError::TooLarge(_) | FsError::NotEmpty | FsError::Private | FsError::HoldsPrivate => {}
         }
     }
     let all = [
         FsError::NoRoot(String::new()), FsError::BadPath(String::new()), FsError::LeavesRoot, FsError::NotFound, FsError::NotAFolder,
         FsError::NotAFile, FsError::NotText, FsError::TooManyWatches(1), FsError::NoSuchWatch, FsError::BadArgs(String::new()),
         FsError::Io(String::new()), FsError::IsRoot, FsError::Exists, FsError::TooLarge(String::new()), FsError::NotEmpty,
+        FsError::Private, FsError::HoldsPrivate,
     ];
     for e in &all {
         every(e);

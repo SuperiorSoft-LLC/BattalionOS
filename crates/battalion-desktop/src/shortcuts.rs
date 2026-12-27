@@ -44,7 +44,7 @@ fn ico_of(vdir: &Path) -> Option<PathBuf> {
 /// Make the Start menu match the installed apps. Returns what went wrong, if anything (never panics, never blocks an install).
 pub fn sync(paths: &Paths, armory: &Armory) -> Result<(), String> {
     let Some(dir) = menu_dir() else { return Ok(()) };
-    let map_path = paths.root().join(MAP);
+    let map_path = paths.system_file(MAP);
     let have: BTreeMap<String, String> = std::fs::read_to_string(&map_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let want = wanted(paths, armory);
     let (write, del) = plan(&want, &have);

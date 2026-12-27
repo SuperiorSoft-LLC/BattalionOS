@@ -96,7 +96,9 @@ such a package (see [packaging/README.md](../../packaging/README.md)).
 
 Once the release is up (or before, from the folder `bos-pack` wrote), one command builds the catalog entry, checks it and
 opens the pull request on [SuperiorSoft-LLC/battalionOS-apps](https://github.com/SuperiorSoft-LLC/battalionOS-apps)
-(APPS-SUBMIT-1, `crates/battalion-host/src/armory/submit.rs`):
+(APPS-SUBMIT-1, `crates/battalion-host/src/bin/submit/`). It is developer tooling, so it lives in the `bos-pack` binary
+only: the OS library, and so the desktop and android builds, does not carry it (CORE-OUT-1,
+`crates/battalion-desktop/tests/dev_tooling_guard.rs`):
 
 ```
 bos-pack submit <app-folder> --release-dir <bos-pack out> [--summary "..."] [--homepage https://...] [--dry-run]

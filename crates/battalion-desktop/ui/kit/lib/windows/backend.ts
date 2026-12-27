@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // WM-5 (OS-WINDOW-1 §2.4): the one interface both window backends speak. It is the `os_win_*` call surface itself
 // (docs/commands.md, "Window calls (WM-2)"), so the OS backend is a thin transport and the local backend is the same
@@ -21,5 +21,5 @@ export function parseWinEvent(m: unknown): WinEvent | null {
   if (!m || typeof m !== "object") return null;
   const { bos, event, id: _app, ...rest } = m as Record<string, unknown>;
   if (bos !== 1 || event !== "os_win" || typeof rest.wid !== "string") return null;
-  return rest.change === "state" || rest.change === "closed" || rest.change === "focus" ? (rest as unknown as WinEvent) : null;
+  return rest.change === "state" || rest.change === "closed" || rest.change === "focus" || rest.change === "presentation" ? (rest as unknown as WinEvent) : null;
 }

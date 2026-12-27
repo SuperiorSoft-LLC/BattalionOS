@@ -56,7 +56,7 @@ impl World {
     fn remote(&self) -> &Remote {
         match self.roots.target(&json!({"root": "nas"})).unwrap() {
             Target::Remote(r) => r,
-            Target::Local => panic!("local"),
+            _ => panic!("not a remote root"),
         }
     }
     fn le(&self) -> LocalEnd<'_> {
@@ -203,10 +203,10 @@ fn limits_are_checked_before_anything_is_written() {
     let few = Limits { chunk: 16, max_entries: 3, max_bytes: 1 << 20 };
     let e = run(&w.le(), "proj", w.remote(), "d", false, few).0.unwrap_err();
     assert_eq!(e.code, "too_large");
-    assert!(e.text.contains("copyMaxEntries"), "{}", e.text);
+    assert!(e.text.contains("more than 3 files and folders at once"), "{}", e.text);
     let small = Limits { chunk: 16, max_entries: 100, max_bytes: 74 };
     let e = run(&w.le(), "proj", w.remote(), "d", true, small).0.unwrap_err();
-    assert!(e.text.contains("crossCopyMaxBytes"), "{}", e.text);
+    assert!(e.text.contains("more than 74 bytes at once"), "{}", e.text);
     assert!(names(w.remote(), "").is_empty());
     check_tree(&w.le(), "proj");
     // The settings give the bounds: chunk = min(readMaxBytes, writeMaxBytes).

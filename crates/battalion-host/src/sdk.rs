@@ -108,6 +108,36 @@ mod tests {
         }
     }
 
+    /// APP-COMPAT-1: every OS library is published as API `bos.sdk.<lib>`: its current major is the newest served, its oldest
+    /// the oldest served.
+    #[test]
+    fn every_library_is_a_published_api() {
+        let libs: std::collections::BTreeSet<&str> = FILES.iter().map(|f| f.lib).collect();
+        for lib in libs {
+            let api = battalion_app_api::compat::os_api(&format!("bos.sdk.{lib}")).unwrap_or_else(|| panic!("bos.sdk.{lib} is not in OS_APIS"));
+            let m = majors(lib);
+            assert_eq!(api.version.split('.').next(), m.iter().max_by_key(|x| x.parse::<u64>().unwrap_or(0)).copied(), "{lib}");
+            assert_eq!(api.oldest.split('.').next(), m.iter().min_by_key(|x| x.parse::<u64>().unwrap_or(0)).copied(), "{lib}");
+        }
+        for api in battalion_app_api::OS_APIS.iter().filter(|a| a.name.starts_with("bos.sdk.")) {
+            assert!(!majors(&api.name["bos.sdk.".len()..]).is_empty(), "{} names no library the OS serves", api.name);
+        }
+    }
+
+    /// APP-COMPAT-1: every manifest permission belongs to exactly one published API.
+    #[test]
+    fn every_permission_belongs_to_one_api() {
+        for p in battalion_app_api::manifest::PERMISSIONS {
+            let n = battalion_app_api::OS_APIS.iter().filter(|a| a.permissions.contains(p)).count();
+            assert_eq!(n, 1, "permission {p} is in {n} APIs");
+        }
+        for a in battalion_app_api::OS_APIS {
+            for p in a.permissions {
+                assert!(battalion_app_api::manifest::PERMISSIONS.contains(p), "{} lists unknown permission {p}", a.name);
+            }
+        }
+    }
+
     #[test]
     fn declarations_name_what_the_os_cannot_serve() {
         let d: BTreeMap<String, String> = [("crud", "1"), ("charts", "1"), ("forms", "own")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();

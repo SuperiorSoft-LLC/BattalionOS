@@ -43,7 +43,7 @@ pub trait MemoryLevel: Send + Sync {
     fn memory_mb(&self, id: &NativeId, reply: Box<dyn FnOnce(Option<u64>) + Send>);
 }
 
-/// The engine seam for native windows. Every call is made from a tokio task; an implementation does its window work on the
+/// The engine seam for native windows. Every call is made off the main thread (the shell table's blocking pool); an implementation does its window work on the
 /// engine's main-thread event loop and never blocks it.
 pub trait NativeWindows: Send + Sync {
     /// Make the window, or show and focus it when `spec.id` is already open (focus instead of a duplicate).
@@ -62,17 +62,12 @@ pub trait NativeWindows: Send + Sync {
 
 /// `w-<app>-<n>` → `win-<app>-<n>`.
 pub fn label_of(wid: &str) -> Option<NativeId> {
-    let app = crate::windows::wid_app(wid)?;
-    let n = &wid[2 + app.len() + 1..];
-    Some(NativeId(format!("{}{app}-{n}", crate::access::WIN_PREFIX)))
+    crate::win_calls::label_of(wid).map(NativeId)
 }
 
 /// `win-<app>-<n>` → (`app`, `w-<app>-<n>`): the wid a native window's frame speaks for is known from its label.
 pub fn wid_of_label(label: &str) -> Option<(String, String)> {
-    let rest = label.strip_prefix(crate::access::WIN_PREFIX)?;
-    let wid = format!("w-{rest}");
-    let app = crate::windows::wid_app(&wid)?.to_string();
-    Some((app, wid))
+    crate::win_calls::wid_of_label(label)
 }
 
 /// The engine step one `os_win_*` call takes for a native window, from the call and its answer.
@@ -129,6 +124,19 @@ pub fn default_bounds(m: &Surface) -> Rect {
     Rect { x: m.x + (m.w - w) / 2.0, y: m.y + (m.h - h) / 2.0, w, h }
 }
 
+/// WINDOW-GROW-1: the ONE measure of a native window's saved bounds: its OUTER box (with the invisible resize frame Windows puts
+/// round a window without decorations), in logical pixels. This reads it from the window; [`inner_for`] turns it back.
+pub fn outer_bounds(pos: (i32, i32), outer: (u32, u32), scale: f64) -> Rect {
+    Rect { x: pos.0 as f64 / scale, y: pos.1 as f64 / scale, w: outer.0 as f64 / scale, h: outer.1 as f64 / scale }
+}
+
+/// The inner size (physical pixels) that gives a window the outer size of `b`. An engine sets only the inner size, so the frame is
+/// what the window itself has now (`outer` - `inner`): it differs by scaling and by Windows version.
+pub fn inner_for(b: &Rect, scale: f64, outer: (u32, u32), inner: (u32, u32)) -> (u32, u32) {
+    let side = |want: f64, o: u32, i: u32| ((want * scale).round() as u32).saturating_sub(o.saturating_sub(i)).max(1);
+    (side(b.w, outer.0, inner.0), side(b.h, outer.1, inner.1))
+}
+
 /// The OS host page every native window loads (bundled with the shell, `ui/window.html`).
 pub const HOST_PAGE: &str = "window.html";
 /// WM-8 (owner 11-28): a native window is a real OS window: it shows in the Windows taskbar and minimizes with the OS's own minimize
@@ -166,14 +174,14 @@ fn with_frame_flag(route: &str, app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::{Kind, Windows, WindowSettings, OpenSpec};
+    use crate::windows::{Kind, Patch, Windows, WindowSettings, OpenSpec};
     use battalion_app_api::geometry::Snap;
     use battalion_host::paths::Paths;
     use serde_json::json;
     use std::sync::Mutex;
 
     fn native(wid: &str) -> Window {
-        Window { wid: wid.into(), app: "demo-app".into(), key: "k".into(), kind: Kind::Native, title: "T".into(), icon: None, badge: None, attention: false, state: WinState::Normal, bounds: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, z: 1, route: Some("/s".into()), main: false, chrome: crate::windows::chrome_resolved(None, true), resizable: true, min_size: None, taskbar: true }
+        Window { wid: wid.into(), app: "demo-app".into(), key: "k".into(), kind: Kind::Native, title: "T".into(), icon: None, badge: None, attention: false, state: WinState::Normal, bounds: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, z: 1, route: Some("/s".into()), main: false, chrome: crate::windows::chrome_resolved(None, true), resizable: true, min_size: None, taskbar: true, presentation: Default::default(), edge: None, parent: None, presentations: Vec::new() }
     }
 
     #[test]
@@ -218,11 +226,41 @@ mod tests {
         let only = [primary.clone()];
         let m = pick_monitor(Some(&saved), &only).unwrap();
         assert_eq!(m.name, "DISPLAY1");
-        let b = battalion_app_api::geometry::clamp_box(saved.bounds, m.work);
-        assert!(b.x + 80.0 <= 1920.0 && b.w <= 1920.0 && b.h <= 1040.0, "{b:?}");
+        let b = battalion_app_api::geometry::fit_box(saved.bounds, m.work, None);
+        assert!(b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= 1920.0 && b.y + b.h <= 1040.0, "{b:?}");
         assert!(pick_monitor(None, &[]).is_none());
         let d = default_bounds(&primary.work);
         assert_eq!((d.w, d.h, d.x, d.y), (900.0, 700.0, 510.0, 170.0));
+    }
+
+    // WINDOW-GROW-1: popped out again and again (through the window table and its file, as the OS does it), a window keeps its place
+    // and size at every scaling, and a size saved before the fix (an outer one too) is the size it opens with.
+    #[test]
+    fn a_popped_out_window_keeps_its_bounds_at_every_scaling() {
+        let desk = Surface { x: 0.0, y: 0.0, w: 2560.0, h: 1400.0 };
+        let first = Rect { x: 100.0, y: 60.0, w: 1196.0, h: 828.0 };
+        // The frame Windows 11 adds to the inner size: left + right and top + bottom, in physical pixels.
+        for (scale, frame) in [(1.0, (16, 9)), (1.25, (18, 10)), (1.5, (22, 13)), (2.0, (26, 15))] {
+            let d = tempfile::tempdir().unwrap();
+            let px = |v: f64| (v * scale).round();
+            for n in 0..6 {
+                // Each pop-out reads what the one before it wrote.
+                let wm = start(&Paths::new(d.path()));
+                let spec = OpenSpec { key: "main".into(), kind: Some(Kind::Native), bounds: Some(first), ..Default::default() };
+                let w = wm.open("demo-app", spec, desk).unwrap();
+                // The engine makes it: the position is the outer one, the size asked is taken as the INNER one.
+                let pos = (px(w.bounds.x) as i32, px(w.bounds.y) as i32);
+                let inner = (px(w.bounds.w) as u32, px(w.bounds.h) as u32);
+                let inner = inner_for(&w.bounds, scale, (inner.0 + frame.0, inner.1 + frame.1), inner);
+                let outer = (inner.0 + frame.0, inner.1 + frame.1);
+                assert_eq!(outer, (px(first.w) as u32, px(first.h) as u32), "on screen, pop-out {n} at {scale}");
+                wm.update("demo-app", &w.wid, Patch { bounds: Some(outer_bounds(pos, outer, scale)), ..Default::default() }).unwrap();
+                assert_eq!(wm.saved("demo-app").unwrap()["main"].bounds, first, "saved, pop-out {n} at {scale}");
+                wm.flush().unwrap();
+            }
+        }
+        // A size under the frame never asks for nothing.
+        assert_eq!(inner_for(&Rect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 }, 1.0, (116, 109), (100, 100)), (1, 1));
     }
 
     #[test]
@@ -269,43 +307,41 @@ mod tests {
     }
 
     fn start(p: &Paths) -> Windows {
-        let (w, fut) = Windows::start(p.clone(), WindowSettings { save_debounce_ms: 10_000, ..Default::default() });
-        tokio::spawn(fut);
-        w
+        Windows::start(p.clone(), WindowSettings { save_debounce_ms: 10_000, ..Default::default() })
     }
     fn spec(key: &str) -> OpenSpec {
         OpenSpec { key: key.into(), kind: Some(Kind::Native), route: Some("/s".into()), title: "S".into(), ..Default::default() }
     }
     const BIG: Surface = Surface { x: 0.0, y: 0.0, w: 2000.0, h: 1200.0 };
 
-    #[tokio::test]
-    async fn focus_instead_of_a_duplicate_by_key() {
+    #[test]
+    fn focus_instead_of_a_duplicate_by_key() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        let a = wm.open("demo-app", spec("session.1"), BIG).await.unwrap();
-        let b = wm.open("demo-app", spec("session.1"), BIG).await.unwrap();
+        let a = wm.open("demo-app", spec("session.1"), BIG).unwrap();
+        let b = wm.open("demo-app", spec("session.1"), BIG).unwrap();
         // The same wid, so the same label: the engine's create shows the open window instead of a second one.
         assert_eq!(label_of(&a.wid), label_of(&b.wid));
-        assert_eq!(wm.list(Some("demo-app")).await.unwrap().len(), 1);
+        assert_eq!(wm.list(Some("demo-app")).unwrap().len(), 1);
     }
 
-    #[tokio::test]
-    async fn native_windows_close_when_their_app_stops() {
+    #[test]
+    fn native_windows_close_when_their_app_stops() {
         let d = tempfile::tempdir().unwrap();
         let wm = start(&Paths::new(d.path()));
-        let n = wm.open("demo-app", spec("session.1"), BIG).await.unwrap();
-        wm.open("demo-app", OpenSpec { key: "inline".into(), ..Default::default() }, BIG).await.unwrap();
-        let other = wm.open("other", spec("x"), BIG).await.unwrap();
+        let n = wm.open("demo-app", spec("session.1"), BIG).unwrap();
+        wm.open("demo-app", OpenSpec { key: "inline".into(), ..Default::default() }, BIG).unwrap();
+        let other = wm.open("other", spec("x"), BIG).unwrap();
         let engine = Fake::default();
-        for w in wm.app_stopped("demo-app").await.unwrap() {
+        for w in wm.app_stopped("demo-app").unwrap() {
             engine.close(&label_of(&w.wid).unwrap());
         }
         assert_eq!(*engine.0.lock().unwrap(), vec![format!("close win-demo-app-{}", &n.wid["w-demo-app-".len()..])]);
-        let left: Vec<String> = wm.list(None).await.unwrap().into_iter().map(|w| w.wid).collect();
+        let left: Vec<String> = wm.list(None).unwrap().into_iter().map(|w| w.wid).collect();
         assert!(left.contains(&other.wid) && !left.contains(&n.wid) && left.len() == 2, "{left:?}");
         // Its geometry and route stay saved for the next start.
-        wm.flush().await.unwrap();
-        let saved = wm.saved("demo-app").await.unwrap();
+        wm.flush().unwrap();
+        let saved = wm.saved("demo-app").unwrap();
         assert_eq!(saved["session.1"].route.as_deref(), Some("/s"));
     }
 

@@ -1,0 +1,18 @@
+[package]
+name = "battalion-server-setup"
+description = "SERVER-KIT-1: set up a new server over SSH with a signed server kit: host key, checks, send, install, pairing link"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+battalion-ssh = { path = "../battalion-ssh" }
+tokio = { version = "1", features = ["fs", "io-util", "time", "rt"] }
+
+[dev-dependencies]
+battalion-ssh = { path = "../battalion-ssh", features = ["test-signer"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+# An in-process SSH server plays the new server (tests/over_ssh.rs). Same version as battalion-ssh.
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
+tempfile = "3"

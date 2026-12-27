@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-modules"
+description = "Enables the os_modules command without any pre-configured scope."
+commands.allow = ["os_modules"]
+
+[[permission]]
+identifier = "deny-os-modules"
+description = "Denies the os_modules command without any pre-configured scope."
+commands.deny = ["os_modules"]

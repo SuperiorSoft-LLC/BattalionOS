@@ -2,7 +2,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { followOsTheme } from "./theme";
 import "./styles.css";
+
+followOsTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

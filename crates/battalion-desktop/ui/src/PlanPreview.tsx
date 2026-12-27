@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// CM-UI2: the plan an app answered for a write, drawn on the OS Allow prompt in the look of the Services plan sheet
-// (apps/services PlanSheet): a refusal, the warnings, what will change (red = data lost), the images and who signed them,
+// CM-UI2: the plan an app answered for a write (its app.json `preview` action), drawn on the OS Allow prompt: a refusal,
+// the warnings, what will change (red = data lost), the images and who signed them,
 // and whether it fits in memory. Generic: a step's `kind` picks an icon when the OS knows it, else a plain dot. Theme tokens
 // only, so light and dark both follow the kit.
 import { Archive, ArrowRightLeft, Circle, CircleAlert, Download, FileCog, Globe, HardDrive, Info, KeyRound, Link2, Network, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";

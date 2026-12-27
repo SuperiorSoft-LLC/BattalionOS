@@ -7,8 +7,11 @@
 //! `NUL`, `COM1`...), trailing dots or spaces and over-long paths. Then the file is OPENED and the opened handle's final
 //! path (links and junctions followed, `GetFinalPathNameByHandleW` on Windows) must still be under the root, so a link
 //! swapped in between a check and the use cannot win (TOCTOU). The OS's own home is refused even when it lies under the
-//! root. Every limit is an `os.json` setting (`fs.*`) with a default. Knows no app by name.
+//! root, and so are the private folders (`fs.private`, FS-PRIVATE-1, [`private`]). Every limit is an `os.json` setting (`fs.*`) with a default. Knows no app by name.
 
+pub mod private;
+
+use private::{on_disk, Hidden};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -24,6 +27,10 @@ pub trait OsPaths {
     fn os_json(&self) -> PathBuf;
     /// The OS's own home folder, kept out of reach when it lies under the root.
     fn os_home(&self) -> &Path;
+    /// UR-4B: the signed-in person's `user.json` (their overlay of the user sections); none means system values only.
+    fn user_json(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The page-facing command names (docs/commands.md, "Added by FS-API-1").
@@ -101,17 +108,30 @@ pub struct Settings {
     /// BOS-FSROOT-1: how many default folders (`BattalionOS Files`, `BattalionOS Files 2`, ...) are tried when the first ones
     /// are someone else's (a repo, or no OS marker and not empty).
     pub default_root_tries: usize,
+    /// WEB-6: the most megabytes one upload through the web gateway (`POST /v1/upload`) takes.
+    pub max_upload_mb: u64,
+    /// FS-PRIVATE-1: the folders (relative to the root) no app, paired computer or browser reaches. The whole computer's: read
+    /// from `os.json` only, never from a person's own settings.
+    pub private: Vec<String>,
+    /// FS-PRIVATE-1: why `private` could not be read. [`Fs::open`] then refuses: the folders to keep hidden are not known.
+    #[serde(skip)]
+    pub private_error: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024, default_root_tries: 9 }
+        Settings { root: None, read_max_bytes: 4 * 1024 * 1024, list_max: 1000, watch_max: 32, watch_poll_ms: 1000, max_path_chars: 1024, write_max_bytes: 16 * 1024 * 1024, copy_max_entries: 10_000, cross_copy_max_bytes: 8 * 1024 * 1024 * 1024, default_root_tries: 9, max_upload_mb: 512, private: private::default_list(), private_error: None }
     }
 }
 
 impl Settings {
     pub fn load<P: OsPaths + ?Sized>(paths: &P) -> Settings {
-        battalion_app_api::settings::section(&paths.os_json(), "fs")
+        let mut s: Settings = battalion_app_api::settings::section_for(&paths.os_json(), paths.user_json().as_deref(), "fs");
+        (s.private, s.private_error) = match private::load(&paths.os_json(), s.max_path_chars) {
+            Ok(list) => (list, None),
+            Err(why) => (private::default_list(), Some(why)),
+        };
+        s
     }
 
     /// The root this setting names: `fs.root` when set, else the default ([`choose_default_root`]).
@@ -129,10 +149,25 @@ impl Settings {
     pub fn root_choice(&self, os_home: Option<&Path>) -> Option<RootChoice> {
         match self.root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => Some(RootChoice { path: PathBuf::from(r), mark: false, skipped: vec![] }),
-            None if cfg!(target_os = "android") => os_home.and_then(phone_root).map(|path| RootChoice { path, mark: false, skipped: vec![] }),
-            None => user_home().and_then(|h| choose_default_root(&h, self.default_root_tries)),
+            None if cfg!(bos_mobile) => os_home.and_then(phone_root).map(|path| RootChoice { path, mark: false, skipped: vec![] }),
+            None => {
+                // SANDBOX-FILES-1: a home named by BATTALION_HOME keeps its own Files: BATTALION_FILES names the folder, else the
+                // default folder is picked inside that home, never in the person's real user folder. No BATTALION_HOME = unchanged.
+                if let Some(f) = env_nonempty("BATTALION_FILES") {
+                    return Some(RootChoice { path: PathBuf::from(f), mark: false, skipped: vec![] });
+                }
+                let home = match (env_nonempty("BATTALION_HOME"), os_home) {
+                    (Some(_), Some(h)) => Some(h.to_path_buf()),
+                    _ => user_home(),
+                };
+                home.and_then(|h| choose_default_root(&h, self.default_root_tries))
+            }
         }
     }
+}
+
+fn env_nonempty(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The user's home folder (`USERPROFILE` on Windows, `HOME` elsewhere).
@@ -253,7 +288,14 @@ pub enum FsError {
     TooLarge(String),
     /// FS-API-2: a folder that is not empty, deleted without `recursive`.
     NotEmpty,
+    /// FS-PRIVATE-1: a private folder (`fs.private`) or something in one.
+    Private,
+    /// FS-PRIVATE-1: a private folder is inside, so this one is not moved, copied, put in the bin or deleted as a whole.
+    HoldsPrivate,
 }
+
+/// FS-PRIVATE-1: where the person changes the list, as Settings calls it.
+const WHERE_TO_CHANGE: &str = "An admin can change that in Settings, under \"Folders apps can't see\".";
 
 impl FsError {
     /// A short stable code for a page (`{error, code}`).
@@ -274,6 +316,7 @@ impl FsError {
             FsError::Exists => "exists",
             FsError::TooLarge(_) => "too_large",
             FsError::NotEmpty => "not_empty",
+            FsError::Private | FsError::HoldsPrivate => "private",
         }
     }
 }
@@ -288,7 +331,7 @@ impl std::fmt::Display for FsError {
             FsError::NotAFolder => write!(f, "not a folder"),
             FsError::NotAFile => write!(f, "not a file"),
             FsError::NotText => write!(f, "the file is not UTF-8 text; read it with as: \"base64\""),
-            FsError::TooManyWatches(n) => write!(f, "an app holds at most {n} watches (fs.watchMax)"),
+            FsError::TooManyWatches(n) => write!(f, "an app watches at most {n} folders"),
             FsError::NoSuchWatch => write!(f, "no such watch"),
             FsError::BadArgs(r) => write!(f, "{r}"),
             FsError::Io(r) => write!(f, "{r}"),
@@ -296,6 +339,8 @@ impl std::fmt::Display for FsError {
             FsError::Exists => write!(f, "something with that name already exists"),
             FsError::TooLarge(r) => write!(f, "too large: {r}"),
             FsError::NotEmpty => write!(f, "the folder is not empty; pass recursive: true"),
+            FsError::Private => write!(f, "this folder is hidden from apps. {WHERE_TO_CHANGE}"),
+            FsError::HoldsPrivate => write!(f, "a folder in here is hidden from apps, so an app cannot move, copy or delete this one. {WHERE_TO_CHANGE}"),
         }
     }
 }
@@ -326,7 +371,7 @@ pub fn device_name(seg: &str) -> bool {
 /// The lexical rules for an app's relative path: the segments, or why it is refused. `""` is the root itself.
 pub fn check_rel(path: &str, max_chars: usize) -> Result<Vec<&str>, FsError> {
     if path.chars().count() > max_chars {
-        return Err(FsError::BadPath(format!("longer than {max_chars} characters (fs.maxPathChars)")));
+        return Err(FsError::BadPath(format!("longer than {max_chars} characters")));
     }
     if path.is_empty() {
         return Ok(Vec::new());
@@ -402,13 +447,30 @@ fn final_path(f: &File, _p: &Path) -> io::Result<PathBuf> {
     }
 }
 
-#[cfg(target_os = "linux")]
+// UNIFY-6: Android (a phone that is not iOS) has the same `/proc/self/fd` as Linux (it used to fall back to `canonicalize`).
+#[cfg(any(target_os = "linux", all(bos_mobile, not(target_os = "ios"))))]
 fn final_path(f: &File, _p: &Path) -> io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
     std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd()))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// UNIFY-6: macOS and iOS ask the kernel for the path of the open descriptor (`fcntl(F_GETPATH)`), so the root check follows the
+/// handle, not the path (`canonicalize(p)` would resolve the path again: a TOCTOU gap in the escape check).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn final_path(f: &File, _p: &Path) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the descriptor is open for the life of `f`; F_GETPATH writes at most MAXPATHLEN (= PATH_MAX) bytes, NUL included.
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
+}
+
+/// Anything else (no handle query known): the path, resolved again.
+#[cfg(not(any(windows, target_os = "linux", bos_mobile, target_os = "macos")))]
 fn final_path(_f: &File, p: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(p)
 }
@@ -459,6 +521,8 @@ fn kind_of(m: &Metadata) -> &'static str {
 pub struct Fs {
     root: PathBuf,
     os_home: Option<PathBuf>,
+    /// FS-PRIVATE-1: where `fs.private` really is.
+    hidden: Hidden,
     pub settings: Settings,
 }
 
@@ -473,7 +537,10 @@ impl Fs {
     /// The root from `os.json` (`fs.root`, else the default), created when missing; the OS home is kept out.
     pub fn open<P: OsPaths + ?Sized>(paths: &P) -> Result<Fs, FsError> {
         let settings = Settings::load(paths);
-        let choice = settings.root_choice(Some(paths.os_home())).ok_or_else(|| FsError::NoRoot("no free default folder in the home folder; set fs.root in os.json".into()))?;
+        if let Some(why) = &settings.private_error {
+            return Err(FsError::NoRoot(format!("{why}, so BattalionOS cannot tell which folders to keep hidden from apps")));
+        }
+        let choice = settings.root_choice(Some(paths.os_home())).ok_or_else(|| FsError::NoRoot("no free default folder in the home folder; name one in this computer's settings file (os.json)".into()))?;
         log_skipped(&choice.skipped);
         let fs = Fs::with_root(&choice.path, Some(paths.os_home()), settings)?;
         if choice.mark {
@@ -494,8 +561,12 @@ impl Fs {
         std::fs::create_dir_all(root).map_err(|e| FsError::NoRoot(format!("cannot create it ({:?})", e.kind())))?;
         let f = open_any(root).map_err(|e| FsError::NoRoot(format!("cannot open it ({:?})", e.kind())))?;
         let real = final_path(&f, root).map_err(|e| FsError::NoRoot(format!("cannot resolve it ({:?})", e.kind())))?;
-        let os_home = os_home.and_then(|h| std::fs::canonicalize(h).ok());
-        Ok(Fs { root: real, os_home, settings })
+        // WEB-FIX-10: only an OS home UNDER the root is kept out of reach. A root inside the OS home (a server: `HOME` and the OS
+        // home are both `/data`, so the default root is `/data/BattalionOS Files`) is a folder of its own, as every other person's
+        // `users/<uid>/Files` is; guarding the OS home there refused every path of the owner's Files with `leaves_root`.
+        let os_home = os_home.and_then(|h| std::fs::canonicalize(h).ok()).filter(|h| under(h, &real));
+        let hidden = Hidden::find(&real, &settings.private);
+        Ok(Fs { root: real, os_home, hidden, settings })
     }
 
     /// The root's real path (shown in the OS settings).
@@ -509,26 +580,52 @@ impl Fs {
         if segs.len() == 1 && is_marker(segs[0]) {
             return Err(FsError::LeavesRoot); // BOS-FSROOT-1: the OS's marker is not a page's to read, change or delete
         }
-        Ok(segs.iter().fold(self.root.clone(), |p, s| p.join(s)))
+        let p = segs.iter().fold(self.root.clone(), |p, s| p.join(s));
+        if self.hidden.covers(&p) {
+            return Err(FsError::Private); // FS-PRIVATE-1: by its plain name already, whether or not it is there
+        }
+        Ok(p)
     }
 
-    fn allowed(&self, real: &Path) -> bool {
-        under(real, &self.root) && !self.os_home.as_deref().is_some_and(|h| under(real, h))
+    /// May an app reach this real place? Under the root, not the OS's own home, not a private folder (FS-PRIVATE-1).
+    fn allowed(&self, real: &Path) -> Result<(), FsError> {
+        if !under(real, &self.root) || self.os_home.as_deref().is_some_and(|h| under(real, h)) {
+            return Err(FsError::LeavesRoot);
+        }
+        if self.hidden.covers(real) {
+            return Err(FsError::Private);
+        }
+        Ok(())
+    }
+
+    /// FS-PRIVATE-1: `p` could not be opened. When the closest folder above it that is there may not be reached, that is the answer:
+    /// "not found" would tell what is inside a private folder named another way (a short name, a link).
+    fn not_opened(&self, p: &Path, e: io::Error) -> FsError {
+        for up in p.ancestors().skip(1).take_while(|up| under(up, &self.root)) {
+            if let Ok(real) = open_any(up).and_then(|f| final_path(&f, up)) {
+                return self.allowed(&real).err().unwrap_or_else(|| io_err(e));
+            }
+        }
+        io_err(e)
     }
 
     /// Open the path, THEN check where the open handle really is (the TOCTOU-safe check).
     fn open_checked(&self, rel: &str) -> Result<Opened, FsError> {
         let p = self.resolve(rel)?;
-        let file = open_any(&p).map_err(io_err)?;
+        let file = open_any(&p).map_err(|e| self.not_opened(&p, e))?;
         let real = final_path(&file, &p).map_err(io_err)?;
-        if !self.allowed(&real) {
-            return Err(FsError::LeavesRoot);
-        }
+        self.allowed(&real)?;
         let meta = file.metadata().map_err(io_err)?;
         Ok(Opened { file, real, meta })
     }
 
+    /// FS-PRIVATE-1: the real place of `rel`, opened and checked like a read. For the OS's own code that goes on with a path.
+    pub fn real_path(&self, rel: &str) -> Result<PathBuf, FsError> {
+        Ok(self.open_checked(rel)?.real)
+    }
+
     /// `os_fs_list`: a folder's entries, sorted by name, paged by `cursor` (an opaque string), at most `fs.listMax`.
+    /// FS-PRIVATE-1: private folders are left out; `hidden` says how many (only when there are any).
     pub fn list(&self, rel: &str, cursor: Option<&str>, limit: Option<usize>) -> Result<Value, FsError> {
         let o = self.open_checked(rel)?;
         if !o.meta.is_dir() {
@@ -546,6 +643,9 @@ impl Fs {
             .filter(|(_, p)| !self.os_home.as_deref().is_some_and(|h| under(p, h)))
             .filter(|(n, _)| !(rel.is_empty() && is_marker(n)))
             .collect();
+        let all = names.len();
+        names.retain(|(_, p)| !self.hidden.covers(p));
+        let hidden = all - names.len();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         let total = names.len();
         let entries: Vec<Value> = names
@@ -558,7 +658,11 @@ impl Fs {
             })
             .collect();
         let next = start + entries.len();
-        Ok(json!({"entries": entries, "cursor": if next < total { Value::from(next.to_string()) } else { Value::Null }}))
+        let mut out = json!({"entries": entries, "cursor": if next < total { Value::from(next.to_string()) } else { Value::Null }});
+        if hidden > 0 {
+            out["hidden"] = hidden.into();
+        }
+        Ok(out)
     }
 
     /// `os_fs_stat`: one file or folder. A link inside the root is followed (`kind: "link"`, the rest is the target's).
@@ -641,6 +745,9 @@ impl Fs {
         m.insert(rel.to_string(), (kind_of(&o.meta).to_string(), o.meta.len(), millis(o.meta.modified())));
         if o.meta.is_dir() {
             for e in std::fs::read_dir(&o.real).map_err(io_err)?.flatten() {
+                if self.hidden.covers(&e.path()) {
+                    continue;
+                }
                 let name = e.file_name().to_string_lossy().to_string();
                 let key = if rel.is_empty() { name } else { format!("{rel}/{name}") };
                 if let Ok(md) = std::fs::symlink_metadata(e.path()) {
@@ -692,8 +799,22 @@ impl Fs {
             return Err(FsError::NotAFolder);
         }
         let target = o.real.join(name);
-        if !self.allowed(&target) {
-            return Err(FsError::LeavesRoot);
+        self.allowed(&target)?;
+        // FS-PRIVATE-1: the same place under another name (`TEST-K~1`) is the same place.
+        match on_disk(&target) {
+            Ok(place) => self.allowed(&place)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(e)),
+        }
+        Ok(target)
+    }
+
+    /// [`Fs::target_checked`] for a change that takes the whole of it away (move, bin, delete): refused when a private folder is
+    /// inside (it would go along, and be in the open at its new place), or when it is a link a private folder is found through.
+    fn movable_checked(&self, rel: &str) -> Result<PathBuf, FsError> {
+        let target = self.target_checked(rel)?;
+        if self.hidden.held_by(&on_disk(&target).map_err(io_err)?) {
+            return Err(FsError::HoldsPrivate);
         }
         Ok(target)
     }
@@ -708,13 +829,9 @@ impl Fs {
     }
 
     /// Put the finished temp `tmp` at `target`: replacing a file (one rename) or, with `overwrite` false, only when nothing is
-    /// there (a hard link fails on an existing name, so the check and the create are one step). The temp is gone either way.
+    /// there ([`place_new`]: the check and the create are one step). The temp is gone either way.
     fn publish(tmp: &Path, target: &Path, overwrite: bool, is_dir: bool) -> Result<(), FsError> {
-        let r = if overwrite || is_dir {
-            std::fs::rename(tmp, target)
-        } else {
-            std::fs::hard_link(tmp, target).and_then(|_| std::fs::remove_file(tmp))
-        };
+        let r = if overwrite || is_dir { std::fs::rename(tmp, target) } else { place_new(tmp, target) };
         if r.is_err() {
             let _ = if is_dir { std::fs::remove_dir_all(tmp) } else { std::fs::remove_file(tmp) };
         }
@@ -725,7 +842,7 @@ impl Fs {
     /// renamed over the target, so a reader sees the old file or the new one, never a part. At most `fs.writeMaxBytes`.
     pub fn write(&self, rel: &str, data: &[u8], overwrite: bool) -> Result<Value, FsError> {
         if data.len() as u64 > self.settings.write_max_bytes {
-            return Err(FsError::TooLarge(format!("more than {} bytes (fs.writeMaxBytes)", self.settings.write_max_bytes)));
+            return Err(FsError::TooLarge(format!("more than {} bytes", self.settings.write_max_bytes)));
         }
         let target = self.target_checked(rel)?;
         self.write_new(&target, data, overwrite)
@@ -737,7 +854,7 @@ impl Fs {
     pub fn append(&self, rel: &str, data: &[u8]) -> Result<Value, FsError> {
         use std::io::Write;
         if data.len() as u64 > self.settings.write_max_bytes {
-            return Err(FsError::TooLarge(format!("more than {} bytes (fs.writeMaxBytes)", self.settings.write_max_bytes)));
+            return Err(FsError::TooLarge(format!("more than {} bytes", self.settings.write_max_bytes)));
         }
         let target = self.target_checked(rel)?;
         let mut f = match std::fs::symlink_metadata(&target) {
@@ -745,9 +862,7 @@ impl Fs {
             Ok(_) => {
                 let f = std::fs::OpenOptions::new().append(true).open(&target).map_err(io_err)?;
                 let real = final_path(&f, &target).map_err(io_err)?;
-                if !self.allowed(&real) {
-                    return Err(FsError::LeavesRoot);
-                }
+                self.allowed(&real)?;
                 if f.metadata().map_err(io_err)?.is_dir() {
                     return Err(FsError::NotAFile);
                 }
@@ -784,6 +899,46 @@ impl Fs {
         Ok(json!({"size": data.len()}))
     }
 
+    /// WEB-6: a file opened for download: the open handle, its size and its name. Opened THEN checked, like a read.
+    pub fn open_file(&self, rel: &str) -> Result<(File, u64, String), FsError> {
+        let o = self.open_checked(rel)?;
+        if o.meta.is_dir() {
+            return Err(FsError::NotAFile);
+        }
+        let name = o.real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok((o.file, o.meta.len(), name))
+    }
+
+    /// WEB-6: `os_fs_write` for a stream: exactly `len` bytes of `data` go to a temp file beside the target, flushed, then renamed
+    /// into place (atomic like `write`; a short or failed stream leaves nothing). At most `fs.maxUploadMb`.
+    pub fn write_stream(&self, rel: &str, data: &mut dyn Read, len: u64, overwrite: bool) -> Result<Value, FsError> {
+        let max = self.settings.max_upload_mb.saturating_mul(1024 * 1024);
+        if len > max {
+            return Err(FsError::TooLarge(format!("more than {} MB", self.settings.max_upload_mb)));
+        }
+        let target = self.target_checked(rel)?;
+        match std::fs::symlink_metadata(&target) {
+            Ok(m) if m.is_dir() || is_link(&m) && link_is_dir(&m) => return Err(FsError::NotAFile),
+            Ok(_) if !overwrite => return Err(FsError::Exists),
+            _ => {}
+        }
+        let tmp = Fs::temp_beside(&target);
+        let wrote = (|| -> io::Result<()> {
+let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            let n = io::copy(&mut data.take(len), &mut f)?;
+            if n != len {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the upload ended early"));
+            }
+            f.sync_all()
+        })();
+        if let Err(e) = wrote {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io_err(e));
+        }
+        Fs::publish(&tmp, &target, overwrite, false)?;
+        Ok(json!({"size": len}))
+    }
+
     /// `os_fs_mkdir`: one new folder (its parent must exist).
     pub fn mkdir(&self, rel: &str) -> Result<Value, FsError> {
         let target = self.target_checked(rel)?;
@@ -794,7 +949,7 @@ impl Fs {
     /// `os_fs_rename`: move or rename `from` to `to`, both under the root. A link moves as the link. Never over an existing name,
     /// never the root, never a folder into itself.
     pub fn rename(&self, from: &str, to: &str) -> Result<Value, FsError> {
-        let src = self.target_checked(from)?;
+        let src = self.movable_checked(from)?;
         std::fs::symlink_metadata(&src).map_err(io_err)?;
         let dst = self.target_checked(to)?;
         if under(&dst, &src) {
@@ -812,6 +967,11 @@ impl Fs {
     /// temp beside `to` and renamed into place, so a failed copy leaves nothing behind. At most `fs.copyMaxEntries` entries.
     pub fn copy(&self, from: &str, to: &str) -> Result<Value, FsError> {
         let src = self.open_checked(from)?;
+        // FS-PRIVATE-1: said at once, not a copy with a part missing.
+        if self.hidden.held_by(&src.real) {
+            return Err(FsError::HoldsPrivate);
+        }
+        let inside = |e: FsError| if e == FsError::Private { FsError::HoldsPrivate } else { e };
         let dst = self.target_checked(to)?;
         if under(&dst, &src.real) {
             return Err(FsError::BadArgs("cannot copy a folder into itself".into()));
@@ -831,10 +991,10 @@ impl Fs {
                 for name in names {
                     let child = if sub.is_empty() { name } else { format!("{sub}/{name}") };
                     let child_rel = if from.is_empty() { child.clone() } else { format!("{from}/{child}") };
-                    let c = self.open_checked(&child_rel)?;
+                    let c = self.open_checked(&child_rel).map_err(inside)?; // a link to a private folder
                     plan.push((child.clone(), c.meta.is_dir()));
                     if plan.len() > self.settings.copy_max_entries {
-                        return Err(FsError::TooLarge(format!("more than {} entries (fs.copyMaxEntries)", self.settings.copy_max_entries)));
+                        return Err(FsError::TooLarge(format!("more than {} files and folders at once; copy a part at a time", self.settings.copy_max_entries)));
                     }
                     if c.meta.is_dir() {
                         stack.push(child);
@@ -855,7 +1015,7 @@ impl Fs {
                 } else {
                     let rel = if from.is_empty() { sub.clone() } else { format!("{from}/{sub}") };
                     // Opened again at the copy: a link swapped in since the plan is still caught.
-                    let o = self.open_checked(&rel)?;
+                    let o = self.open_checked(&rel).map_err(inside)?;
                     copy_file(&o.real, &out)?;
                 }
             }
@@ -872,10 +1032,10 @@ impl Fs {
     /// `os_fs_trash`: move a file or folder to the OS recycle bin. A link is refused (delete it with `os_fs_delete`): the bin
     /// must never be handed a link it might follow.
     pub fn trash(&self, rel: &str) -> Result<Value, FsError> {
-        let target = self.target_checked(rel)?;
+        let target = self.movable_checked(rel)?;
         let m = std::fs::symlink_metadata(&target).map_err(io_err)?;
         if is_link(&m) {
-            return Err(FsError::BadArgs("a link is not put in the recycle bin; remove it with os_fs_delete".into()));
+            return Err(FsError::BadArgs("a link is not put in the recycle bin; use Delete instead".into()));
         }
         recycle(&target)?;
         Ok(Value::Null)
@@ -884,7 +1044,7 @@ impl Fs {
     /// `os_fs_delete`: remove a file, a folder (`recursive` for one that is not empty) or a link. Links are never followed: a
     /// link or junction is removed as the link, its target stays; a recursive delete does not go through links inside either.
     pub fn delete(&self, rel: &str, recursive: bool) -> Result<Value, FsError> {
-        let target = self.target_checked(rel)?;
+        let target = self.movable_checked(rel)?;
         let m = std::fs::symlink_metadata(&target).map_err(io_err)?;
         let r = if is_link(&m) {
             if link_is_dir(&m) {
@@ -952,7 +1112,7 @@ impl Fs {
 }
 
 /// A link or junction (any name-surrogate reparse point on Windows), not followed.
-fn is_link(m: &Metadata) -> bool {
+pub fn is_link(m: &Metadata) -> bool {
     if m.file_type().is_symlink() {
         return true;
     }
@@ -1083,7 +1243,9 @@ mod tests {
 
     #[test]
     fn phone_root_fs_keeps_path_rules() {
-        let t = std::env::temp_dir().join(format!("bos-fsand1-{}", std::process::id()));
+        // TEST-HYGIENE-1: removed on drop (also on a panic), under TMP/TEMP.
+        let t = tempfile::Builder::new().prefix("bos-fsand1-").tempdir().unwrap();
+        let t = t.path();
         let home = t.join("os");
         std::fs::create_dir_all(&home).unwrap();
         let fs = super::Fs::with_root(&super::phone_root(&home).unwrap(), Some(&home), super::Settings::default()).unwrap();
@@ -1094,10 +1256,24 @@ mod tests {
         #[cfg(not(windows))]
         assert!(fs.call(super::TRASH, &serde_json::json!({"path": "a.txt"})).is_err());
         fs.call(super::DELETE, &serde_json::json!({"path": "a.txt"})).unwrap();
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     use super::*;
+
+    #[test]
+    fn final_path_follows_the_open_handle_not_the_path() {
+        // UNIFY-6: the root check resolves the OPEN handle. A file moved after it was opened reports its new place; a check
+        // that resolved the path again would see the old name (gone, or by then a different file or a link).
+        let t = tempfile::Builder::new().prefix("bos-fpath-").tempdir().unwrap();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        std::fs::write(&a, "x").unwrap();
+        let f = open_any(&a).unwrap();
+        std::fs::rename(&a, &b).unwrap();
+        assert_eq!(final_path(&f, &a).unwrap(), std::fs::canonicalize(&b).unwrap(), "the handle's place after the move");
+        // A new file at the old name is not where the handle points.
+        std::fs::write(&a, "y").unwrap();
+        assert_ne!(final_path(&f, &a).unwrap(), std::fs::canonicalize(&a).unwrap());
+    }
 
     #[test]
     fn device_names_whatever_the_case_or_extension() {
@@ -1122,4 +1298,70 @@ mod tests {
         assert_eq!(display(Path::new(r"\\?\C:\x\y")), r"C:\x\y");
         assert_eq!(display(Path::new(r"\\?\UNC\srv\share\a")), r"\\srv\share\a");
     }
+
+    #[test]
+    fn place_new_creates_once_and_never_replaces() {
+        // PHONE-PARITY-1: the no-clobber create (hard link, or a rename that never replaces where links are refused).
+        let t = tempfile::Builder::new().prefix("bos-placenew-").tempdir().unwrap();
+        let (tmp, target) = (t.path().join(".a.tmp"), t.path().join("a.txt"));
+        std::fs::write(&tmp, b"one").unwrap();
+        super::place_new(&tmp, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one");
+        assert!(!tmp.exists(), "the temp is gone");
+        std::fs::write(&tmp, b"two").unwrap();
+        assert_eq!(super::place_new(&tmp, &target).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"one", "an existing file is never replaced");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rename_noreplace_refuses_an_existing_name() {
+        let t = tempfile::Builder::new().prefix("bos-noreplace-").tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert_eq!(super::rename_noreplace(&a, &b).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(&b).unwrap();
+        super::rename_noreplace(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"a");
+    }
+}
+
+/// Put file `tmp` at `target` only when nothing is there, the check and the create as one step; `tmp` is gone afterwards. A
+/// hard link does that where the file system allows links. PHONE-PARITY-1: an Android app may not make hard links (SELinux
+/// denies `link` to untrusted apps, so every new-file write of a page failed with PermissionDenied there), and FAT/exFAT have
+/// none: then a rename that never replaces ([`rename_noreplace`]) does the same. An existing `target` is AlreadyExists either way.
+fn place_new(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(tmp, target) {
+        Ok(()) => std::fs::remove_file(tmp),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(link_err) => match rename_noreplace(tmp, target) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Err(link_err),
+            r => r,
+        },
+    }
+}
+
+/// `rename(from, to)` that fails with AlreadyExists instead of replacing `to` (Linux and Android: renameat2 RENAME_NOREPLACE).
+/// Unsupported where the kernel or the file system has no such rename.
+#[cfg(any(target_os = "linux", all(bos_mobile, not(target_os = "ios"))))]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_NOREPLACE: libc::c_uint = 1;
+    let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
+    // SAFETY: two NUL-terminated paths that outlive the call; renameat2 reads them and keeps no pointer.
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), RENAME_NOREPLACE) };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOSYS) | Some(libc::EINVAL) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, e)),
+        _ => Err(e),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", all(bos_mobile, not(target_os = "ios")))))]
+fn rename_noreplace(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that never replaces on this platform"))
 }

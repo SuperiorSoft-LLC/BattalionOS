@@ -6,9 +6,23 @@
 use crate::native::{MemoryLevel, Monitor, NativeId, NativeSpec, NativeWindows};
 use crate::windows::{Patch, WinState};
 use battalion_app_api::geometry::{snap_box, Rect, Surface};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalSize, WebviewUrl, WebviewWindow, WindowEvent};
 
-pub struct TauriNative(pub AppHandle);
+/// The native windows of one person. LOCK-PERSON-1: the ids are the window table's (`win-<app>-<n>`); the runtime label adds the person.
+pub struct TauriNative {
+    pub app: AppHandle,
+    pub uid: String,
+}
+
+impl TauriNative {
+    pub fn of(app: &AppHandle, uid: &str) -> TauriNative {
+        TauriNative { app: app.clone(), uid: uid.to_string() }
+    }
+    #[cfg(desktop)]
+    fn label(&self, id: &NativeId) -> String {
+        crate::access::person_label(&id.0, &self.uid)
+    }
+}
 
 #[cfg(desktop)]
 fn logical(m: &tauri::Monitor) -> Monitor {
@@ -20,7 +34,7 @@ fn logical(m: &tauri::Monitor) -> Monitor {
     }
 }
 
-/// The window's bounds on screen (logical pixels) and its monitor, when it is in its normal state.
+/// The window's bounds on screen (its outer box, logical pixels: `native::outer_bounds`) and its monitor, when it is in its normal state.
 #[cfg(desktop)]
 fn placed(w: &WebviewWindow) -> Option<(Rect, Option<String>)> {
     if w.is_maximized().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
@@ -30,55 +44,62 @@ fn placed(w: &WebviewWindow) -> Option<(Rect, Option<String>)> {
     let p = w.outer_position().ok()?;
     let s = w.outer_size().ok()?;
     let name = w.current_monitor().ok().flatten().and_then(|m| m.name().cloned());
-    Some((Rect { x: p.x as f64 / f, y: p.y as f64 / f, w: s.width as f64 / f, h: s.height as f64 / f }, name))
+    Some((crate::native::outer_bounds((p.x, p.y), (s.width, s.height), f), name))
+}
+
+/// WINDOW-GROW-1: give a new window the outer size its bounds say. The builder takes the inner size only, so a window made with the
+/// saved (outer) size was its invisible frame larger at every pop-out. The builder's position is the outer one already.
+#[cfg(desktop)]
+fn fit_outer(w: &WebviewWindow, b: &Rect) {
+    let (Ok(f), Ok(o), Ok(i)) = (w.scale_factor(), w.outer_size(), w.inner_size()) else { return };
+    let (width, height) = crate::native::inner_for(b, f, (o.width, o.height), (i.width, i.height));
+    if (width, height) != (i.width, i.height) {
+        let _ = w.set_size(PhysicalSize::new(width, height));
+        // Answered by the main thread after the resize, so `follow` never hears (and saves) the size from before it.
+        let _ = w.outer_size();
+    }
 }
 
 #[cfg(desktop)]
 impl TauriNative {
     fn get(&self, id: &NativeId) -> Option<WebviewWindow> {
-        self.0.get_webview_window(&id.0)
+        self.app.get_webview_window(&self.label(id))
     }
 
     /// Follow the window the person moves: its bounds and monitor go to the window table (debounced there); when it is closed from
     /// the OS (Alt+F4, the taskbar), it leaves the table and its app hears `closed`.
     fn follow(&self, w: &WebviewWindow, app: String, wid: String) {
-        let (handle, win) = (self.0.clone(), w.clone());
+        let (handle, win, uid) = (self.app.clone(), w.clone(), self.uid.clone());
         w.on_window_event(move |ev| {
             let Some(host) = handle.try_state::<crate::host::Host>() else { return };
-            let wm = host.windows.clone();
+            let Ok(wm) = host.shell.windows_of(&uid) else { return };
             let (app, wid) = (app.clone(), wid.clone());
             match ev {
                 WindowEvent::Resized(_) | WindowEvent::Focused(true) => {
                     // WM-7: minimized or hidden starts the low-memory timer; shown again (restore, focus) cancels it or sets NORMAL.
                     let hidden = win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true);
-                    low_memory(&handle, &host.paths, win.label(), hidden);
+                    low_memory(&handle, &host.paths, &win, hidden);
                     if let Some((bounds, monitor)) = placed(&win) {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() }).await;
-                        });
+                        let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() });
                     }
                 }
                 WindowEvent::Moved(_) => {
                     if let Some((bounds, monitor)) = placed(&win) {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() }).await;
-                        });
+                        let _ = wm.update(&app, &wid, Patch { bounds: Some(bounds), monitor, ..Default::default() });
                     }
                 }
                 WindowEvent::Destroyed => {
                     lowmem().lock().unwrap_or_else(|e| e.into_inner()).forget(win.label());
                     let h = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        // Already gone from the table when the OS closed it (os_win_close, the app stopped, a pop back in): nothing to tell.
-                        let before = wm.list(Some(&app)).await.ok().and_then(|v| v.into_iter().find(|w| w.wid == wid));
-                        if wm.close(&app, &wid).await.is_ok() {
-                            crate::commands::emit_win(&h, &app, serde_json::json!({"wid": wid, "change": "closed"}));
-                            // BOS-EXIT-TASKBAR-2: the person closed the app's main native window: the app exits.
-                            if crate::windows::closing_exits_app(crate::win_calls::CLOSE, before.as_ref()) {
-                                crate::commands::exit_app(&h, &app);
-                            }
+                    // Already gone from the table when the OS closed it (os_win_close, the app stopped, a pop back in): nothing to tell.
+                    let before = wm.list(Some(&app)).ok().and_then(|v| v.into_iter().find(|w| w.wid == wid));
+                    if wm.close(&app, &wid).is_ok() {
+                        crate::commands::emit_win(&h, &uid, &app, serde_json::json!({"wid": wid, "change": "closed"}));
+                        // BOS-EXIT-TASKBAR-2: the person closed the app's main native window: the app exits.
+                        if crate::windows::closing_exits_app(crate::win_calls::CLOSE, before.as_ref()) {
+                            crate::commands::exit_app(&h, &uid, &app);
                         }
-                    });
+                    }
                 }
                 _ => {}
             }
@@ -90,6 +111,9 @@ impl TauriNative {
 impl NativeWindows for TauriNative {
     fn create(&self, s: &NativeSpec) -> Result<NativeId, String> {
         if let Some(w) = self.get(&s.id) {
+            if crate::cover::want(&self.label(&s.id)) {
+                return Ok(s.id.clone());
+            }
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -97,7 +121,7 @@ impl NativeWindows for TauriNative {
         }
         std::fs::create_dir_all(&s.data_dir).map_err(|e| e.to_string())?;
         // WINDOW-MODEL-1: built by the one builder: a defined icon, the app's own (app.json `icon`) or the OS icon.
-        let w = crate::os_window::builder(&self.0, &s.id.0, WebviewUrl::App(crate::native::HOST_PAGE.into()), s.icon.as_deref())?
+        let w = crate::os_window::builder(&self.app, &self.label(&s.id), WebviewUrl::App(crate::native::HOST_PAGE.into()), s.icon.as_deref())?
             .title(&s.title)
             .decorations(false)
             .skip_taskbar(crate::native::SKIP_TASKBAR)
@@ -107,6 +131,7 @@ impl NativeWindows for TauriNative {
             .initialization_script(&s.script)
             .build()
             .map_err(|e| e.to_string())?;
+        fit_outer(&w, &s.bounds);
         if s.state != WinState::Normal {
             self.set_state(&s.id, s.state);
         }
@@ -122,6 +147,12 @@ impl NativeWindows for TauriNative {
 
     fn set_state(&self, id: &NativeId, s: WinState) {
         let Some(w) = self.get(id) else { return };
+        // FAR-LOCK-1: each of these brings a hidden window into view (or onto the taskbar): after the unlock, and (LOCK-PERSON-1) not
+        // before its person is back.
+        if crate::cover::hidden(w.label()) {
+            let (me, id) = (TauriNative::of(&self.app, &self.uid), id.clone());
+            return crate::cover::later(w.label(), move || me.set_state(&id, s));
+        }
         match s {
             WinState::Minimized => {
                 let _ = w.minimize();
@@ -164,9 +195,9 @@ impl NativeWindows for TauriNative {
     }
 
     fn monitors(&self) -> Vec<Monitor> {
-        let primary = self.0.primary_monitor().ok().flatten();
+        let primary = self.app.primary_monitor().ok().flatten();
         let mut v: Vec<Monitor> = primary.iter().map(logical).collect();
-        for m in self.0.available_monitors().unwrap_or_default() {
+        for m in self.app.available_monitors().unwrap_or_default() {
             let m = logical(&m);
             if !v.iter().any(|x| x.name == m.name) {
                 v.push(m);
@@ -185,11 +216,13 @@ fn lowmem() -> &'static std::sync::Mutex<crate::lowmem::LowMem> {
 
 /// WM-7: native window `label` was hidden (minimized) or shown. Hidden for `bos.windows.lowMemoryAfterSec` -> LOW; shown -> NORMAL.
 #[cfg(desktop)]
-fn low_memory(app: &AppHandle, paths: &battalion_host::Paths, label: &str, hidden: bool) {
-    let id = NativeId(label.to_string());
+fn low_memory(app: &AppHandle, paths: &battalion_host::Paths, w: &WebviewWindow, hidden: bool) {
+    let label = w.label();
+    let Some((base, who)) = crate::access::person_of_label(label) else { return };
+    let (id, engine) = (NativeId(base.to_string()), TauriNative::of(app, who.as_str()));
     if !hidden {
         if lowmem().lock().unwrap_or_else(|e| e.into_inner()).show(label) {
-            if let Some(m) = TauriNative(app.clone()).memory_level() {
+            if let Some(m) = engine.memory_level() {
                 let _ = m.set_low(&id, false);
             }
         }
@@ -197,11 +230,10 @@ fn low_memory(app: &AppHandle, paths: &battalion_host::Paths, label: &str, hidde
     }
     let after = crate::windows::WindowSettings::load(paths).low_memory_after_sec;
     let Some(wait) = lowmem().lock().unwrap_or_else(|e| e.into_inner()).hide(label, std::time::Instant::now(), after) else { return };
-    let app = app.clone();
+    let label = label.to_string();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(wait).await;
-        if lowmem().lock().unwrap_or_else(|e| e.into_inner()).due(&id.0, std::time::Instant::now(), after) {
-            let engine = TauriNative(app);
+        if lowmem().lock().unwrap_or_else(|e| e.into_inner()).due(&label, std::time::Instant::now(), after) {
             if let Some(m) = engine.memory_level() {
                 if let Err(e) = m.set_low(&id, true) {
                     eprintln!("low memory {}: {e}", id.0);

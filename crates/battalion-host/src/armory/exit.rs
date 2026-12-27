@@ -10,4 +10,11 @@ impl Armory {
     pub fn exit_os(&self) -> Vec<(String, String)> {
         self.sup.stop_all()
     }
+
+    /// APPS-COME-BACK-1: the OS ends and nobody chose Exit (Windows shuts down or restarts, or an installer's Restart Manager
+    /// closes it): the running apps are noted first, so the next start runs them again, then stopped as at Exit.
+    pub fn end_unasked(&self) -> Vec<(String, String)> {
+        self.resume_add(self.os_running_apps());
+        self.sup.stop_all()
+    }
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-signing-answer"
+description = "Enables the os_signing_answer command without any pre-configured scope."
+commands.allow = ["os_signing_answer"]
+
+[[permission]]
+identifier = "deny-os-signing-answer"
+description = "Denies the os_signing_answer command without any pre-configured scope."
+commands.deny = ["os_signing_answer"]

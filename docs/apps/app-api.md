@@ -1,6 +1,6 @@
 # @battalionos/app-api
 
-The typed client a BattalionOS app's page uses (`packages/app-api`, Apache-2.0). One promise per OS call, typed errors, and a
+The typed client a BattalionOS app's page uses (`packages/app-api`, MPL-2.0). One promise per OS call, typed errors, and a
 local backend so a page runs in a plain browser without the OS. No framework dependency. Not on npm yet: use it from this
 repository (the template links it). A walkthrough: [Make your own app](make-your-own-app.md).
 
@@ -25,13 +25,14 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.fs.stat(path?)` | `os_fs_stat` | `files.read` |
 | `bos.fs.read(path, {offset?, length?, as?})`, `readText(path)`, `readBytes(path)` | `os_fs_read` (readText/readBytes read every chunk) | `files.read` |
 | `bos.fs.watch(path, fn)` -> `stop()` | `os_fs_watch`, `os_fs_changed` events, `os_fs_unwatch` | `files.read` |
-| `bos.fs.roots()` -> `FsRoot[]` | `os_fs_roots` (`local` first; a remote root's url and token stay with the OS) | `files.read` |
+| `bos.fs.roots({retry?})` -> `FsRoot[]` | `os_fs_roots` (`local` first; a remote root's url and token stay with the OS; PAIR-3: a paired computer is `kind: "peer"` with a `status`, `retry` reconnects it) | `files.read` |
+| `bos.fs.onRootStatus(fn)` -> `off()` | `os_fs_root_status` events (PAIR-3): a peer root went online, offline, ... (after the page listed roots) | `files.read` |
 | `bos.fs.root(id)` -> `FsApi` | every call above with `root: id` (`"local"` = the OS root, sent without `root`) | as the call |
 | `bos.fs.write(path, data, {as?, overwrite?, append?})`, `writeText`, `writeBytes`, `appendText` | `os_fs_write` | `files.write` |
 | `bos.fs.copy(from, to, {toRoot?, job?, onProgress?})`, `rename(from, to, {...})` | `os_fs_copy` / `os_fs_rename`; with another `toRoot` the OS copies (or moves) between roots in chunks (FS-REMOTE-3) | `files.write` |
 | `bos.fs.cancel(job)` | `os_fs_cancel` (FS-REMOTE-3): stops a running cross-root job, which then fails with `cancelled` | `files.write` |
 | `bos.fs.mkdir`, `rename`, `copy`, `trash`, `delete(path, {recursive?})` | `os_fs_mkdir`, `os_fs_rename`, `os_fs_copy`, `os_fs_trash`, `os_fs_delete` | `files.write` |
-| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote", writable, trash}]`, local first | `files.read` |
+| `bos.call("os_fs_roots")` | `os_fs_roots` (FS-REMOTE-2): `[{id, label, kind: "local" \| "remote" \| "peer", writable, trash, status?}]`, local first | `files.read` |
 | `bos.store.get(key)`, `set(key, value)`, `delete(key)`, `list(prefix?)` | `os_store_*` (the app's own store) | none |
 | `bos.notify(title, text?, {tag?, route?})` | `os_notify` | `notifications` |
 | `bos.badge(count?, text?)` | `os_badge` | none |
@@ -41,6 +42,11 @@ The shell answers only the frame's own app, so a page never acts for another app
 | `bos.openExternal(url)` | `os_open_external` | `network` |
 | `bos.openWith(path, appId?)` | `os_open_with` (OPEN-WITH-1): another app opens the file; the person chooses unless `appId` or a default decides | none |
 | `bos.onOpenFile(fn)` -> `off()` | `os_open_file_take` at start and on each `os_open_file` event: every file handed to this app, once | none (a one-file read grant when the app lacks `files.read`) |
+| `bos.keystore.getText/putText/get/put/remove/list/status`, `unlockPrompt(reason?)`, `ensureUnlocked(reason?)`, `onChange(fn)` | `os_cap_call` `keystore.*` (OS-GAP-NET-1): the app's own records in the OS keystore, the same its process part reaches; unlock only in the OS sheet; `os_keystore` events | `keystore` |
+| `bos.net.requestOrigin(url, reason?)`, `origins()`, `forgetOrigin(origin)` | `os_cap_call` `net.request_origin` / `net.origins` / `net.forget_origin`: the OS asks the person to allow one origin for this app (waits for the answer) | `net.user-origins` |
+| `bos.net.fetch({url, method?, headers?, body?, bodyBase64?, timeoutMs?, as?})`, `bos.net.fetcher()` | `os_cap_call` `net.fetch`: the OS makes the request to an allowed origin (no CORS needed); `fetcher()` is a `fetch`-shaped function over it | `net.user-origins` |
+| `bos.net.onNetworkChange(fn)` | `os_network` events: the network changed (try a sync now) | none |
+| `bos.schedule.every(minutes, name?)`, `cancel(name?)`, `list()`, `onWake(fn)` | `os_cap_call` `schedule.*` and `os_schedule` events: the OS's one timer wakes the app | `schedule` |
 | `bos.call(cmd, args)`, `bos.onEvent(fn)` | any call / every event (a newer call this client does not wrap) | |
 
 Paths are relative to the OS root folder, `/`-separated; `..`, absolute paths and links out are refused.
@@ -56,9 +62,41 @@ FS-REMOTE-3: `bos.fs.root("nas").copy("a", "b", {toRoot: "local", onProgress})` 
 [commands.md](../commands.md#copy-and-move-between-roots-append-fs-remote-3).
 The full argument and result tables: [commands.md](../commands.md#file-calls-of-a-page-in-a-frame-fs-api-1).
 
-On an Android phone (FS-API-AND-1) the file calls, `os_store_*` and open-with work the same; the root is the OS app's own
-storage (`<app data>/BattalionOS`), `os_fs_trash` is refused (use `os_fs_delete`), and a remote root must be reachable from the
-phone. See the Android table in [commands.md](../commands.md).
+On an Android phone (FS-API-AND-1) a page's file calls follow the same rules as on the desktop (PHONE-PARITY-1): `files.read` /
+`files.write` reach the OS root, which on a phone is the OS app's own storage (`<app data>/BattalionOS`); a file handed over by
+open-with is readable through its one-file grant; an app without those permissions still reaches its declared collections
+(`Collections/<slug>/`, read or readwrite as declared). A change inside a collection is also marked for its sync round with the
+paired PC (COLL-SYNC-12). `os_store_*` works the same as on the desktop; `os_fs_trash` is refused (use
+`os_fs_delete`). See the Android table in [commands.md](../commands.md).
+
+OS-GAP-NET-1: declare `keystore`, `net.user-origins` and `schedule` in `optionalPermissions` to keep installing on an older OS
+(it ignores them); the calls then answer `not_available` (or `permission`) and the app falls back to its own way. In a plain
+browser (the local backend) they answer `not_available` too. Arguments, limits and codes: [app-abi.md](../app-abi.md) "OS
+capabilities".
+
+## Shared collections (`collections`, COLL-SYNC-2)
+
+`app.json` may declare the shared collections the app uses:
+
+```json
+"collections": {
+  "<slug>": { "title": "Things", "access": "readwrite", "sync": false, "definition": "things.collection.json" }
+}
+```
+
+- `<slug>`: 1 to 64 of `a-z`, `0-9`, `-`. It names `Collections/<slug>/` under the OS root; apps that name the same slug share it.
+- `title` (required, 1 to 80 characters): the install and update prompts show "Uses: <title>".
+- `access` (required): `read` or `readwrite`.
+- `sync` (default `false`): the app would like the collection on the person's other devices. This version of the OS records it and syncs nothing.
+- `definition` (optional): a JSON file in the package, written as `Collections/<slug>/collection.json` when none is kept. Never replaced.
+- Any other key is refused.
+
+**Access.** Without `files.read` / `files.write`, the page's `os_fs_*` calls work only under `Collections/<slug>/` for its slugs,
+writes only with `readwrite`, on the local root only, and never through a link. Anything else is refused `[permission]`.
+`mkdir` of `Collections` and of `Collections/<slug>` is allowed on the way to the records (on a read-only collection only when
+the folder is there, answering `exists`); the collection folder itself cannot be written over, renamed, trashed or deleted.
+An app that holds `files.read` or `files.write` keeps that access to the whole root. Removing an app deletes no collection.
+An OS from before this field ignores it, so set `engines.battalionos` when the app depends on it.
 
 ## Errors
 
@@ -77,7 +115,7 @@ the client maps it:
 | `TimeoutError` | `timeout` | no answer in `timeoutMs` |
 | `UnauthorizedError` | `unauthorized` | a file service refused the token (FS-REMOTE-4) |
 | `UnreachableError` | `unreachable` | a file service cannot be reached: down, wrong url, or the page's origin is not allowed |
-| `BosError` | the OS's code | any other (`not_a_folder`, `not_text`, `not_empty`, `is_root`, `io`, ...) |
+| `BosError` | the OS's code | any other (`not_a_folder`, `not_text`, `not_empty`, `is_root`, `io`, ...). `private`: a folder the person hides from apps; show its message, it says where to change that |
 
 ## Types and schemas
 

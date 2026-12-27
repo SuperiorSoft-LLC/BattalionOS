@@ -42,10 +42,12 @@ function DevMark() {
 }
 
 /** The bar: the BattalionOS mark, the name of the app on screen (if any), and minimize / maximize / close. On a phone (AND-UI-1) the
- *  bar is the mark and the app name only: no window buttons, nothing to drag. */
+ *  bar is the mark and the app name only: no window buttons, nothing to drag. WEB-PARITY-1: the same in a browser tab
+ *  (`win.controls === false`): the tab has no OS window to minimize or maximize; each app window has its own bar. */
 export function TitleBar({ win, appName, onClose, phone = false }: { win: OsWindow; appName: string | null; onClose?: () => void; phone?: boolean }) {
+  const buttons = !phone && win.controls !== false;
   return (
-    <header data-tauri-drag-region={phone ? undefined : true} data-testid="os-title-bar" data-layout={phone ? "phone" : "desktop"} className={`flex shrink-0 select-none items-center gap-2 border-b bg-background pl-3 ${phone ? "h-11 pr-3" : "h-10"}`}>
+    <header data-tauri-drag-region={buttons ? true : undefined} data-testid="os-title-bar" data-layout={phone ? "phone" : "desktop"} className={`flex shrink-0 select-none items-center gap-2 border-b bg-background pl-3 ${phone ? "h-11 pr-3" : "h-10"}`}>
       <Boxes className="pointer-events-none size-4 text-danger" aria-hidden />
       <span data-tauri-drag-region className="pointer-events-none text-sm font-semibold">BattalionOS</span>
       <DevMark />
@@ -55,7 +57,7 @@ export function TitleBar({ win, appName, onClose, phone = false }: { win: OsWind
         </span>
       )}
       <div data-tauri-drag-region className="h-full min-w-4 flex-1" />
-      {!phone && <div className="flex h-full items-stretch">
+      {buttons && <div className="flex h-full items-stretch">
         <button type="button" aria-label="Minimize" title="Minimize" className={btn} onClick={() => void win.minimize()}>
           <Minus />
         </button>
@@ -88,7 +90,7 @@ export const STRIPS: { edge: ResizeEdge; style: React.CSSProperties; cursor: str
 export function ResizeEdges({ win }: { win: OsWindow }) {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => win.onMaximized(setMaximized), [win]);
-  if (maximized) return null;
+  if (maximized || win.controls === false) return null;
   return (
     <>
       {STRIPS.map((s) => (

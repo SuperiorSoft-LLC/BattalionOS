@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-terminal-open"
+description = "Enables the os_terminal_open command without any pre-configured scope."
+commands.allow = ["os_terminal_open"]
+
+[[permission]]
+identifier = "deny-os-terminal-open"
+description = "Denies the os_terminal_open command without any pre-configured scope."
+commands.deny = ["os_terminal_open"]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // The ONE modal. Every dialog in the app renders through this wrapper around shadcn Dialog.
 import type { ReactNode } from "react";
@@ -19,6 +19,7 @@ export function AppDialog({
   description,
   footer,
   wide,
+  noEscape,
   children,
 }: {
   open: boolean;
@@ -26,6 +27,8 @@ export function AppDialog({
   title: string;
   description?: string;
   footer?: ReactNode;
+  /** Esc does not close it (a prompt that waits for an answer); the X still does. */
+  noEscape?: boolean;
   /** "screen": the whole window minus a 1rem gutter, full height (the Board). true: a roomy form dialog; "fill": grows with the window (min(1100px, 92vw) by min(85vh, 820px)), for settings-like content. */
   wide?: boolean | "fill" | "image" | "full" | "screen";
   children: ReactNode;
@@ -36,6 +39,7 @@ export function AppDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        onEscapeKeyDown={noEscape ? (e) => e.preventDefault() : undefined}
         className={cn(
           "flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0",
           screen

@@ -269,6 +269,9 @@ abstract class AppSlot(private val index: Int) : AppCompatActivity() {
   override fun onDestroy() {
     try { unbindService(conn) } catch (_: Exception) {}
     super.onDestroy()
+    // PHONE-TASKS-1: a slot only finishes when it is ended (by the hub, or its task was swiped away in Recents); back keeps it. A
+    // finished slot never lingers without its page: the process ends, so the hub sees it go (and reads Recents for why).
+    if (isFinishing && !isChangingConfigurations) android.os.Process.killProcess(android.os.Process.myPid())
   }
 
   companion object {

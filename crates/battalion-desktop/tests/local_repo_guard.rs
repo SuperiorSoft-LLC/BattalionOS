@@ -37,6 +37,10 @@ fn the_shipped_config_trusts_only_the_pinned_key_and_the_github_feed() {
     assert_eq!(conf["identifier"], "org.battalionos.desktop", "the shipped identity is the real one");
 }
 
+const HIDING_TESTS: [&str; 2] = ["crates/battalion-host/tests/fs_private.rs", "crates/battalion-host/tests/local_repo.rs"];
+/// The default of `fs.private` (battalion-fs), word for word.
+const HIDDEN_FROM_APPS: &str = r#"pub const DEFAULT: &[&str] = &["Dev/work", "Dev/local-repo/keys", "Dev/local-repo/test-keys"];"#;
+
 #[test]
 fn no_shipped_source_or_config_names_the_local_repo() {
     let markers = local_markers();
@@ -51,7 +55,16 @@ fn no_shipped_source_or_config_names_the_local_repo() {
         if rel.ends_with("tests/local_repo_guard.rs") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Ok(mut text) = std::fs::read_to_string(&f) else { continue };
+        // FS-PRIVATE-1: the one line that HIDES the key folders from apps. It trusts and reads nothing there; the rest of the file is checked.
+        if rel == "crates/battalion-fs/src/private.rs" {
+            assert_eq!(text.matches(HIDDEN_FROM_APPS).count(), 1, "{rel}: the hide list changed, look at it again");
+            text = text.replace(HIDDEN_FROM_APPS, "");
+        }
+        // The tests that prove apps cannot reach that folder have to name it (no test ships); every other marker is checked there too.
+        if HIDING_TESTS.contains(&rel.as_str()) {
+            text = text.replace("local-repo/keys", "");
+        }
         for m in &markers {
             assert!(!text.contains(m.as_str()), "{rel} names the local repo ({m}): a release build must never carry it");
         }
@@ -133,4 +146,17 @@ fn the_local_repo_builds_only_test_builds_with_its_own_key() {
     let serve = read("scripts/local-repo/serve.py");
     assert!(serve.contains("(\"127.0.0.1\", port)"), "the server is loopback only");
     assert!(serve.contains("PREFIXES = (\"/os/\", \"/apps/\")"), "the server serves the feed and apps only, never keys/");
+}
+
+#[test]
+fn a_failed_app_build_skips_that_app_only() {
+    // BOS-PACK-PLATFORMS-1: `catalog -BuildApps` keeps the failed app's old entry, goes on, and exits 1 naming it.
+    let s = read("scripts/local-os-repo.ps1");
+    let build = s.find("Invoke-Native pnpm build").expect("the app build");
+    let catch = &s[build..][..s[build..].find("if (-not (Test-Path (Join-Path $dist 'app.json')))").expect("the packing step")];
+    for step in ["} catch {", "$plan += @{ id = $k.id; kept = $k }", "$failed += $name", "continue"] {
+        assert!(catch.contains(step), "a failed build must keep: {step}");
+    }
+    assert!(s.contains("if ($x.kept) { $entries += $x.kept; continue }"), "the kept entry goes into the new catalog");
+    assert!(s.contains("if ($failed) { Fail \"not packed: "), "the failures are reported at the end with exit 1");
 }

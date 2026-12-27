@@ -10,6 +10,7 @@ export function ActionPromptPhone({ offer, answer, later }: ActionPromptProps) {
   return (
     <AppDialog
       open
+      noEscape
       onOpenChange={(open) => !open && !busy && later()}
       title={actionTitle(offer)}
       description="An agent asks an app to change something"

@@ -6,13 +6,15 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Chip, ConfirmBlock, EmptyState, Input, ListRow, ProgressLine, RefusalBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from "../kit";
 import { noticesText, type NoticesState } from "./phoneNotices";
 import { AppIcon } from "./AppIcon";
-import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo } from "./os";
+import type { ArmoryOp, FolderRequest, FolderResult, LocalRepo, SourceAccept } from "./os";
 import { personalIds, SHARE_TEXT, SHARE_URL } from "./personal";
 import { tabSwitched } from "./pcNotices";
-import { looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
+import { DEV_INSTALLS_HINT, DEV_INSTALLS_LABEL, looksLikePair, pcAppIds, pcInstallText, pcStatusText, PC_HOW, PC_HOW_SCAN, PC_INTRO, PC_OFFLINE, type PcListing, type PcSourcesInfo } from "./yourPc";
 import { offerOf, pairConfirmText } from "./pairLink";
-import { confirmText, osRowActions, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
-import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, waitText, type Model } from "./store";
+import { INSTALL_FROM_FILE, INSTALL_FROM_FILE_HINT } from "./packageIn";
+import { confirmText, isRefusal, osRowActions, withoutCode, OS_ROW, type OsPhase, type OsUpdateInfo } from "./osUpdate";
+import type { AutoUpdateInfo, Os } from "./os";
+import { appView, availableOf, browseIds, channelNoteOf, channelsOf, channelText, desktopIds, iconOf, labelOf, offline, pendingOf, previousOf, progressOf, folderProgressId, sourceLabel, switchConfirmText, switchesOf, testOfferOf, waitText, type Model } from "./store";
 
 export interface ArmoryActions {
   install(id: string): void;
@@ -24,6 +26,10 @@ export interface ArmoryActions {
   rollback(id: string): void;
   /** ARMORY-CHANNEL-SWITCH: move the app to another channel (installs nothing). */
   setChannel(id: string, channel: string): void;
+  /** KEY-MISMATCH-UPDATE-1: install another publisher's version and pin its key (after the fingerprint confirm). */
+  switchSource?(id: string, source: string, fingerprint: string): void;
+  /** TRUST-1: the person accepted an app from another source: run `op` again with that answer. */
+  acceptSource?(id: string, op: ArmoryOp, accept: { source: string; fingerprint: string; powers: string[] }): void;
   remove(id: string): void;
   /** Clears a failed action's error. */
   dismiss(id: string): void;
@@ -77,6 +83,18 @@ function OpError({ m, id, a }: { m: Model; id: string; a: ArmoryActions }) {
       </div>
     );
   }
+  if (op?.kind === "source") {
+    // TRUST-1: not a refusal: the app comes from another source. Accept = the same action with the answer; Cancel = nothing changes.
+    return (
+      <ConfirmBlock
+        label="Different source"
+        text={op.message}
+        confirm="Accept"
+        onConfirm={() => (a.acceptSource ? a.acceptSource(id, op.op, { source: op.source, fingerprint: op.fingerprint, powers: op.powers }) : a.dismiss(id))}
+        onCancel={() => a.dismiss(id)}
+      />
+    );
+  }
   if (op?.kind !== "failed") return null;
   const retry = { install: a.install, update: a.update, rollback: a.rollback, remove: a.remove }[op.op];
   return (
@@ -96,11 +114,16 @@ export interface FolderActions {
   changed(): void;
   /** REF-UI-5: the host answered for this app: its op state (and the progress it reported) ends, like any app op. */
   settled?(id: string): void;
+  /** DEV-INSTALL-1 (Android): open the system file picker for a .bosapp; it arrives as `incoming`. Present: the phone's
+   *  "Install from file" bar replaces the desktop's folder buttons. */
+  pick?(): void;
+  /** DEV-INSTALL-1 (Android): the latest package handed over (opened with BattalionOS, shared, or picked); `n` grows each time. */
+  incoming?: { path: string; name: string; n: number } | { error: string; n: number } | null;
 }
 
 /** ARMORY-LOCAL-2: run one folder install, asking for each confirm the host needs, then report. */
 function useFolderInstall(f: FolderActions | undefined, m: Model) {
-  const [ask, setAsk] = useState<{ req: FolderRequest; message: string; kind: "unsigned" | "replacesCatalog" } | null>(null);
+  const [ask, setAsk] = useState<{ req: FolderRequest; message: string; kind: "unsigned" | "replacesCatalog" | "differentSource"; accept?: SourceAccept } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -115,7 +138,7 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
     f.install(req).then(
       (r) => {
         setBusy(false);
-        if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm });
+        if ("confirm" in r) setAsk({ req: { ...req, path: r.path }, message: r.message, kind: r.confirm, accept: r.confirm === "differentSource" ? { id: r.id, source: r.source, fingerprint: r.fingerprint, powers: r.powers ?? [] } : undefined });
         else if ("ok" in r) {
           setAsk(null);
           f.settled?.(r.id);
@@ -133,7 +156,7 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
   const agree = () => {
     if (!ask) return;
     setAsk(null);
-    run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : { ...ask.req, replaceCatalog: true });
+    run(ask.kind === "unsigned" ? { ...ask.req, allowUnsigned: true } : ask.kind === "differentSource" ? { ...ask.req, accept: ask.accept } : { ...ask.req, replaceCatalog: true });
   };
   const view = (
     <>
@@ -145,13 +168,13 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
         </div>
       )}
       {ask && (
-        <div role="alertdialog" aria-label={ask.kind === "unsigned" ? "Unsigned local app" : "Replace the catalog app"} className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
-          <span className="font-medium">{ask.kind === "unsigned" ? "Unsigned local app" : "Replace the catalog app?"}</span>
+        <div role="alertdialog" aria-label={ask.kind === "unsigned" ? "Unsigned local app" : ask.kind === "differentSource" ? "Different source" : "Replace the catalog app"} className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
+          <span className="font-medium">{ask.kind === "unsigned" ? "Unsigned local app" : ask.kind === "differentSource" ? "Different source" : "Replace the catalog app?"}</span>
           <span>{ask.message}</span>
           <span className="truncate font-mono text-xs text-muted-foreground">{ask.req.path}</span>
           <div className="flex gap-2">
             <Button size="sm" variant={ask.kind === "unsigned" ? "destructive" : "default"} onClick={agree}>
-              {ask.kind === "unsigned" ? "Install anyway" : "Replace it"}
+              {ask.kind === "unsigned" ? "Install anyway" : ask.kind === "differentSource" ? "Accept" : "Replace it"}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setAsk(null)}>
               Cancel
@@ -167,6 +190,30 @@ function useFolderInstall(f: FolderActions | undefined, m: Model) {
 /** ARMORY-LOCAL-2: the "Install from folder…" bar (a folder, or a .bosapp package file). */
 function InstallFromFolder({ f, m }: { f: FolderActions; m: Model }) {
   const { run, view, busy } = useFolderInstall(f, m);
+  const [refused, setRefused] = useState<string | null>(null);
+  // DEV-INSTALL-1: a package handed over by the phone (open with, share, the picker) runs the same checked install.
+  useEffect(() => {
+    const p = f.incoming;
+    if (!p) return;
+    if ("path" in p) {
+      setRefused(null);
+      run({ path: p.path });
+    } else setRefused(p.error);
+  }, [f.incoming?.n]);
+  if (f.pick) {
+    return (
+      <div className="flex flex-col gap-2" data-install-from-file>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => f.pick!()}>
+            {INSTALL_FROM_FILE}
+          </Button>
+          <span className="text-xs text-muted-foreground">{INSTALL_FROM_FILE_HINT}</span>
+        </div>
+        {refused && <RefusalBanner text={refused} onDismiss={() => setRefused(null)} />}
+        {view}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-2" data-install-from-folder>
       <div className="flex flex-wrap items-center gap-2">
@@ -196,6 +243,10 @@ function AppPage({ m, id, a, back, folder }: { m: Model; id: string; a: ArmoryAc
   const note = channelText(channelNoteOf(m, id));
   const busy = op?.kind === "working" || v.kind === "installing";
   const [confirm, setConfirm] = useState(false);
+  // KEY-MISMATCH-UPDATE-1: another publisher's versions (a Dev local repo, or the release after a test version): a switch, never an update.
+  const switches = v.kind === "installed" && a.switchSource ? switchesOf(m, id).filter((s) => s.fingerprint && s.version && !s.unavailable) : [];
+  const [ask, setAsk] = useState<string | null>(null);
+  const asking = switches.find((s) => s.source === ask);
   return (
     <div className="flex flex-col gap-3 p-4">
       <Button variant="ghost" size="sm" className="self-start" onClick={back}>
@@ -226,6 +277,31 @@ function AppPage({ m, id, a, back, folder }: { m: Model; id: string; a: ArmoryAc
       {v.kind === "failed" && !op && <RefusalBanner text={`Install failed: ${v.error}`} onDismiss={() => a.dismiss(id)} />}
       <OpError m={m} id={id} a={a} />
       {reinstall.view}
+      {asking && !busy && (
+        <ConfirmBlock
+          label={`Switch ${labelOf(m, id)} to ${sourceLabel(asking.source)}`}
+          text={switchConfirmText(labelOf(m, id), asking)}
+          confirm={asking.newer ? "Install test version" : "Switch"}
+          onConfirm={() => {
+            setAsk(null);
+            a.switchSource?.(id, asking.source, asking.fingerprint!);
+          }}
+          onCancel={() => setAsk(null)}
+        />
+      )}
+      {switches.length > 0 && !busy && (
+        <div className="flex flex-col gap-1 text-sm" data-switches={id}>
+          <span className="text-xs text-muted-foreground">Other publishers (switch source)</span>
+          {switches.map((s) => (
+            <div key={s.source} className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setAsk(s.source)}>
+                {s.newer ? `Test version ${s.version} from ${sourceLabel(s.source)}` : `Switch to ${sourceLabel(s.source)} (${s.version})`}
+              </Button>
+              <span className="font-mono text-xs text-muted-foreground">key {s.fingerprint}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {confirm && !busy && (
         <ConfirmBlock
           label={`Remove ${labelOf(m, id)}`}
@@ -297,6 +373,50 @@ export interface OsRowProps {
   dismiss(): void;
   /** BOS-NIGHTLY-CHANNEL-1: pick the OS's update channel (the app pages' channel picker). */
   setChannel?(channel: string): void;
+  /** AUTO-UPDATE-1: "Install updates automatically": read and change this device's choice. */
+  auto?: { get(): Promise<AutoUpdateInfo>; set(patch: Parameters<NonNullable<Os["autoUpdateSet"]>>[0]): Promise<AutoUpdateInfo> };
+}
+
+/** AUTO-UPDATE-1: Settings > Updates for BattalionOS and its apps, per device. */
+function AutoUpdateBlock({ auto }: { auto: NonNullable<OsRowProps["auto"]> }) {
+  const [v, setV] = useState<AutoUpdateInfo | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    void auto.get().then(setV, (e) => setErr(String(e)));
+  }, [auto]);
+  if (!v) return err ? <p className="px-1 text-xs text-muted-foreground">{err}</p> : null;
+  const save = (p: Parameters<typeof auto.set>[0]) => void auto.set(p).then(setV, (e) => setErr(String(e)));
+  const hour = (x: number | null) => (x === null ? "" : String(x));
+  const quiet = (s: string, e: string) => {
+    const a = s === "" ? NaN : Number(s);
+    const b = e === "" ? NaN : Number(e);
+    save({ quietStart: Number.isFinite(a) ? a : -1, quietEnd: Number.isFinite(b) ? b : -1 });
+  };
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm" data-auto-update>
+      <span className="font-medium">Install updates automatically</span>
+      <label className="flex items-center justify-between gap-2">
+        <span>BattalionOS{v.realHome ? "" : " (off in a test home)"}</span>
+        <Switch checked={v.os} onCheckedChange={(on) => save({ os: on })} aria-label="Update BattalionOS automatically" />
+      </label>
+      <label className="flex items-center justify-between gap-2">
+        <span>Apps</span>
+        <Switch checked={v.apps} onCheckedChange={(on) => save({ apps: on })} aria-label="Update apps automatically" />
+      </label>
+      <label className="flex items-center justify-between gap-2">
+        <span>Only when I am away from the PC</span>
+        <Switch checked={v.idleOnly} onCheckedChange={(on) => save({ idleOnly: on })} aria-label="Update only when idle" />
+      </label>
+      <span className="flex items-center justify-between gap-2">
+        <span>Quiet hours (0 to 23, local time)</span>
+        <span className="flex items-center gap-1">
+          <Input className="w-14" inputMode="numeric" aria-label="Quiet hours start" value={hour(v.quietStart)} onChange={(e) => quiet(e.target.value, hour(v.quietEnd))} />
+          <span>to</span>
+          <Input className="w-14" inputMode="numeric" aria-label="Quiet hours end" value={hour(v.quietEnd)} onChange={(e) => quiet(hour(v.quietStart), e.target.value)} />
+        </span>
+      </span>
+    </div>
+  );
 }
 
 /** BOS-30: BattalionOS itself in Installed. Not an app: its version, "Update to X" (confirmed in words), progress, a plain error with
@@ -345,10 +465,12 @@ function OsRow({ m, os }: { m: Model; os: OsRowProps }) {
         </div>
       )}
       {os.setChannel && (info.channels ?? []).length > 1 && <ChannelPicker id={OS_ROW} channels={info.channels!} channel={info.channel ?? "stable"} note={null} disabled={working} onPick={(c) => os.setChannel!(c)} />}
+      {os.auto && <AutoUpdateBlock auto={os.auto} />}
       {working && <Progress m={m} id={OS_ROW} fallback="Updating" />}
       {os.phase.kind === "failed" && (
-        <RefusalBanner text={`Update failed: ${os.phase.error}`} onDismiss={os.dismiss} />
+        <RefusalBanner text={`${isRefusal(os.phase.error) ? "Update refused" : "Update failed"}: ${withoutCode(os.phase.error)}`} onDismiss={os.dismiss} />
       )}
+      {info.error && !working && <p className="px-1 text-xs text-muted-foreground" data-os-check-error>{info.error}</p>}
     </div>
   );
 }
@@ -359,10 +481,16 @@ export interface PairOfferIn {
   n: number;
 }
 
-export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCount = 0 }: { m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null; /** PCREPO-6: a tapped "New from your PC" notice: open this app's entry. */ focus?: { id: string; n: number } | null; /** Notices still waiting (the badge on Your PC). */ pcCount?: number }) {
+export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, pcTab, focus, pcCount = 0 }: { /** ARMORY-PC-1: "Connect to PC": open Your PC (a new value each time). */ pcTab?: number | null; m: Model; a: ArmoryActions; osRow?: OsRowProps; repos?: LocalRepoActions; folder?: FolderActions; pc?: PcActions; pairOffer?: PairOfferIn | null; /** PCREPO-6: a tapped "New from your PC" notice: open this app's entry. */ focus?: { id: string; n: number } | null; /** Notices still waiting (the badge on Your PC). */ pcCount?: number }) {
   const [page, setPage] = useState<string | null>(focus?.id ?? null);
   // PCREPO-5: a deep link opens the Your PC tab (and leaves an app page) so its confirm is in view.
-  const [tab, setTab] = useState((pc && pairOffer) || focus ? "pc" : "browse");
+  const [tab, setTab] = useState((pc && (pairOffer || pcTab)) || focus ? "pc" : "browse");
+  useEffect(() => {
+    if (pc && pcTab) {
+      setPage(null);
+      setTab("pc");
+    }
+  }, [pcTab]);
   useEffect(() => {
     if (pc && pairOffer) {
       setPage(null);
@@ -372,6 +500,13 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
   useEffect(() => {
     if (focus) setPage(focus.id);
   }, [focus?.n]);
+  // DEV-INSTALL-1: a package handed over by the phone opens the Installed tab, where its install and confirm show.
+  useEffect(() => {
+    if (folder?.incoming) {
+      setPage(null);
+      setTab("installed");
+    }
+  }, [folder?.incoming?.n]);
   // PCREPO-6: switching to Your PC asks the PC again.
   const pickTab = (t: string) => {
     setTab(t);
@@ -407,6 +542,7 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
     const op = m.ops[id];
     const busy = op?.kind === "working" || appView(m, id).kind === "installing";
     const newer = availableOf(m, id);
+    const test = !newer && a.switchSource ? testOfferOf(m, id) : null;
     return (
       <div key={id} className="flex flex-col gap-1" data-installed={id}>
         <ListRow
@@ -420,6 +556,11 @@ export function Armory({ m, a, osRow, repos, folder, pc, pairOffer, focus, pcCou
               {!busy && newer && (
                 <Button size="xs" onClick={() => a.update(id)} aria-label={`Update ${labelOf(m, id)}`}>
                   Update
+                </Button>
+              )}
+              {!busy && test && (
+                <Button size="xs" variant="outline" onClick={() => setPage(id)} aria-label={`Test version ${test.version} of ${labelOf(m, id)} from ${sourceLabel(test.source)}`}>
+                  Test {test.version}
                 </Button>
               )}
               <Button size="xs" variant="outline" onClick={() => setPage(id)} aria-label={`Open ${labelOf(m, id)} page`}>
@@ -516,10 +657,14 @@ export interface PcActions {
   unpair(id: string): Promise<void>;
   /** pcRepo.autoUpdate on: the host updates the apps from the PC that have a newer version; off: it does nothing. */
   autoUpdate(): Promise<void>;
+  /** DEV-INSTALL-1: "Developer installs" on this device: `on` given sets it; answers the switch. Absent: no switch. */
+  developerInstalls?(on?: boolean): Promise<boolean>;
   /** A PC was paired or unpaired, or it is time to ask the PC again: the catalog is read again. */
   changed(): void;
   /** PUSH-1 (Android): notices from the PC while BattalionOS is closed. Absent: no notices section. */
   notices?: { state: NoticesState | null; fast(on: boolean): void; permission(): void };
+  /** OS-APPROVE-REMOTE-1 (phone): open the Approvals list (every request the paired PCs wait on, any kind). Absent: no button. */
+  approvals?(): void;
 }
 
 /** PCREPO-4: "Add your PC" (paste the text under the PC's QR code), each paired PC with its status and Unpair, and the apps it
@@ -534,6 +679,18 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
   const [unpair, setUnpair] = useState<string | null>(null);
   // PCREPO-5: a deep link or a scan, checked by the host; nothing pairs until the person taps Pair here.
   const [confirm, setConfirm] = useState<{ text: string; name: string } | null>(null);
+  // DEV-INSTALL-1: turning Developer installs on asks first (its warning); off is at once.
+  const [devAsk, setDevAsk] = useState(false);
+  const setDev = (on: boolean) =>
+    void pc.developerInstalls?.(on).then(
+      () => {
+        setDevAsk(false);
+        setError(null);
+        pc.changed();
+        return load();
+      },
+      (e) => setError(String(e)),
+    );
   const load = () => pc.list().then(setInfo, (e) => setError(String(e)));
   const take = (t: string | null) =>
     offerOf(t, (p) => pc.check(p)).then((o) => {
@@ -638,6 +795,29 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
           )}
         </div>
       )}
+      {pc.approvals && sources.length > 0 && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border bg-card p-3" aria-label="Approvals from your PC">
+          <span className="flex flex-col">
+            <span className="text-sm font-medium">Approvals</span>
+            <span className="text-xs text-muted-foreground">Installs, agents' app requests and plans your PC waits on.</span>
+          </span>
+          <Button size="sm" variant="outline" onClick={() => pc.approvals!()} data-pc-approvals-open>
+            Open
+          </Button>
+        </div>
+      )}
+      {pc.developerInstalls && info && sources.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border bg-card p-3" aria-label={DEV_INSTALLS_LABEL}>
+          <span className="flex items-center justify-between gap-2">
+            <label htmlFor="pc-dev-installs" className="text-sm font-medium">{DEV_INSTALLS_LABEL}</label>
+            <Switch id="pc-dev-installs" checked={!!info.developerInstalls} onCheckedChange={(on) => (on ? setDevAsk(true) : setDev(false))} aria-label={DEV_INSTALLS_LABEL} />
+          </span>
+          <span className="text-xs text-muted-foreground">{DEV_INSTALLS_HINT}</span>
+          {devAsk && (
+            <ConfirmBlock label={`Turn on ${DEV_INSTALLS_LABEL}`} text={DEV_INSTALLS_HINT} confirm="Turn on" onConfirm={() => setDev(true)} onCancel={() => setDevAsk(false)} />
+          )}
+        </div>
+      )}
       {info && sources.length === 0 && <EmptyState icon={<Monitor />} title="No PC paired yet" hint="Pair your PC above and its apps show here." />}
       {sources.map((p) => {
         const ids = pcAppIds(m.catalog, p.source);
@@ -699,6 +879,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
                     icon={<AppIcon icon={iconOf(m, id)} className="size-5" />}
                     trailing={
                       <span className="flex items-center gap-1">
+                        {entry?.testKey && <Chip tone="amber">Test app</Chip>}
                         <StateChip m={m} id={id} />
                         {!installed && !working && entry?.compatible !== false && !entry?.unavailable && (
                           <Button size="xs" disabled={offline} onClick={() => setAsk(id)} aria-label={`Install ${labelOf(m, id)}`}>
@@ -719,7 +900,7 @@ export function YourPc({ m, a, pc, details, offer }: { m: Model; a: ArmoryAction
                   {ask === id && (
                     <ConfirmBlock
                       label={`Install ${labelOf(m, id)}`}
-                      text={pcInstallText(labelOf(m, id), entry?.version, p.name)}
+                      text={pcInstallText(labelOf(m, id), entry?.version, p.name, entry?.testKey)}
                       confirm="Install"
                       onConfirm={() => {
                         setAsk(null);

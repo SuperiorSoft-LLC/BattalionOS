@@ -19,14 +19,42 @@ pub struct SshTarget {
     pub user: String,
 }
 
-/// How to log in. Both sign through the [`SshSigner`]; neither touches key bytes.
+/// A login password held only for one connect: its bytes are wiped when it is dropped, and neither `Debug` nor
+/// `Display` shows it. For a one-time setup step (put the device key in `authorized_keys`), never a saved login.
+#[derive(Clone)]
+pub struct SshPassword(zeroize::Zeroizing<String>);
+
+impl SshPassword {
+    pub fn new(password: String) -> SshPassword {
+        SshPassword(zeroize::Zeroizing::new(password))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for SshPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SshPassword(..)")
+    }
+}
+
+/// How to log in. `Key` and `Certificate` sign through the [`SshSigner`] and never touch key bytes; `Password` is for a
+/// one-time setup login only.
 #[derive(Clone)]
 pub enum SshAuth {
     /// The device key, listed in the server's `authorized_keys`.
     Key(Arc<dyn SshSigner>),
-    /// The device key plus an OpenSSH user certificate for it (an `ssh-ed25519-cert-v01` line), e.g. the 1-hour
-    /// certificate from WebServices `POST /hosting/v1/servers/{id}/ssh/certificate`.
+    /// The device key plus an OpenSSH user certificate for it (an `ssh-ed25519-cert-v01` line), e.g. a short-lived
+    /// certificate a host provider issues for the device key.
     Certificate { signer: Arc<dyn SshSigner>, certificate_openssh: String },
+    /// SIM-SERVER-2: a password, once, to add the device key to the server (Add server "Password once"). Callers drop
+    /// it right after the connect; it is never stored or logged.
+    Password(SshPassword),
+    /// SERVER-KIT-1: the person's own SSH agent signs (`None`: the one this computer runs; else its socket or pipe). Only when the
+    /// person chose it for this login.
+    Agent(Option<String>),
 }
 
 /// Timers and keepalive for one connection. The defaults are the design's numbers; callers pass their settings.
@@ -75,7 +103,7 @@ impl Client {
                 match known_hosts.lookup(&self.host, self.port, key)? {
                     Lookup::Match => {}
                     Lookup::Unknown => known_hosts.learn(&self.host, self.port, key)?,
-                    // The caller's pin wins over an older line (a re-created droplet on the same address); the stale
+                    // The caller's pin wins over an older line (a re-created server on the same address); the stale
                     // line is replaced so the file and the pin agree.
                     Lookup::Changed { .. } => {
                         known_hosts.forget(&self.host, self.port)?;
@@ -152,12 +180,12 @@ impl SshConnection {
             Ok(Err(e)) => return Err(refusal.lock().unwrap().take().unwrap_or(e)),
         };
 
-        let (result, method) = match auth {
+        let (accepted, method) = match auth {
             SshAuth::Key(signer) => {
                 let key = PublicKey::from_openssh(&signer.public_key_openssh())
                     .map_err(|e| SshError::BadKey(e.to_string()))?;
                 let mut s = RusshSigner(signer.as_ref());
-                (handle.authenticate_publickey_with(target.user.clone(), key, None, &mut s).await?, "publickey")
+                (handle.authenticate_publickey_with(target.user.clone(), key, None, &mut s).await?.success(), "publickey")
             }
             SshAuth::Certificate { signer, certificate_openssh } => {
                 let cert = Certificate::from_openssh(certificate_openssh.trim())
@@ -168,10 +196,18 @@ impl SshConnection {
                     return Err(SshError::BadKey("the certificate is for a different key than the signer's".into()));
                 }
                 let mut s = RusshSigner(signer.as_ref());
-                (handle.authenticate_certificate_with(target.user.clone(), cert, None, &mut s).await?, "certificate")
+                (handle.authenticate_certificate_with(target.user.clone(), cert, None, &mut s).await?.success(), "certificate")
             }
+            SshAuth::Password(password) => {
+                if password.is_empty() {
+                    return Err(SshError::AuthRejected { user: target.user.clone(), method: "password" });
+                }
+                // russh takes its own String; the copy is passed straight through and dropped by russh after the request.
+                (handle.authenticate_password(target.user.clone(), password.0.as_str()).await?.success(), "password")
+            }
+            SshAuth::Agent(at) => (crate::agent::login(&mut handle, &target.user, at.as_deref()).await?, "agent"),
         };
-        if !result.success() {
+        if !accepted {
             return Err(SshError::AuthRejected { user: target.user.clone(), method });
         }
         Ok(SshConnection { target: target.clone(), handle })
@@ -210,5 +246,19 @@ impl SshConnection {
     /// Close the connection politely.
     pub async fn disconnect(&self) {
         let _ = self.handle.disconnect(russh::Disconnect::ByApplication, "bye", "en").await;
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+
+    #[test]
+    fn a_password_never_prints() {
+        let p = SshPassword::new("hunter2-secret".into());
+        let auth = SshAuth::Password(p.clone());
+        assert_eq!(format!("{p:?}"), "SshPassword(..)");
+        assert!(!format!("{:?}", match &auth { SshAuth::Password(p) => p, _ => unreachable!() }).contains("hunter2"));
+        assert!(!p.is_empty() && SshPassword::new(String::new()).is_empty());
     }
 }

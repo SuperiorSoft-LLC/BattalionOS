@@ -90,6 +90,64 @@ pub fn apply_fallback() -> Option<PathBuf> {
     None
 }
 
+/// OS-REFUSED-1 (QA): the environment variable a TEST build reads for a WebView2 DevTools (CDP) port, so QA can drive the OS's
+/// windows with `--remote-debugging-port`. `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` does not work for that: the OS sets its own
+/// browser arguments through the environment options (wry's defaults), and those win. A release build never reads it.
+pub const QA_CDP_PORT_VAR: &str = "BOS_QA_CDP_PORT";
+/// The arguments wry gives WebView2 when a window sets none (wry 0.57 `webview2/mod.rs`): kept, because setting our own replaces
+/// them.
+pub const WRY_DEFAULT_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+/// The browser arguments for a CDP port: `None` in a release build (`test_build` false) whatever `port` says, and `None` for a
+/// port that is not a number from 1 to 65535.
+pub fn qa_cdp_args(test_build: bool, port: Option<&str>) -> Option<String> {
+    if !test_build {
+        return None;
+    }
+    let port: u16 = port?.trim().parse().ok().filter(|p| *p > 0)?;
+    Some(format!("{WRY_DEFAULT_ARGS} --remote-debugging-port={port}"))
+}
+
+/// The browser arguments every OS window gets ([`crate::os_window::builder`]): a CDP port only in a test build (cargo feature
+/// `test-update`, the `-TestBuild` of `packaging/release-os.ps1`) with [`QA_CDP_PORT_VAR`] set. Every window gets the same
+/// arguments, so windows that share a WebView2 data folder never disagree; the first browser process (the OS shell) holds the
+/// port. A release build has no such door: this is always `None` there and the variable is never read.
+pub fn qa_browser_args() -> Option<String> {
+    #[cfg(feature = "test-update")]
+    {
+        return qa_cdp_args(true, std::env::var(QA_CDP_PORT_VAR).ok().as_deref());
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+#[cfg(test)]
+mod qa_cdp_tests {
+    use super::*;
+
+    #[test]
+    fn a_release_build_ignores_the_qa_cdp_port() {
+        assert_eq!(qa_cdp_args(false, Some("9222")), None);
+        #[cfg(not(feature = "test-update"))]
+        {
+            // SAFETY: test-only; no other test reads this variable.
+            unsafe { std::env::set_var(QA_CDP_PORT_VAR, "9222") };
+            assert_eq!(qa_browser_args(), None, "a release build never reads BOS_QA_CDP_PORT");
+            unsafe { std::env::remove_var(QA_CDP_PORT_VAR) };
+        }
+    }
+
+    #[test]
+    fn a_test_build_adds_the_port_and_keeps_the_default_arguments() {
+        let a = qa_cdp_args(true, Some(" 9222 ")).unwrap();
+        assert!(a.starts_with(WRY_DEFAULT_ARGS), "{a}");
+        assert!(a.ends_with(" --remote-debugging-port=9222"), "{a}");
+        for bad in [None, Some(""), Some("0"), Some("70000"), Some("92x2")] {
+            assert_eq!(qa_cdp_args(true, bad), None, "{bad:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

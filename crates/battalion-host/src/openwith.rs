@@ -36,33 +36,7 @@ pub fn extension_of(rel: &str) -> Option<String> {
 
 /// The MIME type of an extension, for the common kinds; `None` for the rest (then only `extensions` can match).
 pub fn mime_of(ext: &str) -> Option<&'static str> {
-    Some(match ext {
-        "txt" | "log" => "text/plain",
-        "md" | "markdown" => "text/markdown",
-        "csv" => "text/csv",
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "js" | "mjs" => "text/javascript",
-        "json" => "application/json",
-        "xml" => "application/xml",
-        "yaml" | "yml" => "application/yaml",
-        "toml" => "application/toml",
-        "pdf" => "application/pdf",
-        "zip" => "application/zip",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        _ => return None,
-    })
+    crate::modules::openwith_logic::mime_of(ext)
 }
 
 /// Does `t` cover a file with extension `ext`? By extension, or by its MIME type (`text/plain`, or `text/*`).
@@ -165,7 +139,7 @@ fn schema_one() -> u32 {
 
 impl Defaults {
     pub fn file(paths: &Paths) -> PathBuf {
-        paths.root().join("state").join("open-with.json")
+        paths.open_with_file()
     }
     /// The saved defaults; none when the file is missing or broken (a broken file only loses the remembered choices).
     pub fn load(paths: &Paths) -> Defaults {
@@ -238,6 +212,11 @@ impl Opens {
         }
         let Some(path) = args.get("path").and_then(Value::as_str) else { return false };
         self.grants.get(app).is_some_and(|g| g.contains(path))
+    }
+    /// Every app whose name starts with `prefix` (one person's, LOCK-PERSON-1) is forgotten.
+    pub fn forget(&mut self, prefix: &str) {
+        self.pending.retain(|k, _| !k.starts_with(prefix));
+        self.grants.retain(|k, _| !k.starts_with(prefix));
     }
     /// The app's frame closed: its grants end (pending paths stay, for when it opens again).
     pub fn close_app(&mut self, app: &str) {

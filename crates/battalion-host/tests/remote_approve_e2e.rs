@@ -60,15 +60,17 @@ fn now() -> u64 {
 
 #[test]
 fn the_phone_approves_and_the_pc_installs_then_an_update_shows_only_the_permission_diff() {
-    let root = std::env::temp_dir().join(format!("bos-rapprove-ok-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-rapprove-ok");
     let (pc, phone) = (side(&root, "pc"), side(&root, "phone"));
     let a = armory(&pc);
     let share = PcRepo::with_settings(pc.clone(), PcSettings { port: 0, notice_scan_ms: 3_600_000, ..PcSettings::default() });
     share.set_sharing(true, false).unwrap();
     let src = armory(&phone).pc_pair(&share.pair().unwrap().payload, "Pixel").unwrap();
     let dev = share.devices();
-    assert!(dev[0].has_key && !dev[0].approve_installs, "the key came with the pairing; the switch is off by default");
+    // OS-APPROVE-REMOTE-1 (PM decision 12-08): the paired phone gets install approvals by default; the switch turns them off.
+    assert!(dev[0].has_key && dev[0].approve_installs, "the key came with the pairing; the switch is on by default");
+    assert!(share.set_device_approve(&src.id, false).unwrap());
+    assert!(!share.devices()[0].approve_installs, "the owner's off is kept");
 
     // Switch off: the phone is offered nothing.
     let o = ask(&pc, &a, "r1", &built(&root, "todo-me", "1.0.0", &["notifications"]));
@@ -129,8 +131,7 @@ fn the_phone_approves_and_the_pc_installs_then_an_update_shows_only_the_permissi
 
 #[test]
 fn the_phone_declines_and_a_revoked_or_switched_off_phone_is_refused() {
-    let root = std::env::temp_dir().join(format!("bos-rapprove-no-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::TestDir::new("bos-rapprove-no");
     let (pc, phone, phone2) = (side(&root, "pc"), side(&root, "phone"), side(&root, "phone2"));
     let a = armory(&pc);
     let share = PcRepo::with_settings(pc.clone(), PcSettings { port: 0, notice_scan_ms: 3_600_000, ..PcSettings::default() });

@@ -26,18 +26,25 @@ pub fn allow_any_to_take_foreground() {
 }
 
 /// The main window shown, restored (not minimized) and in front. The shell keeps the app that was in front.
+/// PAIR-FIX-1: a page in a frame of the desktop window (a paired computer's desktop) is not the desktop.
+pub const FRAME_GUARD: &str = include_str!("frame_guard.js");
+
+pub use crate::commands::main_label;
+
 /// The desktop (`main`) window, built by the one OS window builder (os_window::builder). Used at start and after "Run OS in
 /// background" destroyed it; a rebuilt shell reads the running apps and windows from the host as at start.
 pub fn build_main<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::WebviewWindow<R>> {
-    let win = crate::os_window::builder(app, crate::access::MAIN, tauri::WebviewUrl::App("index.html".into()), None)
+    let win = crate::os_window::builder(app, &main_label(), tauri::WebviewUrl::App("index.html".into()), None)
         .map_err(anyhow_msg)?
         .title(if battalion_host::dev::ENABLED { "BattalionOS (dev)" } else { "BattalionOS" })
         .inner_size(1200.0, 800.0)
         // BOS-27: no Windows title bar; the shell draws the bar (the OS's own, or the app's when it has one).
-        .decorations(false);
+        .decorations(false)
+        // PAIR-FIX-1: added after Tauri's own scripts, so it runs after them in each frame.
+        .initialization_script(FRAME_GUARD);
     // BOS-31, developer builds: the OS window's own web data, inside the dev data folder (never beside the exe or in a shared place).
     #[cfg(feature = "dev")]
-    let win = win.data_directory(app.state::<crate::host::Host>().paths.root().join("webview-os"));
+    let win = win.data_directory(app.state::<crate::host::Host>().paths.webview_os_dir());
     win.build()
 }
 
@@ -47,7 +54,7 @@ fn anyhow_msg(e: String) -> tauri::Error {
 
 /// BOS-BG-1: destroy the desktop window (its webview and memory go). Apps, their windows, the host and the tray keep running.
 pub fn run_in_background<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(w) = app.get_webview_window(crate::access::MAIN) {
+    if let Some(w) = app.get_webview_window(&main_label()) {
         let _ = w.destroy();
     }
 }
@@ -55,7 +62,7 @@ pub fn run_in_background<R: Runtime>(app: &AppHandle<R>) {
 /// The desktop window exists after this: true when it was already there, false when it is being built again (off this thread,
 /// since a window built on the event loop's own call can block on Windows). `then` runs once it exists.
 pub fn ensure_main<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(&AppHandle<R>) + Send + 'static) {
-    if app.get_webview_window(crate::access::MAIN).is_some() {
+    if app.get_webview_window(&main_label()).is_some() {
         then(app);
         return;
     }
@@ -69,11 +76,22 @@ pub fn ensure_main<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(&AppHandle<
 }
 
 pub fn bring_main_to_front<R: Runtime>(app: &AppHandle<R>) {
+    if front_sign_in_if_locked().is_some() {
+        return;
+    }
     ensure_main(app, show_main);
 }
 
 /// BOS-P0-1: as `bring_main_to_front`, then `done` once the window exists and was shown (the hand-off answer).
 pub fn bring_main_to_front_then<R: Runtime>(app: &AppHandle<R>, done: impl FnOnce(&AppHandle<R>) + Send + 'static) {
+    if let Some(opening) = front_sign_in_if_locked() {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let _ = opening.join();
+            done(&app);
+        });
+        return;
+    }
     ensure_main(app, move |a| {
         show_main(a);
         done(a);
@@ -86,7 +104,12 @@ pub fn show_main_now<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(w) = app.get_webview_window(crate::access::MAIN) {
+    // FAR-LOCK-1: locked: the desktop comes after the sign-in.
+    if crate::cover::want(&main_label()) {
+        front_sign_in();
+        return;
+    }
+    if let Some(w) = app.get_webview_window(&main_label()) {
         let _ = w.show();
         // BOS-P0-2: a window hidden from outside (another program's ShowWindow) still counts as visible to the window layer,
         // which applies show/hide only when its own flag changes, so show() did nothing. Hide then show re-syncs the flag and
@@ -103,6 +126,25 @@ fn show_main<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// FAR-LOCK-1: while the session is locked, what would bring a window forward brings the sign-in (opened again if it is gone). Off the
+/// event loop's thread (a window built there can block).
+fn front_sign_in() -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let Some(app) = crate::commands::app_handle() else { return };
+        if crate::cover::covered() {
+            if let Err(e) = crate::commands::open_login_window(app, true) {
+                battalion_host::oslog::line(format!("login: the login window could not open: {e}"));
+            }
+        }
+    })
+}
+
+/// SIGNIN-COVER-1: while locked, the tray icon, its "Unlock" and a second start bring the sign-in, whether or not there is a desktop
+/// window. None: not locked.
+fn front_sign_in_if_locked() -> Option<std::thread::JoinHandle<()>> {
+    crate::cover::covered().then(front_sign_in)
+}
+
 /// TRAY-APPS-1: the installed apps, for the tray's Apps submenu (an unreadable list shows as empty).
 fn installed_entries(app: &AppHandle) -> Vec<crate::tray_apps::InstalledEntry> {
     let Some(host) = app.try_state::<crate::host::Host>() else { return Vec::new() };
@@ -115,8 +157,13 @@ fn installed_entries(app: &AppHandle) -> Vec<crate::tray_apps::InstalledEntry> {
         .collect()
 }
 
-/// The tray menu: Apps (TRAY-APPS-1), then the BOS-34 / BOS-BG-1 items unchanged.
+/// The tray menu: Apps (TRAY-APPS-1), then the BOS-34 / BOS-BG-1 items unchanged. FAR-LOCK-1: locked, it names no app.
 fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    if crate::cover::covered() {
+        let open = MenuItem::with_id(app, TRAY_OPEN, "Unlock BattalionOS", true, None::<&str>)?;
+        let exit = MenuItem::with_id(app, TRAY_EXIT, "Exit BattalionOS", true, None::<&str>)?;
+        return Menu::with_items(app, &[&open, &exit]);
+    }
     let mut kids: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::new();
     for it in crate::tray_apps::items(&installed_entries(app)) {
         let icon = it.icon.as_deref().and_then(|p| tauri::image::Image::from_path(p).ok());
@@ -126,7 +173,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let apps = Submenu::with_id_and_items(app, TRAY_APPS, "Apps", true, &refs)?;
     let sep = PredefinedMenuItem::separator(app)?;
     // CM-UI3: Lock now, only while a vault exists (enabled while it is unlocked; the menu is rebuilt on each lock change).
-    let vault = app.try_state::<crate::host::Host>().map(|h| h.vault.status());
+    let vault = app.try_state::<crate::host::Host>().map(|h| h.my_vault().status());
     let lock = MenuItem::with_id(app, TRAY_LOCK, if vault.as_ref().is_some_and(|s| s.unlocked) { "Lock keystore now" } else { "Keystore locked" }, vault.as_ref().is_some_and(|s| s.unlocked), None::<&str>)?;
     let open = MenuItem::with_id(app, TRAY_OPEN, "Open BattalionOS", true, None::<&str>)?;
     let background = MenuItem::with_id(app, TRAY_BACKGROUND, "Run OS in background", true, None::<&str>)?;
@@ -151,15 +198,24 @@ pub fn refresh_tray_apps(app: &AppHandle) {
     }
 }
 
-/// TRAY-APPS-1: the windows a tray click may touch: the app's own `app-<id>` window only, never the desktop.
+/// TRAY-APPS-1: the windows a tray click may touch: the app's own `app-<id>` window only, never the desktop. LOCK-PERSON-1: of the
+/// person at the screen.
 struct TrayWindows<'a>(&'a AppHandle);
+
+fn my_app_label(id: &str) -> Result<String, String> {
+    let base = crate::access::app_label(id).map_err(|e| e.to_string())?;
+    Ok(crate::access::person_label(&base, crate::commands::signed_in_uid().as_str()))
+}
 
 impl crate::tray_apps::AppWindows for TrayWindows<'_> {
     fn is_open(&self, id: &str) -> bool {
-        crate::access::app_label(id).ok().and_then(|l| self.0.get_webview_window(&l)).is_some()
+        my_app_label(id).ok().and_then(|l| self.0.get_webview_window(&l)).is_some()
     }
     fn focus(&self, id: &str) -> Result<(), String> {
-        let label = crate::access::app_label(id).map_err(|e| e.to_string())?;
+        let label = my_app_label(id)?;
+        if crate::cover::want(&label) {
+            return Ok(());
+        }
         let w = self.0.get_webview_window(&label).ok_or("window gone")?;
         let _ = w.show();
         if w.is_minimized().unwrap_or(false) {
@@ -169,19 +225,25 @@ impl crate::tray_apps::AppWindows for TrayWindows<'_> {
     }
     fn start(&self, id: &str) {
         if let Some(host) = self.0.try_state::<crate::host::Host>() {
-            if host.sup.status(id).map(|s| s.state != "running").unwrap_or(false) {
-                let _ = host.sup.start(id);
+            let sup = host.sups.for_user(&crate::commands::signed_in_uid());
+            if sup.status(id).map(|s| s.state != "running").unwrap_or(false) {
+                let _ = sup.start(id);
             }
         }
     }
     fn open(&self, id: &str) -> Result<(), String> {
         let host = self.0.try_state::<crate::host::Host>().ok_or("no host")?;
-        crate::host::open_app_window(self.0, &host, id)
+        crate::host::open_app_window(self.0, &host, &crate::commands::signed_in_uid(), id)
     }
 }
 
 /// TRAY-APPS-1: open app `id` in its own window, or focus it; off the event loop's thread (a window built there can block).
 pub fn open_app_from_tray(app: &AppHandle, id: &str) {
+    // A menu that was open when the session locked still names the apps.
+    if crate::cover::covered() {
+        front_sign_in();
+        return;
+    }
     let (app, id) = (app.clone(), id.to_string());
     std::thread::spawn(move || {
         if let Err(e) = crate::tray_apps::open_or_focus(&TrayWindows(&app), &id) {
@@ -238,7 +300,7 @@ pub(crate) mod dev_hook {
     use tauri::menu::MenuItemKind;
 
     fn dir(app: &AppHandle) -> Option<std::path::PathBuf> {
-        Some(app.try_state::<crate::host::Host>()?.paths.root().join("tray-test"))
+        Some(app.try_state::<crate::host::Host>()?.paths.tray_test_dir())
     }
 
     fn kind_json(k: &MenuItemKind<tauri::Wry>) -> serde_json::Value {

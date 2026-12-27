@@ -1,0 +1,82 @@
+# UNIFY-8: BattalionOS Linux desktop build (AppImage + deb). docs/unify.md section 5.
+# Build only: the files are a workflow artifact; nothing is published here (os-desktop-release's feed step picks the artifact up).
+# Secrets (optional, checked by NAME in the shell; a missing one skips that step, never fails):
+#   BOS_UPDATER_PRIVATE_KEY, BOS_UPDATER_KEY_PASSWORD   minisign key of the AppImage updater bundle (.AppImage.sig); absent = no feed entry
+# The deb is unsigned (an apt repository with GPG comes later).
+name: os-linux
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'version, e.g. 0.2.0 (stamped into tauri.conf.json; the feed entry names release v<version>)'
+        required: true
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: os-linux-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    runs-on: ubuntu-22.04   # the glibc baseline of the AppImage
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ inputs.version }}
+      UPDATER_KEY: ${{ secrets.BOS_UPDATER_PRIVATE_KEY }}
+      UPDATER_PASS: ${{ secrets.BOS_UPDATER_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]] || { echo "::error::version '$VERSION' is not <major>.<minor>.<patch>[-dev.<N>]"; exit 1; }
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev file
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+      - name: Build the AppImage and deb
+        working-directory: crates/battalion-desktop
+        run: |
+          set -euo pipefail
+          jq --arg v "$VERSION" '.version = $v' tauri.conf.json > "$RUNNER_TEMP/tauri.conf.json" && mv "$RUNNER_TEMP/tauri.conf.json" tauri.conf.json
+          bundle='{"active":true,"targets":["appimage","deb"],"publisher":"SuperiorSoft LLC","icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.png"],"category":"Utility"}'
+          if [ -n "$UPDATER_KEY" ]; then
+            bundle="$(jq -c '. + {createUpdaterArtifacts:true}' <<<"$bundle")"
+            export TAURI_SIGNING_PRIVATE_KEY="$UPDATER_KEY" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$UPDATER_PASS"
+          else
+            echo "::notice::BOS_UPDATER_PRIVATE_KEY is not set: no updater signature is written (the AppImage and deb are still built)"
+          fi
+          NO_STRIP=true cargo tauri build --bundles appimage,deb --config "$(jq -nc --argjson b "$bundle" '{bundle:$b}')"
+      - name: Collect the files and the feed entry (linux-x86_64)
+        run: |
+          set -euo pipefail
+          b=target/release/bundle
+          out="$RUNNER_TEMP/os-linux"; mkdir -p "$out"
+          img="$(find "$b/appimage" -name '*.AppImage' | head -n1)"; test -n "$img"
+          deb="$(find "$b/deb" -name '*.deb' | head -n1)"; test -n "$deb"
+          cp "$img" "$out/BattalionOS_${VERSION}_amd64.AppImage"
+          cp "$deb" "$out/BattalionOS_${VERSION}_amd64.deb"
+          if [ -f "$img.sig" ]; then
+            cp "$img.sig" "$out/BattalionOS_${VERSION}_amd64.AppImage.sig"
+            jq -nc --arg f "BattalionOS_${VERSION}_amd64.AppImage" --rawfile s "$img.sig" '{key:"linux-x86_64",file:$f,signature:($s|rtrimstr("\n"))}' > "$out/entry.json"
+          else
+            echo "::notice::no signed AppImage: no feed entry for linux-x86_64"
+          fi
+          ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os-platform-linux-x86_64
+          path: ${{ runner.temp }}/os-linux
+          if-no-files-found: error
+          retention-days: 14

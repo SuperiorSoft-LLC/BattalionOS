@@ -1,9 +1,0 @@
-#!/bin/sh
-# SPDX-License-Identifier: MPL-2.0
-# Sign a services catalog (CM-C4). See docs/services-catalog.md.
-#   scripts/catalog-sign new-key <dir> [name]                               a THROWAWAY key pair
-#   scripts/catalog-sign sign <catalog.json> --key <secret.key> [--out f]   writes catalog.json.minisig
-#   scripts/catalog-sign verify <catalog.json> --pub <public key or .pub file>
-# It refuses any path inside battalionos-signing or .infantry-keys: the real SuperiorSoft key is the owner's decision.
-cd "$(dirname "$0")/.." || exit 1
-exec cargo run -q -j 1 -p battalion-services --bin catalog-sign -- "$@"

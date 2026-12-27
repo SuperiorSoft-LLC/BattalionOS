@@ -1,0 +1,1 @@
+{"id":"sync","version":"1.1.0","category":"sync","prefix":"sync.","provides":[{"api":"bos.sync","version":"1.0.0"}],"permissions":["syncfs","pclink"],"runtime":"wasm","entry":"module.wasm"}

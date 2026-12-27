@@ -13,6 +13,8 @@ pub enum SshError {
     AuthRejected { user: String, method: &'static str },
     /// The vault is locked: unlock it and try again (CM-K1). Never retried by the pool.
     Locked,
+    /// SERVER-KIT-1: the person's SSH agent cannot be used (none runs, or it holds no key).
+    Agent(String),
     /// The signer would not sign (unsupported key, damaged vault).
     Sign(String),
     /// A key, certificate or fingerprint string could not be parsed.
@@ -42,6 +44,7 @@ impl fmt::Display for SshError {
             }
             SshError::AuthRejected { user, method } => write!(f, "the server refused {method} login for {user}"),
             SshError::Locked => write!(f, "locked: unlock the keystore first"),
+            SshError::Agent(e) => write!(f, "{e}"),
             SshError::Sign(e) => write!(f, "signing failed: {e}"),
             SshError::BadKey(e) => write!(f, "bad key: {e}"),
             SshError::Channel(e) => write!(f, "channel refused: {e}"),

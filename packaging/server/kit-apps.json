@@ -1,0 +1,4 @@
+{
+  "_comment": "SERVER-KIT-1: the apps a server kit must hold (linux-x86_64 packages in bundled/, each signed with the OS key), so a new server has them without any download. Read by make-bundle.sh --kit and, compiled in, by battalion-host's serverkit.rs.",
+  "apps": ["armory", "files", "services"]
+}

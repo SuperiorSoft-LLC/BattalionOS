@@ -9,23 +9,22 @@ use battalion_host::armory::{Armory, Settings};
 use battalion_host::supervisor::Settings as SupSettings;
 use battalion_host::Paths;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 mod common;
 
 struct World {
-    root: PathBuf,
+    /// The scratch folder, removed when this is dropped (also on a panic).
+    _root: common::TestDir,
     paths: Paths,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("bos-actions-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = common::TestDir::new(&format!("bos-actions-{name}"));
         let paths = Paths::new(root.join("home"));
         paths.ensure().unwrap();
-        World { root, paths }
+        World { _root: root, paths }
     }
     fn armory(&self) -> Armory {
         let sup = common::sup(self.paths.clone(), SupSettings { auto_restart: false, ..SupSettings::default() });
@@ -35,12 +34,6 @@ impl World {
         let inbox = battalion_host::armory::personal::inbox_dir(&self.paths);
         std::fs::create_dir_all(&inbox).unwrap();
         std::fs::write(inbox.join(format!("{rid}.json")), body.to_string()).unwrap();
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -221,6 +214,23 @@ fn a_refused_plan_cannot_be_allowed_and_a_failed_plan_still_asks() {
     a.action_done("svc", "p3", Err("engine offline".into())).unwrap();
     assert_eq!(a.action_pending()[0].preview_error.as_deref(), Some("engine offline"));
     assert!(a.action_answer("p3", true).is_ok());
+}
+
+#[test]
+fn a_plan_that_never_comes_can_be_given_up_and_allow_then_works() {
+    let w = World::new("plan-gave-up");
+    let a = w.armory();
+    install(&w, "p5");
+    step(&a, Ok(planned_manifest()));
+    assert!(a.action_answer("p5", true).is_err(), "no Allow while the plan is asked");
+    a.action_plan_gave_up("p5", "Services did not answer the plan in 20 seconds").unwrap();
+    assert_eq!(a.action_pending()[0].preview_error.as_deref(), Some("Services did not answer the plan in 20 seconds"));
+    assert!(a.action_answer("p5", true).is_ok(), "Allow works on the exact arguments");
+    let c = a.action_handed("svc")[0].call();
+    assert_eq!((c.action.as_str(), c.preview_of), ("svc_install", None));
+    // Giving up after the plan is in (or the call was handed) changes nothing.
+    a.action_plan_gave_up("p5", "late").unwrap();
+    assert_eq!(a.action_handed("svc")[0].preview_error.as_deref(), Some("Services did not answer the plan in 20 seconds"));
 }
 
 #[test]

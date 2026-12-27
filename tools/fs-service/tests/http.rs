@@ -437,3 +437,13 @@ fn ref_err_2_status_of_names_only_schema_codes() {
         assert!((400..600).contains(&s), "{c} -> {s}");
     }
 }
+
+/// FS-PRIVATE-1: the OS's default private folders are places in BattalionOS Files; a served folder hides only what its settings name.
+#[test]
+fn a_served_folder_hides_only_what_its_own_settings_name() {
+    use bos_fs_service::settings_from;
+    assert!(settings_from(None).unwrap().private.is_empty());
+    assert!(settings_from(Some(r#"{"listMax": 5}"#)).unwrap().private.is_empty());
+    assert_eq!(settings_from(Some(r#"{"private": ["a\\b/"]}"#)).unwrap().private, ["a/b"]);
+    assert!(settings_from(Some(r#"{"private": ["../x"]}"#)).is_err());
+}

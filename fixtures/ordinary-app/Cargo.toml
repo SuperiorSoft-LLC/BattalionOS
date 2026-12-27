@@ -1,0 +1,16 @@
+[package]
+name = "ordinary-app"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "Fixture: a web app as anybody writes one, that knows nothing of BattalionOS (REMOTE-APPS-1)"
+
+[lib]
+name = "ordinary_app"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+battalion-app-api.workspace = true
+serde_json.workspace = true
+# The app's own WebSocket (the version the OS's gateway uses).
+tungstenite = "0.29"

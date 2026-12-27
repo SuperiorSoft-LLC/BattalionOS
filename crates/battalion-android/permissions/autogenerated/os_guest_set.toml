@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-guest-set"
+description = "Enables the os_guest_set command without any pre-configured scope."
+commands.allow = ["os_guest_set"]
+
+[[permission]]
+identifier = "deny-os-guest-set"
+description = "Denies the os_guest_set command without any pre-configured scope."
+commands.deny = ["os_guest_set"]

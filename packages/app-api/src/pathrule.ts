@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // REF-PATH-2: the OS's lexical path rules (battalion-fs `check_rel`, crates/battalion-fs/src/lib.rs) for the local backend,
 // so a path the OS refuses is refused here too, with the same `bad_path` code. Both are checked against ONE case table,
@@ -19,7 +19,7 @@ export function deviceName(seg: string): boolean {
 
 /** Why `path` is refused (the OS's message, code `bad_path`), or its segments. `""` is the root itself. */
 export function checkRel(path: string, maxChars = MAX_PATH_CHARS): { segs: string[] } | { refused: string } {
-  if ([...path].length > maxChars) return { refused: `longer than ${maxChars} characters (fs.maxPathChars)` };
+  if ([...path].length > maxChars) return { refused: `longer than ${maxChars} characters` };
   if (path === "") return { segs: [] };
   // Unicode Cc, as Rust's char::is_control.
   if (/[\u0000-\u001f\u007f-\u009f]/.test(path)) return { refused: "control characters" };

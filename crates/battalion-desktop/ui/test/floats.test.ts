@@ -53,6 +53,7 @@ describe("float windows (WM-8)", () => {
 
   it("loads the route on the app's own origin only", () => {
     expect(floatUrl("http://127.0.0.1:5000", "/session/1?x=2", "a", "w-a-1")).toBe("http://127.0.0.1:5000/session/1?x=2&bos-app=a&bos-wid=w-a-1");
+    expect(floatUrl("http://127.0.0.1:5000", "/a", "a", "w-a-1", "http://127.0.0.1:5000/ui/index.html?bos-in=0af9")).toBe("http://127.0.0.1:5000/a?bos-app=a&bos-wid=w-a-1&bos-in=0af9");
     expect(floatUrl("http://127.0.0.1:5000", "//evil.example/x", "a", "w-a-1")).toBe("http://127.0.0.1:5000/?bos-app=a&bos-wid=w-a-1");
   });
 });

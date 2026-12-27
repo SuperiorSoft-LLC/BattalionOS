@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // OS-WINDOW-1 window geometry (pure, no DOM): the twin of battalion-app-api `geometry.rs`. clampBox, dragBox and
 // resizeBox are moved from the first app's popout.ts (same rules), generalised to a surface with
@@ -26,20 +26,39 @@ export const GRAB_PX = 80;
 export const BAR_PX = 36;
 export const DOCK_GAP_PX = 12;
 
-/** Fit `b` into the surface. An x left of the surface means "dock right". */
-export function clampBox(b: Box, s: Surface): Box {
+/** Where a box an app ASKS for goes: an x left of the surface means "dock right". Never for a box the person moved or a saved one. */
+export function dockBox(b: Box, s: Surface): Box {
+  const ox = s.x ?? 0;
+  return b.x < ox ? { ...b, x: ox + s.w - Math.min(Math.max(b.w, MIN_W), s.w) - DOCK_GAP_PX } : b;
+}
+
+/** Keep a grip of `b` on the surface: it may hang off the left, right or bottom, never off the top. */
+export function gripBox(b: Box, s: Surface): Box {
   const ox = s.x ?? 0, oy = s.y ?? 0;
   const w = Math.min(Math.max(b.w, MIN_W), Math.max(MIN_W, s.w));
   const h = Math.min(Math.max(b.h, MIN_H), Math.max(MIN_H, s.h));
-  const lx = b.x - ox;
-  const x0 = lx < 0 ? s.w - w - DOCK_GAP_PX : lx;
-  const x = Math.min(Math.max(x0, GRAB_PX - w), Math.max(0, s.w - GRAB_PX));
+  const x = Math.min(Math.max(b.x - ox, GRAB_PX - w), Math.max(0, s.w - GRAB_PX));
   const y = Math.min(Math.max(b.y - oy, 0), Math.max(0, s.h - BAR_PX));
   return { x: x + ox, y: y + oy, w, h };
 }
 
+/** The box an app asks for, on the surface: dockBox, then gripBox. */
+export const clampBox = (b: Box, s: Surface): Box => gripBox(dockBox(b, s), s);
+
+/** Fit the whole of `b` into the surface, for a window the OS places (opened, restored, its desk or monitor now smaller): never under
+ *  `min` (nor MIN_W x MIN_H) while the surface has the room, never larger than the surface, every edge on it. gripBox keeps only a
+ *  grip on the surface, which is right for a window the person drags. */
+export function fitBox(b: Box, s: Surface, min?: { w: number; h: number } | null): Box {
+  const ox = s.x ?? 0, oy = s.y ?? 0;
+  const w = Math.min(Math.max(b.w, MIN_W, min?.w ?? 0), s.w);
+  const h = Math.min(Math.max(b.h, MIN_H, min?.h ?? 0), s.h);
+  const x = Math.min(Math.max(b.x - ox, 0), s.w - w);
+  const y = Math.min(Math.max(b.y - oy, 0), s.h - h);
+  return { x: x + ox, y: y + oy, w, h };
+}
+
 export function dragBox(start: Box, dx: number, dy: number, s: Surface): Box {
-  return clampBox({ ...start, x: start.x + dx, y: start.y + dy }, s);
+  return gripBox({ ...start, x: start.x + dx, y: start.y + dy }, s);
 }
 
 /** Resize from an edge or corner (`n s e w` letters). The opposite edge stays put; the size never drops below the minimum. */

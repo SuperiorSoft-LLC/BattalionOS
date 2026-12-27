@@ -42,6 +42,13 @@ impl End for Remote {
     }
 }
 
+/// PAIR-3: a paired computer's Files.
+impl End for crate::roots::Peer {
+    fn call(&self, cmd: &str, args: &Value) -> Result<Value, RootError> {
+        crate::roots::Peer::call(self, cmd, args)
+    }
+}
+
 /// The bounds of one transfer (from the OS's `fs` settings).
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -165,6 +172,10 @@ fn list_all(end: &dyn End, rel: &str, cancel: &AtomicBool) -> Result<Vec<Value>,
             return Err(RootError::new(CANCELLED, "the copy was cancelled; nothing was changed"));
         }
         let page = end.call(LIST, &json!({"path": rel, "cursor": cursor}))?;
+        // FS-PRIVATE-1: a copy with a part missing is no copy, and a move would have to leave that part behind.
+        if page.get("hidden").and_then(Value::as_u64).unwrap_or(0) > 0 {
+            return Err(RootError::new(FsError::HoldsPrivate.code(), FsError::HoldsPrivate.to_string()));
+        }
         out.extend(page.get("entries").and_then(Value::as_array).cloned().unwrap_or_default());
         match page.get("cursor").and_then(Value::as_str) {
             Some(c) => cursor = Some(c.to_string()),
@@ -205,7 +216,7 @@ pub fn transfer(src: &dyn End, from: &str, dst: &dyn End, to: &str, mv: bool, li
                 plan.push((child.clone(), dir, if dir { 0 } else { size }));
                 total += if dir { 0 } else { size };
                 if plan.len() > limits.max_entries {
-                    return Err(RootError::new("too_large", FsError::TooLarge(format!("more than {} entries (fs.copyMaxEntries)", limits.max_entries)).to_string()));
+                    return Err(RootError::new("too_large", FsError::TooLarge(format!("more than {} files and folders at once; copy a part at a time", limits.max_entries)).to_string()));
                 }
                 if dir {
                     stack.push(child);
@@ -214,7 +225,7 @@ pub fn transfer(src: &dyn End, from: &str, dst: &dyn End, to: &str, mv: bool, li
         }
     }
     if total > limits.max_bytes {
-        return Err(RootError::new("too_large", FsError::TooLarge(format!("more than {} bytes (fs.crossCopyMaxBytes)", limits.max_bytes)).to_string()));
+        return Err(RootError::new("too_large", FsError::TooLarge(format!("more than {} bytes at once; copy a part at a time", limits.max_bytes)).to_string()));
     }
     let mut job = Job { src, dst, limits, cancel, progress: Progress { entries: 0, total_entries: plan.len() + 1, bytes: 0, total_bytes: total }, on_progress };
     let tmp = temp_beside(to);

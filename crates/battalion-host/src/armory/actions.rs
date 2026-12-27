@@ -85,6 +85,13 @@ impl ActionOffer {
         self.preview.as_ref()?.get("refused")?.as_str().map(str::trim).filter(|r| !r.is_empty())
     }
 
+    /// OS-APPROVE-REMOTE-1: what a paired phone's approval sheet shows for this prompt: the app, the agent, the title, the
+    /// exact arguments and the plan, bound by their hash. A write whose plan is still asked is offered with `planPending`
+    /// (Decline works; it is offered again when the plan is in).
+    pub fn approval_request(&self, now: u64) -> super::pcrepo::approvals::ApprovalRequest {
+        super::pcrepo::approvals::ApprovalRequest::request(super::pcrepo::approvals::KIND_ACTION, &self.rid, &self.id, &self.name, &self.agent, &self.action, &self.title, Some(self.args.clone()), self.preview.clone(), self.preview_error.clone(), self.previewing(), now, 0)
+    }
+
     pub fn call(&self) -> ActionCall {
         match (&self.preview_action, self.previewing()) {
             (Some(p), true) => ActionCall { rid: self.rid.clone(), action: p.clone(), args: self.args.clone(), preview_of: Some(self.action.clone()) },
@@ -174,6 +181,14 @@ impl Armory {
         v
     }
 
+    /// OS-APPROVE-REMOTE-1: the phone request of write action `rid` while it waits for the person (offered again when its
+    /// plan comes in).
+    pub fn action_approval_request(&self, rid: &str, now: u64) -> Option<super::pcrepo::approvals::ApprovalRequest> {
+        let o = self.action_record(rid).filter(|o| o.write && !o.handed)?;
+        self.inbox_result(rid).filter(|r| r.state == "waiting")?;
+        Some(o.approval_request(now))
+    }
+
     /// The person's answer to the prompt of write action `rid`. Decline: the app is never asked. Approve: the call is handed
     /// to the app (returned, for the caller to deliver). Only the shell's own window calls this.
     pub fn action_answer(&self, rid: &str, approve: bool) -> Result<(InboxResult, Option<ActionOffer>)> {
@@ -195,6 +210,17 @@ impl Armory {
         self.save_action(&o)?;
         let r = self.action_answer_state(rid, "waiting", Some(&o.id), format!("the user approved; handed to '{}', waiting for its answer", o.name), None);
         Ok((r, Some(o)))
+    }
+
+    /// The plan of `rid` never came (the app's page is not taking calls: closed, locked or stuck): the person decides on the
+    /// exact arguments instead. Only a write whose plan is still asked; the record says why (the prompt shows it).
+    pub fn action_plan_gave_up(&self, rid: &str, why: &str) -> Result<()> {
+        let mut o = self.action_record(rid).ok_or_else(|| ArmoryError::WrongState(format!("no action request '{rid}' waits for an answer")))?;
+        if o.previewing() && self.inbox_result(rid).is_some_and(|r| r.state == "waiting") {
+            o.preview_error = Some(why.to_string());
+            self.save_action(&o)?;
+        }
+        Ok(())
     }
 
     /// The handed calls of app `id` with no answer yet (after an OS restart the app takes them again), and the preview calls

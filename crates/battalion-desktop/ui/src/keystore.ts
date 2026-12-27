@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// CM-UI3: the key vault in the shell (CM-K1's os_keystore_*). The words, rules and the retry are pure here, so they are tested without
+// CM-UI3 / SVC-APP-2: the OS keystore in the shell (os_keystore_*): one passphrase, owned by the OS; apps never see it. The words, rules and the retry are pure here, so they are tested without
 // a window; `useKeystore` (useKeystore.ts) owns the state, and the sheets (KeystoreSheets.tsx, .phone.tsx) only draw it.
 //
 // - A call that fails because the vault is locked (`locked: ...`) or does not exist yet (`no-vault: ...`) asks the person to unlock
@@ -12,23 +12,40 @@ export interface VaultStatus {
   exists: boolean;
   unlocked: boolean;
   lockAfterMs: number;
-  servicesPublic?: string | null;
-  sshPublic?: string | null;
-  /** `services.minPassphraseChars` (os.json): the create sheet's rule. */
+  /** `keystore.minPassphraseChars` (os.json): the create sheet's rule. */
   minPassphraseChars?: number;
-  /** `services.lockOnOsLock`: lock when the OS session locks. */
+  /** `keystore.lockOnOsLock`: lock when the OS session locks. */
   lockOnOsLock?: boolean;
+  /** KEEP-OPEN-1: this unlocked session stays open (no idle lock) until Lock or close. */
+  stayOpen?: boolean;
+  /** KEEP-OPEN-1: the unlock sheet's box as the person last left it (`keystore.stayOpenChoice`). Never a passphrase. */
+  stayOpenChoice?: boolean;
 }
 
 /** The host calls the shell makes. Optional on `Os`: a host without a vault (a phone today) shows no indicator. */
 export interface KeystoreApi {
   status(): Promise<VaultStatus>;
   create(passphrase: string): Promise<VaultStatus>;
-  unlock(passphrase: string): Promise<VaultStatus>;
+  unlock(passphrase: string, stayOpen?: boolean): Promise<VaultStatus>;
   lock(): Promise<void>;
   settings(s: { lockAfterMs?: number; lockOnOsLock?: boolean }): Promise<VaultStatus>;
   /** `os://keystore`: the status after every change (the idle lock and the OS session lock too); returns the unsubscribe. */
   onChange(cb: (s: VaultStatus) => void): () => void;
+  /** SVC-APP-2 `os://keystore-request`: an app asks the person to unlock (or create) the keystore; returns the unsubscribe. */
+  onRequest?(cb: (r: KeystoreRequest) => void): () => void;
+}
+
+/** SVC-APP-2: an app asked for the keystore (`keystore.unlock_prompt`): its id, its name and the reason it gave. */
+export interface KeystoreRequest {
+  id: string;
+  name: string;
+  reason?: string | null;
+}
+
+/** SVC-APP-2: the sheet's line when an app asked ("Services needs the keystore: <its reason>. Unlock it to go on."). */
+export function requestReason(r: KeystoreRequest, exists: boolean): string {
+  const why = r.reason?.trim() ? `: ${r.reason.trim()}.` : ".";
+  return exists ? `${r.name} needs the keystore${why} Unlock it to go on.` : `${r.name} needs the keystore${why} There is none yet: create your passphrase to go on.`;
 }
 
 /** The default rule when the host does not say (battalion-host VaultSettings::default). */
@@ -102,7 +119,7 @@ export function createCheck(pass: string, confirm: string, min = DEFAULT_MIN_CHA
   return { ok: true, problem: null };
 }
 
-export const LOST_WARNING = "If you forget this passphrase, the keystore cannot be opened by anyone, us included. Your server keys and SSH identity in it are lost, and each server has to be paired again.";
+export const LOST_WARNING = "If you forget this passphrase, the keystore cannot be opened by anyone, us included. The keys and secrets your apps keep in it are lost, and each app has to be set up again.";
 
 /** The idle lock choices (Settings), in minutes; inside the host's 1 minute to 1 day. */
 export const LOCK_AFTER_CHOICES_MIN = [5, 15, 30, 60, 240, 1440] as const;
@@ -126,14 +143,16 @@ export type LockState = "none" | "locked" | "unlocked" | "unknown";
 export const lockState = (s: VaultStatus | null): LockState => (!s ? "unknown" : !s.exists ? "none" : s.unlocked ? "unlocked" : "locked");
 
 /** The indicator's words (its label and tooltip). */
-export function lockLabel(s: VaultStatus | null): string {
+/** `osLock`: the host locks the keystore when its OS session locks (`osLock` in os_platform features; WEB-FIX-10). */
+export function lockLabel(s: VaultStatus | null, osLock = true): string {
   switch (lockState(s)) {
     case "none":
       return "No keystore yet. Click to create your passphrase.";
     case "locked":
       return "Keystore locked. Click to unlock.";
     case "unlocked":
-      return `Keystore unlocked. Locks after ${lockAfterLabel(s!.lockAfterMs)} unused${s!.lockOnOsLock === false ? "" : " or when Windows locks"}. Click to lock now.`;
+      if (s!.stayOpen) return "Keystore unlocked and staying open until you lock it or close BattalionOS. Click to lock now.";
+      return `Keystore unlocked. Locks after ${lockAfterLabel(s!.lockAfterMs)} unused${!osLock || s!.lockOnOsLock === false ? "" : " or when Windows locks"}. Click to lock now.`;
     default:
       return "Keystore";
   }

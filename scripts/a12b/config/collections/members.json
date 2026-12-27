@@ -1,1 +1,0 @@
-{"name": "members", "fields": [{"name": "email", "type": "text", "required": true, "unique": true}, {"name": "password", "type": "password", "required": true}], "access": {"get": {"permission": "members.get"}}, "behaviors": {"auth": {"identifier": "email", "default_roles": ["user"], "signup": true}}}

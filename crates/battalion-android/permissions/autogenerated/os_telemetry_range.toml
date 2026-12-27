@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-telemetry-range"
+description = "Enables the os_telemetry_range command without any pre-configured scope."
+commands.allow = ["os_telemetry_range"]
+
+[[permission]]
+identifier = "deny-os-telemetry-range"
+description = "Denies the os_telemetry_range command without any pre-configured scope."
+commands.deny = ["os_telemetry_range"]

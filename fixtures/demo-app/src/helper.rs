@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! Helper program of the demo package. The app itself runs it; the OS never starts it.
 //!   --init           creates `init.done` in the state dir (BATTALION_STATE_DIR) and exits 0
 //!   --sleep <secs>   sleeps (a child of the app, to see that it ends with the app's group)

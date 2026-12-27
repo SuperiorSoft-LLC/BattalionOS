@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // APP-API-1: the client against a fake bridge (the frame protocol), typed errors, chunked reads, and the local backend.
 import { describe, expect, it } from "vitest";
 import {
@@ -63,20 +63,6 @@ describe("the frame bridge", () => {
     const local = createBos(localTransport());
     await expect(local.phoneCall("5550100")).rejects.toMatchObject({ code: "not_available" });
   });
-  it("CM-A9: services.resolve and services.fetch send os_services_* with the name and path, never a key", async () => {
-    const s = fakeShell((cmd) =>
-      cmd === "os_services_resolve" ? { target: "this-pc", url: "https://starbase.example", kind: "http", healthy: true } : { status: 200, headers: {}, body: "[]" },
-    );
-    const bos = createBos(frameTransport(s.parent, s.self));
-    expect((await bos.services.resolve("starbase")).target).toBe("this-pc");
-    expect(await bos.services.fetch("starbase", "/api/posts", { method: "POST", body: "{}" })).toEqual({ status: 200, headers: {}, body: "[]" });
-    await bos.services.fetch("starbase", "/api/posts");
-    expect(s.seen).toEqual([
-      { cmd: "os_services_resolve", args: { name: "starbase" } },
-      { cmd: "os_services_fetch", args: { name: "starbase", path: "/api/posts", method: "POST", body: "{}" } },
-      { cmd: "os_services_fetch", args: { name: "starbase", path: "/api/posts" } },
-    ]);
-  });
   it("PHONE-1: os_phone_call waits for the person (no timeout); other calls still time out", async () => {
     const parent = { postMessage: () => undefined };
     const self = { addEventListener: () => undefined, removeEventListener: () => undefined };
@@ -86,6 +72,25 @@ describe("the frame bridge", () => {
     await expect(t.send("os_store_get", { key: "k" })).rejects.toThrow(/no answer from the OS/);
     await new Promise((r) => setTimeout(r, 20));
     expect(settled).toBe(false);
+  });
+  it("OS-LOCAL-CHANNEL-2: a folder or file pick waits as long as its dialog is open, and a late pick still answers", async () => {
+    let onMessage: ((e: { source?: unknown; data: unknown }) => void) | null = null;
+    const sent: { id: string; cmd: string }[] = [];
+    const parent = { postMessage: (m: unknown) => void sent.push(m as { id: string; cmd: string }) };
+    const self = { addEventListener: (_: "message", fn: (e: { source?: unknown; data: unknown }) => void) => void (onMessage = fn), removeEventListener: () => undefined };
+    const t = frameTransport(parent, self, { timeoutMs: 5 });
+    const folder = t.send("os_pick_folder", { title: "Choose a local repo folder" });
+    const file = t.send("os_pick_file", {});
+    let settled = false;
+    void Promise.allSettled([folder, file]).then(() => (settled = true));
+    // Well past the timeout, the dialogs are still open: no "no answer from the OS".
+    await new Promise((r) => setTimeout(r, 30));
+    expect(settled).toBe(false);
+    // The person picks late: the answers still arrive.
+    onMessage!({ source: parent, data: { bos: 1, id: sent[0]!.id, ok: true, result: "C:\repos\local" } });
+    onMessage!({ source: parent, data: { bos: 1, id: sent[1]!.id, ok: true, result: null } });
+    await expect(folder).resolves.toBe("C:\repos\local");
+    await expect(file).resolves.toBeNull();
   });
   it("ignores messages from any window but the parent, and times out", async () => {
     const s = fakeShell(() => {

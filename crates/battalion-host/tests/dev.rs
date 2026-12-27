@@ -42,12 +42,12 @@ fn app_folder(root: &Path, name: &str) -> (PathBuf, PathBuf) {
     (dir, lib)
 }
 
-fn home(name: &str) -> Paths {
-    let d = std::env::temp_dir().join(format!("bos-dev-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+/// The home and its scratch folder: keep the folder alive for the test (it is removed when dropped).
+fn home(name: &str) -> (common::TestDir, Paths) {
+    let d = common::TestDir::new(&format!("bos-dev-{name}"));
     let p = Paths::new(&d);
     p.ensure().unwrap();
-    p
+    (d, p)
 }
 
 fn supervisor(paths: &Paths) -> Supervisor {
@@ -59,7 +59,7 @@ fn supervisor(paths: &Paths) -> Supervisor {
 #[test]
 fn a_release_build_refuses_a_folder_app() {
     assert!(!battalion_host::dev::ENABLED);
-    let paths = home("release");
+    let (_dir, paths) = home("release");
     let (dir, _) = app_folder(&paths.root().join("src"), "folder-app");
     let app = paths.app_dir("folder-app").unwrap();
     std::fs::create_dir_all(&app).unwrap();
@@ -95,7 +95,7 @@ mod dev {
 
     #[test]
     fn a_folder_app_runs_from_a_copy_and_the_original_can_be_overwritten() {
-        let paths = home("copy");
+        let (_dir, paths) = home("copy");
         let (dir, lib) = app_folder(&paths.root().join("src"), "dev-copy");
         let id = dev::register(&paths, &dir, None, &Default::default()).unwrap();
         assert_eq!(id, "dev-copy");
@@ -111,7 +111,7 @@ mod dev {
 
     #[test]
     fn a_changed_library_restarts_only_that_app_and_a_bad_one_is_reported_and_watching_goes_on() {
-        let paths = home("watch");
+        let (_dir, paths) = home("watch");
         let src = paths.root().join("src");
         let (a_dir, a_lib) = app_folder(&src, "dev-a");
         let (b_dir, _) = app_folder(&src, "dev-b");
@@ -152,7 +152,7 @@ mod dev {
 
     #[test]
     fn an_installed_app_is_never_replaced_and_a_dev_url_must_be_loopback() {
-        let paths = home("guard");
+        let (_dir, paths) = home("guard");
         let (dir, _) = app_folder(&paths.root().join("src"), "dev-guard");
         let app = paths.app_dir("dev-guard").unwrap();
         std::fs::create_dir_all(&app).unwrap();
@@ -173,7 +173,7 @@ mod dev {
     /// a folder with neither a process part nor a page is refused.
     #[test]
     fn a_page_only_folder_app_runs_as_its_page() {
-        let paths = home("page-only");
+        let (_dir, paths) = home("page-only");
         let src = paths.root().join("src");
         let write = |id: &str, ui: bool| {
             let dir = src.join(id);
@@ -194,5 +194,87 @@ mod dev {
         assert_eq!((st.state.as_str(), st.pid), ("running", None));
         assert_eq!(sup.stop(&id).unwrap().state, "stopped");
         assert!(dev::register(&paths, &write("dev-bare", false), None, &Default::default()).is_err());
+    }
+
+    /// A tool-only folder (only `cli` entries) registers like it installs; a tool for another platform only is refused.
+    #[test]
+    fn a_cli_only_folder_registers() {
+        let (_dir, paths) = home("cli-only");
+        let write = |id: &str, plat: &str| {
+            let dir = paths.root().join("src").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let files = std::collections::BTreeMap::from([(plat.to_string(), "tool.bin")]);
+            let m = serde_json::json!({ "manifest": 1, "id": id, "name": id, "version": "0.0.1", "contract": { "min": 1, "max": 1 }, "cli": [{ "name": id, "files": files }] });
+            std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+            dir
+        };
+        let here = battalion_host::supervisor::platform_key();
+        assert_eq!(dev::register(&paths, &write("dev-tool", &here), None, &Default::default()).unwrap(), "dev-tool");
+        assert!(dev::apps(&paths).is_empty(), "a tool-only app has no library to watch");
+        assert!(dev::register(&paths, &write("dev-other", "other-arch"), None, &Default::default()).is_err());
+    }
+
+    /// A folder whose `cli` ships command `cmd` (a `.cmd` on Windows, a shell script elsewhere) printing `says`.
+    fn tool_folder(paths: &Paths, id: &str, cmd: &str, says: &str) -> PathBuf {
+        let dir = paths.root().join("src").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, body) = if cfg!(windows) { (format!("{cmd}.cmd"), format!("@echo off\r\necho {says}\r\n")) } else { (cmd.to_string(), format!("#!/bin/sh\necho {says}\n")) };
+        std::fs::write(dir.join(&file), body).unwrap();
+        let files = std::collections::BTreeMap::from([(platform_key(), file)]);
+        let m = serde_json::json!({ "manifest": 1, "id": id, "name": id, "version": "0.0.1", "contract": { "min": 1, "max": 1 }, "cli": [{ "name": cmd, "files": files }] });
+        std::fs::write(dir.join("app.json"), m.to_string()).unwrap();
+        dir
+    }
+
+    /// Run `cmd` by its bare name with the environment the OS gives every process it starts.
+    fn run_by_name(paths: &Paths, cmd: &str) -> String {
+        let mut env = Vec::new();
+        battalion_host::tools::apply_to_env(paths, &mut env);
+        let mut c = std::process::Command::new(if cfg!(windows) { "cmd" } else { "/bin/sh" });
+        c.args([if cfg!(windows) { "/C" } else { "-c" }, cmd]).envs(env);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// BOS-DEV-TOOLS-1: registering links the folder's tools onto the BattalionOS Path, registering again takes the rebuilt
+    /// file, and removing the app unlinks them and leaves the developer's folder alone.
+    #[test]
+    fn a_dev_tool_is_linked_on_register_run_by_name_and_gone_on_remove() {
+        use battalion_host::armory::{remove::RemoveOptions, Armory};
+        use battalion_host::tools;
+        let (_dir, paths) = home("tool-link");
+        let dir = tool_folder(&paths, "dev-tool", "bos-dev-hello", "v1");
+        dev::register(&paths, &dir, None, &Default::default()).unwrap();
+        assert_eq!(tools::records(&paths).get("bos-dev-hello").map(|r| r.app.as_str()), Some("dev-tool"));
+        assert_eq!(run_by_name(&paths, "bos-dev-hello"), "v1");
+
+        // rebuilt, same version
+        tool_folder(&paths, "dev-tool", "bos-dev-hello", "v2");
+        dev::register(&paths, &dir, None, &Default::default()).unwrap();
+        assert_eq!(run_by_name(&paths, "bos-dev-hello"), "v2");
+
+        // another folder shipping the same command is refused, with nothing registered
+        let e = dev::register(&paths, &tool_folder(&paths, "dev-rival", "bos-dev-hello", "rival"), None, &Default::default()).unwrap_err();
+        assert!(e.contains("bos-dev-hello") && e.contains("dev-tool"), "{e}");
+        assert!(!paths.current_json("dev-rival").unwrap().exists());
+        assert_eq!(run_by_name(&paths, "bos-dev-hello"), "v2");
+
+        Armory::with_parts(
+            paths.clone(),
+            supervisor(&paths),
+            "1.0.0",
+            battalion_host::armory::Settings::default(),
+            Arc::new(battalion_host::armory::DefaultFetcher { timeout_ms: 5000, allow_loopback_http: false }),
+        )
+        .remove("dev-tool", &RemoveOptions::default())
+        .unwrap();
+        assert!(tools::records(&paths).is_empty());
+        assert!(tools::find(&paths, "bos-dev-hello").is_none());
+        assert_eq!(std::fs::read_dir(paths.bin()).unwrap().count(), 0, "no entry left in bin/");
+        assert!(!paths.lib_dir("dev-tool").unwrap().exists());
+        assert!(!paths.app_dir("dev-tool").unwrap().exists(), "no dev.json left behind");
+        assert!(dir.join("app.json").is_file(), "the developer's folder is not touched");
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 }

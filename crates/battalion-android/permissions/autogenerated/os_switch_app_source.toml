@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-switch-app-source"
+description = "Enables the os_switch_app_source command without any pre-configured scope."
+commands.allow = ["os_switch_app_source"]
+
+[[permission]]
+identifier = "deny-os-switch-app-source"
+description = "Denies the os_switch_app_source command without any pre-configured scope."
+commands.deny = ["os_switch_app_source"]

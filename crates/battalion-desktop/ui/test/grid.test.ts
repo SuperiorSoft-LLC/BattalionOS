@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // The desktop icon grid: default order, snap, swap, cancel, save and load, new and removed apps, a small window.
 import { describe, expect, it } from "vitest";

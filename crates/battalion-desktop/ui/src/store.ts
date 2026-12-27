@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // The shell's state, pure so every app state, offline and failed install are tested without a window. One owner: the model; the views
 // only read it through the selectors below. Nothing here names an app.
-import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady } from "./os";
+import type { AppStateName, ArmoryOp, ArmoryProgress, Catalog, InstalledApp, NotReady, SourceAsk, SourceSwitch } from "./os";
 
 export type InstallPhase = { kind: "installing" } | { kind: "failed"; error: string };
 /** An update, rollback or remove of this session: running, or failed with the text the Armory gave (Retry runs it again). */
-export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null };
+export type OpPhase = { kind: "working"; op: ArmoryOp } | { kind: "failed"; op: ArmoryOp; error: string } | { kind: "not-ready"; op: ArmoryOp; version: string; reason: string; etaMs: number | null } | { kind: "source"; op: ArmoryOp; source: string; fingerprint: string; powers: string[]; message: string };
 
 export interface Model {
   /** False until the first installed list arrives (the desktop shows a loading state, not the first-run card). */
@@ -27,6 +27,8 @@ export interface Model {
   active: string | null;
   /** AND-6: apps whose phone slot ended by itself (crash, memory, reuse). Their taskbar button stays, marked ended; a tap opens them fresh. */
   ended: string[];
+  /** Apps mounted in the background for an action call (`os://app-ensure`): kept as views with no window, until opened, closed or ended. */
+  ensured?: string[];
   /** WM-3: each app's open windows (from the WM, `os_win_list`), by app id. */
   wins?: Record<string, Win[]>;
   /** WM-3: `bos.taskbar.groupWindows` (default true); false = one taskbar button per window. */
@@ -42,7 +44,9 @@ export interface WinChrome { minimize?: boolean; maximize?: boolean; close?: boo
 /** WM-3: one window row as the WM lists it (the fields the taskbar reads). */
 export interface Win { wid: string; app: string; title: string; icon?: string | null; badge?: { count?: number; text?: string } | null; attention?: boolean; state: unknown; z?: number; /** WM-8: `inline` | `float` | `native` | `fill` (WINDOW-MODEL-1), the route and bounds the WM keeps. */ kind?: string; route?: string; bounds?: { x: number; y: number; w: number; h: number }; /** WM-7: a native window's own memory, when the runtime tells it. */ memoryMb?: number;
   /** WINDOW-MODEL-1: the app's main window (key `bos:main`), its controls, resize, minimum size and taskbar entry (default true). */
-  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean }
+  main?: boolean; key?: string; chrome?: WinChrome; resizable?: boolean; minSize?: { w: number; h: number }; taskbar?: boolean;
+  /** OS-WINMODE-1: how the shell draws it (absent: `window`), a sheet's edge, the window a modal or sheet blocks, what it may switch to. */
+  presentation?: string; edge?: string; parent?: string; presentations?: string[] }
 
 /** WINDOW-MODEL-1: app `id`'s main window, if it has one open. */
 export const mainOf = (m: Model, id: string): Win | undefined => (m.wins?.[id] ?? []).find((w) => w.main === true);
@@ -55,7 +59,8 @@ export function projectViews(m: Model): Model {
   if (!m.wm) return m;
   const mains = Object.values(m.wins ?? {}).flatMap((ws) => ws.filter((w) => w.main === true && drawn(w)));
   const ids = new Set(mains.map((w) => w.app));
-  const views = [...m.views.filter((id) => ids.has(id)), ...[...ids].filter((id) => !m.views.includes(id))];
+  const keep = (id: string) => ids.has(id) || !!m.ensured?.includes(id);
+  const views = [...m.views.filter(keep),...[...ids].filter((id) => !m.views.includes(id))];
   const top = mains.filter((w) => w.kind === "fill" && w.state !== "minimized").sort((a, b) => (a.z ?? 0) - (b.z ?? 0)).at(-1);
   return { ...m, views, active: top?.app ?? null };
 }
@@ -88,10 +93,13 @@ export type Action =
   | { type: "op-failed"; id: string; op: ArmoryOp; error: string }
   | { type: "op-dismissed"; id: string }
   | { type: "op-not-ready"; id: string; version: string; reason: string; etaMs: number | null }
+  /** TRUST-1: the app comes from another source; the person accepts it or not (nothing changed yet). */
+  | { type: "op-source"; id: string; op: ArmoryOp; source: string; fingerprint: string; powers: string[]; message: string }
   | { type: "progress"; p: ArmoryProgress }
   | { type: "dismiss-first-run" }
   | { type: "view-open"; id: string }
   | { type: "view-minimize"; id: string }
+  | { type: "view-ensure"; id: string }
   | { type: "view-close"; id: string }
   | { type: "view-ended"; id: string }
   | { type: "wins-loaded"; id: string; wins: Win[] }
@@ -123,7 +131,8 @@ export function reduce(m: Model, a: Action): Model {
     case "catalog-failed":
       return { ...m, catalogError: a.error, catalogLoading: false };
     case "install-started":
-      return { ...m, installs: { ...m.installs, [a.id]: { kind: "installing" } }, progress: without(m.progress, a.id) };
+      // TRUST-1: an accepted different-source prompt gives way to the install it answered.
+      return { ...m, installs: { ...m.installs, [a.id]: { kind: "installing" } }, ops: m.ops[a.id]?.kind === "source" ? without(m.ops, a.id) : m.ops, progress: without(m.progress, a.id) };
     case "install-done":
       return { ...m, installs: without(m.installs, a.id), progress: without(m.progress, a.id) };
     case "install-failed":
@@ -137,16 +146,21 @@ export function reduce(m: Model, a: Action): Model {
       return { ...m, ops: { ...m.ops, [a.id]: { kind: "failed", op: a.op, error: a.error } }, progress: without(m.progress, a.id) };
     case "op-not-ready":
       return { ...m, ops: { ...m.ops, [a.id]: { kind: "not-ready", op: "update", version: a.version, reason: a.reason, etaMs: a.etaMs } }, progress: without(m.progress, a.id) };
+    case "op-source":
+      return { ...m, installs: without(m.installs, a.id), ops: { ...m.ops, [a.id]: { kind: "source", op: a.op, source: a.source, fingerprint: a.fingerprint, powers: a.powers, message: a.message } }, progress: without(m.progress, a.id) };
     case "progress":
       return { ...m, progress: { ...m.progress, [a.p.id]: a.p } };
     case "dismiss-first-run":
       return { ...m, firstRunDismissed: true };
     case "view-open":
-      return { ...m, views: m.views.includes(a.id) ? m.views : [...m.views, a.id], active: a.id, ended: m.ended.filter((id) => id !== a.id) };
+      return { ...m, views: m.views.includes(a.id) ? m.views : [...m.views, a.id], active: a.id, ensured: m.ensured?.filter((id) => id !== a.id), ended: m.ended.filter((id) => id !== a.id) };
+    case "view-ensure":
+      // Mounted for its page's sake, never shown: the active view and the window order stay as they are.
+      return m.views.includes(a.id) ? m : { ...m, views: [...m.views, a.id], ensured: [...(m.ensured ?? []), a.id], ended: m.ended.filter((id) => id !== a.id) };
     case "view-minimize":
       return { ...m, active: m.active === a.id ? null : m.active };
     case "view-close":
-      return { ...m, views: m.views.filter((id) => id !== a.id), active: m.active === a.id ? null : m.active, ended: m.ended.filter((id) => id !== a.id) };
+      return { ...m, views: m.views.filter((id) => id !== a.id), active: m.active === a.id ? null : m.active, ensured: m.ensured?.filter((id) => id !== a.id), ended: m.ended.filter((id) => id !== a.id) };
     case "view-ended":
       return { ...m, views: m.views.filter((id) => id !== a.id), active: m.active === a.id ? null : m.active, ended: m.ended.includes(a.id) ? m.ended : [...m.ended, a.id] };
     case "wins-loaded":
@@ -225,7 +239,10 @@ export function appView(m: Model, id: string): AppView {
  *  opened (`--open <id>`, the first start) holds an empty list until the first read, and would otherwise skip the start. */
 export const needsStart = (m: Model, id: string): boolean => { const v = appView(m, id); return v.kind === "installed" && !v.running; };
 
-/** The installed apps that get a desktop icon: any state but absent and being removed. */
+/** OS-CLI-ONLY-1: the installed apps there is something to open for: [`desktopIds`] without the tool-only packages. */
+export const openableIds = (m: Model): string[] => desktopIds(m).filter((id) => !m.installed.find((a) => a.id === id)?.toolOnly);
+
+/** The installed apps (the Armory's list): any state but absent and being removed. */
 export const desktopIds = (m: Model): string[] => m.installed.filter((a) => a.state !== "absent" && a.state !== "removing").map((a) => a.id);
 
 /** Taskbar entries: the apps with a live process (running dot), and a failed one (badge). */
@@ -391,14 +408,17 @@ export const pendingOf = (m: Model, id: string): string | null => m.installed.fi
 /** REF-UI-3: the one runner of an app op (install, update, rollback, remove): run it, ALWAYS reload the installed list (a failed
  *  install too, so the view shows what the host left), and keep the error for Retry when it fails. Only this app's phase changes.
  *  An install keeps its own phase (`installs`: the view's installing / failed); the other ops keep theirs in `ops`. */
-export interface OpFlow { run(id: string, op: ArmoryOp): Promise<NotReady | void>; listApps(): Promise<InstalledApp[]> }
+export interface OpFlow { run(id: string, op: ArmoryOp): Promise<NotReady | SourceAsk | void>; listApps(): Promise<InstalledApp[]> }
 export async function runAppOp(f: OpFlow, dispatch: (a: Action) => void, id: string, op: ArmoryOp, errText: (e: unknown) => string): Promise<boolean> {
   const install = op === "install";
   dispatch(install ? { type: "install-started", id } : { type: "op-started", id, op });
   let ok = true;
   try {
     const r = await f.run(id, op);
-    if (r && r.notReady) {
+    if (r && "confirm" in r) {
+      ok = false;
+      dispatch({ type: "op-source", id, op, source: r.source, fingerprint: r.fingerprint, powers: r.powers ?? [], message: r.message });
+    } else if (r && r.notReady) {
       ok = false;
       dispatch({ type: "op-not-ready", id, version: r.version, reason: r.reason, etaMs: r.etaMs ?? null });
     }
@@ -426,6 +446,26 @@ export const runOp = runAppOp;
 /** BOS-29: the Armory is part of the OS, not an app. Its desktop icon has this fixed id (a colon never occurs in an app id); nothing about it is stored in app.json or the catalog. */
 export const ARMORY_ICON = "os:armory";
 /** The desktop's icons: the Armory first, then one per installed app. It is always there (no app installed, offline) and is not in the installed list. */
-export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...desktopIds(m)];
+export const iconIds = (m: Model): string[] => [ARMORY_ICON, ...openableIds(m)];
 /** BOS-ARMORY-APP-1: the installed app that holds `armory.manage` (the Armory app), if one is. */
 export const managerOf = (m: Model): string | null => m.installed.find((a) => a.manager)?.id ?? null;
+/** PHONE-ARMORY-1: what "Open Armory" opens: the Armory app when one is installed (desktop and phone alike), else the phone's
+ *  built-in panel (its fallback), else on the desktop the "no Armory" notice with Repair Armory. */
+export const armoryTarget = (phone: boolean, manager: string | null): "app" | "panel" | "missing" => (manager ? "app" : phone ? "panel" : "missing");
+/** APPS-LATEST-1 (one Armory only): Start's app list. The Armory app is left out: Start's own "Armory" entry opens it (or the
+ *  built-in panel when it is missing or broken), so Start names the Armory once. */
+export const startAppIds = (m: Model): string[] => { const manager = managerOf(m); return openableIds(m).filter((id) => id !== manager); };
+/** PHONE-ARMORY-1: the home screen's icons: the built-in Armory icon only on a phone without the Armory app (no duplicate). */
+export const homeIcons = (m: Model, phone: boolean): string[] => (phone && !managerOf(m) ? iconIds(m) : openableIds(m));
+
+/** KEY-MISMATCH-UPDATE-1: the sources offering installed app `id` under another publisher key (never an update). */
+export const switchesOf = (m: Model, id: string): SourceSwitch[] => m.catalog?.switches?.[id] ?? [];
+/** The newer version another publisher offers ("Test version X from <source>"), when this device can install it. */
+export const testOfferOf = (m: Model, id: string): SourceSwitch | null => switchesOf(m, id).find((s) => s.newer && !!s.fingerprint && !s.unavailable && !!s.version) ?? null;
+/** A source as a person reads it: a local repo by its name, a paired PC as "your PC", a catalog url as it is. */
+export const sourceLabel = (source: string): string => (source.startsWith("local:") ? source.slice(6) : source.startsWith("pc:") ? "your PC" : source);
+/** The confirm before a source switch: the new key's fingerprint, that it replaces the publisher, that data is kept, the way back. */
+export const switchConfirmText = (app: string, s: SourceSwitch): string =>
+  `Install ${app}${s.version ? ` ${s.version}` : ""} from ${sourceLabel(s.source)}? It is signed by another publisher, key fingerprint ${s.fingerprint}. ` +
+  `This replaces the installed app's publisher: from now on its updates come from ${sourceLabel(s.source)} only. Its data is kept. ` +
+  `To go back, open Details and switch to the release source.`;

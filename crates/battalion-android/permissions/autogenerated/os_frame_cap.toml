@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-frame-cap"
+description = "Enables the os_frame_cap command without any pre-configured scope."
+commands.allow = ["os_frame_cap"]
+
+[[permission]]
+identifier = "deny-os-frame-cap"
+description = "Denies the os_frame_cap command without any pre-configured scope."
+commands.deny = ["os_frame_cap"]

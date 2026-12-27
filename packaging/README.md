@@ -24,7 +24,7 @@ First open (`battalion-host/src/firstrun.rs`, wired in `battalion-desktop`):
 | An app fails (bad package) | the other apps still install; no marker; retry runs the rest |
 | Killed mid-install | the Armory journal is recovered first (finished or undone), then the run resumes; the marker is written last |
 | Already done | never runs again, so an app the person removed is not put back |
-| Uninstall the OS | removes the install folder only; the OS home (apps, their state, the marker) stays |
+| Uninstall the OS | removes the install folder only; the OS home (apps, their state, the marker) stays. OS-BIN-1: first runs `BattalionOS --remove-user-path`, which takes the OS tools folder out of the user PATH (the registry entry; on Linux the profile.d snippet) (put there only when "Also make these available in outside terminals" was on) |
 
 Build the MSI (Windows; needs the UI built once, see `crates/battalion-desktop/ui`):
 
@@ -49,7 +49,8 @@ BOS-PREINSTALL-1: Files is preinstalled the same way. `bundled-apps.json` names 
 `fetch-bundled.ps1 -OutDir <folder>` gathers them: each from its repo's latest release (made by that repo's
 `release.yml`, signed in CI with the OS updater key), or, while a repo has no release, its public repo at the pinned
 commit built and signed with the key in `BOS_APP_SIGNING_KEY`. Each package is checked against the OS key
-(`verify-minisig.mjs`). A release run without `-Bundled`, or with one of those apps missing, fails; only a
+(`verify-minisig.mjs`). An entry with `"route": "build"` is always built at its `ref` and signed with the OS key, even
+when its repo has releases: Files (RELEASE-0.2.21), whose releases are signed with the apps publisher key since STORE-1. A release run without `-Bundled`, or with one of those apps missing, fails; only a
 `-TestBuild` may leave them out (with a warning). `os-desktop-release.yml` runs both steps. The apps update on
 their own afterwards, from their catalog entries (battalionOS-apps), with no OS release.
 

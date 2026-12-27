@@ -77,37 +77,39 @@ impl Running {
     }
 }
 
-struct Request {
-    method: String,
-    path: String,
+pub(super) struct Request {
+    pub(super) method: String,
+    pub(super) path: String,
+    /// The text after `?` (COLL-SYNC-4: `cursor`, `limit`, `after`), without the `#` part.
+    pub(super) query: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub(super) body: Vec<u8>,
     keep_alive: bool,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
-enum Body {
+pub(super) enum Body {
     Bytes(Vec<u8>),
     File(std::fs::File, u64),
 }
 
-struct Response {
-    status: u16,
-    content_type: &'static str,
-    etag: Option<String>,
-    body: Body,
+pub(super) struct Response {
+    pub(super) status: u16,
+    pub(super) content_type: &'static str,
+    pub(super) etag: Option<String>,
+    pub(super) body: Body,
 }
 
-fn json(status: u16, v: serde_json::Value) -> Response {
+pub(super) fn json(status: u16, v: serde_json::Value) -> Response {
     Response { status, content_type: "application/json", etag: None, body: Body::Bytes((v.to_string() + "\n").into_bytes()) }
 }
 
-fn error(status: u16, msg: &str) -> Response {
+pub(super) fn error(status: u16, msg: &str) -> Response {
     json(status, serde_json::json!({"error": msg}))
 }
 
@@ -138,7 +140,7 @@ fn connection(shared: &Arc<Shared>, stream: TcpStream) {
     if let Ok(conn) = rustls::ServerConnection::new(cfg) {
         let mut tls = rustls::StreamOwned::new(conn, stream);
         let mut pending = Vec::new();
-        while let Ok(Some(req)) = read_request(&mut tls, &mut pending, shared.settings.max_header_bytes) {
+        while let Ok(Some(req)) = read_request(&mut tls, &mut pending, shared.settings.max_header_bytes, shared.settings.max_body_bytes) {
             let keep = req.keep_alive;
             let resp = route(shared, id, &req);
             if write_response(&mut tls, resp, keep).is_err() || !keep {
@@ -152,8 +154,9 @@ fn connection(shared: &Arc<Shared>, stream: TcpStream) {
     shared.unregister(id);
 }
 
-/// One request, or `None` when the peer closed between requests.
-fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> io::Result<Option<Request>> {
+/// One request, or `None` when the peer closed between requests. A body may be `max_body` bytes on a `/v1/collections` route
+/// (COLL-SYNC-4: a push of records) and 4 KiB everywhere else.
+fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize, max_body: usize) -> io::Result<Option<Request>> {
     let mut chunk = [0u8; 4096];
     let end = loop {
         if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -179,7 +182,9 @@ fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> 
         Some(v) => v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad length"))?,
         None => 0,
     };
-    if len > MAX_PAIR_BODY || find("transfer-encoding").is_some() {
+    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
+    let cap = if path.starts_with(super::collections::PREFIX) { max_body.max(MAX_PAIR_BODY) } else { MAX_PAIR_BODY };
+    if len > cap || find("transfer-encoding").is_some() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
     }
     while pending.len() < len {
@@ -192,8 +197,8 @@ fn read_request(r: &mut impl Read, pending: &mut Vec<u8>, max_header: usize) -> 
     let body: Vec<u8> = pending.drain(..len).collect();
     let conn = find("connection").unwrap_or_default().to_ascii_lowercase();
     let keep_alive = if version == "HTTP/1.0" { conn == "keep-alive" } else { conn != "close" };
-    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
-    Ok(Some(Request { method, path, headers, body, keep_alive }))
+    let query = target.split('#').next().unwrap_or("").split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
+    Ok(Some(Request { method, path, query, headers, body, keep_alive }))
 }
 
 fn write_response(w: &mut impl Write, resp: Response, keep: bool) -> io::Result<()> {
@@ -230,6 +235,13 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     let bearer = req.header("authorization").and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer "))).unwrap_or("");
     let Some(device) = shared.devices.lock().unwrap().authenticate(bearer, now) else { return error(401, NOT_PAIRED) };
     shared.tag(conn, &device);
+    // SYNC-LIVE-1: which phone build is calling, and every collection call in the OS log (the only trace of a sync).
+    let client = req.header("x-battalion-client").or_else(|| req.header("user-agent")).unwrap_or("");
+    shared.devices.lock().unwrap().note_client(&device, client);
+    // PHONE-SYNC-LIVE-1: /v1/hello too, the call a phone makes to learn whether this PC speaks collections before it asks.
+    if req.path.starts_with(super::collections::PREFIX) || req.path == "/v1/hello" {
+        crate::oslog::line(format!("pcrepo: {} {} from device {device} ({})", req.method, req.path, if client.is_empty() { "no client string" } else { client }));
+    }
     if !shared.allow_request(&device, now) {
         return error(429, "too many requests from this device; try again in a minute");
     }
@@ -244,16 +256,14 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     if req.path == "/v1/approvals/answer" {
         return if req.method == "POST" { approval_answer(shared, &device, req) } else { error(405, "use POST") };
     }
-    // CM-B8: the phone's signed approval of a server change, relayed by the PC to the server's manager.
-    if req.path == "/v1/services/answer" {
-        return if req.method == "POST" { services_answer(shared, &device, req) } else { error(405, "use POST") };
+    // COLL-SYNC-4: the collections the person allowed this device (reads and the record writes of a sync).
+    if req.path == super::collections::PREFIX || req.path.starts_with(&format!("{}/", super::collections::PREFIX)) {
+        let resp = shared.collection_route(&device, req);
+        log_collection_call(&shared.paths, &device, req, resp.status);
+        return resp;
     }
     if req.method != "GET" {
         return error(405, "read-only: use GET");
-    }
-    if req.path == "/v1/services" {
-        let (enabled, has_key, list) = shared.services_for(&device);
-        return json(200, serde_json::json!({"enabled": enabled, "hasKey": has_key, "requests": list}));
     }
     if req.path == "/v1/approvals" {
         let (enabled, list) = shared.approvals_for(&device);
@@ -266,10 +276,17 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
     let paths = &shared.paths;
     let armory = crate::armory::Settings::load(paths);
     let key = crate::armory::localrepo::device_key(paths);
-    let dir = repo::find(paths, &shared.settings.repo);
+    // DEV-INSTALL-1: the shared repo, and the PC's other local repos when "Share my local repos" is on.
+    let local_repos = shared.share().local_repos;
+    let repos = repo::served(paths, &shared.settings.repo, local_repos);
     match req.path.as_str() {
-        "/v1/hello" => json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "serverTime": now})),
-        "/v1/catalog.json" => match repo::catalog(dir.as_deref(), key.as_deref(), armory.max_catalog_bytes) {
+        // PC-TAILNET-1: `endpoints` = where this PC is reachable now, so a paired phone learns a new address (an overlay that
+        // came up after pairing, a new LAN address) whenever it reaches the PC at any one of them.
+        "/v1/hello" => {
+            let endpoints = shared.listening_port().map(|p| shared.endpoints(p)).unwrap_or_default();
+            json(200, serde_json::json!({"name": shared.name(), "pub": key, "repo": shared.settings.repo, "localRepos": local_repos, "serverTime": now, "endpoints": endpoints, "collections": 1}))
+        }
+        "/v1/catalog.json" => match repo::catalog_of(&repos, key.as_deref(), armory.max_catalog_bytes) {
             Ok(view) => {
                 if req.header("if-none-match").is_some_and(|v| v.split(',').any(|t| t.trim() == view.etag)) {
                     return Response { status: 304, content_type: "application/json", etag: Some(view.etag), body: Body::Bytes(Vec::new()) };
@@ -280,14 +297,24 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
         },
         p => {
             let parts: Vec<&str> = p.split('/').collect();
-            // ["", "v1", "apps", id, file]
-            if parts.len() != 5 || parts[1] != "v1" || parts[2] != "apps" {
-                return error(404, "not found");
+            // PHONE-LOCAL-UPD-2: the OS's own feeds and packages from the local repos (repo.rs, `os_feed` / `os_file`).
+            let os = match parts.as_slice() {
+                ["", "v1", "os", rest @ ..] => Some((String::new(), rest)),
+                ["", "v1", "repos", slug, "os", rest @ ..] if repo::safe_name(slug) => Some((format!("{}{slug}/", repo::REPOS_PREFIX), rest)),
+                _ => None,
+            };
+            if let Some((prefix, rest)) = os {
+                return os_route(paths, &shared.settings.repo, &prefix, rest, armory.max_feed_bytes);
             }
-            let (id, file) = (parts[3], parts[4]);
-            let Some(dir) = dir else { return error(404, "not found") };
-            let Ok(view) = repo::catalog(Some(&dir), key.as_deref(), armory.max_catalog_bytes) else { return error(404, "not found") };
-            let Some(feeds) = view.feeds.get(id) else { return error(404, "not found") };
+            // ["", "v1", "apps", id, file], or DEV-INSTALL-1 ["", "v1", "repos", slug, "apps", id, file]
+            let (prefix, id, file) = match parts.as_slice() {
+                ["", "v1", "apps", id, file] => (String::new(), *id, *file),
+                ["", "v1", "repos", slug, "apps", id, file] if repo::safe_name(slug) => (format!("{}{slug}/", repo::REPOS_PREFIX), *id, *file),
+                _ => return error(404, "not found"),
+            };
+            let Some(dir) = repos.iter().find(|r| r.prefix == prefix).map(|r| r.dir.clone()) else { return error(404, "not found") };
+            let Ok(view) = repo::catalog_of(&repos, key.as_deref(), armory.max_catalog_bytes) else { return error(404, "not found") };
+            let Some(feeds) = view.feeds.get(&format!("{prefix}{id}")) else { return error(404, "not found") };
             if file.ends_with(".json") {
                 if !feeds.contains(file) {
                     return error(404, "not found");
@@ -306,6 +333,27 @@ fn route(shared: &Arc<Shared>, conn: u64, req: &Request) -> Response {
                 Err(_) => error(404, "not found"),
             }
         }
+    }
+}
+
+/// PHONE-LOCAL-UPD-2: `GET /v1/os/<name>.json` (the newest across every local repo of this PC) or an OS package at
+/// `/v1/<prefix>os/<path..>`. Anything else under `os/` is 404.
+fn os_route(paths: &crate::paths::Paths, primary: &str, prefix: &str, rest: &[&str], max_feed: u64) -> Response {
+    let repos = repo::served(paths, primary, true);
+    if let [name] = rest {
+        if prefix.is_empty() && name.ends_with(".json") {
+            return match repo::os_feed(&repos, name, max_feed) {
+                Some(b) => Response { status: 200, content_type: "application/json", etag: None, body: Body::Bytes(b) },
+                None => error(404, "not found"),
+            };
+        }
+    }
+    let Some(dir) = repos.iter().find(|r| r.prefix == prefix).map(|r| r.dir.clone()) else { return error(404, "not found") };
+    let Some(path) = repo::os_file(&dir, rest) else { return error(404, "not found") };
+    let ct = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) { "application/vnd.android.package-archive" } else { "application/octet-stream" };
+    match std::fs::File::open(&path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+        Ok((f, n)) => Response { status: 200, content_type: ct, etag: None, body: Body::File(f, n) },
+        Err(_) => error(404, "not found"),
     }
 }
 
@@ -366,15 +414,6 @@ fn approval_answer(shared: &Arc<Shared>, device: &str, req: &Request) -> Respons
     }
 }
 
-/// CM-B8: `POST /v1/services/answer` with a [`super::services::ServicesAnswer`].
-fn services_answer(shared: &Arc<Shared>, device: &str, req: &Request) -> Response {
-    let Ok(a) = serde_json::from_slice::<super::services::ServicesAnswer>(&req.body) else { return error(400, "send a services answer {rid, decision, at, nonce, signature}") };
-    match shared.services_answer(device, &a) {
-        Ok(r) => json(200, serde_json::json!({"state": "accepted", "approve": r.is_some()})),
-        Err(r) => error(r.status(), r.message()),
-    }
-}
-
 /// A sliding one-minute window of request times.
 pub(super) fn window_allows(w: &mut VecDeque<u64>, now: u64, per_minute: u32) -> bool {
     while w.front().is_some_and(|t| *t + MINUTE_MS <= now) {
@@ -411,12 +450,39 @@ mod tests {
         let raw = b"POST /v1/pair?x=1 HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}GET /v1/hello HTTP/1.1\r\nConnection: close\r\n\r\n";
         let mut r = &raw[..];
         let mut pending = Vec::new();
-        let a = read_request(&mut r, &mut pending, 1024).unwrap().unwrap();
+        let a = read_request(&mut r, &mut pending, 1024, 1 << 20).unwrap().unwrap();
         assert_eq!((a.method.as_str(), a.path.as_str(), a.body.as_slice(), a.keep_alive), ("POST", "/v1/pair", &b"{}"[..], true));
-        let b = read_request(&mut r, &mut pending, 1024).unwrap().unwrap();
+        let b = read_request(&mut r, &mut pending, 1024, 1 << 20).unwrap().unwrap();
         assert_eq!((b.path.as_str(), b.keep_alive), ("/v1/hello", false));
-        assert!(read_request(&mut r, &mut pending, 1024).unwrap().is_none());
+        assert!(read_request(&mut r, &mut pending, 1024, 1 << 20).unwrap().is_none());
         let big = format!("GET / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_PAIR_BODY + 1);
-        assert!(read_request(&mut big.as_bytes(), &mut Vec::new(), 1024).is_err());
+        assert!(read_request(&mut big.as_bytes(), &mut Vec::new(), 1024, 1 << 20).is_err());
+        // COLL-SYNC-4: a collections route takes a larger body (up to pcRepo.maxBodyBytes), and keeps its query.
+        let body = "x".repeat(MAX_PAIR_BODY + 1);
+        let push = format!("POST /v1/collections/things/push?a=1 HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let p = read_request(&mut push.as_bytes(), &mut Vec::new(), 1024, 1 << 20).unwrap().unwrap();
+        assert_eq!((p.path.as_str(), p.query.as_str(), p.body.len()), ("/v1/collections/things/push", "a=1", MAX_PAIR_BODY + 1));
+        assert!(read_request(&mut push.as_bytes(), &mut Vec::new(), 1024, MAX_PAIR_BODY).is_err());
     }
+}
+
+/// SYNC-LIVE-1: one line of `logs/sync.log` per data call a phone makes (pull, push, resolve) and per refused call.
+fn log_collection_call(paths: &crate::paths::Paths, device: &str, req: &Request, status: u16) {
+    use crate::collsync::synclog as log;
+    let rest = req.path.strip_prefix(super::collections::PREFIX).unwrap_or("");
+    let parts: Vec<&str> = rest.split('/').collect();
+    let (slug, op) = match parts.as_slice() {
+        ["", slug, op] => (*slug, *op),
+        ["", "request"] => ("", "request"),
+        _ => return,
+    };
+    let kind = match (req.method.as_str(), op, status) {
+        (_, _, s) if s >= 400 => log::ERROR,
+        ("GET", "changes" | "heads", _) => log::PULL,
+        ("POST", "push" | "keep", _) => log::PUSH,
+        ("POST", "resolve", _) => log::CONFLICT,
+        _ => return,
+    };
+    let keep = crate::collsync::Settings::load(paths).log_lines;
+    log::append(paths, keep, device, slug, kind, &format!("{} {op} -> {status}", req.method));
 }

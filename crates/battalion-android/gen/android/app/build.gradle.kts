@@ -19,6 +19,9 @@ val tauriProperties = Properties().apply {
 // app id + ".dev", versionName + "-dev", its own label, and the release build type signed with the Android DEBUG key.
 // Off (the CI release path), nothing below changes.
 val bosDev = (findProperty("bosDev") as? String)?.toBoolean() == true
+// OS-MODULES-1: QA test APK (adb shell run-as). On only with -PbosDebuggable=true, which the android-release workflow sets from its
+// `debuggable` input and never with publish=true. Off, the release build is exactly as before.
+val bosDebuggable = (findProperty("bosDebuggable") as? String)?.toBoolean() == true
 // PHONE-DEV-1: -PbosBuildDir=<dir> puts this module's build outputs on another disk (the dev script's --build-dir).
 (findProperty("bosBuildDir") as? String)?.takeIf { it.isNotBlank() }?.let { layout.buildDirectory.set(file(it)) }
 
@@ -53,6 +56,7 @@ android {
             }
         }
         getByName("release") {
+            if (bosDebuggable) isDebuggable = true
             if (bosDev) {
                 applicationIdSuffix = ".dev"
                 versionNameSuffix = "-dev"

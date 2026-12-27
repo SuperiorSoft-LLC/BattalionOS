@@ -18,7 +18,13 @@ export interface PcRepoStatus {
   notices: boolean;
   /** PUSH-1: notices waiting for a phone to fetch them. */
   queuedNotices: number;
+  /** DEV-INSTALL-1: "Share my local repos with my phone" (an older host leaves it out: off). */
+  localRepos?: boolean;
 }
+
+/** DEV-INSTALL-1: the hint under "Share my local repos with my phone". */
+export const LOCAL_REPOS_HINT =
+  "Your other local repos (the ones in Armory > Local repos, linked checkouts too) go to your paired phones as test apps, before any release. A phone lists them only when its own Developer installs is on, and asks before trusting each app's key.";
 
 /** `os_pc_repo_pair` (pcrepo::PairOffer): the QR payload, the one-time code and its expiry (ms since the epoch). */
 export interface PcRepoPairOffer {
@@ -41,6 +47,8 @@ export interface PcRepoDevice {
   approveInstalls?: boolean;
   /** REMOTE-APPROVE-1: the phone registered its key (it can sign answers). */
   hasKey?: boolean;
+  /** OS-APPROVE-REMOTE-1: "Approve app requests from this phone" (on by default). */
+  approveRequests?: boolean;
 }
 
 /** What the Settings section calls; the host implements it in os.ts. */
@@ -57,9 +65,12 @@ export interface PcRepoApi {
   /** PUSH-1: "Send a test to your phone": how many phones will get it. */
   testNotice(): Promise<number>;
   /** REMOTE-APPROVE-1: "Approve installs from this phone" for one paired phone. Optional: an older host has no switch. */
-  deviceApprove?(deviceId: string, enabled: boolean): Promise<PcRepoDevice[]>;
+  /** OS-APPROVE-REMOTE-1: `kind` "requests" = "Approve app requests from this phone"; absent = the install switch. */
+  deviceApprove?(deviceId: string, enabled: boolean, kind?: "installs" | "requests"): Promise<PcRepoDevice[]>;
   /** REMOTE-APPROVE-1: the requests waiting for a phone, and the audit log (newest first). */
   approvals?(): Promise<{ pending: unknown[]; audit: import("./remoteApprove").ApprovalAudit[] }>;
+  /** DEV-INSTALL-1: "Share my local repos with my phone" on or off (sharing itself unchanged). Optional: an older host has no switch. */
+  localRepos?(on: boolean, s: PcRepoStatus): Promise<PcRepoStatus>;
 }
 
 /** PUSH-1: the line after "Send a test to your phone". */

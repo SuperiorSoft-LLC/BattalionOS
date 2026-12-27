@@ -7,8 +7,10 @@
 //!          -> TLS (leaf sha256 == cert, else nothing is sent) -> POST /v1/pair {code, deviceName} -> {deviceId, secret}
 //!          -> v=2: GET /v1/hello over the same pinned TLS -> {name, pub}: the pub is pinned from here (the cert authenticates the PC)
 //!          os.json armory.pcSources += {id, name, endpoints, cert, pub}; the secret -> <home>/keys/pc-sources/<id>.secret
-//! fetch    pc://<id>/v1/<path> -> each endpoint in turn (the last one that answered first), pinned TLS 1.3,
-//!          Authorization: Bearer <id>.<secret>
+//! fetch    pc://<id>/v1/<path> -> each endpoint in turn (the last one that answered first, kept in os.json `lastOk`),
+//!          pinned TLS 1.3, Authorization: Bearer <id>.<secret>
+//! refresh  PC-TAILNET-1: after a fresh list, GET /v1/hello -> {endpoints}: the PC's addresses as they are now (LAN, overlay
+//!          such as Tailscale, IPv6 unique-local) replace the stored ones, so a phone paired at home reaches the PC away
 //! list     /v1/catalog.json, channel urls relative to /v1/; an entry is listed only when its publicKey is the pinned pub
 //! install  the usual path: feed (package urls relative to the feed, never another host), size, sha256, minisign
 //!          against the pinned key, manifest, pages_only
@@ -16,9 +18,12 @@
 //! ```
 //!
 //! The pairing, pin and bearer formats follow the runner link (PCREPO-0 section 2): the certificate pin is the lower-case
-//! hex SHA-256 of the leaf certificate DER, with no CA and no host name check. Numbers are settings in `os.json`
+//! hex SHA-256 of the leaf certificate DER, with no CA and no host name check. CRYPTO-TAG-1: a pin may name its hash
+//! (`sha256:` / `sha384:`, [`super::pcrepo::tls::CertPin`]); a bare pin is SHA-256. The short QR's `c` is the raw digest,
+//! so its length names the hash (32 bytes SHA-256, 48 bytes SHA-384). Numbers are settings in `os.json`
 //! `"pcRepo"` ([`PcRepoSettings`]).
 
+use super::pcrepo::tls::CertPin;
 use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -38,11 +43,13 @@ pub struct PcRepoSettings {
     pub connect_timeout_ms: u64,
     /// PCREPO-6: how often (minutes) the shell asks each paired PC for its list while BattalionOS is open.
     pub poll_minutes: u64,
+    /// PC-TAILNET-1: the most addresses kept for one PC when it names its current ones (`/v1/hello` `endpoints`).
+    pub max_endpoints: usize,
 }
 
 impl Default for PcRepoSettings {
     fn default() -> Self {
-        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15 }
+        PcRepoSettings { auto_update: false, connect_timeout_ms: 2_000, poll_minutes: 15, max_endpoints: 16 }
     }
 }
 
@@ -59,7 +66,7 @@ pub struct PairPayload {
     pub name: String,
     /// `https://host:port`, in the PC's order (LAN first, then Tailscale).
     pub endpoints: Vec<String>,
-    /// Lower-case hex SHA-256 of the PC's certificate (DER).
+    /// The PC's certificate pin as [`CertPin::text`] writes it: lower-case hex SHA-256 (bare), or `sha384:<hex>`.
     pub cert: String,
     /// The PC publisher key (minisign base64 line): the only key whose apps this source lists. `None` in the short form: it
     /// is read from `/v1/hello` over the pinned TLS while pairing.
@@ -80,6 +87,66 @@ pub struct PcSource {
     pub key: String,
     #[serde(default)]
     pub paired_at: u64,
+    /// PC-TAILNET-1: the endpoint that answered last; tried first next time (also after a restart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok: Option<String>,
+}
+
+/// PC-TAILNET-1: the order the phone dials a PC's endpoints in: the one that answered last first, then the rest in the PC's
+/// order (home network, overlay, IPv6 unique-local). A remembered endpoint the PC no longer names is not dialled.
+pub fn dial_order(endpoints: &[String], last_ok: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(l) = last_ok.filter(|l| endpoints.iter().any(|e| e == l)) {
+        out.push(l.to_string());
+    }
+    for e in endpoints {
+        if !out.contains(e) {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
+/// PC-TAILNET-1: the endpoints to keep after the PC named its current ones (`/v1/hello` `endpoints`): the PC's list in its
+/// order (each checked as at pairing; a bad one is skipped), then the endpoint that just answered when the PC left it out,
+/// at most `max`. `None` when the PC named none that reads (an older PC): the stored list stays as it is.
+pub fn merge_endpoints(named: &[String], answered: &str, max: usize) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for e in named.iter().filter_map(|e| check_endpoint(e).ok()) {
+        if !out.contains(&e) && out.len() < max.max(1) {
+            out.push(e);
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if !out.iter().any(|e| e == answered) {
+        if out.len() >= max.max(1) {
+            out.pop();
+        }
+        out.push(answered.to_string());
+    }
+    Some(out)
+}
+
+/// PC-TAILNET-1: saves which endpoint of PC `id` answered and, when given, the PC's current endpoints. Writes os.json only when
+/// something changed (a request that answers at the same endpoint as before writes nothing).
+fn remember(paths: &Paths, id: &str, answered: &str, endpoints: Option<Vec<String>>) {
+    let Some(src) = pc_sources(paths).into_iter().find(|s| s.id == id) else { return };
+    let endpoints = endpoints.filter(|e| *e != src.endpoints);
+    if src.last_ok.as_deref() == Some(answered) && endpoints.is_none() {
+        return;
+    }
+    let _ = edit_sources(paths, |list| {
+        for x in list.iter_mut().filter(|x| x.get("id").and_then(|i| i.as_str()) == Some(id)) {
+            if let Some(o) = x.as_object_mut() {
+                o.insert("lastOk".into(), serde_json::Value::String(answered.to_string()));
+                if let Some(e) = &endpoints {
+                    o.insert("endpoints".into(), serde_json::json!(e));
+                }
+            }
+        }
+    });
 }
 
 impl PcSource {
@@ -189,13 +256,9 @@ pub fn parse_pair(text: &str) -> Result<PairPayload> {
         return Err(bad(format!("the pairing code names no address of the PC ({})", if short { "e" } else { "ep" })));
     }
     let cert = if short {
-        pin_hex_of_b64url(one("c").unwrap_or_default().trim()).ok_or_else(|| bad("the certificate pin (c) is not 43 base64url characters"))?
+        pin_hex_of_b64url(one("c").unwrap_or_default().trim()).ok_or_else(|| bad("the certificate pin (c) is not 43 base64url characters (SHA-256) or 64 (SHA-384)"))?
     } else {
-        let cert = one("cert").unwrap_or_default().trim().to_ascii_lowercase();
-        if cert.len() != 64 || !cert.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err(bad("the certificate pin (cert) is not 64 hex characters"));
-        }
-        cert
+        CertPin::parse(&one("cert").unwrap_or_default()).ok_or_else(|| bad("the certificate pin (cert) is not 64 hex characters (or sha256:/sha384: and its hex)"))?.text()
     };
     let key = if short {
         None
@@ -231,11 +294,12 @@ fn long_endpoint(e: &str) -> String {
     if has_port { format!("https://{e}") } else { format!("https://{e}:{SHORT_DEFAULT_PORT}") }
 }
 
-/// A base64url (unpadded) SHA-256 pin as lower-case hex, or `None` when it is not 32 bytes.
+/// A base64url (unpadded) pin as [`CertPin::text`]: 32 bytes = SHA-256 (bare hex), 48 bytes = SHA-384 (`sha384:<hex>`);
+/// `None` for any other length.
 fn pin_hex_of_b64url(s: &str) -> Option<String> {
     use base64::Engine;
     let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok()?;
-    (b.len() == 32).then(|| b.iter().map(|x| format!("{x:02x}")).collect())
+    CertPin::from_digest(&b).map(|p| p.text())
 }
 
 // ---- the paired PCs: os.json and the secret --------------------------------------------------------------------------------
@@ -253,7 +317,7 @@ pub fn pc_sources(paths: &Paths) -> Vec<PcSource> {
 }
 
 fn secret_path(paths: &Paths, id: &str) -> PathBuf {
-    paths.root().join("keys").join("pc-sources").join(format!("{id}.secret"))
+    paths.pc_source_secret_file(id)
 }
 
 fn read_secret(paths: &Paths, id: &str) -> Option<String> {
@@ -277,6 +341,17 @@ fn write_secret(paths: &Paths, id: &str, secret: &str) -> io::Result<()> {
 
 /// Read-modify-write `os.json` `armory.pcSources`. A corrupt os.json is the person's file: refused, never overwritten.
 fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<()> {
+    edit_os_json(paths, |armory| {
+        let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
+        if !list.is_array() {
+            *list = serde_json::json!([]);
+        }
+        f(list.as_array_mut().expect("array"));
+    })
+}
+
+/// Read-modify-write the `os.json` `armory` object. A corrupt os.json is the person's file: refused, never overwritten.
+fn edit_os_json(paths: &Paths, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Result<()> {
     let mut os: serde_json::Value = match store::read_json(&paths.os_json()) {
         Ok(v) => v.unwrap_or_else(|| serde_json::json!({})),
         Err(e) => return Err(bad(format!("os.json is unreadable, left as it was: {e}"))),
@@ -284,11 +359,7 @@ fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> R
     let obj = os.as_object_mut().ok_or_else(|| bad("os.json is not an object"))?;
     let armory = obj.entry("armory").or_insert_with(|| serde_json::json!({}));
     let armory = armory.as_object_mut().ok_or_else(|| bad("os.json armory is not an object"))?;
-    let list = armory.entry("pcSources").or_insert_with(|| serde_json::json!([]));
-    if !list.is_array() {
-        *list = serde_json::json!([]);
-    }
-    f(list.as_array_mut().expect("array"));
+    f(armory);
     paths.ensure()?;
     store::write_json(&paths.os_json(), &os)?;
     Ok(())
@@ -299,10 +370,11 @@ fn edit_sources(paths: &Paths, f: impl FnOnce(&mut Vec<serde_json::Value>)) -> R
 /// The text a refused pin carries, so a caller can tell it from "not reachable".
 const PIN_REFUSED: &str = "certificate does not match the pin";
 
-/// Accepts exactly the leaf whose SHA-256 is the pin. No CA, no host name; the handshake signature is still checked.
+/// Accepts exactly the leaf whose hash (the pin's algorithm) is the pin. No CA, no host name; the handshake signature
+/// is still checked.
 #[derive(Debug)]
 struct PinVerifier {
-    pin: String,
+    pin: CertPin,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -315,7 +387,7 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         _ocsp: &[u8],
         _now: rustls::pki_types::UnixTime,
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if sha256_hex(end_entity.as_ref()) == self.pin {
+        if self.pin.matches(end_entity.as_ref()) {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(PIN_REFUSED.into()))
@@ -342,21 +414,45 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
     }
 }
 
+/// PHONE-SYNC-LIVE-1: the build this OS names itself as on every call to a paired PC (set once at start, [`set_client_version`]).
+static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The shell's version at start (`package_info().version`): every PC call then carries `X-Battalion-Client:
+/// BattalionOS-<Android|Desktop>/<version>` and the same User-Agent, so the PC's devices.json and os.log name the phone build.
+/// The first call wins.
+pub fn set_client_version(version: &str) {
+    let _ = CLIENT.set(client_string(version));
+}
+
+/// `BattalionOS-Android/<version>` on a phone, `BattalionOS-Desktop/<version>` elsewhere.
+pub fn client_string(version: &str) -> String {
+    let side = if cfg!(bos_mobile) { "Android" } else { "Desktop" };
+    format!("BattalionOS-{side}/{}", version.trim())
+}
+
+/// What a PC call names itself as (the crate version when the shell set none, as in tests).
+pub fn client() -> &'static str {
+    CLIENT.get_or_init(|| client_string(env!("CARGO_PKG_VERSION")))
+}
+
 /// A ureq agent that speaks TLS 1.3 to the PC whose certificate has `pin`, and to nothing else.
 fn pinned_agent(pin: &str, connect_ms: u64, read_ms: u64) -> io::Result<ureq::Agent> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = PinVerifier { pin: pin.to_ascii_lowercase(), provider: provider.clone() };
+    let provider = crate::tls::provider();
+    let pin = CertPin::parse(pin).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the paired certificate pin is not readable"))?;
+    let verifier = PinVerifier { pin, provider: provider.clone() };
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| io::Error::other(e.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    Ok(ureq::AgentBuilder::new()
+    Ok(ureq::AgentBuilder::new() // tls-guard: ok (its own pinned config, on crate::tls::provider())
         .tls_config(Arc::new(cfg))
         .timeout_connect(std::time::Duration::from_millis(connect_ms))
         .timeout_read(std::time::Duration::from_millis(read_ms))
         .timeout_write(std::time::Duration::from_millis(read_ms))
+        .user_agent(client())
+        .middleware(|req: ureq::Request, next: ureq::MiddlewareNext| next.handle(req.set("X-Battalion-Client", client())))
         .build())
 }
 
@@ -411,7 +507,6 @@ fn pair_hello(agent: &ureq::Agent, ep: &str, id: &str, secret: &str) -> Result<(
 /// What the transport remembers between requests (shared with the [`Armory`] that shows it).
 #[derive(Default)]
 pub(crate) struct PcState {
-    last_ok: Mutex<HashMap<String, usize>>,
     status: Mutex<HashMap<String, PcStatus>>,
 }
 
@@ -450,6 +545,13 @@ impl Fetcher for PcRouter {
             None => self.inner.open_sized(url),
         }
     }
+    /// SOURCES-LIVE-1: a paired PC is always read whole (its server keeps no validators); every other url keeps its own.
+    fn open_if(&self, url: &str, known: &super::Validator) -> io::Result<super::Conditional> {
+        if url.starts_with(PC_SCHEME) {
+            return Ok(super::Conditional::Fresh(self.open(url)?, super::Validator::default()));
+        }
+        self.inner.open_if(url, known)
+    }
 }
 
 impl PcRouter {
@@ -463,15 +565,12 @@ impl PcRouter {
         let secret = read_secret(&self.paths, id).ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, unpaired_text(&src.name)))?;
         let settings = PcRepoSettings::load(&self.paths);
         let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, self.read_ms)?;
-        let n = src.endpoints.len();
-        let first = self.state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied().filter(|i| *i < n).unwrap_or(0);
         let mut pin_refused = false;
         let mut last = String::new();
-        for i in (0..n).map(|k| (first + k) % n) {
-            let ep = &src.endpoints[i];
+        for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
             match agent.get(&format!("{ep}/{path}")).set("Authorization", &format!("Bearer {id}.{secret}")).call() {
                 Ok(resp) => {
-                    self.state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), i);
+                    remember(&self.paths, id, ep, None);
                     self.state.set(id, |s| *s = PcStatus { online: true, unpaired: false, last_seen_ms: Some(now_ms()), error: None });
                     let len = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
                     return Ok((Box::new(resp.into_reader()), len));
@@ -537,15 +636,36 @@ fn each_endpoint<T>(paths: &Paths, src: &PcSource, call: impl Fn(&ureq::Agent, &
     let settings = PcRepoSettings::load(paths);
     let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000)).ok()?;
     let bearer = format!("Bearer {}.{secret}", src.id);
-    for ep in &src.endpoints {
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
         match call(&agent, ep, &bearer) {
-            Ok(v) => return Some(v),
+            Ok(v) => {
+                remember(paths, &src.id, ep, None);
+                return Some(v);
+            }
             Err(ureq::Error::Status(_, _)) => return None,
             Err(e) if is_pin_refusal(&e) => return None,
             Err(_) => continue,
         }
     }
     None
+}
+
+/// PC-TAILNET-1: asks the PC where it is reachable now (`/v1/hello` `endpoints`, over the pinned TLS and the device bearer)
+/// and keeps that list, so an address the PC gained after pairing (an overlay such as Tailscale, a new LAN address) is
+/// known before the phone leaves the network it reached the PC on. An older PC that names none leaves the list as it is.
+pub(crate) fn refresh_endpoints(paths: &Paths, src: &PcSource) {
+    let max = PcRepoSettings::load(paths).max_endpoints;
+    let got = each_endpoint(paths, src, |a, ep, bearer| {
+        let r = a.get(&format!("{ep}/v1/hello")).set("Authorization", bearer).call()?;
+        let v: serde_json::Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let named: Vec<String> = v.get("endpoints").and_then(|e| e.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        Ok((ep.to_string(), named))
+    });
+    if let Some((answered, named)) = got {
+        if let Some(list) = merge_endpoints(&named, &answered, max) {
+            remember(paths, &src.id, &answered, Some(list));
+        }
+    }
 }
 
 /// PUSH-1: the notices every paired PC holds for this phone (a PC that is offline or refuses is skipped). Not acked: the
@@ -594,7 +714,7 @@ pub struct PcApproval {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PcApprovals {
-    /// PCs where "Approve installs from this phone" is on for this phone.
+    /// PCs where one of this phone's approval switches is on.
     pub enabled: Vec<String>,
     pub requests: Vec<PcApproval>,
 }
@@ -635,19 +755,26 @@ pub fn fetch_pc_approvals(paths: &Paths) -> PcApprovals {
 /// request id, app id, version, package hash, decision, time and a fresh nonce), sent over the pinned TLS. The PC checks it
 /// and installs exactly as its own Install would. Answers the PC's words when it refused.
 pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::ApprovalRequest, approve: bool) -> Result<bool> {
+    // OS-APPROVE-REMOTE-1: what the sheet shows (arguments, plan) is what the signed hash covers, or nothing is signed.
+    if !request.shows_what_it_hashes() {
+        return Err(bad("this request's arguments do not match its hash; nothing was signed"));
+    }
     let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| bad(format!("no paired PC '{pc}' (it was unpaired)")))?;
     register_key(paths, &src)?;
     let key = devicekey::DeviceKey::load_or_create(paths)?;
     use pcrepo::approvals as ap;
-    let mut a = ap::SignedAnswer { rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), sha256: request.sha256.clone(), decision: if approve { ap::APPROVE } else { ap::DECLINE }.into(), at: now_ms(), nonce: ap::new_nonce(), signature: String::new() };
+    let mut a = ap::SignedAnswer { v: Some(ap::ANSWER_V1), rid: request.rid.clone(), app_id: request.app_id.clone(), version: request.version.clone(), sha256: request.sha256.clone(), decision: if approve { ap::APPROVE } else { ap::DECLINE }.into(), at: now_ms(), nonce: ap::new_nonce(), signature: String::new() };
     a.signature = key.sign(ap::message(pc, &a).as_bytes(), ap::DOMAIN);
     let body = serde_json::to_string(&a).map_err(|e| bad(e.to_string()))?;
     let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
     let settings = PcRepoSettings::load(paths);
     let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000))?;
-    for ep in &src.endpoints {
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
         match agent.post(&format!("{ep}/v1/approvals/answer")).set("Authorization", &format!("Bearer {}.{secret}", src.id)).set("Content-Type", "application/json").send_string(&body) {
-            Ok(_) => return Ok(approve),
+            Ok(_) => {
+                remember(paths, &src.id, ep, None);
+                return Ok(approve);
+            }
             Err(ureq::Error::Status(_, resp)) => {
                 let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
                 return Err(bad(why.unwrap_or_else(|| format!("{} refused the answer", src.name))));
@@ -659,94 +786,100 @@ pub fn answer_pc_approval(paths: &Paths, pc: &str, request: &pcrepo::approvals::
     Err(bad(offline_text(&src.name)))
 }
 
-// ---- CM-B8: approve the PC's server changes from this phone ------------------------------------------------------------------
+// ---- COLL-SYNC-5: a JSON call on a paired PC (the collection sync client's transport) ---------------------------------------
 
-/// One server change a paired PC offers this phone, as the plan sheet shows it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PcServicesRequest {
-    pub pc: String,
-    pub pc_name: String,
-    #[serde(flatten)]
-    pub request: pcrepo::services::ServicesRequest,
+/// Why a call on a paired PC got no answer the caller can use. Each case has its own handling in the sync client: offline is
+/// normal (the phone works on its replica and catches up), the others need the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PcCallError {
+    /// No endpoint answered (home network, overlay, IPv6 unique-local): the PC is closed or out of reach.
+    Offline(String),
+    /// The PC refused this phone's bearer (401): it is no longer paired.
+    Unpaired(String),
+    /// An endpoint answered with another certificate than the paired one; nothing was sent to it.
+    WrongPc(String),
+    /// The PC answered with this HTTP status, and its `error` sentence when it gave one.
+    Status(u16, String),
+    /// Not a call this transport makes (a bad path), or no such paired PC here.
+    Refused(String),
 }
 
-/// What the paired PCs offer this phone.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct PcServices {
-    /// PCs where this phone manages at least one server.
-    pub enabled: Vec<String>,
-    pub requests: Vec<PcServicesRequest>,
-}
-
-/// The server changes every paired PC offers this phone (a PC that is offline, or where the phone manages nothing, gives
-/// none). Registers the phone's key with a PC that has none yet.
-pub fn fetch_pc_services(paths: &Paths) -> PcServices {
-    let mut out = PcServices::default();
-    for src in pc_sources(paths) {
-        let got = each_endpoint(paths, &src, |a, ep, bearer| {
-            let v: serde_json::Value = a.get(&format!("{ep}/v1/services")).set("Authorization", bearer).call()?.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            Ok(v)
-        });
-        let Some(v) = got else { continue };
-        if v.get("enabled").and_then(|e| e.as_bool()) != Some(true) {
-            continue;
+impl std::fmt::Display for PcCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PcCallError::Offline(m) | PcCallError::Unpaired(m) | PcCallError::WrongPc(m) | PcCallError::Refused(m) => write!(f, "{m}"),
+            PcCallError::Status(code, m) if m.is_empty() => write!(f, "your PC answered {code}"),
+            PcCallError::Status(code, m) => write!(f, "your PC answered {code}: {m}"),
         }
-        if v.get("hasKey").and_then(|k| k.as_bool()) != Some(true) {
-            let _ = register_key(paths, &src);
-        }
-        out.enabled.push(src.id.clone());
-        let list: Vec<pcrepo::services::ServicesRequest> = v.get("requests").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
-        out.requests.extend(list.into_iter().map(|request| PcServicesRequest { pc: src.id.clone(), pc_name: src.name.clone(), request }));
     }
-    out
 }
 
-/// The person's tap on the plan sheet. On approve the phone first re-hashes the plan it showed (a plan that does not match
-/// its `planSha256` is never signed), then signs the `battalionos-services-v1` message with its own OS device key, as its
-/// device id on that server. The PC checks it and relays it to the server's manager, which checks it again and records
-/// this phone as the signer. A decline is not signed. Answers the PC's words when it refused.
-pub fn answer_pc_services(paths: &Paths, pc: &str, request: &pcrepo::services::ServicesRequest, approve: bool) -> Result<bool> {
-    use pcrepo::services as sv;
-    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| bad(format!("no paired PC '{pc}' (it was unpaired)")))?;
-    let mut a = sv::ServicesAnswer { rid: request.offer.rid.clone(), decision: if approve { sv::APPROVE } else { sv::DECLINE }.into(), at: now_ms(), nonce: pcrepo::approvals::new_nonce(), signature: String::new() };
-    if approve {
-        if battalion_services_api::canonical::plan_sha256(&request.offer.plan) != request.offer.plan_sha256 {
-            return Err(bad("the plan the PC sent does not match its hash; nothing was signed"));
-        }
-        register_key(paths, &src)?;
-        let key = devicekey::DeviceKey::load_or_create(paths)?;
-        let msg = sv::signed_fields(request, a.at, &a.nonce).and_then(|f| f.message()).map_err(|e| bad(e.to_string()))?;
-        a.signature = key.sign(msg.as_bytes(), sv::SIGN_COMMENT);
+/// A `v1/` path with an optional query: plain segments (no empty, `.` or `..`), the query only url-safe symbols.
+fn call_path_ok(path: &str) -> bool {
+    let (p, q) = path.split_once('?').unwrap_or((path, ""));
+    p.starts_with("v1/")
+        && !p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        && !p.contains(['#', '\\', '%'])
+        && q.bytes().all(|b| b.is_ascii_alphanumeric() || b"%=&-_.~".contains(&b))
+}
+
+/// One JSON call on paired PC `pc` over the same transport as every `pc://` fetch: pinned TLS 1.3, the device bearer, each
+/// endpoint in [`dial_order`] (the one that answered last first, so the home network and the PC-TAILNET overlay endpoints
+/// both work with nothing else to set), the endpoint that answered remembered in `lastOk`. `path` is `v1/...` with an
+/// optional query; `body` makes it a POST of JSON. A 2xx answers its JSON body (`null` when empty).
+pub fn pc_call(paths: &Paths, pc: &str, method: &str, path: &str, body: Option<&serde_json::Value>) -> std::result::Result<serde_json::Value, PcCallError> {
+    if !call_path_ok(path) || !(method == "GET" || method == "POST") {
+        return Err(PcCallError::Refused(format!("{method} {path} is not a call on the PC's v1 routes")));
     }
-    let body = serde_json::to_string(&a).map_err(|e| bad(e.to_string()))?;
-    let secret = read_secret(paths, &src.id).ok_or_else(|| bad(unpaired_text(&src.name)))?;
+    let src = pc_sources(paths).into_iter().find(|s| s.id == pc).ok_or_else(|| PcCallError::Refused(format!("no paired PC '{pc}' (it was unpaired)")))?;
+    let secret = read_secret(paths, &src.id).ok_or_else(|| PcCallError::Unpaired(unpaired_text(&src.name)))?;
     let settings = PcRepoSettings::load(paths);
-    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000))?;
-    for ep in &src.endpoints {
-        match agent.post(&format!("{ep}/v1/services/answer")).set("Authorization", &format!("Bearer {}.{secret}", src.id)).set("Content-Type", "application/json").send_string(&body) {
-            Ok(_) => return Ok(approve),
-            Err(ureq::Error::Status(_, resp)) => {
-                let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
-                return Err(bad(why.unwrap_or_else(|| format!("{} refused the answer", src.name))));
+    let agent = pinned_agent(&src.cert, settings.connect_timeout_ms, settings.connect_timeout_ms.max(5_000)).map_err(|e| PcCallError::Refused(e.to_string()))?;
+    let bearer = format!("Bearer {}.{secret}", src.id);
+    let payload = body.map(|b| b.to_string());
+    let mut last = String::new();
+    let mut pin_refused = false;
+    for ep in &dial_order(&src.endpoints, src.last_ok.as_deref()) {
+        let req = agent.request(method, &format!("{ep}/{path}")).set("Authorization", &bearer);
+        let r = match &payload {
+            Some(p) => req.set("Content-Type", "application/json").send_string(p),
+            None => req.call(),
+        };
+        match r {
+            Ok(resp) => {
+                remember(paths, &src.id, ep, None);
+                let text = resp.into_string().map_err(|e| PcCallError::Status(200, format!("the answer could not be read ({e})")))?;
+                if text.trim().is_empty() {
+                    return Ok(serde_json::Value::Null);
+                }
+                return serde_json::from_str(&text).map_err(|_| PcCallError::Status(200, "the answer is not JSON".into()));
             }
-            Err(e) if is_pin_refusal(&e) => return Err(bad(PAIR_WRONG_PC)),
-            Err(_) => continue,
+            Err(ureq::Error::Status(401, _)) => return Err(PcCallError::Unpaired(unpaired_text(&src.name))),
+            Err(ureq::Error::Status(code, resp)) => {
+                remember(paths, &src.id, ep, None);
+                let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                return Err(PcCallError::Status(code, why.unwrap_or_default()));
+            }
+            // Another computer at that address (a LAN address handed on): nothing was sent; the next endpoint may be the PC.
+            Err(e) if is_pin_refusal(&e) => pin_refused = true,
+            Err(e) => last = format!("{ep}: {e}"),
         }
     }
-    Err(bad(offline_text(&src.name)))
+    if pin_refused {
+        return Err(PcCallError::WrongPc(format!("the computer answering as {} has another certificate than the one paired; nothing was sent", src.name)));
+    }
+    Err(PcCallError::Offline(format!("{} ({last})", offline_text(&src.name))))
 }
 
 // ---- relative urls -----------------------------------------------------------------------------------------------------------
 
 /// A relative url the PC may serve: no scheme, not rooted, no `.`/`..` segment.
-fn plain_relative(s: &str) -> bool {
+pub(crate) fn plain_relative(s: &str) -> bool {
     !s.is_empty() && !s.contains([':', '\\', '?', '#', '%']) && !s.starts_with('/') && !s.split('/').any(|p| p.is_empty() || p == "." || p == "..")
 }
 
 /// Every string at `at` (a json path; `*` = every element or value) that is a plain relative url becomes `base` + it.
-fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
+pub(crate) fn resolve_at(v: &mut serde_json::Value, at: &[&str], base: &str) {
     let Some((first, rest)) = at.split_first() else {
         if let Some(s) = v.as_str().filter(|s| plain_relative(s)) {
             *v = format!("{base}{s}").into();
@@ -807,6 +940,16 @@ impl Armory {
         pc_sources(&self.paths)
     }
 
+    /// PHONE-LOCAL-UPD-2: the OS feed `<name>` (e.g. `android.json`) of every paired PC, `pc://<id>/v1/os/<name>`: read through
+    /// this Armory's fetcher, so with the pairing's pinned TLS and bearer. What the PC serves there is its local repos'
+    /// `os/<name>` (pcrepo `os_feed`).
+    pub fn pc_os_feeds(&self, name: &str) -> Vec<super::osupdate::ApkFeed> {
+        if !super::pcrepo::repo::safe_name(name) {
+            return Vec::new();
+        }
+        self.pc_sources().into_iter().map(|s| super::osupdate::ApkFeed { url: format!("{PC_SCHEME}{}/v1/{}/{name}", s.id, super::pcrepo::repo::OS_DIR), allow_loopback_http: false }).collect()
+    }
+
     /// What the phone last saw of each paired PC (no network).
     pub fn pc_status(&self) -> Vec<PcListing> {
         self.pc_sources()
@@ -848,7 +991,7 @@ impl Armory {
                         Some(k) => (p.name.clone(), k.clone()),
                         None => pair_hello(&agent, ep, &id, &secret)?,
                     };
-                    let src = PcSource { id: id.clone(), name, endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: key.clone(), paired_at: now_ms() };
+                    let src = PcSource { id: id.clone(), name, endpoints: p.endpoints.clone(), cert: p.cert.clone(), key: key.clone(), paired_at: now_ms(), last_ok: Some(ep.clone()) };
                     write_secret(&self.paths, &id, &secret)?;
                     let old: Vec<String> = self.pc_sources().into_iter().filter(|s| s.key.trim() == key.trim() && s.id != id).map(|s| s.id).collect();
                     let entry = serde_json::to_value(&src).map_err(|e| bad(e.to_string()))?;
@@ -889,12 +1032,14 @@ impl Armory {
             let _ = std::fs::remove_file(self.catalog_cache_path(&format!("{PC_SOURCE_PREFIX}{id}")));
         }
         self.pc_state.status.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-        self.pc_state.last_ok.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     }
 
     /// The entries of every paired PC, checked (module doc). Offline: the last good list, the PC marked offline and stale.
     /// No longer paired, or a wrong certificate: nothing listed, the reason in `source_errors`.
     pub(crate) fn pc_catalog(&self, out: &mut Listing, seen: &mut std::collections::BTreeSet<String>) {
+        // COLL-SYNC-12: the entries of each PC, listed after the loop: a PC that answered now before one shown from its last
+        // list (offline), so an id an old, offline PC still lists never hides the live PC's entry (pairing order otherwise).
+        let mut found: Vec<(bool, CatalogEntry)> = Vec::new();
         for src in self.pc_sources() {
             let source = src.source();
             let cache = self.catalog_cache_path(&source);
@@ -907,6 +1052,7 @@ impl Armory {
             let (text, stale) = match fresh {
                 Ok(t) => {
                     let _ = store::write_atomic(&cache, t.as_bytes());
+                    refresh_endpoints(&self.paths, &src);
                     (t, false)
                 }
                 Err(e) if offline(&e) => match std::fs::read_to_string(&cache) {
@@ -945,23 +1091,59 @@ impl Armory {
             };
             out.rejected.extend(bad_entries.into_iter().map(|(id, e)| (id, e.to_string())));
             let own = src.base();
+            // DEV-INSTALL-1: read now, so the switch takes effect on the next list without a restart.
+            let developer = Settings::load(&self.paths).developer_installs;
             for app in apps {
+                // DEV-INSTALL-1: a test app from one of the PC's other local repos carries its own publisher key. Listed only with
+                // Developer installs on (and only under the PC's own repos folder); the install pins that key like any other.
                 if app.public_key.trim() != src.key.trim() {
-                    out.rejected.push((app.id.clone(), format!("{source}: not signed by {}", src.name)));
-                    continue;
+                    let test_app = !app.channels.is_empty() && app.channels.values().all(|u| u.starts_with(&format!("{own}{}", pcrepo::repo::REPOS_PREFIX)));
+                    if !developer || !test_app {
+                        let why = if test_app { format!("{source}: a test app signed by another key than {}; turn on Developer installs to list it", src.name) } else { format!("{source}: not signed by {}", src.name) };
+                        out.rejected.push((app.id.clone(), why));
+                        continue;
+                    }
                 }
                 if let Some(u) = app.channels.values().find(|u| !u.starts_with(&own)) {
                     out.rejected.push((app.id.clone(), format!("{source}: channel {u} is not a file on {}", src.name)));
                     continue;
                 }
-                if !seen.insert(app.id.clone()) {
-                    out.rejected.push((app.id.clone(), format!("already listed by an earlier source (not {source})")));
-                    continue;
-                }
                 let compatible = app.contract.min <= CONTRACT && CONTRACT <= app.contract.max;
-                out.apps.push(CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false });
+                found.push((stale, CatalogEntry { app, source: source.clone(), compatible, from_local_repo: false }));
             }
         }
+        found.sort_by_key(|(stale, _)| *stale);
+        for (_, e) in found {
+            if !seen.insert(e.app.id.clone()) {
+                out.rejected.push((e.app.id.clone(), format!("already listed by an earlier source (not {})", e.source)));
+                out.others.push(e);
+                continue;
+            }
+            out.apps.push(e);
+        }
+    }
+
+    /// DEV-INSTALL-1: for an entry a paired PC lists from one of its other local repos (a test app, signed by its own key), the
+    /// fingerprint of that key, which the person confirms before the first install. `None` for anything else (an app signed by
+    /// the PC itself, or from another source).
+    pub fn pc_test_key(&self, e: &CatalogEntry) -> Option<String> {
+        let id = e.source.strip_prefix(PC_SOURCE_PREFIX)?;
+        let src = self.pc_sources().into_iter().find(|s| s.id == id)?;
+        (e.app.public_key.trim() != src.key.trim()).then(|| key_fingerprint(&e.app.public_key)).flatten()
+    }
+
+    /// DEV-INSTALL-1: "Developer installs" on this device (os.json `armory.developerInstalls`, off by default).
+    pub fn developer_installs(&self) -> bool {
+        Settings::load(&self.paths).developer_installs
+    }
+
+    /// DEV-INSTALL-1: turns "Developer installs" on or off (os.json `armory.developerInstalls`). Off: the test apps of a paired
+    /// PC are no longer listed and get no updates; apps installed from it stay installed. A corrupt os.json is refused.
+    pub fn set_developer_installs(&self, on: bool) -> Result<bool> {
+        edit_os_json(&self.paths, |armory| {
+            armory.insert("developerInstalls".into(), on.into());
+        })?;
+        Ok(on)
     }
 
     fn pc_listing(&self, src: &PcSource, stale: bool) -> PcListing {
@@ -1057,6 +1239,24 @@ mod tests {
         assert_eq!((old.key.as_deref(), old.name.as_str()), (Some(KEY), "Office PC"));
     }
 
+    /// CRYPTO-TAG-1 / CRYPTO-HASH-1: a tagged pin reads in both forms; a bare pin stays SHA-256 and is kept bare.
+    #[test]
+    fn a_tagged_or_sha384_pin_is_read_in_both_forms() {
+        use crate::armory::pcrepo::tls::{CertPin, PinAlg};
+        let p384 = CertPin::of(PinAlg::Sha384, b"the PC certificate");
+        let long = payload().replace(&PIN.to_uppercase(), &p384.tagged());
+        assert_eq!(parse_pair(&long).unwrap().cert, p384.text());
+        let long256 = payload().replace(&PIN.to_uppercase(), &format!("sha256:{PIN}"));
+        assert_eq!(parse_pair(&long256).unwrap().cert, PIN, "a sha256 tag reads as the bare pin");
+        // The short form: 64 base64url characters (48 bytes) is a SHA-384 pin.
+        let t = crate::armory::pcrepo::payload(&["https://pc-a.example.com:18994".into()], &p384.text(), "ABCD-EFGH-JKMN-PQRS");
+        assert!(t.len() <= 150, "{} chars: {t}", t.len());
+        assert_eq!(parse_pair(&t).unwrap().cert, p384.text());
+        // An unknown tag is refused, never guessed.
+        let md5 = payload().replace(&PIN.to_uppercase(), &format!("md5:{PIN}"));
+        assert!(parse_pair(&md5).unwrap_err().to_string().contains("64 hex"));
+    }
+
     #[test]
     fn a_bad_short_pair_payload_says_why() {
         let t = short();
@@ -1106,5 +1306,57 @@ mod tests {
         for u in ["https://evil.example/x.bosapp", "pc://dev2/v1/apps/hello/x.bosapp", "../../x.bosapp", "/v1/x.bosapp", "file:///c:/x.bosapp"] {
             assert!(resolve_feed(&feed(u), url).is_err(), "{u} accepted");
         }
+    }
+
+    /// PC-TAILNET-1: the endpoint that answered last is dialled first; the rest keep the PC's order; a remembered endpoint
+    /// the PC no longer names is dropped.
+    #[test]
+    fn dial_order_puts_the_last_good_endpoint_first() {
+        let eps: Vec<String> = ["https://pc-lan.example:18994", "https://100.67.51.8:18994", "https://[fd7a:115c:a1e0::8]:18994"].map(String::from).to_vec();
+        assert_eq!(dial_order(&eps, None), eps);
+        assert_eq!(dial_order(&eps, Some("https://100.67.51.8:18994")), vec![eps[1].clone(), eps[0].clone(), eps[2].clone()]);
+        assert_eq!(dial_order(&eps, Some("https://gone.example:18994")), eps);
+        assert!(dial_order(&[], Some("https://x.example:1")).is_empty());
+    }
+
+    /// PC-TAILNET-1: the PC's current list replaces the stored one, in its order; junk is skipped; the endpoint that answered
+    /// is kept; an older PC naming none leaves the list alone; the cap holds.
+    #[test]
+    fn named_endpoints_replace_the_stored_ones() {
+        let named: Vec<String> = ["https://pc-lan.example:18994", "http://plain.example:1", "https://100.67.51.8:18994", "https://pc-lan.example:18994", "ftp://x"].map(String::from).to_vec();
+        assert_eq!(merge_endpoints(&named, "https://100.67.51.8:18994", 16), Some(vec!["https://pc-lan.example:18994".to_string(), "https://100.67.51.8:18994".into()]));
+        assert_eq!(merge_endpoints(&named, "https://pc.tail.ts.net:18994", 16).unwrap().last().unwrap(), "https://pc.tail.ts.net:18994");
+        assert_eq!(merge_endpoints(&[], "https://a.example:1", 16), None);
+        assert_eq!(merge_endpoints(&["junk".into()], "https://a.example:1", 16), None);
+        let many: Vec<String> = (0..40).map(|i| format!("https://h{i}.example:18994")).collect();
+        let kept = merge_endpoints(&many, "https://answered.example:18994", 4).unwrap();
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept.last().unwrap(), "https://answered.example:18994");
+        assert_eq!(PcRepoSettings::default().max_endpoints, 16);
+    }
+
+    /// PC-TAILNET-1: what answered, and the PC's new list, are saved in os.json (and read back after a restart); the same
+    /// answer again writes nothing new.
+    #[test]
+    fn the_last_good_endpoint_and_new_list_are_kept_in_os_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let src = PcSource { id: "dev1".into(), name: "PC".into(), endpoints: vec!["https://pc-lan.example:18994".into()], cert: "ab".repeat(32), key: "k".into(), paired_at: 1, last_ok: None };
+        edit_sources(&paths, |l| l.push(serde_json::to_value(&src).unwrap())).unwrap();
+        assert!(!std::fs::read_to_string(paths.os_json()).unwrap().contains("lastOk"), "no lastOk until something answered");
+        remember(&paths, "dev1", "https://pc-lan.example:18994", Some(vec!["https://pc-lan.example:18994".into(), "https://100.67.51.8:18994".into()]));
+        let got = pc_sources(&paths).pop().unwrap();
+        assert_eq!(got.last_ok.as_deref(), Some("https://pc-lan.example:18994"));
+        assert_eq!(got.endpoints, vec!["https://pc-lan.example:18994", "https://100.67.51.8:18994"]);
+        // Away from home: the overlay answers; it is dialled first from now on.
+        remember(&paths, "dev1", "https://100.67.51.8:18994", None);
+        let got = pc_sources(&paths).pop().unwrap();
+        assert_eq!(dial_order(&got.endpoints, got.last_ok.as_deref())[0], "https://100.67.51.8:18994");
+        let before = std::fs::metadata(paths.os_json()).unwrap().modified().unwrap();
+        remember(&paths, "dev1", "https://100.67.51.8:18994", None);
+        assert_eq!(std::fs::metadata(paths.os_json()).unwrap().modified().unwrap(), before);
+        // An unknown PC id changes nothing.
+        remember(&paths, "nope", "https://x.example:1", None);
+        assert_eq!(pc_sources(&paths).len(), 1);
     }
 }

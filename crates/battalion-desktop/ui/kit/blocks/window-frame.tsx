@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // OS-WINDOW-1 §3 (WM-4): the one window chrome. The OS shell draws `float` and `native` windows with it, and it ships as
 // `@battalion/app-sdk/chrome` for `inline` windows and the local backend. Its look comes only from the `--bos-win-*`
@@ -25,7 +25,7 @@ export interface WindowFrameProps {
   /** Window state (drawn by the chrome, not styling). */
   active?: boolean;
   maximized?: boolean;
-  /** Where the window would snap to, while a drag is over a snap zone; null hides the preview. */
+  /** Where the window would snap to, while a drag is over a snap zone; relative to this window; null hides the preview. */
   snapPreview?: FrameRect | null;
   /** WM-8: extra title-bar buttons before Minimize (the OS shell's "Pop out to its own window"). */
   actions?: ReactNode;
@@ -212,7 +212,8 @@ export function WindowFrame({ title, icon, badge, children, active = true, maxim
           data-win-part="snap-preview"
           aria-hidden
           style={{
-            position: "fixed",
+            // BUG-HUNT-2: from this frame, as the numbers are; "fixed" drew it somewhere else on the screen.
+            position: "absolute",
             left: snapPreview.x,
             top: snapPreview.y,
             width: snapPreview.w,

@@ -1,0 +1,1 @@
+{"id":"openwith","version":"1.1.0","category":"shell","prefix":"openwith.","provides":[{"api":"bos.openwith","version":"1.0.0"}],"runtime":"wasm","entry":"module.wasm"}

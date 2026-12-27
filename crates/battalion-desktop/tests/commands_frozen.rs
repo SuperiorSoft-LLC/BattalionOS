@@ -24,6 +24,20 @@ fn commands() -> Vec<(bool, String)> {
     out
 }
 
+/// WEB-1: a command's text as the checks below read it. A command moved into the transport-neutral shell table is a one-line
+/// adapter here (`shell_call(&window, &host, "<name>", ..)`); its checks are in its body in `battalion-host/src/shell/cmds.rs`
+/// (UNIFY-1: or `win_cmds.rs`, the window commands) named after the command, so that body is read with it. Every other command:
+/// the chunk as it is.
+fn with_shell_body(name: &str, chunk: &str) -> String {
+    if !chunk.contains(&format!("shell_call(&window, &host, \"{name}\"")) {
+        return chunk.to_string();
+    }
+    let read = |f: &str| std::fs::read_to_string(format!("{}/../battalion-host/src/shell/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\r\n", "\n"); // a CRLF checkout (autocrlf) must not run the body past its closing brace
+    let shell = format!("{}\n{}", read("cmds.rs"), read("win_cmds.rs"));
+    let body = shell.split(&format!("\nfn {name}(")).nth(1).unwrap_or_else(|| panic!("{name} calls the shell table but battalion-host/src/shell/cmds.rs (or win_cmds.rs) has no fn {name}"));
+    format!("{chunk}\n{}", body.split("\n}\n").next().unwrap())
+}
+
 #[test]
 fn no_synchronous_command() {
     let c = commands();
@@ -37,7 +51,8 @@ fn no_synchronous_command() {
 fn every_command_is_named_in_the_build_the_handler_and_the_docs() {
     let names: BTreeSet<String> = commands().into_iter().map(|c| c.1).collect();
     let build = read("build.rs");
-    let main = read("src/main.rs");
+    // UNIFY-2: the invoke handler is the one list both programs register (src/handlers.rs, bos_handlers!).
+    let main = read("src/handlers.rs");
     let docs = std::fs::read_to_string(format!("{}/../../docs/commands.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
     for n in &names {
         assert!(n.starts_with("os_"), "{n} must start with os_");
@@ -48,13 +63,29 @@ fn every_command_is_named_in_the_build_the_handler_and_the_docs() {
 }
 
 #[test]
+fn build_rs_commands_parse_as_the_phone_reads_them() {
+    // AND-BUILD-FIX-1: battalion-android's build.rs reads this list as text (comma split, `//` lines dropped). Every entry
+    // must then be one quoted name, or the phone's acl autogenerate fails on it.
+    let build = read("build.rs");
+    let list = build.split("const COMMANDS: &[&str] = &[").nth(1).and_then(|r| r.split("];").next()).expect("COMMANDS list");
+    let list: String = list.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let entries: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    assert!(!entries.is_empty());
+    for e in entries {
+        let name = e.strip_prefix('"').and_then(|e| e.strip_suffix('"')).unwrap_or_else(|| panic!("not one quoted name: {e:?}"));
+        assert!(name.starts_with("os_") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "bad command name: {name:?}");
+    }
+}
+
+#[test]
 fn every_command_checks_the_calling_window() {
     // The label comes from the runtime window. A command without a check would let any window act.
     let src = read("src/commands.rs");
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
         assert!(chunk.contains("window: WebviewWindow"), "{name} takes no calling window");
-        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN");
+        let chunk = &with_shell_body(name, chunk);
+        let body_checked = chunk.contains("authorize_app(") || chunk.contains("authorize_shell(") || chunk.contains("authorize_self(") || chunk.contains("caller_of(") || chunk.contains("authorize_win_caller(") || chunk.contains("authorize_app_read(") || chunk.contains("authorize_frame(") || chunk.contains("crate::access::LOGIN") || chunk.contains("authorize_terminal(");
         assert!(body_checked, "{name} does not check who is calling");
     }
 }
@@ -104,7 +135,43 @@ fn a_frame_gets_no_command_rights_of_the_window_that_holds_it() {
     let src = read("src/commands.rs");
     for name in ["os_app_page", "os_frame_badge"] {
         let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        // WEB-1B: os_frame_badge is a shell table body now; its check is read there.
+        let body = with_shell_body(name, body);
         assert!(body.contains("authorize_shell("), "{name} is for the shell only");
+    }
+}
+
+#[test]
+fn a_paired_servers_page_gets_nothing_of_this_computer() {
+    // PAIR-FIX-1. WebView2 gives Tauri's scripts to every frame, a paired server's page in `main` included. What keeps it out:
+    // (1) Tauri judges a call by the page's own origin, and only loopback app windows have rights for a remote page.
+    for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap().flatten() {
+        let c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+        if c.get("remote").is_none() {
+            continue;
+        }
+        assert_eq!(c["identifier"], "app-windows", "only app windows have rights for a page with an address");
+        assert_eq!(c["remote"]["urls"], serde_json::json!(["http://127.0.0.1:*/*"]));
+        for w in c["windows"].as_array().unwrap().iter().filter_map(|w| w.as_str()) {
+            assert!(["app-*", "win-*"].contains(&w), "{w} would give a page in the desktop or a sign-in window rights");
+        }
+    }
+    // (2) The desktop and the sign-in windows take the bridge's name out of such pages.
+    let guard = battalion_desktop::front::FRAME_GUARD;
+    assert!(guard.contains("if (window.self !== window.top) delete window.__TAURI__;"));
+    assert!(read("src/front.rs").contains(".initialization_script(FRAME_GUARD)"));
+    assert!(read("src/commands.rs").contains(".initialization_script(crate::os_window::NO_BRIDGE)"));
+    // (3) Nobody else may frame the desktop's own pages (they are local: they would have every right). Tauri would add script-src
+    // and style-src to the policy, which would stop the pages' own code: it must leave the policy alone.
+    let conf: serde_json::Value = serde_json::from_str(&read("tauri.conf.json")).unwrap();
+    assert_eq!(conf["app"]["security"]["csp"], "frame-ancestors 'self'");
+    assert_eq!(conf["app"]["security"]["dangerousDisableAssetCspModification"], true);
+    for page in ["main.tsx", "login.ts", "window.tsx", "terminal.tsx"] {
+        assert!(read(&format!("ui/src/{page}")).contains("!framedByStranger()"), "{page} draws nothing in a stranger's frame");
+    }
+    // (4) No channels: the one call Tauri lets past its check hands out waiting channel answers.
+    for f in ["src/commands.rs", "src/handlers.rs", "src/native_tauri.rs"] {
+        assert!(!read(f).contains("ipc::Channel"), "{f}: a channel's large answers can be fetched by any page in the window");
     }
 }
 
@@ -128,11 +195,14 @@ fn the_os_update_commands_are_shell_only_and_never_granted_to_an_app_window() {
     let app = read("capabilities/app.json");
     let main = read("capabilities/main.json");
     let src = read("src/commands.rs");
-    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install"), ("os_update_set_channel", "os-update-set-channel")] {
+    // UNIFY-7: the bodies are shell table rows now (`battalion-host/src/shell/cmds.rs`): read through to them, and abort joins.
+    for (name, perm) in [("os_update_state", "os-update-state"), ("os_update_check", "os-update-check"), ("os_update_install", "os-update-install"), ("os_update_set_channel", "os-update-set-channel"), ("os_update_abort", "os-update-abort")] {
         assert!(main.contains(&format!("allow-{perm}\"")), "main is granted {name}");
         assert!(!app.contains(perm), "{name} is not for app windows");
-        let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
-        assert!(body.contains("authorize_shell("), "{name} is for the shell only");
+        let chunk = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        let body = with_shell_body(name, chunk);
+        assert!(body.contains(&format!("authorize_shell(&ctx.label, \"{name}\")")), "{name} is for the shell only");
+        assert!(body.contains(&format!("authorize_os(&ctx.label, &ctx.principal, \"{name}\")")), "{name} checks the caller's rights (UR-5)");
     }
 }
 
@@ -145,8 +215,11 @@ fn a_release_build_has_no_door_to_another_feed_or_key() {
         let at = code.find(var).expect("the override is there");
         assert!(code[..at].rfind("#[cfg(feature = \"test-update\")]").is_some_and(|f| at - f < 200), "{var} must sit behind the test-update feature");
     }
-    assert!(!read("Cargo.toml").contains("default = [\"gui\", \"test-update\"]"), "test-update is not a default feature");
-    assert!(read("Cargo.toml").contains("default = [\"gui\"]"));
+    let manifest = read("Cargo.toml");
+    let default = manifest.lines().find(|l| l.starts_with("default = [")).expect("a default features line");
+    for door in ["test-update", "dev"] {
+        assert!(!default.contains(&format!("\"{door}\"")), "{door} is not a default feature");
+    }
 }
 
 #[test]
@@ -166,6 +239,8 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
     let app = read("capabilities/app.json");
     let main = read("capabilities/main.json");
     let src = read("src/commands.rs");
+    // UNIFY-1: the bodies are the shell table's (battalion-host/src/shell/win_cmds.rs); the Tauri commands are one-line adapters.
+    let bodies = read("../battalion-host/src/shell/win_cmds.rs");
     assert!(app.contains("\"win-*\""), "native windows of an app get the app capability");
     let names: BTreeSet<String> = commands().into_iter().map(|c| c.1).collect();
     for c in WIN_CALLS {
@@ -174,20 +249,21 @@ fn an_app_window_gets_the_window_calls_for_itself_and_the_shell_serves_frames() 
         assert!(app.contains(&format!("allow-os-win-{c}\"")), "app windows are granted {own}");
         assert!(!main.contains(&format!("allow-os-win-{c}\"")), "the shell uses {frame}, not {own}");
         assert!(main.contains(&format!("allow-os-frame-win-{c}\"")) && !app.contains(&format!("os-frame-win-{c}")), "{frame} is main only");
-        let body = |n: &str| src.split(&format!("pub async fn {n}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap().to_string();
-        let own_body = body(&own);
-        assert!(own_body.contains("authorize_win_caller("), "{own} speaks for the app of its label");
-        let sig = own_body.split(')').next().unwrap();
+        let adapter = |n: &str| src.split(&format!("pub async fn {n}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap().to_string();
+        let body = |n: &str| bodies.split(&format!("\nfn {n}(")).nth(1).unwrap().split("\nfn ").next().unwrap().to_string();
+        assert!(body(&own).contains(&format!("authorize_win_caller(&ctx.label, \"{own}\")")), "{own} speaks for the app of its label");
+        let sig = adapter(&own).split(')').next().unwrap().to_string();
         assert!(!sig.contains(" id:"), "{own} must not take an app id");
-        assert!(body(&frame).contains("authorize_shell("), "{frame} is for the shell only");
+        assert!(body(&frame).contains(&format!("authorize_shell(&ctx.label, \"{frame}\")")), "{frame} is for the shell only");
     }
     // Every call checks the `window` permission, and there is no cap on the number of windows.
-    let rules = read("src/win_calls.rs");
+    let rules = read("../battalion-host/src/shell/win_calls.rs");
     assert!(rules.contains("frame_calls::require(app, permissions, cmd)"));
     // REF-PERM-2 (3540ca7) named each permission once in manifest.rs: the rule maps to PERM_WINDOW, which must be "window".
-    assert!(read("src/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
+    // WEB-1B: the frame rules moved to battalion-host's shell (src/frame_calls.rs re-exports them).
+    assert!(read("../battalion-host/src/shell/frame_calls.rs").contains("win_calls::COMMANDS.contains(&c) => Some(PERM_WINDOW)"));
     assert_eq!(battalion_app_api::manifest::PERM_WINDOW, "window");
-    let settings = read("src/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
+    let settings = read("../battalion-host/src/shell/windows.rs").split("pub struct WindowSettings").nth(1).unwrap().split('}').next().unwrap().to_string();
     assert!(!settings.to_lowercase().contains("max"), "bos.windows.max stays unset: no cap");
 }
 
@@ -227,7 +303,7 @@ fn every_shell_only_command_is_granted_to_main() {
     let src = read("src/commands.rs");
     for chunk in src.split("#[tauri::command]").skip(1) {
         let name = chunk.split("fn ").nth(1).unwrap().split('(').next().unwrap();
-        if chunk.contains("authorize_shell(") {
+        if with_shell_body(name, chunk).contains("authorize_shell(") {
             assert!(main.contains(&perm(name)), "{name} is a shell command but capabilities/main.json does not grant {}", perm(name));
         }
     }
@@ -296,6 +372,83 @@ fn every_os_window_is_built_by_the_one_builder() {
     }
 }
 
+/// FAR-LOCK-1: while the session is locked no window but the sign-in comes into view: the one builder asks the cover, and so does
+/// every place that shows a window that is there.
+#[test]
+fn every_place_that_shows_a_window_asks_the_cover() {
+    assert!(read("src/os_window.rs").contains("cover::want(label) { b.visible(false)"), "a window made while locked is made hidden");
+    let mut shows = 0;
+    for f in ["front", "host", "commands", "native_tauri", "terminal_win", "instance", "boot", "main"] {
+        let src = read(&format!("src/{f}.rs")).replace("\r\n", "\n");
+        for body in src.split("\nfn ").flat_map(|s| s.split("\npub")).flat_map(|s| s.split("\n    fn ")) {
+            // A dialog's own `show()` is not a window's.
+            if !body.lines().any(|l| l.contains(".show()") && !l.contains("rfd::") && !l.trim_start().starts_with("//")) {
+                continue;
+            }
+            shows += 1;
+            let name = body.lines().next().unwrap_or_default();
+            // The sign-in itself, and a command that is refused while locked (`authorize_shell`).
+            let may = name.contains("open_login_window") || (name.contains("os_open_app_window") && body.contains("authorize_shell("));
+            assert!(may || body.contains("cover::"), "src/{f}.rs '{name}' shows a window without asking cover::want");
+        }
+    }
+    assert!(shows >= 6, "the places are still found: {shows}");
+}
+
+/// LOCK-PERSON-1: a window speaks for the person it was made for. A command here learns who calls from `present` (or `shell_call`),
+/// which reads the person from the window's label and refuses one who is away, never from who is signed in now; and what concerns one
+/// person is told to their windows only (`ShellApi::emit_user`), never to every window.
+#[test]
+fn every_command_asks_whose_window_calls_and_a_persons_event_goes_to_their_windows() {
+    let src = read("src/commands.rs");
+    for chunk in src.split("#[tauri::command]").skip(1) {
+        let body = chunk.split("\n}").next().unwrap();
+        let name = body.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        assert!(name == "os_login_done" || body.contains("shell_call(&window") || body.contains(&format!("present(&window, \"{name}\")")), "{name} does not ask whose window calls");
+        assert!(!body.contains("host.principal()") && !body.contains("host.user_paths()"), "{name} acts as whoever is signed in, not as its window's person");
+    }
+    for f in ["src/commands.rs", "src/host.rs", "src/terminal_win.rs", "src/native_tauri.rs"] {
+        for e in ["APP_OPEN", "APP_WAKE", "APP_WINDOW_CLOSED", "FRAME_LOGIN_URL", "FRAME_LOGIN_CLOSED", "FRAME_NOTIFY_CLICK", "KEYSTORE_REQUEST", "OS_NOTICE"] {
+            assert!(!read(f).contains(&format!(".emit(crate::events::{e},")) && !read(f).contains(&format!(".emit(events::{e},")), "{f} tells every person's windows {e}");
+        }
+    }
+    let main: serde_json::Value = serde_json::from_str(&read("capabilities/main.json")).unwrap();
+    assert_eq!(main["windows"], serde_json::json!(["main", "main:*"]), "each person's desktop window has the desktop's rights, no other window");
+}
+
+/// SIGNIN-COVER-1: the sign-in window is made out of view, its handle is marked, and only then it is shown; showing goes by what Windows
+/// says, not by the window layer's own flag. The tray and a second start bring it up before they touch the desktop window.
+#[test]
+fn the_sign_in_is_marked_before_it_is_in_view() {
+    let part = |f: &str, from: &str, to: &str| {
+        let src = read(&format!("src/{f}.rs")).replace("\r\n", "\n");
+        let i = src.find(from).unwrap_or_else(|| panic!("src/{f}.rs has '{from}'"));
+        src[i..].split(to).next().unwrap().to_string()
+    };
+    let open = part("commands", "pub fn open_login_window", "\n}\n");
+    let at = |what: &str| open.find(what).unwrap_or_else(|| panic!("open_login_window has '{what}'"));
+    let build = at(".build()");
+    assert!(at(".visible(false)") < build, "made out of view");
+    let mark = open.rfind("cover::mark_sign_in(").expect("marked");
+    let show = open.rfind("cover::show_for_certain(").expect("shown for certain");
+    assert!(build < mark && mark < show, "marked after it is made and before it is shown");
+    for f in ["pub fn bring_main_to_front<", "pub fn bring_main_to_front_then<"] {
+        let b = part("front", f, "\n}\n");
+        assert!(b.find("front_sign_in_if_locked()").expect(f) < b.find("ensure_main(").unwrap(), "{f}: the sign-in does not wait for the desktop window");
+    }
+}
+
+/// REVIEW-NEXT-1 A7, A8: the cover never waits for another program's window, and one sign-in window is made at a time.
+#[test]
+fn the_cover_waits_for_no_other_program_and_makes_one_sign_in() {
+    let cover = read("src/cover.rs").replace("\r\n", "\n");
+    let strays = &cover[cover.find("    mod strays {").expect("mod strays")..];
+    assert!(strays.contains("ShowWindowAsync(") && !strays.contains("ShowWindow("), "ShowWindow waits for the window's own program; one that hangs would hold the unlock");
+    let commands = read("src/commands.rs").replace("\r\n", "\n");
+    let open = commands[commands.find("pub fn open_login_window").unwrap()..].split("\n}\n").next().unwrap();
+    assert!(open.find("cover::one_sign_in(").expect("one at a time") < open.find("get_webview_window(").unwrap(), "asked before it looks whether there is one");
+}
+
 #[test]
 fn the_android_shell_window_is_built_by_the_one_builder_too() {
     // WINDOW-MODEL-2: the phone's one window (`main`) used to call WebviewWindowBuilder::new itself, outside the guard above.
@@ -333,10 +486,13 @@ fn every_frame_call_of_a_native_window_is_a_shell_frame_call_and_granted_to_win_
     let calls: Vec<&str> = list.split('"').filter(|s| s.starts_with("os_frame_")).collect();
     assert!(calls.contains(&"os_frame_fs") && calls.contains(&"os_frame_store"), "the list names the file and store calls");
     let cmds = read("src/commands.rs");
+    let shell_cmds = read("../battalion-host/src/shell/cmds.rs");
     for c in &calls {
         assert!(shell.contains(*c), "{c} is not a call the shell makes in os.ts (a native window must reuse the same API)");
         assert!(native.contains(&perm(c)), "a native window calls {c} but capabilities/native.json does not grant {}", perm(c));
-        assert!(cmds.contains(&format!("authorize_frame(window.label(), \"{c}\", &id)")), "{c} must accept a native window of its own app (access::authorize_frame)");
+        // WEB-1: a frame call moved into the shell table checks the same rule there, the label from its `ShellCtx`.
+        let in_shell = shell_cmds.contains(&format!("authorize_frame(&ctx.label, \"{c}\", &id)"));
+        assert!(cmds.contains(&format!("authorize_frame(&me.label, \"{c}\", &id)")) || in_shell, "{c} must accept a native window of its own app (access::authorize_frame)");
     }
 }
 
@@ -347,11 +503,13 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
     // an app window, and only the native windows' host page (an app's pop-out) gets os_frame_armory beside main.
     let src = read("src/commands.rs");
     let body = src.split("pub async fn os_frame_armory(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    // WEB-1B: os_frame_armory and os_armory_repair are shell table bodies now; their checks are read there.
+    let body = &with_shell_body("os_frame_armory", body);
     let gate = body.find("authorize_frame(").expect("checks the calling window");
     let holds = body.find("holds_privileged(").expect("checks the permission and the key");
     let run = body.find("armory_call(").expect("then runs the call");
     assert!(gate < holds && holds < run && body.contains("armory_calls::require("), "window, then holder, then the call");
-    let repair = src.split("pub async fn os_armory_repair(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    let repair = &with_shell_body("os_armory_repair", src.split("pub async fn os_armory_repair(").nth(1).unwrap().split("#[tauri::command]").next().unwrap());
     assert!(repair.contains("authorize_shell("), "Repair is for the shell only");
     let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
     for c in ["os-frame-armory", "os-armory-repair"] {
@@ -362,16 +520,131 @@ fn the_armory_calls_need_armory_manage_and_repair_is_shell_only() {
 }
 
 #[test]
-fn the_services_calls_need_services_manage() {
-    // CM-A7: the Services app's page reaches the embedded engine only through os_frame_services, which checks the calling window,
-    // then that the frame's app holds services.manage (installed signed by the OS key), before anything runs. Not for app windows.
+fn a_terminal_window_gets_its_own_session_calls_and_nothing_wider() {
+    // BOS-TERM-1: a `term-<id>` window (bundled terminal.html) reaches its own session only (the id is the label's) and drives its
+    // own window bar; it is granted no os_* command of the shell or an app. Opening one from Settings is main's.
+    let term = granted("capabilities/terminal.json");
+    assert!(read("capabilities/terminal.json").contains("\"term-*\""));
+    let page = read("ui/src/terminal.tsx");
+    let calls = invoked(&page);
+    assert!(calls.contains("os_term_attach"), "the scan finds the terminal page's calls");
+    for c in &calls {
+        assert!(term.contains(&perm(c)), "the terminal page calls {c} but capabilities/terminal.json does not grant {}", perm(c));
+    }
+    for p in &term {
+        assert!(p.starts_with("allow-os-term-") || p.starts_with("core:window:") || p.starts_with("core:event:"), "terminal windows are granted {p}");
+    }
     let src = read("src/commands.rs");
-    let body = src.split("pub async fn os_frame_services(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
-    let gate = body.find("authorize_frame(").expect("checks the calling window");
-    let holds = body.find("holds_privileged(").expect("checks the permission and the key");
-    let run = body.find("services_call(").expect("then runs the call");
-    assert!(gate < holds && holds < run && body.contains("services_calls::require(") && body.contains("PERM_SERVICES_MANAGE"), "window, then holder, then the call");
-    let (app, main, native) = (read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json"));
-    assert!(main.contains("allow-os-frame-services\"") && native.contains("allow-os-frame-services\""));
-    assert!(!app.contains("os-frame-services"), "not for app windows");
+    for name in ["os_term_attach", "os_term_write", "os_term_resize"] {
+        let body = src.split(&format!("pub async fn {name}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        assert!(body.contains("authorize_terminal("), "{name} is a terminal window's own call");
+        let sig = body.split(')').next().unwrap();
+        assert!(!sig.contains("id:"), "{name} takes no session id: the window's label names it");
+    }
+    for cap in ["capabilities/app.json", "capabilities/main.json", "capabilities/native.json"] {
+        assert!(!read(cap).contains("allow-os-term-"), "{cap} grants a terminal window's call");
+    }
+    assert!(read("capabilities/main.json").contains("\"allow-os-terminal-open\""));
+}
+
+#[test]
+fn the_os_carries_no_app_engine() {
+    // SVC-APP-1 (it replaces CM-A7's `os_frame_services` gate test): the OS core is abstract. The Services app and its engine are
+    // an app's own (its process part, in its own repository); the OS links no Services or Docker crate and serves no Services or
+    // phone-relay call. An app that needs native code ships it as its process part (docs/app-abi.md).
+    // SVC-APP-2: the generic tools stay in core (owner rule #1): the keystore and the SSH transport are OS capabilities any app may
+    // ask for (`keystore.*`, `ssh.*`), and the OS keystore's own sheet is the shell's (`os_keystore_*`, main only). They name no app.
+    let cargo = read("Cargo.toml");
+    for dep in ["battalion-services", "battalion-docker", "bos-cloud-manager", "bos-backup", "services-engine"] {
+        assert!(!cargo.contains(dep), "the OS links {dep}");
+    }
+    let ws = read("../../Cargo.toml");
+    for gone in ["services", "docker", "cloud-manager"] {
+        assert!(!ws.lines().filter(|l| l.contains("crates/")).any(|l| l.contains(gone)), "the workspace builds a {gone} crate again");
+    }
+    let (src, build, main) = (read("src/commands.rs"), read("build.rs"), read("src/main.rs"));
+    let caps = [read("capabilities/app.json"), read("capabilities/main.json"), read("capabilities/native.json")].concat();
+    for gone in ["os_frame_services", "os_services_", "os_pc_services"] {
+        assert!(!src.contains(gone) && !build.contains(gone) && !main.contains(gone), "{gone} is back in the OS");
+        assert!(!caps.contains(&gone.replace('_', "-")), "{gone} is granted to a window");
+    }
+    for c in ["os-keystore-status", "os-keystore-create", "os-keystore-unlock", "os-keystore-lock", "os-keystore-settings"] {
+        assert!(read("capabilities/main.json").contains(&format!("allow-{c}\"")), "the shell is granted {c}");
+        assert!(!read("capabilities/app.json").contains(c) && !read("capabilities/native.json").contains(c), "{c} is never an app window's: the passphrase is the OS's");
+    }
+    // The generic tools name no app, engine or catalog.
+    let generic = [
+        "../battalion-keystore/src/lib.rs",
+        "../battalion-keystore/src/vault.rs",
+        "../battalion-keystore/src/latch.rs",
+        "../battalion-ssh/src/lib.rs",
+        "../battalion-ssh/src/client.rs",
+        "../battalion-ssh/src/pool.rs",
+        "../battalion-ssh/src/known_hosts.rs",
+        "../battalion-ssh/src/signer.rs",
+        "../battalion-host/src/keyvault.rs",
+        "../battalion-host/src/caps.rs",
+        "src/ssh_caps.rs",
+        "src/session_lock.rs",
+    ];
+    for f in generic {
+        let t = read(f).to_ascii_lowercase();
+        for word in ["services", "docker", "catalog", "droplet", "cloud manager"] {
+            assert!(!t.contains(word), "{f} names '{word}': a core tool must not know an app");
+        }
+    }
+}
+
+#[test]
+fn an_app_notice_shows_inside_the_os_never_as_a_host_toast() {
+    // OS-NOTIFY-1 ("It is an OS"): os_notify on the desktop is drawn by the shell (os://os-notice to the main window only);
+    // the host never opens a Windows toast for an app. A click comes back as os_notice_click, the shell's only.
+    let src = read("src/commands.rs");
+    let notify = src.split("pub async fn os_frame_notify(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    // WEB-1B: os_frame_notify is a shell table body now: it tells the main window through the shell's event (forwarded as the
+    // same `emit_to("main", ..)` by the desktop's listener, shell_events.rs).
+    let notify = &with_shell_body("os_frame_notify", notify);
+    assert!(!notify.contains("toast::"), "os_frame_notify must not open a host OS toast");
+    assert!(notify.contains("emit_user_to(ctx.principal.uid.as_str(), \"main\", super::events::OS_NOTICE"), "os_frame_notify must tell the caller's own shell (main) only");
+    let click = src.split("pub async fn os_notice_click(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+    assert!(click.contains("authorize_shell("), "os_notice_click is the shell's only");
+    assert!(click.contains("FRAME_NOTIFY_CLICK") && click.contains("APP_OPEN"), "a click opens the app and tells its frame");
+    let main = read("capabilities/main.json");
+    let app = read("capabilities/app.json");
+    let native = read("capabilities/native.json");
+    assert!(main.contains("\"allow-os-notice-click\""));
+    assert!(!app.contains("os-notice-click") && !native.contains("os-notice-click"), "an app window cannot fake a notice click");
+}
+
+#[test]
+fn no_host_toast_api_anywhere() {
+    // OS-NOTIFY-2: the OS's own "recovered" notice is an in-OS one too, so no host code (any crate's sources or manifest) may
+    // name a host toast API, through WinRT, a Tauri notification crate, another crate or the tray icon's balloon.
+    const BANNED: &[&str] = &["ToastNotification", "UI_Notifications", "toast::", "tauri-plugin-notification", "tauri_plugin_notification", "notify-rust", "notify_rust", "winrt-notification", "winrt_notification", "tauri-winrt", "NIF_INFO"];
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if p.is_dir() {
+                if !["target", "node_modules", "gen", "tests", "ui", "dist"].contains(&name.as_str()) {
+                    walk(&p, out);
+                }
+            } else if name.ends_with(".rs") || name == "Cargo.toml" {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."), &mut files);
+    assert!(files.iter().any(|f| f.ends_with("src/main.rs")), "the walk found no sources");
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for api in BANNED {
+            assert!(!text.contains(api), "{} names '{api}': notices show inside BattalionOS, never as a host OS toast", f.display());
+        }
+    }
+    let src = read("src/commands.rs");
+    let take = with_shell_body("os_take_os_notices", src.split("pub async fn os_take_os_notices(").nth(1).unwrap().split("#[tauri::command]").next().unwrap());
+    assert!(take.contains("authorize_shell("), "os_take_os_notices is the shell's only");
+    assert!(read("capabilities/main.json").contains("\"allow-os-take-os-notices\""));
+    assert!(!read("capabilities/app.json").contains("os-take-os-notices") && !read("capabilities/native.json").contains("os-take-os-notices"));
 }

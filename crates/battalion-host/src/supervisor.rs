@@ -22,7 +22,7 @@
 //! Numbers live in `os.json` under `"supervisor"` ([`Settings`]); every one has a default.
 
 use crate::lock::{Lock, LockError};
-use crate::paths::{BadAppId, Paths};
+use crate::paths::{BadAppId, Paths, UserId};
 use crate::process::{self, ProcId, Worker, WorkerSpec};
 use crate::state::{AppState, Current};
 use crate::store;
@@ -107,7 +107,7 @@ impl std::fmt::Display for SupError {
             SupError::WrongState(s) => write!(f, "{s}"),
             SupError::Busy => write!(f, "the app is busy with another action"),
             SupError::Foreign { pid } => write!(f, "process {pid} is using this app's run files and was not started by the OS; not touched"),
-            SupError::NoProcessPart => write!(f, "the app has no process part for this platform"),
+            SupError::NoProcessPart => write!(f, "{}", not_available(&platform_key())),
             SupError::NotReady(m) => write!(f, "the app did not become ready: {m}"),
             SupError::Io(m) => write!(f, "{m}"),
         }
@@ -194,8 +194,11 @@ struct Live {
 
 #[derive(Default)]
 struct Entry {
-    /// One start/stop/restart at a time per app. Other apps are not affected.
+    /// One start/stop/restart at a time per app. Other apps are not affected. Taken with [`Entry::begin`] only.
     op: Mutex<()>,
+    /// RUNNING-TRUTH-1: odd while a start, stop or recover is under way; every one moves it by two. [`Supervisor::status`] reads it
+    /// before and after, so it never takes the moment between two steps of one for "nothing runs".
+    op_seq: AtomicU64,
     live: Mutex<Option<Live>>,
     /// Bumped by every start and stop; a monitor thread of an older value ends itself.
     gen: AtomicU64,
@@ -207,6 +210,30 @@ struct Entry {
     last_error: Mutex<Option<String>>,
 }
 
+/// The app's `op` lock, held: see [`Entry::begin`].
+struct Op<'a> {
+    e: &'a Entry,
+    _lock: std::sync::MutexGuard<'a, ()>,
+}
+impl Drop for Op<'_> {
+    fn drop(&mut self) {
+        self.e.op_seq.fetch_add(1, Ordering::SeqCst); // before the lock is released
+    }
+}
+
+impl Entry {
+    /// Wait for the app's turn and begin one start, stop or recover.
+    fn begin(&self) -> Op<'_> {
+        let lock = self.op.lock().unwrap();
+        self.op_seq.fetch_add(1, Ordering::SeqCst);
+        Op { e: self, _lock: lock }
+    }
+    /// The worker this run holds, while its process lives.
+    fn alive(&self) -> Option<Live> {
+        self.live.lock().unwrap().clone().filter(|l| process::is_alive(&l.rec.id))
+    }
+}
+
 struct Inner {
     paths: Paths,
     settings: Settings,
@@ -215,6 +242,8 @@ struct Inner {
     apps: Mutex<HashMap<String, Arc<Entry>>>,
     /// BOS-P0-1: apps safe mode turned off for this run: `start` refuses them (the next normal start forgets the list).
     held: Mutex<std::collections::HashSet<String>>,
+    /// SVC-APP-2: the OS capabilities url handed to each app started after it is set (`crate::caps`).
+    os_url: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -222,10 +251,16 @@ pub struct Supervisor {
     inner: Arc<Inner>,
 }
 
+/// WEB-9: what an app with no process part for this host says. On a server (Linux) it is "not available on this server".
+pub fn not_available(platform: &str) -> String {
+    let place = if platform.starts_with("linux-") { "this server" } else { "this platform" };
+    format!("not available on {place}: the app has no process part for {platform}")
+}
+
 pub fn platform_key() -> String {
     // AND-1: an Android OS runs pages only (no native app content), so every Android device (the x86_64
     // emulator too) takes the feed's one `android-aarch64` package.
-    if cfg!(target_os = "android") {
+    if cfg!(bos_mobile) {
         return "android-aarch64".into();
     }
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
@@ -243,7 +278,17 @@ impl Supervisor {
     }
     /// `worker_exe` is the program that answers to the worker argument (the OS itself).
     pub fn with_worker_exe(paths: Paths, settings: Settings, worker_exe: PathBuf) -> Supervisor {
-        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()) }) }
+        Supervisor { inner: Arc::new(Inner { paths, settings, worker_exe, apps: Mutex::new(HashMap::new()), held: Mutex::new(Default::default()), os_url: Mutex::new(None) }) }
+    }
+
+    /// SRV-WORKER-1: the page origin this supervisor names for app `id` (`BATTALION_UI_ORIGIN` of its process part): a dev app's
+    /// own dev server, else its kept page port. None when it has none. The gateway's process-part proxy presents it as `Origin`.
+    pub fn page_origin(&self, id: &str) -> Option<String> {
+        let paths = &self.inner.paths;
+        match crate::dev::load(paths, id).and_then(|d| d.dev_url) {
+            Some(u) => crate::dev::dev_url_origin(&u).ok(),
+            None => crate::uiport::origin_for(paths, id).ok(),
+        }
     }
 
     /// BOS-P0-1: safe mode turns app `id` off for this run: every later `start` of it is refused with a plain reason.
@@ -256,13 +301,36 @@ impl Supervisor {
     pub fn settings(&self) -> &Settings {
         &self.inner.settings
     }
+    /// SVC-APP-2: the OS capabilities server's url (`crate::caps::CapsServer::url`): every app started from now on gets it as
+    /// `osUrl` / `BATTALION_OS_URL`.
+    pub fn set_os_url(&self, url: Option<String>) {
+        *self.inner.os_url.lock().unwrap_or_else(|p| p.into_inner()) = url;
+    }
 
     fn entry(&self, id: &str) -> Arc<Entry> {
         self.inner.apps.lock().unwrap().entry(id.to_string()).or_default().clone()
     }
     fn run_dir(&self, id: &str) -> Result<PathBuf, SupError> {
         self.inner.paths.app_dir(id)?; // validates the id
-        Ok(self.inner.paths.root().join("run").join(id))
+        Ok(self.inner.paths.run_dir(id))
+    }
+    /// UR-4: app `id`'s `current.json` as this supervisor's user sees it, and the file its run transitions go to. The owner:
+    /// `apps/<id>/current.json`, unchanged. Another user: the install record (version, key) from `current.json` with that
+    /// user's own run state (`users/<uid>/run/<id>/state.json`, `stopped` until they first start it), so the owner's state and
+    /// theirs never mix. While the install engine holds the app (downloading, updating, removing ...) its state shows through
+    /// and a start is refused.
+    fn load_current(&self, id: &str) -> Result<Option<(Current, PathBuf)>, SupError> {
+        let paths = &self.inner.paths;
+        let sys_path = paths.current_json(id)?;
+        let Some(mut cur) = Current::load(&sys_path).map_err(io_err)? else { return Ok(None) };
+        let own = paths.run_state_json(id)?;
+        if own == sys_path {
+            return Ok(Some((cur, sys_path)));
+        }
+        if matches!(cur.state, AppState::Stopped | AppState::Starting | AppState::Running | AppState::Stopping | AppState::Failed(_)) {
+            cur.state = Current::load(&own).map_err(io_err)?.map(|c| c.state).unwrap_or(AppState::Stopped);
+        }
+        Ok(Some((cur, own)))
     }
 
     // ---- public API -------------------------------------------------------------------------
@@ -273,9 +341,16 @@ impl Supervisor {
             return Err(SupError::WrongState(format!("app '{id}' was turned off by safe mode for this run (BattalionOS did not start twice in a row); it starts again after the next normal start")));
         }
         let e = self.entry(id);
-        let _op = e.op.lock().unwrap();
-        e.restarts.store(0, Ordering::SeqCst);
-        self.start_locked(id, &e)?;
+        let up = |e: &Entry| e.page.load(Ordering::SeqCst) || e.alive().is_some();
+        let was_up = up(&e);
+        let op = e.begin();
+        // RUNNING-TRUTH-1: somebody else (the apps that come back at the OS's start, another window) started it while this call
+        // waited its turn: it runs, which is what was asked.
+        if was_up || !up(&e) {
+            e.restarts.store(0, Ordering::SeqCst);
+            self.start_locked(id, &e)?;
+        }
+        drop(op);
         self.status(id)
     }
 
@@ -284,8 +359,9 @@ impl Supervisor {
     pub fn stop(&self, id: &str) -> Result<AppStatus, SupError> {
         let e = self.entry(id);
         e.gen.fetch_add(1, Ordering::SeqCst); // the monitor ends; no restart races the stop
-        let _op = e.op.lock().unwrap();
+        let op = e.begin();
         self.stop_locked(id, &e)?;
+        drop(op);
         self.status(id)
     }
 
@@ -298,15 +374,24 @@ impl Supervisor {
         e.paused.store(false, Ordering::SeqCst);
     }
 
+    /// What app `id` is doing now.
+    ///
+    /// RUNNING-TRUTH-1: `current.json` is what the last transition wrote, not proof that anything runs: an OS that was killed (or
+    /// a container that was stopped) leaves `running` there. So an app recorded as up with no live process behind it, and no
+    /// start or stop under way, is `stopped`, and whoever opens it starts it.
     pub fn status(&self, id: &str) -> Result<AppStatus, SupError> {
-        let cur_path = self.inner.paths.current_json(id)?;
-        let state = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?.state;
         let e = self.entry(id);
-        let live = e.live.lock().unwrap().clone();
+        let seq = e.op_seq.load(Ordering::SeqCst);
+        let state = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?.0.state;
+        let (live, page) = (e.alive(), e.page.load(Ordering::SeqCst));
+        let settled = seq % 2 == 0 && e.op_seq.load(Ordering::SeqCst) == seq;
+        let up = matches!(state, AppState::Starting | AppState::Running | AppState::Stopping);
+        // A worker of an older run that still lives (not settled by `recover` yet) is a live process: the record stands.
+        let gone = up && settled && live.is_none() && !page && !matches!(Leftover::read(&self.run_dir(id)?), Leftover::Ours(_));
         let last_error = e.last_error.lock().unwrap().clone();
         Ok(AppStatus {
             id: id.into(),
-            state: state.name().into(),
+            state: if gone { AppState::Stopped.name() } else { state.name() }.into(),
             pid: live.as_ref().map(|l| l.rec.id.pid),
             url: live.as_ref().map(|l| l.rec.url.clone()),
             paused: e.paused.load(Ordering::SeqCst),
@@ -335,30 +420,46 @@ impl Supervisor {
         serde_json::from_str(&text).map(Some).map_err(|e| SupError::NotReady(format!("prepare answer is not valid: {e}")))
     }
 
+    /// SITE-3: one `POST <path>` of a paired computer's call to app `id`'s process part, with the app's per-start secret as bearer
+    /// (as [`Supervisor::prepare`]). A stopped app is started first. Answers the status code and the body; waits at most
+    /// `timeout_ms` for the answer.
+    pub fn peer_call(&self, id: &str, path: &str, body: &str, timeout_ms: u64) -> Result<(u16, String), SupError> {
+        if self.entry(id).alive().is_none() {
+            self.start(id)?;
+        }
+        let live = self.entry(id).live.lock().unwrap().clone().ok_or_else(|| SupError::WrongState(format!("app '{id}' is not running")))?;
+        let token = std::fs::read_to_string(self.run_dir(id)?.join("token")).map_err(io_err)?;
+        process::http_body("POST", &live.rec.url, path, Some(token.trim()), Some(body), Duration::from_millis(timeout_ms)).map_err(|e| SupError::NotReady(e.to_string()))
+    }
+
     /// When the OS starts: settle what an older run left behind. A worker or process recorded in
     /// `proc.json` that still runs is stopped by its recorded pid and start time (never by name),
     /// and an app whose state says up with nothing behind it is set to stopped. Apps are not
     /// adopted: an app belongs to the OS run that started it.
     pub fn recover_all(&self) -> Vec<(String, Result<bool, SupError>)> {
-        let mut out = Vec::new();
-        let Ok(rd) = std::fs::read_dir(self.inner.paths.apps()) else { return out };
-        let mut ids: Vec<String> = rd.flatten().filter(|d| d.path().is_dir()).map(|d| d.file_name().to_string_lossy().to_string()).collect();
+        self.app_ids().into_iter().map(|id| (id.clone(), self.recover(&id))).collect()
+    }
+
+    /// APPS-COME-BACK-1: the apps the last run recorded as up and this one does not run: that run ended without stopping them
+    /// (a stop records `stopping`, then `stopped`). Asked before [`Supervisor::recover_all`] settles their state.
+    pub fn left_up(&self) -> Vec<String> {
+        let up = |id: &String| self.load_current(id).ok().flatten().is_some_and(|(c, _)| matches!(c.state, AppState::Starting | AppState::Running));
+        self.app_ids().into_iter().filter(|id| up(id) && self.entry(id).live.lock().unwrap().is_none()).collect()
+    }
+
+    /// The ids of the app folders, sorted.
+    fn app_ids(&self) -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir(self.inner.paths.apps()) else { return Vec::new() };
+        let mut ids: Vec<String> = rd.flatten().filter(|d| d.path().is_dir()).map(|d| d.file_name().to_string_lossy().to_string()).filter(|id| battalion_app_api::manifest::valid_id(id)).collect();
         ids.sort();
-        for id in ids {
-            if battalion_app_api::manifest::valid_id(&id) {
-                let r = self.recover(&id);
-                out.push((id, r));
-            }
-        }
-        out
+        ids
     }
 
     /// `Ok(true)` = a leftover was stopped or a state was settled.
     pub fn recover(&self, id: &str) -> Result<bool, SupError> {
         let e = self.entry(id);
-        let _op = e.op.lock().unwrap();
-        let cur_path = self.inner.paths.current_json(id)?;
-        let Some(mut cur) = Current::load(&cur_path).map_err(io_err)? else { return Ok(false) };
+        let _op = e.begin();
+        let Some((mut cur, cur_path)) = self.load_current(id)? else { return Ok(false) };
         if e.live.lock().unwrap().is_some() || e.page.load(Ordering::SeqCst) {
             return Ok(false); // ours, this run
         }
@@ -406,8 +507,11 @@ impl Supervisor {
     fn start_locked(&self, id: &str, e: &Arc<Entry>) -> Result<(), SupError> {
         let paths = &self.inner.paths;
         let st = &self.inner.settings;
-        let cur_path = paths.current_json(id)?;
-        let mut cur = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
+        // Its process ended and the monitor has not looked yet: settle that first, so this start is not refused as "running".
+        if e.live.lock().unwrap().is_some() && e.alive().is_none() {
+            self.bury(id, e, "the process ended");
+        }
+        let (mut cur, cur_path) = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
         if e.live.lock().unwrap().is_some() || e.page.load(Ordering::SeqCst) {
             return Err(SupError::WrongState(format!("app '{id}' is already running")));
         }
@@ -473,7 +577,7 @@ impl Supervisor {
             None => None,
         };
         let library = crate::dev::library_to_load(paths, id, &vdir.join(&spec.library)).map_err(SupError::Io)?;
-        let token = process::random_token();
+        let token = process::random_token().map_err(io_err)?;
         store::write_atomic(&run.join("token"), token.as_bytes()).map_err(io_err)?;
         let log = paths.logs().join(format!("{id}.log"));
         cur.transition(&cur_path, AppState::Starting).map_err(io_err)?;
@@ -498,6 +602,14 @@ impl Supervisor {
         if let Some(o) = &ui_origin {
             envs.push((env::UI_ORIGIN.into(), o.clone()));
         }
+        let os_url = self.inner.os_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(u) = &os_url {
+            envs.push((env::OS_URL.into(), u.clone()));
+        }
+        // OS-BIN-1: the BattalionOS Path in front of its PATH (read now, so a Settings change applies to the next start).
+        crate::tools::apply_to_env(paths, &mut envs);
+        // OS-ENV-1: BOS_APP_DATA (its state folder), XDG_* under it, and the installed apps' exports.
+        crate::appenv::apply(paths, &state_dir, &mut envs);
         let context = battalion_app_api::abi::Context {
             contract: CONTRACT,
             abi: battalion_app_api::abi::ABI_VERSION,
@@ -509,6 +621,7 @@ impl Supervisor {
             token_file: run.join("token").display().to_string(),
             args: spec.args.clone(),
             ui_origin: ui_origin.clone(),
+            os_url,
         };
         let spawn = process::spawn_worker(&WorkerSpec {
             exe: self.inner.worker_exe.clone(),
@@ -587,8 +700,7 @@ impl Supervisor {
     // ---- stop -------------------------------------------------------------------------------
 
     fn stop_locked(&self, id: &str, e: &Arc<Entry>) -> Result<(), SupError> {
-        let cur_path = self.inner.paths.current_json(id)?;
-        let mut cur = Current::load(&cur_path).map_err(io_err)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
+        let (mut cur, cur_path) = self.load_current(id)?.ok_or_else(|| SupError::NotInstalled(id.into()))?;
         let run = self.run_dir(id)?;
         if e.page.swap(false, Ordering::SeqCst) {
             // A page-only app: nothing to end but its state.
@@ -711,26 +823,35 @@ impl Supervisor {
 
     fn on_failure(&self, id: &str, e: &Arc<Entry>, gen: u64, reason: String) {
         {
-            let _op = e.op.lock().unwrap();
+            let _op = e.begin();
             if e.gen.load(Ordering::SeqCst) != gen || e.paused.load(Ordering::SeqCst) {
                 return; // stopped, replaced or paused while we waited for the lock
             }
-            let Some(live) = e.live.lock().unwrap().take() else { return };
-            // Ours (our worker, our job): end it. Another app is never in reach.
-            live.worker.kill();
-            process::wait_gone(&live.rec.id, Settings::ms(self.inner.settings.kill_wait_ms));
-            live.worker.try_exit();
-            if let (Ok(run), Ok(cp)) = (self.run_dir(id), self.inner.paths.current_json(id)) {
-                self.cleanup(&run);
-                if let Ok(Some(mut cur)) = Current::load(&cp) {
-                    self.mark_dead(&mut cur, &cp, &reason);
-                }
+            if !self.bury(id, e, &reason) {
+                return;
             }
-            *e.last_error.lock().unwrap() = Some(reason);
         }
         if self.inner.settings.auto_restart {
             self.restart_loop(id, e, gen);
         }
+    }
+
+    /// The worker of this run failed or is gone: end what is left of it and record why. `false` = there was none. The caller
+    /// holds the app's `op`.
+    fn bury(&self, id: &str, e: &Entry, reason: &str) -> bool {
+        let Some(live) = e.live.lock().unwrap().take() else { return false };
+        // Ours (our worker, our job): end it. Another app is never in reach.
+        live.worker.kill();
+        process::wait_gone(&live.rec.id, Settings::ms(self.inner.settings.kill_wait_ms));
+        live.worker.try_exit();
+        if let Ok(run) = self.run_dir(id) {
+            self.cleanup(&run);
+            if let Ok(Some((mut cur, cp))) = self.load_current(id) {
+                self.mark_dead(&mut cur, &cp, reason);
+            }
+        }
+        *e.last_error.lock().unwrap() = Some(reason.to_string());
+        true
     }
 
     /// Wait (backoff), start again; a start that fails counts and is retried, up to `max_restarts`.
@@ -741,10 +862,8 @@ impl Supervisor {
             if n >= st.max_restarts {
                 let msg = format!("{}; gave up after {n} restarts", e.last_error.lock().unwrap().clone().unwrap_or_default());
                 *e.last_error.lock().unwrap() = Some(msg.clone());
-                if let Ok(cp) = self.inner.paths.current_json(id) {
-                    if let Ok(Some(mut cur)) = Current::load(&cp) {
-                        let _ = cur.transition(&cp, AppState::Failed(msg));
-                    }
+                if let Ok(Some((mut cur, cp))) = self.load_current(id) {
+                    let _ = cur.transition(&cp, AppState::Failed(msg));
                 }
                 return;
             }
@@ -753,7 +872,7 @@ impl Supervisor {
             if !self.nap(e, gen, Settings::ms(delay)) {
                 return;
             }
-            let _op = e.op.lock().unwrap();
+            let _op = e.begin();
             if e.gen.load(Ordering::SeqCst) != gen || e.paused.load(Ordering::SeqCst) {
                 return;
             }
@@ -777,6 +896,117 @@ impl Supervisor {
     fn mark_dead(&self, cur: &mut Current, path: &std::path::Path, why: &str) {
         let _ = cur.transition(path, AppState::Failed(why.into()));
         let _ = cur.transition(path, AppState::Stopped);
+    }
+}
+
+/// UR-4: the supervisors of one home, one per user, so apps are keyed `(user, app)`: each person's app process has its own
+/// run folder, token, page port and state, and two people can run the same app at once. The owner's supervisor is the one the
+/// OS always had (unscoped paths, `apps/<id>/current.json`), so a login-off start is unchanged. Another user's supervisor is
+/// made on first use, with the same settings, worker program, capabilities url and safe-mode holds.
+#[derive(Clone)]
+pub struct Supervisors {
+    owner: Supervisor,
+    others: Arc<Mutex<HashMap<UserId, Supervisor>>>,
+}
+
+impl Supervisors {
+    pub fn new(owner: Supervisor) -> Supervisors {
+        Supervisors { owner, others: Arc::new(Mutex::new(HashMap::new())) }
+    }
+    pub fn owner(&self) -> &Supervisor {
+        &self.owner
+    }
+    /// The supervisor of `uid`'s app processes.
+    pub fn for_user(&self, uid: &UserId) -> Supervisor {
+        if uid.is_owner() {
+            return self.owner.clone();
+        }
+        let mut m = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        m.entry(uid.clone())
+            .or_insert_with(|| {
+                let o = &self.owner.inner;
+                let sup = Supervisor::with_worker_exe(o.paths.system().as_user(uid), o.settings.clone(), o.worker_exe.clone());
+                sup.set_os_url(o.os_url.lock().unwrap_or_else(|p| p.into_inner()).clone());
+                *sup.inner.held.lock().unwrap_or_else(|p| p.into_inner()) = o.held.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                sup
+            })
+            .clone()
+    }
+    /// Every user's supervisor gets the url (and every one made later).
+    pub fn set_os_url(&self, url: Option<String>) {
+        self.owner.set_os_url(url.clone());
+        for s in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.set_os_url(url.clone());
+        }
+    }
+    /// Safe mode holds app `id` for every user.
+    pub fn hold(&self, id: &str) {
+        self.owner.hold(id);
+        for s in self.others.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.hold(id);
+        }
+    }
+    /// Stop one user's apps (a switch with `login.stopAppsOnSwitch`, a sign-out). Returns (app, error) of those that failed.
+    pub fn stop_user(&self, uid: &UserId) -> Vec<(String, String)> {
+        if uid.is_owner() {
+            return self.owner.stop_all();
+        }
+        let sup = self.others.lock().unwrap_or_else(|p| p.into_inner()).get(uid).cloned();
+        sup.map(|s| s.stop_all()).unwrap_or_default()
+    }
+    /// BUG reinstall: app `id` is stopped for EVERY user and the call returns only when each of its worker processes is gone
+    /// (`stop` waits: polite end, then the tree kill, then a bounded wait), so a reinstall that follows never meets the old
+    /// worker still holding the app's port. The users are those with a supervisor now plus those with a run folder for the app on
+    /// disk (a worker an earlier OS run left). A user who never had the app is not an error. Returns (user, error) of failures.
+    pub fn stop_app_everywhere(&self, id: &str) -> Vec<(UserId, String)> {
+        let mut users: Vec<UserId> = self.others.lock().unwrap_or_else(|p| p.into_inner()).keys().cloned().collect();
+        if let Ok(rd) = std::fs::read_dir(self.owner.inner.paths.system().users_dir()) {
+            for e in rd.flatten() {
+                let Some(uid) = e.file_name().to_str().and_then(|n| UserId::new(n).ok()) else { continue };
+                if !uid.is_owner() && !users.contains(&uid) && e.path().join("run").join(id).is_dir() {
+                    users.push(uid);
+                }
+            }
+        }
+        let mut failed = Vec::new();
+        for uid in std::iter::once(UserId::owner()).chain(users) {
+            match self.for_user(&uid).stop(id) {
+                Ok(_) | Err(SupError::NotInstalled(_)) => {}
+                Err(e) => failed.push((uid, e.to_string())),
+            }
+        }
+        failed
+    }
+    /// RUNNING-TRUTH-1: when the OS starts, [`Supervisor::recover_all`] for every user but the owner: a worker of theirs that
+    /// outlived the last run is ended (by its recorded pid and start time), so it never blocks their next start of the app. The
+    /// users are those with a run folder on disk.
+    pub fn recover_users(&self) -> Vec<(UserId, String, SupError)> {
+        let Ok(rd) = std::fs::read_dir(self.owner.inner.paths.system().users_dir()) else { return Vec::new() };
+        rd.flatten()
+            .filter(|d| d.path().join("run").is_dir())
+            .filter_map(|d| d.file_name().to_str().and_then(|n| UserId::new(n).ok()))
+            .filter(|uid| !uid.is_owner())
+            .flat_map(|uid| self.for_user(&uid).recover_all().into_iter().filter_map(move |(id, r)| r.err().map(|e| (uid.clone(), id, e))))
+            .collect()
+    }
+    /// WEB-7: every app process of every user that is running now: (user, app, pid, restarts since stable). For the sampler.
+    pub fn running(&self) -> Vec<(UserId, String, u32, u32)> {
+        let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
+        users.push((UserId::owner(), self.owner.clone()));
+        users
+            .into_iter()
+            .flat_map(|(u, s)| {
+                let ids: Vec<String> = s.inner.apps.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(_, e)| e.live.lock().unwrap_or_else(|p| p.into_inner()).is_some()).map(|(k, _)| k.clone()).collect();
+                ids.into_iter().filter_map(move |id| s.status(&id).ok().and_then(|st| st.pid.map(|pid| (u.clone(), id, pid, st.restarts))))
+            })
+            .collect()
+    }
+
+    /// The OS exits: every user's apps stop.
+    pub fn stop_all(&self) -> Vec<(UserId, String, String)> {
+        let mut users: Vec<(UserId, Supervisor)> = self.others.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(u, s)| (u.clone(), s.clone())).collect();
+        users.push((UserId::owner(), self.owner.clone()));
+        users.into_iter().flat_map(|(u, s)| s.stop_all().into_iter().map(move |(a, e)| (u.clone(), a, e))).collect()
     }
 }
 
@@ -824,5 +1054,24 @@ fn probe(rec: &Record, st: &Settings) -> Result<Health, String> {
         Ok(h)
     } else {
         Err(h.detail.unwrap_or_else(|| "app says it is not ok".into()))
+    }
+}
+
+#[cfg(test)]
+mod web9_tests {
+    use super::*;
+
+    #[test]
+    fn a_server_refusal_says_not_available_on_this_server() {
+        assert!(not_available("linux-x86_64").starts_with("not available on this server"));
+        assert!(not_available("windows-x86_64").contains("this platform"));
+    }
+
+    #[test]
+    fn the_demo_app_picks_its_linux_part_and_a_windows_only_app_has_none() {
+        let text = include_str!("../../../fixtures/demo-app/app.json");
+        let m = Manifest::parse(text, "linux-x86_64", CONTRACT).unwrap();
+        assert!(format!("{:?}", m.process_for("linux-x86_64").unwrap().library).contains("libdemo_app.so"));
+        assert!(m.process_for("linux-aarch64").is_none());
     }
 }

@@ -114,6 +114,7 @@ the package depends on neither.
 | `fsStore(os, c, {root?, fsRoot?, readConcurrency?})` | `Collections/<slug>/collection.json` and `Collections/<slug>/records/<id>.json` | `files.read`, `files.write` | Default. **Shared**: every app with the permissions sees the same collection. This is how Notes and Workbench share one. `fsRoot` names a remote file root (FS-REMOTE-2). |
 | `appStore(os, c)` | keys `crud/<slug>/<id>` in the app's own store | none | Private to the app. Small collections only (`store.maxBytes`, 1 MiB in all by default). |
 | `memoryStore(c)` | the page | none | A plain browser, tests. |
+| `starbaseStore({baseUrl, collection, token?, fetch?})` (CRUD-SB-1, optional) | a StarBase CMS collection, over its REST API (`<api>/v1/c/<name>`) | the network; a bearer with `content:write` for writes | Records a site serves from StarBase. Concurrency, paging and errors: [STARBASE.md](STARBASE.md). |
 
 The choices behind this layout:
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 // Bordered card used across panels and tabs (one card look everywhere).
 import type { ReactNode } from "react";

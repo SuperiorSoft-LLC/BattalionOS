@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-users-remove"
+description = "Enables the os_users_remove command without any pre-configured scope."
+commands.allow = ["os_users_remove"]
+
+[[permission]]
+identifier = "deny-os-users-remove"
+description = "Denies the os_users_remove command without any pre-configured scope."
+commands.deny = ["os_users_remove"]

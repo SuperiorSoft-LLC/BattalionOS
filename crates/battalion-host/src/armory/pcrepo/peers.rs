@@ -72,9 +72,15 @@ pub fn allowed(ip: IpAddr, ranges: &[Cidr]) -> bool {
     ranges.iter().any(|r| r.contains(ip))
 }
 
-/// Tailscale's CGNAT range: an address there is ranked after the home network in the pairing endpoints.
-pub fn is_tailscale(ip: IpAddr) -> bool {
+/// PC-TAILNET-1: the shared CGNAT range (100.64.0.0/10), where private overlay networks (Tailscale and the like) put their
+/// addresses: ranked after the home network in the pairing endpoints, and allowed like a private range.
+pub fn is_overlay(ip: IpAddr) -> bool {
     Cidr { net: IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 0)), bits: 10 }.contains(ip)
+}
+
+/// PC-TAILNET-1: an IPv6 unique-local address (fc00::/7; Tailscale's fd7a:115c:a1e0::/48 is one).
+pub fn is_unique_local(ip: IpAddr) -> bool {
+    Cidr { net: IpAddr::V6(std::net::Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), bits: 7 }.contains(ip)
 }
 
 #[cfg(test)]
@@ -92,6 +98,9 @@ mod tests {
 
     #[test]
     fn private_link_local_loopback_and_tailscale_peers_are_allowed() {
+        // PC-TAILNET-1: the owner's overlay address and Tailscale's IPv6 prefix pass the default filter.
+        assert!(allowed(ip(100, 67, 51, 8), &defaults()));
+        assert!(allowed("fd7a:115c:a1e0::8".parse().unwrap(), &defaults()));
         let r = defaults();
         assert_eq!(r.len(), default_allow().len());
         let mapped = IpAddr::V6(std::net::Ipv4Addr::new(192, 168, 1, 5).to_ipv6_mapped());
@@ -115,7 +124,10 @@ mod tests {
         assert!(Cidr::parse("100.64.0.0/33").is_none());
         assert!(Cidr::parse("nonsense").is_none());
         assert!(Cidr::parse("0.0.0.0/0").unwrap().contains("8.8.8.8".parse().unwrap()));
-        assert!(is_tailscale("100.101.102.103".parse().unwrap()));
-        assert!(!is_tailscale(ip(192, 168, 1, 2)));
+        assert!(is_overlay("100.101.102.103".parse().unwrap()));
+        assert!(!is_overlay(ip(192, 168, 1, 2)));
+        assert!(is_unique_local("fd7a:115c:a1e0::8".parse().unwrap()));
+        assert!(!is_unique_local("fe80::1".parse().unwrap()));
+        assert!(!is_unique_local(ip(100, 67, 51, 8)));
     }
 }

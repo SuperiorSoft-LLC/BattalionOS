@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 //! OS-WINDOW-1 window geometry: pure, shared by the OS and the SDKs (no GUI, no I/O).
 //!
 //! `clamp_box`, `drag_box` and `resize_box` are the first app's `popout.ts` functions (same rules, same numbers),
@@ -42,19 +42,44 @@ pub const BAR_PX: f64 = 36.0;
 /// Gap from the right edge for a "dock right" box (x < 0 in surface space).
 pub const DOCK_GAP_PX: f64 = 12.0;
 
-/// Fit `b` into `s` so it stays reachable. `b.x` below the surface's left edge means "dock right".
+/// Where a box an app ASKS for goes: `b.x` below the surface's left edge means "dock right". Never for a box the person moved or a
+/// saved one.
+pub fn dock_box(b: Rect, s: Surface) -> Rect {
+    if b.x < s.x {
+        Rect { x: s.x + s.w - b.w.max(MIN_W).min(s.w) - DOCK_GAP_PX, ..b }
+    } else {
+        b
+    }
+}
+
+/// The box an app asks for, on `s`: [`dock_box`], then [`grip_box`].
 pub fn clamp_box(b: Rect, s: Surface) -> Rect {
+    grip_box(dock_box(b, s), s)
+}
+
+/// Keep a grip of `b` on `s` so it stays reachable: it may hang off the left, right or bottom, never off the top.
+pub fn grip_box(b: Rect, s: Surface) -> Rect {
     let w = b.w.max(MIN_W).min(MIN_W.max(s.w));
     let h = b.h.max(MIN_H).min(MIN_H.max(s.h));
-    let lx = b.x - s.x;
-    let x0 = if lx < 0.0 { s.w - w - DOCK_GAP_PX } else { lx };
-    let x = x0.max(GRAB_PX - w).min(0f64.max(s.w - GRAB_PX));
+    let x = (b.x - s.x).max(GRAB_PX - w).min(0f64.max(s.w - GRAB_PX));
     let y = (b.y - s.y).max(0.0).min(0f64.max(s.h - BAR_PX));
     Rect { x: x + s.x, y: y + s.y, w, h }
 }
 
+/// Fit the whole of `b` into `s`, for a window the OS places (opened, restored, its monitor gone): never under `min` (nor
+/// [`MIN_W`] x [`MIN_H`]) while the surface has the room, never larger than the surface, every edge on it. [`grip_box`] keeps only a
+/// grip on the surface, which is right for a window the person drags.
+pub fn fit_box(b: Rect, s: Surface, min: Option<(f64, f64)>) -> Rect {
+    let (mw, mh) = min.unwrap_or((0.0, 0.0));
+    let w = b.w.max(MIN_W).max(mw).min(s.w);
+    let h = b.h.max(MIN_H).max(mh).min(s.h);
+    let x = (b.x - s.x).max(0.0).min(s.w - w);
+    let y = (b.y - s.y).max(0.0).min(s.h - h);
+    Rect { x: x + s.x, y: y + s.y, w, h }
+}
+
 pub fn drag_box(start: Rect, dx: f64, dy: f64, s: Surface) -> Rect {
-    clamp_box(Rect { x: start.x + dx, y: start.y + dy, ..start }, s)
+    grip_box(Rect { x: start.x + dx, y: start.y + dy, ..start }, s)
 }
 
 /// Resize from an edge or corner (`n s e w` letters). The opposite edge stays put; the size never drops below the minimum.
@@ -154,9 +179,25 @@ mod tests {
     }
 
     #[test]
+    fn fit_keeps_the_whole_window_on_the_surface() {
+        let s = Surface::sized(1200.0, 700.0);
+        assert_eq!(fit_box(r(40.0, 40.0, 1180.0, 820.0), s, None), r(20.0, 0.0, 1180.0, 700.0), "larger than the desk");
+        assert_eq!(fit_box(r(100.0, 80.0, 600.0, 400.0), s, None), r(100.0, 80.0, 600.0, 400.0), "one that fits is not moved");
+        assert_eq!(fit_box(r(0.0, 0.0, 400.0, 300.0), s, Some((560.0, 400.0))), r(0.0, 0.0, 560.0, 400.0), "its minimum");
+        assert_eq!(fit_box(r(0.0, 0.0, 900.0, 800.0), Surface::sized(500.0, 300.0), Some((600.0, 400.0))), r(0.0, 0.0, 500.0, 300.0), "the surface wins over the minimum");
+        // Saved on a second monitor that is gone, and onto a monitor with an origin.
+        assert_eq!(fit_box(r(3000.0, 200.0, 1200.0, 900.0), Surface::sized(1920.0, 1040.0), None), r(720.0, 140.0, 1200.0, 900.0));
+        assert_eq!(fit_box(r(5000.0, 900.0, 400.0, 300.0), Surface { x: 1920.0, y: 0.0, w: 1280.0, h: 720.0 }, None), r(2800.0, 420.0, 400.0, 300.0));
+    }
+
+    #[test]
     fn drag_and_resize() {
         let s = Surface::sized(1000.0, 800.0);
         assert_eq!(drag_box(r(10.0, 10.0, 400.0, 300.0), 50.0, 20.0, s), r(60.0, 30.0, 400.0, 300.0));
+        // Past the left edge it follows the pointer until only its grip is left; it never jumps to the right (WINDOW-FITS-2).
+        assert_eq!(drag_box(r(10.0, 10.0, 400.0, 300.0), -50.0, 0.0, s).x, -40.0);
+        assert_eq!(drag_box(r(10.0, 10.0, 400.0, 300.0), -900.0, 0.0, s).x, GRAB_PX - 400.0);
+        assert_eq!(fit_box(r(-40.0, 10.0, 400.0, 300.0), s, None).x, 0.0, "opened again: whole, at the left");
         assert_eq!(resize_box(r(100.0, 100.0, 400.0, 300.0), "se", 50.0, 50.0, s), r(100.0, 100.0, 450.0, 350.0));
         assert_eq!(resize_box(r(100.0, 100.0, 400.0, 300.0), "nw", 50.0, 20.0, s), r(150.0, 120.0, 350.0, 280.0));
         assert_eq!(resize_box(r(100.0, 100.0, 400.0, 300.0), "w", 300.0, 0.0, s), r(180.0, 100.0, MIN_W, 300.0), "minimum; right edge stays");

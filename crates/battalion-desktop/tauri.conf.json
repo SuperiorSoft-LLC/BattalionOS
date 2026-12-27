@@ -4,14 +4,15 @@
   "version": "0.1.0",
   "identifier": "org.battalionos.desktop",
   "build": {
-    "beforeBuildCommand": "pnpm --dir ui install --frozen-lockfile && pnpm --dir ui build",
+    "beforeBuildCommand": "pnpm --dir ui install --frozen-lockfile && pnpm --dir ui build && pnpm --dir ui build:web",
     "frontendDist": "./ui/dist"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": null
+      "csp": "frame-ancestors 'self'",
+      "dangerousDisableAssetCspModification": true
     }
   },
   "bundle": {

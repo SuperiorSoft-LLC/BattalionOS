@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! APPS-SUBMIT-1: `bos-pack submit`, the command half of [`battalion_host::armory::submit`]: build and check the catalog
+//! APPS-SUBMIT-1: `bos-pack submit`, the command half of [`entry`]: build and check the catalog
 //! entry of a released app, write it, and open the pull request on the catalog repository with `gh` (or print the steps).
+//! CORE-OUT-1: both halves live in the `bos-pack` binary; the OS library (and so the desktop and android builds) carries
+//! neither (`crates/battalion-desktop/tests/dev_tooling_guard.rs`).
 
-use battalion_host::armory::submit::{branch_name, merge_entry, pr_body, pr_plan, prepare, Submission, SubmitOptions, DEFAULT_CATALOG_REPO};
+#[path = "entry.rs"]
+pub mod entry;
+
+use entry::{branch_name, merge_entry, pr_body, pr_plan, prepare, Submission, SubmitOptions, DEFAULT_CATALOG_REPO};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 

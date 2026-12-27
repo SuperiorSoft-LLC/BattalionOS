@@ -1,8 +1,7 @@
 {
   "_comment": "BOS-PREINSTALL-1: the apps every OS release carries preinstalled (bundled\\ beside the exe). fetch-bundled.ps1 takes each from its repo's latest release; with none yet, it builds and signs the pinned commit `ref`. A release without every app here fails.",
   "apps": [
-    { "id": "armory", "repo": "SuperiorSoft-LLC/battalionos-armory", "ref": "6175ffa001af3b568b8bdbc9f11d3687996da877" },
-    { "id": "files", "repo": "SuperiorSoft-LLC/battalionos-files", "ref": "7132055e9518329776493a2f4181dd558899f9bf" },
-    { "id": "services", "path": "apps/services", "_comment": "CM-A7: the Services app lives in this repository, so it is built from the OS's own checkout (same commit as the OS)." }
+    { "id": "armory", "repo": "SuperiorSoft-LLC/battalionos-armory", "ref": "94cab690524cb034c289cf2862b04fd28094bbdb" },
+    { "id": "files", "repo": "SuperiorSoft-LLC/battalionos-files", "ref": "0f07a5b983009f2522fa09388cad1e6fae71ce66", "route": "build", "_why": "its releases are signed with the apps publisher key (STORE-1); the OS bundles a copy built at ref and signed with the OS key" }
   ]
 }

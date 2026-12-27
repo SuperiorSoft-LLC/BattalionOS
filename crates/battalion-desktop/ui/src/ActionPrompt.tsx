@@ -5,23 +5,41 @@
 // app answered (PlanPreview.tsx); Allow waits for it, and a plan the app refuses offers only Decline. The phone sibling is
 // ActionPrompt.phone.tsx; both share the body and the answer logic below.
 import { Bot, TriangleAlert } from "lucide-react";
-import { useState } from "react";
-import { AppDialog, Button, Chip, RefusalBanner } from "../kit";
+import { useEffect, useState } from "react";
+import { Button, Chip, RefusalBanner } from "../kit";
 import { actionLine, actionTitle, allowDestructive, allowLabel, allowOffered, allowReady, argRows, itemCount, planOf, planState } from "./actions";
 import { AppIcon } from "./AppIcon";
 import type { ActionOffer } from "./os";
+import { PromptWindow } from "./PromptWindow";
 import { PlanLoading, PlanPreview } from "./PlanPreview";
 
-export type ActionPromptProps = { offer: ActionOffer; answer: (approve: boolean) => Promise<void>; later: () => void };
+export type ActionPromptProps = { offer: ActionOffer; answer: (approve: boolean, planGaveUp?: string) => Promise<void>; later: () => void };
+
+/** A plan that does not arrive in this long leaves Allow open on the exact arguments (the app's page is closed, locked or stuck). */
+export const PLAN_WAIT_MS = 20_000;
+export const planGaveUpText = (app: string) => `${app} did not answer the plan in ${PLAN_WAIT_MS / 1000} seconds (is its window open and unlocked?)`;
+
+/** True once the plan of `offer` has been asked for PLAN_WAIT_MS with no answer. */
+export function usePlanStalled(offer: ActionOffer): boolean {
+  const loading = planState(offer) === "loading";
+  const [stalled, setStalled] = useState(false);
+  useEffect(() => {
+    setStalled(false);
+    if (!loading) return;
+    const t = setTimeout(() => setStalled(true), PLAN_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [offer.rid, loading]);
+  return loading && stalled;
+}
 
 /** The click on Allow / Decline: busy while the OS answers, and the error when it refuses. */
-export function useActionAnswer(answer: (approve: boolean) => Promise<void>) {
+export function useActionAnswer(answer: (approve: boolean, planGaveUp?: string) => Promise<void>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const click = (approve: boolean) => {
+  const click = (approve: boolean, planGaveUp?: string) => {
     setBusy(true);
     setError(null);
-    answer(approve).then(
+    answer(approve, planGaveUp).then(
       () => setBusy(false),
       (e) => {
         setBusy(false);
@@ -57,6 +75,7 @@ export function ArgList({ args }: { args: unknown }) {
 
 /** What the person decides on: the app, the agent, then the plan (when the app answers one) or the arguments. */
 export function ActionPromptBody({ offer, error, clearError }: { offer: ActionOffer; error: string | null; clearError: () => void }) {
+  const stalled = usePlanStalled(offer);
   const n = itemCount(offer.args);
   const state = planState(offer);
   const plan = planOf(offer.preview);
@@ -77,7 +96,13 @@ export function ActionPromptBody({ offer, error, clearError }: { offer: ActionOf
       <p className="flex items-center gap-2">
         <Bot className="size-4 shrink-0" /> {actionLine(offer)}
       </p>
-      {state === "loading" && <PlanLoading app={offer.name} />}
+      {state === "loading" && !stalled && <PlanLoading app={offer.name} />}
+      {state === "loading" && stalled && (
+        <div role="status" className="flex gap-2 rounded-lg border border-warn/50 bg-warn/10 p-3 text-warn [&_svg]:mt-0.5 [&_svg]:size-4 [&_svg]:shrink-0" data-plan-stalled>
+          <TriangleAlert />
+          <span>{planGaveUpText(offer.name)}. Allow still works: it runs exactly the arguments below.</span>
+        </div>
+      )}
       {state === "failed" && (
         <div role="status" className="flex gap-2 rounded-lg border border-warn/50 bg-warn/10 p-3 text-warn [&_svg]:mt-0.5 [&_svg]:size-4 [&_svg]:shrink-0" data-plan-failed>
           <TriangleAlert />
@@ -105,16 +130,17 @@ export function ActionPromptBody({ offer, error, clearError }: { offer: ActionOf
 }
 
 /** Decline, and Allow when it is offered: not for a refused plan; disabled while the plan is coming; red when data is lost. */
-export function ActionButtons({ offer, busy, click, className }: { offer: ActionOffer; busy: boolean; click: (approve: boolean) => void; className?: string }) {
-  const loading = planState(offer) === "loading";
+export function ActionButtons({ offer, busy, click, className }: { offer: ActionOffer; busy: boolean; click: (approve: boolean, planGaveUp?: string) => void; className?: string }) {
+  const stalled = usePlanStalled(offer);
+  const loading = planState(offer) === "loading" && !stalled;
   return (
     <div className={className ?? "flex gap-2"}>
       <Button variant="ghost" disabled={busy} onClick={() => click(false)} data-action-decline>
         Decline
       </Button>
       {allowOffered(offer) && (
-        <Button variant={allowDestructive(offer) ? "destructive" : "default"} disabled={busy || !allowReady(offer)} onClick={() => click(true)} data-action-allow>
-          {loading ? "Waiting for the plan…" : allowLabel(offer)}
+        <Button variant={allowDestructive(offer) ? "destructive" : "default"} disabled={busy || (!allowReady(offer) && !stalled)} onClick={() => click(true, stalled ? planGaveUpText(offer.name) : undefined)} data-action-allow>
+          {loading ? "Waiting for the plan…" : stalled ? "Allow without the plan" : allowLabel(offer)}
         </Button>
       )}
     </div>
@@ -124,15 +150,13 @@ export function ActionButtons({ offer, busy, click, className }: { offer: Action
 export function ActionPrompt({ offer, answer, later }: ActionPromptProps) {
   const { busy, error, click, clearError } = useActionAnswer(answer);
   return (
-    <AppDialog
-      open
-      // Closing the dialog is not an answer: it is hidden for now and the request stays waiting.
-      onOpenChange={(open) => !open && !busy && later()}
+    <PromptWindow
+      id={offer.rid}
       title={actionTitle(offer)}
       description="An agent asks an app to change something"
       footer={<ActionButtons offer={offer} busy={busy} click={click} />}
     >
       <ActionPromptBody offer={offer} error={error} clearError={clearError} />
-    </AppDialog>
+    </PromptWindow>
   );
 }

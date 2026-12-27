@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 
 /** How long ago [at] (epoch ms) was, in one short unit: "now", "5m", "3h", "2d"; "" without a time. */

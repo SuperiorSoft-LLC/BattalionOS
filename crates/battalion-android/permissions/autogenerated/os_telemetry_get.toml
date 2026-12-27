@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-telemetry-get"
+description = "Enables the os_telemetry_get command without any pre-configured scope."
+commands.allow = ["os_telemetry_get"]
+
+[[permission]]
+identifier = "deny-os-telemetry-get"
+description = "Denies the os_telemetry_get command without any pre-configured scope."
+commands.deny = ["os_telemetry_get"]

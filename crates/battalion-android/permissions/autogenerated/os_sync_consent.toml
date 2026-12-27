@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-sync-consent"
+description = "Enables the os_sync_consent command without any pre-configured scope."
+commands.allow = ["os_sync_consent"]
+
+[[permission]]
+identifier = "deny-os-sync-consent"
+description = "Denies the os_sync_consent command without any pre-configured scope."
+commands.deny = ["os_sync_consent"]

@@ -43,6 +43,16 @@ pub enum Confirm {
     Unsigned { id: String, version: String, signing: Signing },
     /// The app is installed from a catalog; the local one would replace it.
     ReplacesCatalog { id: String, installed: String },
+    /// KEY-MISMATCH-UPDATE-1: a switch to another source replaces the app's publisher key with the one of this fingerprint.
+    ReplacesPublisher { id: String, source: String, fingerprint: String },
+    /// APP-COMPAT-1: the first update from a local repo whose key is not the app's: trust that repo (this fingerprint) as a
+    /// developer source, once. Later builds from it apply like any update. `keeps`: the privileged permissions the app keeps.
+    TrustsSource { id: String, source: String, fingerprint: String, keeps: Vec<String> },
+    /// TRUST-1: the app is not signed by BattalionOS's own key (another repo or key, or none): accept it from that source. `source`
+    /// is empty when the caller fills it in ([`ArmoryError::from_source`]); `fingerprint` is the key's, or
+    /// [`super::trust::UNSIGNED`]. `powers`: the privileged permissions it asks for, named in plain words in the prompt; accepting
+    /// grants exactly these to that app under that key.
+    DifferentSource { id: String, source: String, fingerprint: String, powers: Vec<String> },
 }
 
 impl std::fmt::Display for Confirm {
@@ -51,6 +61,17 @@ impl std::fmt::Display for Confirm {
             Confirm::Unsigned { id, version, signing: Signing::OwnKey } => write!(f, "unsigned local app: '{id}' {version} is signed with a key this OS does not know; install it only if you built it"),
             Confirm::Unsigned { id, version, .. } => write!(f, "unsigned local app: '{id}' {version} has no signature; install it only if you built it"),
             Confirm::ReplacesCatalog { id, installed } => write!(f, "'{id}' {installed} is installed from the catalog; installing the local one replaces it"),
+            Confirm::ReplacesPublisher { id, source, fingerprint } => write!(f, "'{id}' from {source} is signed by another publisher (key {fingerprint}); switching replaces the installed app's publisher, confirm that fingerprint"),
+            Confirm::TrustsSource { id, source, fingerprint, keeps } if keeps.is_empty() => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once), then its builds update like any update"),
+            Confirm::TrustsSource { id, source, fingerprint, keeps } => write!(f, "'{id}' from {source} is a local build signed by key {fingerprint}; trust {source} as a developer source on this device (asked once). The app keeps its {} permission", keeps.join(", ")),
+            Confirm::DifferentSource { id, source, fingerprint, powers } => {
+                let key = if fingerprint == super::trust::UNSIGNED { "unsigned".to_string() } else { format!("key {fingerprint}") };
+                let from = if source.is_empty() { key } else { format!("{source}, {key}") };
+                match super::trust::powers_text(powers) {
+                    Some(wants) => write!(f, "'{id}' comes from a different source ({from}) and wants to {wants}. Accept?"),
+                    None => write!(f, "'{id}' comes from a different source ({from}). Accept it?"),
+                }
+            }
         }
     }
 }
@@ -197,7 +218,7 @@ impl Armory {
             Ok(c) => c,
             Err(e) => {
                 let _ = remove_tree(&dir);
-                return Err(e);
+                return Err(e.from_source(&path.display().to_string()));
             }
         };
         let r = self.place_local(path, &checked.dir, &checked.manifest, checked.key, opts);
@@ -215,7 +236,9 @@ impl Armory {
         // A signature that is there must hold, whatever the key.
         let key = match (&picked.signature, &picked.key) {
             (Some(sig), Some(key)) => {
-                self.verify_signature(&picked.package, sig, key)?;
+                // PQ-SIG-1: a folder package carries the minisign signature only; a key with a pinned post-quantum key
+                // refuses it as a downgrade.
+                self.verify_signature(&picked.package, &sig::PackageSigs { signature: sig, ..Default::default() }, key)?;
                 // A whole .pub file holds a comment line; the key is its base64 line (what catalogs and pins carry).
                 let line = localrepo::device_key_line(key).unwrap_or_else(|| key.trim().to_string());
                 Some(line)
@@ -225,13 +248,23 @@ impl Armory {
             }
             _ => None,
         };
-        self.unpack(&picked.package, dir)?;
+        self.check_unpacked(&picked.package, key, dir)
+    }
+
+    /// The rest of [`Armory::check_picked`], for a package whose signature was checked (`key`: the key it verified with): unpack
+    /// into `dir`, the manifest, the privileged gate.
+    pub(super) fn check_unpacked(&self, package: &Path, key: Option<String>, dir: &Path) -> Result<Checked> {
+        let size = std::fs::metadata(package)?.len();
+        if size > self.settings.max_package_bytes {
+            return Err(ArmoryError::TooLarge { what: "package", limit: self.settings.max_package_bytes });
+        }
+        self.unpack(package, dir)?;
         let text = std::fs::read_to_string(dir.join("app.json")).map_err(|e| ArmoryError::Manifest(format!("app.json: {e}")))?;
         let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| ArmoryError::Manifest(e.to_string()))?;
         let (id, version) = (v.get("id").and_then(|x| x.as_str()).unwrap_or(""), v.get("version").and_then(|x| x.as_str()).unwrap_or(""));
         self.paths.app_dir(id)?;
         let manifest = self.check_manifest(dir, id, version)?;
-        self.check_privileged(&manifest, key.as_deref())?;
+        self.check_privileged(&manifest, key.as_deref(), &[])?;
         if self.settings.pages_only {
             package::pages_only_check(dir, &manifest)?;
         }
@@ -282,7 +315,7 @@ impl Armory {
         let (j, tx): (Journal, u64) = self.begin_tx(id, "install", &m.version)?;
         let r = (|| -> Result<()> {
             let cur_path = self.paths.current_json(id)?;
-            let mut cur = Current { version: m.version.clone(), previous: None, state: AppState::Absent, public_key: key };
+            let mut cur = Current { version: m.version.clone(), previous: None, state: AppState::Absent, public_key: key, owner: None };
             // Downloaded and verified already (the picked file was checked before this): same states as a catalog install.
             cur.transition(&cur_path, AppState::Downloading)?;
             cur.transition(&cur_path, AppState::Verifying)?;

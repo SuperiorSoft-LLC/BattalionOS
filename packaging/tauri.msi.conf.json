@@ -5,6 +5,7 @@
     "targets": ["msi"],
     "publisher": "SuperiorSoft LLC",
     "icon": ["icons/icon.ico"],
+    "resources": { "ui/dist-web/": "web/" },
     "windows": {
       "wix": {
         "template": "../../packaging/windows/main.wxs",

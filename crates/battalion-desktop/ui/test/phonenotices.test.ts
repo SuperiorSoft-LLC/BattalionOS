@@ -10,6 +10,7 @@ describe("a tapped notice's route", () => {
   it("opens Armory > Your PC on an app, or the app it came from", () => {
     expect(parseRoute("pc:notes")).toEqual({ kind: "pc", app: "notes" });
     expect(parseRoute("pc")).toEqual({ kind: "pc", app: null });
+    expect(parseRoute("sync")).toEqual({ kind: "sync" });
     expect(parseRoute("app:agent-hub")).toEqual({ kind: "app", id: "agent-hub", route: null });
     expect(parseRoute("app:agent-hub#/tickets/1")).toEqual({ kind: "app", id: "agent-hub", route: "/tickets/1" });
   });

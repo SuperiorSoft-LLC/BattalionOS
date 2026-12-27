@@ -109,13 +109,21 @@ pub struct PersonalOffer {
     /// REMOTE-APPROVE-1: an update: the installed version's permissions (the phone is shown only the difference).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_permissions: Option<Vec<String>>,
+    /// OS-ENV-1: the variables the app exports to every terminal and process (`exports.env`: name -> path in its data folder).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env_exports: std::collections::BTreeMap<String, String>,
+    /// COLL-SYNC-2: the titles of the collections the app declares ("Uses: <title>").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
 }
 
 impl PersonalOffer {
     /// REMOTE-APPROVE-1: what a paired phone's approval sheet shows for this prompt.
     pub fn approval_request(&self, now: u64) -> super::pcrepo::approvals::ApprovalRequest {
         let before = if self.kind == "update" { Some(self.previous_permissions.clone().unwrap_or_default()) } else { None };
-        super::pcrepo::approvals::ApprovalRequest::of(&self.rid, &self.id, &self.name, &self.agent, &self.version, self.from.as_deref(), &self.permissions, before.as_deref(), &self.sha256, now)
+        let mut req = super::pcrepo::approvals::ApprovalRequest::of(&self.rid, &self.id, &self.name, &self.agent, &self.version, self.from.as_deref(), &self.permissions, before.as_deref(), &self.sha256, now);
+        req.uses = self.uses.clone(); // COLL-SYNC-2: the phone's sheet says it too
+        req
     }
 }
 
@@ -143,6 +151,23 @@ pub enum InboxEvent {
     ActionOffer(super::actions::ActionOffer),
     /// CAL-AGENT-1: an action may run (a read, or an approved write): open the app and hand it the call.
     ActionRun(super::actions::ActionOffer),
+    /// KEYS-UI-1: a release job asks for a signature: show it on the Signing keys page.
+    SignOffer(super::signreq::SignOffer),
+}
+
+impl InboxEvent {
+    /// OS-APPROVE-REMOTE-1: the ONE place that says which inbox events ask the person for an approval. The host offers what
+    /// this returns to the paired phones (the same queue, signing, expiry and audit for every kind). The match names every
+    /// variant on purpose: a new event kind does not compile until its author decides whether it is an approval.
+    pub fn approval_request(&self, now: u64) -> Option<super::pcrepo::approvals::ApprovalRequest> {
+        match self {
+            InboxEvent::Offer(o) => Some(o.approval_request(now)),
+            InboxEvent::ActionOffer(o) => Some(o.approval_request(now)),
+            // KEYS-UI-1: Allow needs the keystore passphrase, which a phone's answer cannot carry and which never leaves the PC.
+            InboxEvent::SignOffer(_) => None,
+            InboxEvent::Answered(_) | InboxEvent::Open { .. } | InboxEvent::ActionAsked(_) | InboxEvent::ActionRun(_) => None,
+        }
+    }
 }
 
 pub fn valid_rid(rid: &str) -> bool {
@@ -166,7 +191,7 @@ pub fn next_version(manifest: &str, taken: &[String]) -> Option<String> {
 
 /// REF-WR-2: the app-request inbox under the OS root (shared with `bos-app`, which writes into it).
 pub fn inbox_dir(paths: &Paths) -> PathBuf {
-    paths.root().join("inbox")
+    paths.inbox_dir()
 }
 
 /// REF-WR-2: where the answer to request `rid` is written.
@@ -210,6 +235,39 @@ impl Armory {
         r
     }
 
+    /// OS-INBOX-1: once the home is per-person (`users/<uid>/`), the OS reads `users/<uid>/inbox/`, but an agent's tool (and any
+    /// older writer) still writes `<home>/inbox/<rid>.json` and waits for `<home>/inbox/<rid>.result.json`: nobody read those
+    /// requests. Each read hands a fresh request over to the person's inbox (once) and copies the answer back beside it.
+    fn bridge_legacy_inbox(&self) {
+        let (legacy, user) = (self.paths.root().join("inbox"), self.inbox_dir());
+        if legacy == user || self.settings.legacy_inbox_max_age_ms == 0 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(&legacy) else { return };
+        let max_age = std::time::Duration::from_millis(self.settings.legacy_inbox_max_age_ms);
+        for e in rd.flatten() {
+            let p = e.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+            let Some(rid) = name.strip_suffix(".json").filter(|r| !r.ends_with(".result") && valid_rid(r)).map(str::to_string) else { continue };
+            if !p.is_file() {
+                continue;
+            }
+            let (mine, answer) = (user.join(&name), user.join(format!("{rid}.result.json")));
+            if !mine.exists() && !answer.exists() {
+                let fresh = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a <= max_age);
+                if fresh && std::fs::create_dir_all(&user).is_ok() {
+                    let _ = std::fs::copy(&p, &mine);
+                }
+            }
+            if let Ok(res) = std::fs::read(&answer) {
+                let back = legacy.join(format!("{rid}.result.json"));
+                if std::fs::read(&back).ok().as_deref() != Some(res.as_slice()) {
+                    let _ = store::write_atomic(&back, &res);
+                }
+            }
+        }
+    }
+
     /// The requests with no answer yet (oldest first). A file that is not a request is answered `refused`.
     fn unanswered(&self) -> Vec<std::result::Result<InboxRequest, (String, String)>> {
         let mut files: Vec<(std::time::SystemTime, String, PathBuf)> = std::fs::read_dir(self.inbox_dir())
@@ -245,9 +303,24 @@ impl Armory {
         out
     }
 
+    /// ENGINE-ACTIONS-1: the app action requests only (what a host with no window answers by itself): each is handed back as
+    /// [`InboxEvent::ActionAsked`]; every other request stays unanswered for a host that shows the person its prompt.
+    pub fn process_action_inbox(&self) -> Vec<InboxEvent> {
+        let mut out = Vec::new();
+        for req in self.unanswered() {
+            if let Ok(r) = req {
+                if r.op == super::actions::ACTION_OP {
+                    out.push(InboxEvent::ActionAsked(r));
+                }
+            }
+        }
+        out
+    }
+
     /// Read every unanswered request once: stage personal apps for the prompt, run dev ops (developer builds only),
     /// refuse the rest. The OS calls this on a timer (`armory.inboxPollMs`).
     pub fn process_inbox(&self) -> Vec<InboxEvent> {
+        self.bridge_legacy_inbox();
         let mut out = Vec::new();
         for req in self.unanswered() {
             let req = match req {
@@ -266,6 +339,13 @@ impl Armory {
                         out.push(InboxEvent::Answered(self.answer(&rid, state, req.id.as_deref(), None, None, e.to_string())));
                     }
                 }
+                continue;
+            }
+            if req.op == super::signreq::SIGN_OP {
+                out.push(match self.sign_offer(&req) {
+                    Ok(o) => InboxEvent::SignOffer(o),
+                    Err(e) => InboxEvent::Answered(self.answer(&rid, "refused", None, None, None, e.to_string())),
+                });
                 continue;
             }
             if req.op == super::actions::ACTION_OP {
@@ -446,6 +526,8 @@ impl Armory {
             icon,
             sha256: sha,
             previous_permissions,
+            env_exports: m.exports.env.clone(),
+            uses: m.collections.values().map(|c| c.title.clone()).collect(),
         };
         store::write_json(&staged.join("offer.json"), &offer)?;
         let what = if offer.kind == "update" { "update" } else { "install" };
@@ -518,8 +600,21 @@ impl Armory {
             plats.extend(super::pack::DEFAULT_PLATFORMS.iter().map(|p| p.to_string()).filter(|p| *p != plat));
         }
         let entry_of_plat = serde_json::json!({"url": file_url(&dest), "signature": sig, "sha256": offer.sha256, "size": data.len() as u64});
+        // BOS-CATALOG-TOOLS-1: what each platform's entry says before an install (a manifest this OS cannot read says nothing).
+        let manifest_text = manifest.to_string();
+        let platforms: serde_json::Map<String, serde_json::Value> = plats
+            .iter()
+            .map(|p| {
+                let mut e = entry_of_plat.clone();
+                if let Ok(m) = battalion_app_api::Manifest::parse(&manifest_text, p, battalion_app_api::CONTRACT) {
+                    e["toolOnly"] = m.tool_only(p).into();
+                    e["cli"] = serde_json::json!(m.feed_tools(p));
+                }
+                (p.clone(), e)
+            })
+            .collect();
         let feed = serde_json::json!({"version": offer.version, "contract": cmax, "stateSchema": schema, "notes": format!("made by {}", offer.agent),
-            "platforms": plats.iter().map(|p| (p.clone(), entry_of_plat.clone())).collect::<serde_json::Map<String, serde_json::Value>>()});
+            "platforms": platforms});
         store::write_atomic(&feed_path, (serde_json::to_string_pretty(&feed).unwrap() + "\n").as_bytes())?;
         let cat_path = repo.dir.join("catalog.json");
         let mut catalog: serde_json::Value = std::fs::read_to_string(&cat_path).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(|c: &serde_json::Value| c.get("schema").and_then(|s| s.as_u64()) == Some(2)).unwrap_or(serde_json::json!({"schema": 2, "apps": []}));

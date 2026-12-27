@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-peer-update"
+description = "Enables the os_peer_update command without any pre-configured scope."
+commands.allow = ["os_peer_update"]
+
+[[permission]]
+identifier = "deny-os-peer-update"
+description = "Denies the os_peer_update command without any pre-configured scope."
+commands.deny = ["os_peer_update"]

@@ -64,6 +64,8 @@ struct File {
 /// `<dir>/notices.json`, kept in memory and written on every change.
 pub struct Queue {
     path: PathBuf,
+    /// MOD-BASE-1: false once the `pcqueue.` slot keeps the state (`Slot::persist`); the old file is then only read, never written.
+    write_file: bool,
     next: u64,
     devices: BTreeMap<String, Vec<Notice>>,
 }
@@ -77,10 +79,20 @@ impl Queue {
     pub fn load(dir: &Path) -> Queue {
         let path = dir.join(NOTICES_FILE);
         let f: File = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Queue { path, next: f.next, devices: f.devices }
+        Queue { path, write_file: true, next: f.next, devices: f.devices }
+    }
+
+    /// MOD-BASE-1: stop writing `notices.json`; the slot's state file holds the queue from now on. What `load` read from the
+    /// old file is the one-time import (a state file already saved by the slot replaces it at `Slot::persist`).
+    pub fn without_file(mut self) -> Queue {
+        self.write_file = false;
+        self
     }
 
     fn save(&self) -> io::Result<()> {
+        if !self.write_file {
+            return Ok(());
+        }
         if let Some(d) = self.path.parent() {
             std::fs::create_dir_all(d)?;
         }
@@ -141,6 +153,19 @@ impl Queue {
         Ok(n)
     }
 
+    /// The whole queue as JSON bytes (the state a new version of the queue module takes over).
+    pub fn export(&self) -> Vec<u8> {
+        serde_json::to_vec(&File { schema: 1, next: self.next, devices: self.devices.clone() }).unwrap_or_default()
+    }
+
+    /// Replaces the queue with exported bytes (and saves).
+    pub fn import(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let f: File = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        self.next = f.next;
+        self.devices = f.devices;
+        self.save().map_err(|e| e.to_string())
+    }
+
     /// Notices waiting for any device.
     pub fn queued(&self) -> usize {
         self.devices.values().map(Vec::len).sum()
@@ -182,7 +207,13 @@ pub fn save_seen(dir: &Path, seen: &Seen) -> io::Result<()> {
 
 /// The served catalog now: each listed app's name and its channels' versions (a feed that cannot be read has no version).
 pub fn snapshot(repo_dir: &Path, key: &str, max_catalog: u64, max_feed: u64) -> io::Result<Seen> {
-    let view = super::repo::catalog(Some(repo_dir), Some(key), max_catalog)?;
+    let repo = super::repo::Served { prefix: String::new(), name: String::new(), dir: repo_dir.to_path_buf(), linked: false };
+    snapshot_of(&[repo], Some(key), max_catalog, max_feed)
+}
+
+/// DEV-INSTALL-1: the same over every served repo (the shared one, and the PC's other local repos when they are shared).
+pub fn snapshot_of(repos: &[super::repo::Served], key: Option<&str>, max_catalog: u64, max_feed: u64) -> io::Result<Seen> {
+    let view = super::repo::catalog_of(repos, key, max_catalog)?;
     let v: serde_json::Value = serde_json::from_slice(&view.body).unwrap_or_default();
     let mut out = Seen::new();
     for e in v.get("apps").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
@@ -190,8 +221,11 @@ pub fn snapshot(repo_dir: &Path, key: &str, max_catalog: u64, max_feed: u64) -> 
         let name = e.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
         let mut versions = BTreeMap::new();
         for (chan, url) in e.get("channels").and_then(|c| c.as_object()).cloned().unwrap_or_default() {
-            let Some(file) = url.as_str().and_then(|u| u.rsplit('/').next()) else { continue };
-            let ver = super::repo::feed(repo_dir, id, file, max_feed)
+            let Some(url) = url.as_str() else { continue };
+            // The repo whose prefix the channel url carries (the longest; the shared repo's prefix is empty).
+            let Some(repo) = repos.iter().filter(|r| url.starts_with(&r.prefix)).max_by_key(|r| r.prefix.len()) else { continue };
+            let Some(file) = url.rsplit('/').next() else { continue };
+            let ver = super::repo::feed(&repo.dir, id, file, max_feed)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                 .and_then(|f| f.get("version").and_then(|v| v.as_str()).map(str::to_string));

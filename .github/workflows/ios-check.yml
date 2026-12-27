@@ -1,0 +1,93 @@
+# UNIFY-8: BattalionOS iOS build (Tauri 2 mobile). docs/unify.md section 4 and 5. Bundle id org.battalionos.os (the same as Android).
+# Always: cargo check for the iOS device target, then an UNSIGNED simulator build (no Apple account), kept as a workflow artifact for
+# testers. Only when ALL the Apple secrets below exist: also a device build (--export-method app-store-connect). It is never uploaded
+# to TestFlight from here. Secret NAMES (a missing one skips the device build, never fails the run):
+#   APPLE_DEVELOPMENT_TEAM, IOS_CERTIFICATE (p12, base64), IOS_CERTIFICATE_PASSWORD, IOS_MOBILE_PROVISION (base64)
+# No feed entry: iOS has no self-update (App Store / TestFlight only). The "needs testers and an iOS developer" text stays in
+# docs/unify.md 4.6; the owner decides whether to post it.
+name: ios-check
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'version, e.g. 0.2.0 (stamped into tauri.conf.json)'
+        required: true
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: ios-check-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ inputs.version }}
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+      IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version and find the mobile crate
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]] || { echo "::error::version '$VERSION' is not <major>.<minor>.<patch>[-dev.<N>]"; exit 1; }
+          # UNIFY-2/3 name it battalion-android today; a later rename to battalion-mobile is picked up with no edit here.
+          for c in battalion-mobile battalion-android; do [ -d "crates/$c" ] && { echo "MOBILE_CRATE=$c" >> "$GITHUB_ENV"; echo "mobile crate: $c"; break; }; done
+          grep -q '"identifier": "org.battalionos.os"' crates/battalion-android/tauri.conf.json 2>/dev/null || grep -rq '"identifier": "org.battalionos.os"' crates/battalion-mobile/tauri.conf.json
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Tauri CLI and CocoaPods
+        run: |
+          cargo install tauri-cli --version '^2' --locked
+          command -v pod >/dev/null || brew install cocoapods
+      - name: cargo check for iOS (device and simulator)
+        run: |
+          cargo check -p "$MOBILE_CRATE" --target aarch64-apple-ios
+          cargo check -p "$MOBILE_CRATE" --target aarch64-apple-ios-sim
+      - name: Generate the Xcode project when the repo has none (cargo tauri ios init)
+        working-directory: crates/${{ env.MOBILE_CRATE }}
+        run: |
+          set -euo pipefail
+          jq --arg v "$VERSION" '.version = $v' tauri.conf.json > "$RUNNER_TEMP/tauri.conf.json" && mv "$RUNNER_TEMP/tauri.conf.json" tauri.conf.json
+          if [ -d gen/apple ]; then echo "gen/apple is committed"; else cargo tauri ios init --ci; fi
+      - name: Simulator build (unsigned, no Apple account)
+        working-directory: crates/${{ env.MOBILE_CRATE }}
+        run: |
+          set -euo pipefail
+          cargo tauri ios build --target aarch64-sim --ci
+      - name: Device build (only with the Apple secrets)
+        working-directory: crates/${{ env.MOBILE_CRATE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_DEVELOPMENT_TEAM" ] || [ -z "$IOS_CERTIFICATE" ] || [ -z "$IOS_CERTIFICATE_PASSWORD" ] || [ -z "$IOS_MOBILE_PROVISION" ]; then
+            echo "::notice::Apple signing secrets are not all set: no device build (the simulator build above is the artifact)"; exit 0
+          fi
+          cargo tauri ios build --export-method app-store-connect --ci
+      - name: Collect the files
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ios"; mkdir -p "$out"
+          c="crates/$MOBILE_CRATE"
+          app="$(find "$c/gen/apple" -type d -name '*.app' -path '*iphonesimulator*' 2>/dev/null | head -n1 || true)"
+          if [ -n "$app" ]; then (cd "$(dirname "$app")" && zip -qry "$out/BattalionOS_${VERSION}_ios-simulator.app.zip" "$(basename "$app")"); fi
+          find "$c/gen/apple" -name '*.ipa' -exec cp {} "$out/BattalionOS_${VERSION}.ipa" \; 2>/dev/null || true
+          ls -l "$out"; test -n "$(ls -A "$out")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os-platform-ios
+          path: ${{ runner.temp }}/ios
+          if-no-files-found: error
+          retention-days: 14

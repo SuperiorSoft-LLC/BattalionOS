@@ -42,7 +42,7 @@ bos-pack ../my-app --out ../my-app-out --key C:\keys\my-app.key --base-url https
 ```
 
 It writes the same files as the template's `package.mjs` ([section 4 there](make-your-own-app.md#4-package-and-sign)):
-`<id>-<version>-windows-x86_64.bosapp` and `...-android-aarch64.bosapp` (with a `.minisig` each), `feed.json`,
+`<id>-<version>-windows-x86_64.bosapp`, `...-android-aarch64.bosapp` and `...-linux-x86_64.bosapp` (with a `.minisig` each), `feed.json`,
 `catalog-entry.json` and `public.key`. Before it writes anything it checks `app.json` with the OS's own manifest check for
 each platform, that `ui.entry` is in the folder, every file name with the unpack rules, and (for `android-*`) that the
 folder holds no native code.
@@ -52,7 +52,7 @@ folder holds no native code.
 | `--out <dir>` | `out` | Left out of the package when it is inside the app folder |
 | `--key <file>` | none | A minisign secret key without a password (`--new-key`, or `minisign -G -W`). Without it, a **throwaway** key signs: fine for a local test, never to publish. A key with a password is refused |
 | `--base-url <url>` | `file:` urls of `--out` | Where the files will be served; it goes into `feed.json` and `catalog-entry.json` |
-| `--platforms <a,b>` | `windows-x86_64,android-aarch64` | One package per platform (the same page) |
+| `--platforms <a,b>` | `windows-x86_64,android-aarch64,linux-x86_64` | One package per platform (the same page) |
 | `--channel <name>` | `stable` | The channel name in `catalog-entry.json` |
 
 Exit 0 = packed, 1 = refused (the reason on one line), 64 = bad use. Keep the key: every update must be signed with the key

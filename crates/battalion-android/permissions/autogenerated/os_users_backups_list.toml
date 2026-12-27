@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-users-backups-list"
+description = "Enables the os_users_backups_list command without any pre-configured scope."
+commands.allow = ["os_users_backups_list"]
+
+[[permission]]
+identifier = "deny-os-users-backups-list"
+description = "Denies the os_users_backups_list command without any pre-configured scope."
+commands.deny = ["os_users_backups_list"]

@@ -100,9 +100,10 @@ impl MockPc {
         let cert_der = ck.cert.der().clone();
         let cert_pin = sha256_hex(cert_der.as_ref());
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.key_pair.serialize_der().into());
-        let mut provider = rustls::crypto::ring::default_provider();
+        // PQ-TLS-1: the host's own provider (aws-lc-rs with the hybrid group under `pq-tls`, ring without).
+        let mut provider = (*battalion_host::tls::provider()).clone();
         if chacha_only {
-            provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256];
+            provider.cipher_suites.retain(|s| s.suite() == rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
         }
         let provider = Arc::new(provider);
         let cfg = rustls::ServerConfig::builder_with_provider(provider)

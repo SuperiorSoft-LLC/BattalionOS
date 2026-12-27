@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-auto-update-set"
+description = "Enables the os_auto_update_set command without any pre-configured scope."
+commands.allow = ["os_auto_update_set"]
+
+[[permission]]
+identifier = "deny-os-auto-update-set"
+description = "Denies the os_auto_update_set command without any pre-configured scope."
+commands.deny = ["os_auto_update_set"]

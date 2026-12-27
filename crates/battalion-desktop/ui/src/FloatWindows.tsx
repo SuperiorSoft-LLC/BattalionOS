@@ -7,17 +7,19 @@
 import { ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ChromeButton, WindowFrame, type WindowEdge } from "../kit/blocks/window-frame";
-import { clampBox, dragBox, resizeBox, snapBox, snapZoneAt, type Box } from "../kit/lib/geometry";
+import { dragBox, fitBox, resizeBox, snapBox, snapZoneAt, type Box } from "../kit/lib/geometry";
 import { winTokens } from "../kit/lib/win-tokens";
-import { themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
-import { answerFloat, floatBox, floatShown, floatsOf, floatUrl } from "./floats";
+import { postTarget, themeEvents, winEventFor, type FrameBackend, type FrameEntry } from "./frames";
+import { answerFloat, contentMin, floatBox, floatNodes, floatShown, floatsOf, floatUrl, placedBounds, type Placed } from "./floats";
 import { errText, type AppPage, type Os } from "./os";
+import { PresentationMenu, PresentedWindow } from "./PresentedWindow";
+import { menuOf, parentOf, presentBox, presentationOf, type Presentation } from "./presentation";
 import { topDrawn, type Model, type Win } from "./store";
 import { DRAG_SLOP, domOverlay, edgeCursor, restoreUnder, trackDrag } from "./windowDrag";
 
 const SNAP_EDGE = 24;
-/** WINDOW-MODEL-1: a live resize never goes under the window's own minimum size (the WM keeps it there too). */
-const atLeast = (b: Box, min: { w: number; h: number } | undefined): Box => (min ? { ...b, w: Math.max(b.w, min.w), h: Math.max(b.h, min.h) } : b);
+/** WINDOW-MODEL-1: a live resize never goes under the window's own minimum size (the WM keeps it there too), as far as the desk has room for it. */
+const atLeast = (b: Box, min: { w: number; h: number } | undefined, work: { w: number; h: number }): Box => (min ? { ...b, w: Math.max(b.w, Math.min(min.w, work.w)), h: Math.max(b.h, Math.min(min.h, work.h)) } : b);
 /** RESIZE-UX-1: px the resize zones of a float reach outside its border (half of the 8px zone, as on Windows). */
 const FLOAT_RESIZE_OUTSET = 4;
 /** RESIZE-UX-1: `localStorage["bos.debugResizeZones"] = "1"` outlines every float's resize zones. */
@@ -27,7 +29,7 @@ const EDGE_OF: Record<WindowEdge, string> = { North: "n", South: "s", East: "e",
 /** WINDOW-MODEL-1: the windowed main window of an app is drawn here like any float (box, chrome, drag, resize, snap, z-order); its
  *  content is the app's own frame, which AppFrames keeps (with the page's full bridge) and puts into the slot this layer gives it. */
 export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os: Os; changed: (id: string) => void; notify?: (text: string) => void; onSlot?: (wid: string, el: HTMLElement | null) => void }) {
-  const floats = floatsOf(m);
+  const floats = floatNodes(m);
   const root = useRef<HTMLDivElement>(null);
   const [work, setWork] = useState({ w: 1200, h: 800 });
   const [pages, setPages] = useState<Record<string, AppPage>>({});
@@ -37,6 +39,8 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
   const drag = useRef<{ wid: string; box: Box } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [held, setHeld] = useState<{ wid: string; box: Box; was: Win } | null>(null);
+  // Where the person left each float (floats.ts Placed), for as long as this page lives; a window opened later is fitted to the desk.
+  const placed = useRef<Record<string, Placed>>({});
   const [preview, setPreview] = useState<Box | null>(null);
   const els = useRef<Record<string, HTMLDivElement | null>>({});
   // The pointer of the last press on a float: the mousedown handlers take capture of it.
@@ -58,9 +62,11 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
   useEffect(() => {
     const el = root.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ob = new ResizeObserver(() => setWork({ w: el.clientWidth, h: el.clientHeight }));
+    // A hidden desktop measures 0: the last real size stays, so the windows are not squeezed while nobody sees them.
+    const read = () => { if (el.clientWidth > 0 && el.clientHeight > 0) setWork({ w: el.clientWidth, h: el.clientHeight }); };
+    const ob = new ResizeObserver(read);
     ob.observe(el);
-    setWork({ w: el.clientWidth, h: el.clientHeight });
+    read();
     return () => ob.disconnect();
   }, []);
 
@@ -110,7 +116,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
       const fs = entries();
       if (!fs.some((f) => f.window != null && f.window === ev.source)) return;
       void answerFloat(fs, { source: ev.source, origin: ev.origin, data: ev.data }, beRef.current).then((r) => {
-        if (r) (r.to as Window).postMessage(r.message, r.origin);
+        if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
       });
     };
     window.addEventListener("message", on);
@@ -123,7 +129,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
         const p = payload as { id?: string };
         for (const f of entries().filter((e) => e.id === p.id)) {
           const r = winEventFor([f], payload);
-          if (r) (r.to as Window).postMessage(r.message, r.origin);
+          if (r) (r.to as Window).postMessage(r.message, postTarget(r.origin));
         }
       }),
     [os, entries],
@@ -135,11 +141,11 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
     frames.current[w.wid] = win;
     const page = pages[w.app];
     const dark = typeof document === "undefined" || document.documentElement.classList.contains("dark");
-    if (win && page) for (const r of themeEvents([{ id: w.app, origin: page.origin, window: win }], winTokens(dark))) win.postMessage(r.message, r.origin);
+    if (win && page) for (const r of themeEvents([{ id: w.app, origin: page.origin, window: win }], winTokens(dark))) win.postMessage(r.message, postTarget(r.origin));
   };
 
   // The box a float shows now: its live drag box, its held box (released, the WM list still on its way), or its model box.
-  const boxOf = (w: Win): Box => (drag.current?.wid === w.wid ? drag.current.box : held?.wid === w.wid ? held.box : floatBox(w, work));
+  const boxOf = (w: Win): Box => (drag.current?.wid === w.wid ? drag.current.box : held?.wid === w.wid ? held.box : floatBox(w, work, placed.current[w.wid]));
   const apply = (wid: string, b: Box) => {
     const el = els.current[wid];
     if (!el) return;
@@ -181,21 +187,61 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
     );
   };
   const release = () => setHeld(null);
-  const moved = (w: Win, box: Box) => {
+  const moved = (w: Win, box: Box, edge: string) => {
     if (!os.shellWinBounds) return release();
-    void os.shellWinBounds(w.app, w.wid, box).then(() => changed(w.app), (e) => { release(); notify?.(errText(e)); });
+    const told = placedBounds(w, box, edge);
+    placed.current[w.wid] = { box, told, work };
+    void os.shellWinBounds(w.app, w.wid, told).then(() => changed(w.app), (e) => { release(); notify?.(errText(e)); });
   };
 
   // OS-WINDOWS-1: the window on top of the desktop, a float or the fill main window (one z-order); a float under the fill app is not
   // active, and a press on it raises it. The layer sets no z-index: each float's own z competes with the fill area's (App's window-stack).
   const topWid = topDrawn(m);
   const top = floats.filter(floatShown).find((w) => w.wid === topWid);
+  // OS-WINMODE-1: the window's menu switches its presentation (the OS's own os_win_set, under the same rules: the app's list).
+  const present = (w: Win, p: Presentation) => void call(w.app, "os_win_set", { wid: w.wid, presentation: p }).catch(() => {});
+  const allWins = Object.values(m.wins ?? {}).flat();
   return (
     <div ref={root} className="pointer-events-none absolute inset-0 overflow-hidden" data-testid="float-layer">
       {floats.map((w) => {
         const page = pages[w.app];
-        const box = boxOf(w);
         const maximized = w.state === "maximized";
+        const floor = presentationOf(w) === "window" ? contentMin(w, work) : {};
+        const content = (
+          <>
+            {w.main && <div ref={slotRef(w.wid)} data-main-slot={w.wid} className="absolute inset-0" style={{ ...floor, pointerEvents: dragging ? "none" : undefined }} />}
+            {page && !w.main && (
+              <iframe
+                ref={(el) => onFrame(w, el)}
+                title={w.title || w.app}
+                src={floatUrl(page.origin, w.route, w.app, w.wid, page.url)}
+                data-float-frame={w.wid}
+                className="absolute inset-0 size-full border-0 bg-background"
+                style={{ ...floor, pointerEvents: dragging ? "none" : undefined }}
+                allow="clipboard-read; clipboard-write"
+              />
+            )}
+          </>
+        );
+        if (presentationOf(w) !== "window") {
+          const parent = parentOf(w, allWins);
+          const parentBox = parent?.kind === "float" ? boxOf(parent) : null;
+          return (
+            <PresentedWindow
+              key={w.wid}
+              w={w}
+              box={presentBox(w, work, parentBox)}
+              parentBox={parentBox}
+              active={top?.wid === w.wid}
+              onClose={() => void call(w.app, "os_win_close", { wid: w.wid }).catch(() => {})}
+              onPresent={(p) => present(w, p)}
+              onFocus={() => { if (top?.wid !== w.wid) void call(w.app, "os_win_focus", { wid: w.wid }).catch(() => {}); }}
+            >
+              {content}
+            </PresentedWindow>
+          );
+        }
+        const box = boxOf(w);
         return (
           <div
             key={w.wid}
@@ -213,11 +259,16 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
               controls={w.chrome}
               resizable={w.resizable !== false}
               actions={
-                os.shellWinPopOut && w.chrome?.popOut !== false ? (
-                  <ChromeButton label="Pop out to its own window" onClick={() => void os.shellWinPopOut!(w.app, w.wid).then(() => changed(w.app), (e) => notify?.(errText(e)))}>
-                    <ExternalLink size={14} />
-                  </ChromeButton>
-                ) : undefined
+                menuOf(w).length < 2 && !(os.shellWinPopOut && w.chrome?.popOut !== false) ? undefined : (
+                <>
+                  <PresentationMenu w={w} onPresent={(p) => present(w, p)} />
+                  {os.shellWinPopOut && w.chrome?.popOut !== false && (
+                    <ChromeButton label="Pop out to its own window" onClick={() => void os.shellWinPopOut!(w.app, w.wid).then(() => changed(w.app), (e) => notify?.(errText(e)))}>
+                      <ExternalLink size={14} />
+                    </ChromeButton>
+                  )}
+                </>
+                )
               }
               onFocus={() => { if (top?.wid !== w.wid) void call(w.app, "os_win_focus", { wid: w.wid }).catch(() => {}); }}
               onMinimize={() => void call(w.app, "os_win_minimize", { wid: w.wid }).catch(() => {})}
@@ -227,7 +278,7 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
                 const start = boxOf(w);
                 // A maximized or snapped float restores to its own size under the pointer once the drag starts (as on Windows).
                 const r = root.current?.getBoundingClientRect();
-                const base = w.state === "normal" ? start : restoreUnder(start, clampBox(w.bounds ?? start, work), e.clientX - (r?.left ?? 0));
+                const base = w.state === "normal" ? start : restoreUnder(start, fitBox(w.bounds ?? start, work, w.minSize), e.clientX - (r?.left ?? 0));
                 let zone: string | null = null;
                 track(
                   w,
@@ -243,28 +294,17 @@ export function FloatWindows({ m, os, changed, notify, onSlot }: { m: Model; os:
                     if (!didMove) return; // a click on the title bar: nothing moves (a maximized float stays maximized)
                     const z = snapZoneAt(px, py, work, SNAP_EDGE);
                     if (z) void call(w.app, "os_win_snap", { wid: w.wid, zone: z }).catch(release);
-                    else moved(w, b);
+                    else moved(w, b, "");
                   },
                 );
               }}
               onResizeStart={(edge, e) => {
                 const start = boxOf(w);
                 const ed = EDGE_OF[edge];
-                track(w, e, edgeCursor(ed), 0, (dx, dy) => atLeast(resizeBox(start, ed, dx, dy, work), w.minSize), (b, _px, _py, didMove) => { if (didMove) moved(w, b); });
+                track(w, e, edgeCursor(ed), 0, (dx, dy) => atLeast(resizeBox(start, ed, dx, dy, work), w.minSize, work), (b, _px, _py, didMove) => { if (didMove) moved(w, b, ed); });
               }}
             >
-              {w.main && <div ref={slotRef(w.wid)} data-main-slot={w.wid} className="absolute inset-0" style={{ pointerEvents: dragging ? "none" : undefined }} />}
-              {page && !w.main && (
-                <iframe
-                  ref={(el) => onFrame(w, el)}
-                  title={w.title || w.app}
-                  src={floatUrl(page.origin, w.route, w.app, w.wid)}
-                  data-float-frame={w.wid}
-                  className="absolute inset-0 size-full border-0 bg-background"
-                  style={{ pointerEvents: dragging ? "none" : undefined }}
-                  allow="clipboard-read; clipboard-write"
-                />
-              )}
+              {content}
             </WindowFrame>
           </div>
         );
