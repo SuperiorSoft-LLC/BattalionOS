@@ -194,6 +194,8 @@ const COMMANDS: &[&str] = &[
     "os_personal_answer",
     "os_action_requests",
     "os_action_answer",
+    "os_action_rules",
+    "os_action_rule_remove",
     "os_frame_action_take",
     "os_frame_action_done",
 ];

@@ -12,6 +12,7 @@ import { SyncSettings } from "./SyncSettings";
 import type { SyncApi } from "./sync";
 import { KeystoreSettings } from "./KeystoreSettings";
 import { SigningKeysSettings } from "./SigningKeysSettings";
+import { ActionRulesSettings, type ActionRulesApi } from "./ActionRulesSettings";
 import type { SigningKeysApi } from "./signingKeys";
 import { NetGrantsSettings } from "./NetGrantsSettings";
 import { SystemSettings } from "./SystemSettings";
@@ -40,7 +41,7 @@ export function OsUpdateSection({ onCheckOs, notice, onDismiss }: { onCheckOs: (
   );
 }
 
-export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo, sync, keystore, osLock, net, path, onCheckOs, notice = null, onNoticeDismiss = () => {}, users, peers, telemetry, browserAccess, signingKeys, privateFolders }: { /** FS-PRIVATE-1: the folders apps can't see (not on a phone). */ privateFolders?: PrivateFoldersApi; /** KEYS-UI-1: the Signing keys section (the desktop window only). */ signingKeys?: SigningKeysApi; /** PAIR-4: the Paired computers section (desktop, browser and phone). */ peers?: PeersApi; /** UNIFY-WEB-1: the Browser access section (desktop only). */ browserAccess?: BrowserAccessApi; /** WEB-FIX-10: the host has an OS session lock (os_platform `osLock`). */ osLock?: boolean; /** WEB-7: the System section (desktop and web). */ telemetry?: TelemetryApi; /** UR-8: the Users section (desktop only). */ users?: UsersApi; /** COLL-SYNC-7: the Sync section. */ sync?: SyncApi; /** OS-BIN-1: the Path section (desktop only). */ path?: PathApi; /** PHONE-UPDATE-SAFE-1: "Check for OS updates" (the host's own check, never through the Armory app). */ onCheckOs?: () => void; /** BUG-HUNT-2: the shell's one-line notice, shown here while Settings covers it. */ notice?: { text: string; tone: BannerTone } | null; onNoticeDismiss?: () => void; /** CM-UI3: the Keystore section (when the host has a vault). */ keystore?: Keystore; /** OS-GAP-NET-1: the Connections section (origins apps were allowed). */ net?: NetApi; open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
+export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = true, filesRoot, defaultApps, forgetDefault, pcRepo, sync, keystore, osLock, net, path, onCheckOs, notice = null, onNoticeDismiss = () => {}, users, peers, telemetry, browserAccess, signingKeys, privateFolders, actionRules }: { /** ALWAYS-ALLOW-1: the Always allowed section (desktop). */ actionRules?: ActionRulesApi; /** FS-PRIVATE-1: the folders apps can't see (not on a phone). */ privateFolders?: PrivateFoldersApi; /** KEYS-UI-1: the Signing keys section (the desktop window only). */ signingKeys?: SigningKeysApi; /** PAIR-4: the Paired computers section (desktop, browser and phone). */ peers?: PeersApi; /** UNIFY-WEB-1: the Browser access section (desktop only). */ browserAccess?: BrowserAccessApi; /** WEB-FIX-10: the host has an OS session lock (os_platform `osLock`). */ osLock?: boolean; /** WEB-7: the System section (desktop and web). */ telemetry?: TelemetryApi; /** UR-8: the Users section (desktop only). */ users?: UsersApi; /** COLL-SYNC-7: the Sync section. */ sync?: SyncApi; /** OS-BIN-1: the Path section (desktop only). */ path?: PathApi; /** PHONE-UPDATE-SAFE-1: "Check for OS updates" (the host's own check, never through the Armory app). */ onCheckOs?: () => void; /** BUG-HUNT-2: the shell's one-line notice, shown here while Settings covers it. */ notice?: { text: string; tone: BannerTone } | null; onNoticeDismiss?: () => void; /** CM-UI3: the Keystore section (when the host has a vault). */ keystore?: Keystore; /** OS-GAP-NET-1: the Connections section (origins apps were allowed). */ net?: NetApi; open: boolean; onOpenChange: (open: boolean) => void; limit: { inUse: number; max: number } | null; setInUse: (n: number) => void; phone?: boolean; filesRoot?: string | null; defaultApps?: Record<string, string> | null; forgetDefault?: (ext: string) => void; pcRepo?: PcRepoApi }) {
   return (
     <AppDialog open={open} onOpenChange={onOpenChange} title="Settings">
       {onCheckOs && <OsUpdateSection onCheckOs={onCheckOs} notice={notice} onDismiss={onNoticeDismiss} />}
@@ -54,6 +55,12 @@ export function PhoneSettings({ open, onOpenChange, limit, setInUse, phone = tru
         <section className="flex flex-col gap-3 border-b pb-4" data-settings-signing-keys>
           <h3 className="text-sm font-semibold">Signing keys</h3>
           <SigningKeysSettings api={signingKeys} ks={keystore} />
+        </section>
+      )}
+      {actionRules && (
+        <section className="flex flex-col gap-3 border-b pb-4" data-settings-action-rules>
+          <h3 className="text-sm font-semibold">Always allowed</h3>
+          <ActionRulesSettings api={actionRules} />
         </section>
       )}
       {users && (

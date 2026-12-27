@@ -172,6 +172,8 @@ const KEYS: &str = "os.keys.manage";
 /// An empty list = a signed-in user is enough. A guard test lists the source and fails when a command is missing here.
 pub const RIGHTS: &[(&str, &[&str])] = &[
     ("os_action_answer", &[]),
+    ("os_action_rules", &[]),
+    ("os_action_rule_remove", &[]),
     ("os_action_requests", &[]),
     ("os_app_back_to_release", &[INSTALL]),
     ("os_app_page", &[USE]),

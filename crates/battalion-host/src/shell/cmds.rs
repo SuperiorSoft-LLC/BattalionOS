@@ -157,6 +157,8 @@ pub(crate) const TABLE: &[(&str, Body)] = &[
     ("os_ask_list", os_ask_list),
     ("os_ask_reply", os_ask_reply),
     ("os_action_answer", os_action_answer),
+    ("os_action_rules", os_action_rules),
+    ("os_action_rule_remove", os_action_rule_remove),
     ("os_frame_action_done", os_frame_action_done),
     ("os_personal_answer", os_personal_answer),
     ("os_pc_collection_answer", os_pc_collection_answer),
@@ -2285,6 +2287,10 @@ fn os_action_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
             api.core.armory.action_plan_gave_up(&rid, why).map_err(|e| e.to_string())?;
         }
     }
+    // ALWAYS-ALLOW-1: "Always allow" makes the standing rule first (refused for an action on the never list), then Allow runs.
+    if approve && a.get("always").and_then(Value::as_bool) == Some(true) {
+        api.core.armory.action_rule_add(&rid, super::engine_actions::now_ms()).map_err(|e| e.to_string())?;
+    }
     let (r, handed) = api.core.armory.action_answer(&rid, approve).map_err(|e| e.to_string())?;
     // OS-APPROVE-REMOTE-1: answered on the PC: audited, and the phones' requests close live (first come).
     let outcome = if handed.is_some() { "handed".to_string() } else { r.state.clone() };
@@ -2293,6 +2299,20 @@ fn os_action_answer(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
         api.deliver_action(ctx.principal.uid.as_str(), &o.id);
     }
     Ok(json!(r))
+}
+
+/// ALWAYS-ALLOW-1: the standing rules the person made with "Always allow" (Settings lists them).
+fn os_action_rules(api: &ShellApi, ctx: &ShellCtx, _a: &mut Value) -> R {
+    authorize_shell(&ctx.label, "os_action_rules")?;
+    Ok(json!(api.core.armory.action_rules()))
+}
+
+/// ALWAYS-ALLOW-1: Settings' Remove: the next request of that agent for that action asks the person again.
+fn os_action_rule_remove(api: &ShellApi, ctx: &ShellCtx, a: &mut Value) -> R {
+    let (agent, id, action): (String, String, String) = (arg(a, "agent")?, arg(a, "id")?, arg(a, "action")?);
+    authorize_shell(&ctx.label, "os_action_rule_remove")?;
+    let removed = api.core.armory.action_rule_remove(&agent, &id, &action).map_err(|e| e.to_string())?;
+    Ok(json!({"removed": removed}))
 }
 
 /// App `id`'s page answers action call `rid` (`os_app_action_done {rid, ok, result?, error?}`); the agent reads it. Only the app

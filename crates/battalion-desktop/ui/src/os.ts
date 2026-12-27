@@ -66,7 +66,11 @@ export interface ActionOffer {
   preview?: unknown;
   /** CM-UI2: why the app could not answer the plan. */
   previewError?: string | null;
+  /** ALWAYS-ALLOW-1: the OS lets a standing rule cover this action (the prompt may offer "Always allow"). */
+  alwaysOk?: boolean;
 }
+/** ALWAYS-ALLOW-1: one standing rule made with "Always allow": this agent, this app, this action. */
+export interface ActionRule { agent: string; id: string; action: string; name: string; title: string; target?: string; at: number }
 /** CAL-AGENT-1: the answer to an action prompt (`os_action_answer`): `waiting` = handed to the app, `declined` = never asked. */
 export interface ActionAnswer { rid: string; state: string; id?: string | null; message: string }
 /** PERSONAL-APPS-1: the answer to a prompt (`os_personal_answer`). */
@@ -190,7 +194,10 @@ export interface Os {
   pcApprovalAnswer?(pc: string, rid: string, approve: boolean): Promise<{ state: string; approve: boolean; name: string; pcName: string }>;
   /** CAL-AGENT-1: the write actions waiting for the person's Allow / Decline, and the click. Optional: no host, no prompt. */
   actionRequests?(): Promise<ActionOffer[]>;
-  actionAnswer?(rid: string, approve: boolean, planGaveUp?: string): Promise<ActionAnswer>;
+  actionAnswer?(rid: string, approve: boolean, planGaveUp?: string, always?: boolean): Promise<ActionAnswer>;
+  /** ALWAYS-ALLOW-1: the standing rules, and Settings' Remove for one. */
+  actionRules?(): Promise<ActionRule[]>;
+  actionRuleRemove?(agent: string, id: string, action: string): Promise<{ removed: boolean }>;
   /** CAL-AGENT-1: an agent asked for a write action (`os://action-request`); returns the unsubscribe. */
   onActionRequest?(cb: () => void): () => void;
   /** TRUST-1: resolves with [SourceAsk] when the app comes from another source; `accept` = the person's answer to it. */
@@ -572,7 +579,9 @@ export const hostOs: Os = {
     return () => void sub.then((off) => off());
   },
   actionRequests: () => call<ActionOffer[]>("os_action_requests"),
-  actionAnswer: (rid, approve, planGaveUp) => call<ActionAnswer>("os_action_answer", { rid, approve, planGaveUp }),
+  actionAnswer: (rid, approve, planGaveUp, always) => call<ActionAnswer>("os_action_answer", { rid, approve, planGaveUp, always }),
+  actionRules: () => call<ActionRule[]>("os_action_rules"),
+  actionRuleRemove: (agent, id, action) => call<{ removed: boolean }>("os_action_rule_remove", { agent, id, action }),
   onActionRequest(cb) {
     const sub = tauri().event.listen("os://action-request", () => cb());
     return () => void sub.then((off) => off());

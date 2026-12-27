@@ -73,7 +73,8 @@ fn install(paths: &Paths, with_engine_path: bool) {
         "actions": {
             "echo": {"title": "Echo"},
             "write.plan": {"title": "Plan a write"},
-            "write": {"title": "Write", "write": true, "preview": "write.plan"}
+            "write": {"title": "Write", "write": true, "preview": "write.plan"},
+            "wipe": {"title": "Wipe", "write": true, "risk": ["deleting"]}
         }
     });
     if with_engine_path {
@@ -255,6 +256,80 @@ fn the_real_headless_server_answers_one_read_and_one_approved_write_with_no_page
     assert_eq!(log_lines(&paths), vec![r#"{"item":"approved"}"#.to_string()]);
 
     // Only this test's own server is stopped (its handle, never by name); the app's engine ends with it.
+    let _ = gateway_call(&addr, "os_app_stop", json!({"id": "eng"}));
+    child.kill().unwrap();
+    let _ = child.wait();
+}
+
+/// ALWAYS-ALLOW-1: the real headless server, no page. "Always allow" once; the same agent's next request for that action runs with
+/// no prompt (it is logged on its answer); an action that declares a risk is never offered it and still prompts; Remove asks again.
+#[test]
+fn the_real_headless_server_runs_an_always_allowed_write_with_no_prompt_and_still_prompts_for_a_never_offered_one() {
+    use std::io::{BufRead, BufReader};
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(d.path().join("os"));
+    paths.ensure().unwrap();
+    test_home::pin_files_root(&paths.os_json(), &d.path().join("owner-files"));
+    install(&paths, true);
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bos-server"));
+    cmd.args(["--home"]).arg(d.path().join("os")).args(["--listen", "127.0.0.1:0"]).stderr(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+    for (k, _) in std::env::vars() {
+        if k.starts_with("BATTALION_") || k.starts_with("BOS_") {
+            cmd.env_remove(k);
+        }
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let addr = loop {
+        let line = lines.next().expect("the server ended before it served").unwrap();
+        if let Some(a) = line.strip_prefix("bos-server: serving http://") {
+            break a.trim().to_string();
+        }
+    };
+    std::thread::spawn(move || for _ in lines {});
+    let result = |rid: &str| -> Option<Value> { std::fs::read_to_string(battalion_host::armory::personal::result_path(&paths, rid)).ok().and_then(|t| serde_json::from_str(&t).ok()) };
+    let wait = |what: &str, f: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !f() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let pending = || gateway_call(&addr, "os_action_requests", json!({}));
+    let waiting = |rid: &str| pending()["value"].as_array().and_then(|l| l.iter().find(|o| o["rid"] == rid).cloned());
+
+    // First write: it prompts, offers Always allow, the person presses it.
+    request(&paths, "w1", "write", json!({"item": "one"}));
+    wait("the first prompt", &|| waiting("w1").is_some_and(|o| o["preview"].is_object()));
+    assert_eq!(waiting("w1").unwrap()["alwaysOk"], true, "offered for a plain write");
+    let answered = gateway_call(&addr, "os_action_answer", json!({"rid": "w1", "approve": true, "always": true}));
+    assert_eq!(answered["ok"], true, "{answered}");
+    wait("the first write", &|| result("w1").is_some_and(|r| r["state"] == "done"));
+    let rules = gateway_call(&addr, "os_action_rules", json!({}));
+    assert_eq!(rules["value"].as_array().map(Vec::len), Some(1), "{rules}");
+
+    // Second write, same agent and action: runs with no prompt and no click.
+    request(&paths, "w2", "write", json!({"item": "two"}));
+    wait("the second write", &|| result("w2").is_some_and(|r| r["state"] == "done"));
+    assert!(waiting("w2").is_none(), "no prompt for a covered request");
+    assert_eq!(log_lines(&paths), vec![r#"{"item":"one"}"#.to_string(), r#"{"item":"two"}"#.to_string()]);
+
+    // A never-offered action (it declares a risk) still prompts, offers no Always allow, and the window cannot force a rule.
+    request(&paths, "wipe1", "wipe", json!({"all": true}));
+    wait("the wipe prompt", &|| waiting("wipe1").is_some());
+    assert_eq!(waiting("wipe1").unwrap()["alwaysOk"], false);
+    let forced = gateway_call(&addr, "os_action_answer", json!({"rid": "wipe1", "approve": true, "always": true}));
+    assert_ne!(forced["ok"], true, "refused: {forced}");
+    assert!(waiting("wipe1").is_some(), "still waiting for the person");
+    let _ = gateway_call(&addr, "os_action_answer", json!({"rid": "wipe1", "approve": false}));
+
+    // Remove: the next write asks again.
+    let removed = gateway_call(&addr, "os_action_rule_remove", json!({"agent": "Backend", "id": "eng", "action": "write"}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    request(&paths, "w3", "write", json!({"item": "three"}));
+    wait("the prompt after Remove", &|| waiting("w3").is_some());
+    let _ = gateway_call(&addr, "os_action_answer", json!({"rid": "w3", "approve": false}));
+
     let _ = gateway_call(&addr, "os_app_stop", json!({"id": "eng"}));
     child.kill().unwrap();
     let _ = child.wait();

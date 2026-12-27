@@ -107,6 +107,8 @@ macro_rules! __bos_handlers {
                 $crate::commands::os_personal_answer,
                 $crate::commands::os_action_requests,
                 $crate::commands::os_action_answer,
+                $crate::commands::os_action_rules,
+                $crate::commands::os_action_rule_remove,
                 $crate::commands::os_install_app,
                 $crate::commands::os_open_login,
                 $crate::commands::os_login_done,

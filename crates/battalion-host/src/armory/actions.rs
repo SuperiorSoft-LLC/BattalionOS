@@ -60,6 +60,13 @@ pub struct ActionOffer {
     /// CM-UI2: why the app could not answer the plan (the prompt says so and shows the arguments).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_error: Option<String>,
+    /// ALWAYS-ALLOW-1: the prompt may offer "Always allow" (the action is a write the OS lets a standing rule cover; see
+    /// `action_rules::never_offered`). Decided by the OS from the app's manifest, never from the request.
+    #[serde(default)]
+    pub always_ok: bool,
+    /// ALWAYS-ALLOW-2: this PC's name in the request ("" when the action names no machine); what a standing rule is keyed on.
+    #[serde(default)]
+    pub target: String,
 }
 
 /// What the app's page takes (`os_app_action_take`).
@@ -101,7 +108,7 @@ impl ActionOffer {
 }
 
 impl Armory {
-    fn action_record(&self, rid: &str) -> Option<ActionOffer> {
+    pub(super) fn action_record(&self, rid: &str) -> Option<ActionOffer> {
         if !personal::valid_rid(rid) {
             return None;
         }
@@ -115,7 +122,7 @@ impl Armory {
         Ok(())
     }
 
-    fn action_answer_state(&self, rid: &str, state: &str, id: Option<&str>, message: String, result: Option<Value>) -> InboxResult {
+    pub(super) fn action_answer_state(&self, rid: &str, state: &str, id: Option<&str>, message: String, result: Option<Value>) -> InboxResult {
         let r = InboxResult { schema: 1, rid: rid.into(), state: state.into(), id: id.map(str::to_string), version: None, from: None, message, result };
         let _ = self.inbox_finish(&r);
         r
@@ -153,6 +160,8 @@ impl Armory {
             preview_action: spec.preview.clone().filter(|_| spec.write),
             preview: None,
             preview_error: None,
+            always_ok: super::action_rules::never_offered(spec, &req.args.clone().unwrap_or(Value::Null)).is_none(),
+            target: super::action_rules::target_of(spec, &req.args.clone().unwrap_or(Value::Null)).unwrap_or_default(),
         };
         if let Err(e) = self.save_action(&offer) {
             return InboxEvent::Answered(self.action_answer_state(rid, "failed", Some(id), e.to_string(), None));

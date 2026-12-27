@@ -2152,8 +2152,20 @@ pub async fn os_action_requests(window: WebviewWindow, host: State<'_, Host>) ->
 /// The person's click on an action prompt: `approve` hands the call to the app, else the app is never asked. Only the shell
 /// window may call this; no request, agent or app can.
 #[tauri::command]
-pub async fn os_action_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, approve: bool, plan_gave_up: Option<String>) -> R<Value> {
-    shell_call(&window, &host, "os_action_answer", json!({"rid": rid, "approve": approve, "planGaveUp": plan_gave_up})).await
+pub async fn os_action_answer(window: WebviewWindow, host: State<'_, Host>, rid: String, approve: bool, plan_gave_up: Option<String>, always: Option<bool>) -> R<Value> {
+    shell_call(&window, &host, "os_action_answer", json!({"rid": rid, "approve": approve, "planGaveUp": plan_gave_up, "always": always})).await
+}
+
+/// ALWAYS-ALLOW-1: the standing "Always allow" rules (Settings lists them).
+#[tauri::command]
+pub async fn os_action_rules(window: WebviewWindow, host: State<'_, Host>) -> R<Value> {
+    shell_call(&window, &host, "os_action_rules", json!({})).await
+}
+
+/// ALWAYS-ALLOW-1: remove one rule; the next request asks the person again.
+#[tauri::command]
+pub async fn os_action_rule_remove(window: WebviewWindow, host: State<'_, Host>, agent: String, id: String, action: String) -> R<Value> {
+    shell_call(&window, &host, "os_action_rule_remove", json!({"agent": agent, "id": id, "action": action})).await
 }
 
 /// The action calls handed to app `id` with no answer yet, oldest first (`os_app_action_take`): `[{rid, action, args}]`. A call

@@ -80,6 +80,9 @@ export function planState(o: ActionOffer): PlanState {
 export const allowOffered = (o: ActionOffer): boolean => planState(o) !== "refused";
 export const allowReady = (o: ActionOffer): boolean => allowOffered(o) && planState(o) !== "loading";
 
+/** ALWAYS-ALLOW-1: "Always allow" is offered next to Allow: the OS allows a rule for this action and the plan loses no data. */
+export const alwaysOffered = (o: ActionOffer): boolean => o.alwaysOk === true && allowReady(o) && !allowDestructive(o);
+
 /** The plan loses or overwrites data (a red step): Allow is drawn as destructive. */
 export const allowDestructive = (o: ActionOffer): boolean => !!planOf(o.preview)?.changes.some((c) => c.destructive);
 

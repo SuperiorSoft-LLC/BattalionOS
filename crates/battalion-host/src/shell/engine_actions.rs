@@ -17,7 +17,7 @@ use super::{events, ShellApi};
 use crate::armory::{InboxEvent, InboxRequest, InboxResult};
 use serde_json::{json, Value};
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -54,6 +54,10 @@ impl ShellApi {
         let uid = self.core.principal().uid;
         match ev {
             InboxEvent::ActionOffer(o) => {
+                // ALWAYS-ALLOW-1: a standing rule covers it: it runs at once, no prompt, and the audit logs it.
+                if self.auto_allow(uid.as_str(), &o.rid) {
+                    return;
+                }
                 self.bring_to_front_for(uid.as_str());
                 self.emit_user(uid.as_str(), events::ACTION_REQUEST, json!({"rid": o.rid, "id": o.id}));
                 // CM-UI2: the app answers the plan first (its preview read); the prompt shows it when it is in.
@@ -64,6 +68,15 @@ impl ShellApi {
             InboxEvent::ActionRun(o) => self.deliver_action(uid.as_str(), &o.id),
             _ => {}
         }
+    }
+
+    /// ALWAYS-ALLOW-1: run write request `rid` by a standing rule (`true` = it ran, so no prompt is shown). The phones' copy of
+    /// the request is closed and the PC audit says which rule answered.
+    fn auto_allow(&self, uid: &str, rid: &str) -> bool {
+        let Some(o) = self.core.armory.action_auto_allow(rid) else { return false };
+        self.approval_answered_here(rid.to_string(), o.id.clone(), true, "handed by an always-allow rule".to_string());
+        self.deliver_action(uid, &o.id);
+        true
     }
 
     /// A host with no window: read the action requests of the inbox once and stage them. The other requests (a personal app,
@@ -107,7 +120,9 @@ impl ShellApi {
     /// (the answer to a preview) keeps the request waiting for the person, and the clients and phones are told.
     pub(super) fn action_answered(&self, uid: &str, id: &str, rid: &str, outcome: Result<Value, String>) -> Result<InboxResult, crate::armory::ArmoryError> {
         let r = self.core.armory.action_done(id, rid, outcome)?;
-        if r.state == "waiting" {
+        if r.state == "waiting" && self.auto_allow(uid, rid) {
+            // ALWAYS-ALLOW-1: the plan came in clean and a standing rule covers it: it was handed on, no prompt.
+        } else if r.state == "waiting" {
             // OS-APPROVE-REMOTE-1: the plan is in: the phones get the request again with it (a new hash; Allow now works there).
             self.approval_offered(self.core.armory.action_approval_request(rid, now_ms()));
             self.emit_user(uid, events::ACTION_REQUEST, json!({"rid": rid, "id": id}));

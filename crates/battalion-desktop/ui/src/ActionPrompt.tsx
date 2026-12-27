@@ -7,13 +7,13 @@
 import { Bot, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Chip, RefusalBanner } from "../kit";
-import { actionLine, actionTitle, allowDestructive, allowLabel, allowOffered, allowReady, argRows, itemCount, planOf, planState } from "./actions";
+import { actionLine, actionTitle, allowDestructive, alwaysOffered, allowLabel, allowOffered, allowReady, argRows, itemCount, planOf, planState } from "./actions";
 import { AppIcon } from "./AppIcon";
 import type { ActionOffer } from "./os";
 import { PromptWindow } from "./PromptWindow";
 import { PlanLoading, PlanPreview } from "./PlanPreview";
 
-export type ActionPromptProps = { offer: ActionOffer; answer: (approve: boolean, planGaveUp?: string) => Promise<void>; later: () => void };
+export type ActionPromptProps = { offer: ActionOffer; answer: (approve: boolean, planGaveUp?: string, always?: boolean) => Promise<void>; later: () => void };
 
 /** A plan that does not arrive in this long leaves Allow open on the exact arguments (the app's page is closed, locked or stuck). */
 export const PLAN_WAIT_MS = 20_000;
@@ -33,13 +33,13 @@ export function usePlanStalled(offer: ActionOffer): boolean {
 }
 
 /** The click on Allow / Decline: busy while the OS answers, and the error when it refuses. */
-export function useActionAnswer(answer: (approve: boolean, planGaveUp?: string) => Promise<void>) {
+export function useActionAnswer(answer: (approve: boolean, planGaveUp?: string, always?: boolean) => Promise<void>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const click = (approve: boolean, planGaveUp?: string) => {
+  const click = (approve: boolean, planGaveUp?: string, always?: boolean) => {
     setBusy(true);
     setError(null);
-    answer(approve, planGaveUp).then(
+    answer(approve, planGaveUp, always).then(
       () => setBusy(false),
       (e) => {
         setBusy(false);
@@ -130,7 +130,7 @@ export function ActionPromptBody({ offer, error, clearError }: { offer: ActionOf
 }
 
 /** Decline, and Allow when it is offered: not for a refused plan; disabled while the plan is coming; red when data is lost. */
-export function ActionButtons({ offer, busy, click, className }: { offer: ActionOffer; busy: boolean; click: (approve: boolean, planGaveUp?: string) => void; className?: string }) {
+export function ActionButtons({ offer, busy, click, className }: { offer: ActionOffer; busy: boolean; click: (approve: boolean, planGaveUp?: string, always?: boolean) => void; className?: string }) {
   const stalled = usePlanStalled(offer);
   const loading = planState(offer) === "loading" && !stalled;
   return (
@@ -138,6 +138,11 @@ export function ActionButtons({ offer, busy, click, className }: { offer: Action
       <Button variant="ghost" disabled={busy} onClick={() => click(false)} data-action-decline>
         Decline
       </Button>
+      {alwaysOffered(offer) && (
+        <Button variant="outline" disabled={busy} onClick={() => click(true, undefined, true)} data-action-always title={`Allow now, and next time ${offer.agent} asks ${offer.name} to ${offer.title}, run it without asking. You can remove this in Settings.`}>
+          Always allow
+        </Button>
+      )}
       {allowOffered(offer) && (
         <Button variant={allowDestructive(offer) ? "destructive" : "default"} disabled={busy || (!allowReady(offer) && !stalled)} onClick={() => click(true, stalled ? planGaveUpText(offer.name) : undefined)} data-action-allow>
           {loading ? "Waiting for the plan…" : stalled ? "Allow without the plan" : allowLabel(offer)}

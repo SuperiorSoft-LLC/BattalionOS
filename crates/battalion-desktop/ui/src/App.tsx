@@ -318,8 +318,8 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
     return () => clearInterval(t);
   }, [actions.length, loadActions]);
   const answerAction = useCallback(
-    async (rid: string, approve: boolean, planGaveUp?: string) => {
-      const r = await os.actionAnswer!(rid, approve, planGaveUp);
+    async (rid: string, approve: boolean, planGaveUp?: string, always?: boolean) => {
+      const r = await os.actionAnswer!(rid, approve, planGaveUp, always);
       setNotice(r.message, "ok");
       await loadActions();
     },
@@ -853,14 +853,14 @@ export function App({ os, platform = hostPlatform }: { os: Os; platform?: () => 
         computers={<ComputerMenu here={computers.here} entries={computers.entries} busy={computers.busy} error={computers.error} onPick={(c) => computers.open(c, () => setStart(false))} />} />
       {computers.remote && <RemoteDesktopView key={computers.remote.url} remote={computers.remote} here={computers.here} phone={phone} onBack={computers.back} onRetry={computers.retry} retrying={computers.busy !== null} error={computers.error} />}
       {syncSheet[0] && <SyncConsentSheet api={syncApi} entry={syncSheet[0]} done={(sent) => { const e0 = syncSheet[0]!; setNotice(sent ? `Asked ${e0.pcName} to sync ${e0.title}` : null, "ok"); setSyncSheet((q) => q.slice(1)); const back = syncReturn.current; if (syncSheet.length === 1 && back) { syncReturn.current = null; if (mRef.current.views.includes(back)) void show(back); } }} />}
-      {settings && <PhoneSettings sync={syncApi} open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} osLock={features?.includes("osLock") !== false} net={os.net} path={phone ? undefined : os.path} users={os.users} signingKeys={keysHere} peers={os.peers} telemetry={os.telemetry} browserAccess={phone ? undefined : os.browserAccess} privateFolders={phone ? undefined : os.privateFolders} onCheckOs={canCheckOs ? checkOs : undefined} notice={notice} onNoticeDismiss={() => setNotice(null)} />}
+      {settings && <PhoneSettings actionRules={os.actionRules && os.actionRuleRemove ? { list: os.actionRules, remove: os.actionRuleRemove } : undefined} sync={syncApi} open={settings} onOpenChange={setSettings} limit={slotLimit} setInUse={setInUse} phone={phone} filesRoot={phone ? undefined : filesRoot} defaultApps={phone || !os.openWithDefaults ? undefined : defaultApps} forgetDefault={forgetDefault} pcRepo={phone ? undefined : os.pcRepo} keystore={ks} osLock={features?.includes("osLock") !== false} net={os.net} path={phone ? undefined : os.path} users={os.users} signingKeys={keysHere} peers={os.peers} telemetry={os.telemetry} browserAccess={phone ? undefined : os.browserAccess} privateFolders={phone ? undefined : os.privateFolders} onCheckOs={canCheckOs ? checkOs : undefined} notice={notice} onNoticeDismiss={() => setNotice(null)} />}
       {keysHere && <SignRequestDialog api={keysHere} ks={ks} />}
       {ks.sheet && <KeystoreView key={ks.sheet.kind} ks={ks} />}
       {!ks.sheet && !netAsk.current && asks.current && <AskWindow key={asks.current.id} req={asks.current} waiting={asks.waiting} reply={asks.reply} ks={ks} />}
       {!ks.sheet && netAsk.current && <NetOriginSheet key={netAsk.current.rid} req={netAsk.current} answer={netAsk.answer} />}
       {chooser && <OpenWithChooser req={chooser.req} done={chooser.done} />}
       {os.webFiles && <FilePickerHost host={pickerHost} api={os.webFiles} />}
-      {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionView key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve, planGaveUp) => answerAction(actionsShown[0]!.rid, approve, planGaveUp)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
+      {!shown[0] && actionsShown[0] && os.actionAnswer && <ActionView key={actionsShown[0].rid} offer={actionsShown[0]} answer={(approve, planGaveUp, always) => answerAction(actionsShown[0]!.rid, approve, planGaveUp, always)} later={() => setHidden((h) => [...h, actionsShown[0]!.rid])} />}
       {approval && os.pcApprovals && os.pcApprovalAnswer && (
         <PcApprovalSheet key={approval.n} api={{ pcApprovals: os.pcApprovals, pcApprovalAnswer: os.pcApprovalAnswer }} rid={approval.rid} onClose={() => setApproval(null)} onDone={(t) => setNotice(t, "ok")} />
       )}

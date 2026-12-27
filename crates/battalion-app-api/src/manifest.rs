@@ -180,6 +180,24 @@ pub struct ActionSpec {
     /// prompt shows that plan. Left out = the prompt shows the arguments only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// ALWAYS-ALLOW-1: what a write action can touch that no standing rule may cover: any of `signing`, `secrets`, `spending`,
+    /// `deleting`, `public`, `outside-os`, `catalog-trust`. Any entry (a name the OS does not know counts too) means the prompt
+    /// never offers "Always allow" for this action: the person answers every time. The app declares this per ACTION; what
+    /// permissions the app holds does not decide it (ALWAYS-ALLOW-2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub risk: Vec<String>,
+    /// ALWAYS-ALLOW-2: an action that can run on another machine names the argument that says which (`arg`) and the values
+    /// that mean this PC (`local`). "Always allow" is offered only when the request names one of those values; any other
+    /// target, or none, always asks. The rule keeps the target it was made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ActionTarget>,
+}
+
+/// ALWAYS-ALLOW-2: how an action names the machine it runs on (see [`ActionSpec::target`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActionTarget {
+    pub arg: String,
+    pub local: Vec<String>,
 }
 
 /// CAL-AGENT-1: an action name: 1 to 64 of `a-z`, `0-9`, `.`, `-`, `_`, starting with a letter (`events.add`).
