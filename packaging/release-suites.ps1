@@ -55,7 +55,9 @@ foreach ($s in $suites) {
         # OS-MODULES-1: the module files latest.json names travel with it.
         Get-ChildItem $work -File | Where-Object { $_.Name -like '*.wasm' -or $_.Name -like '*.wasm.minisig' } | Copy-Item -Destination $OutDir -Force
     }
-    Remove-Item -Recurse -Force $work
+    # The outputs are already copied; a runner scanner can still hold the MSI for a moment, so retry, then warn (never fail the release for a temp folder).
+    for ($try = 1; $try -le 6 -and (Test-Path $work); $try++) { try { Remove-Item -Recurse -Force $work -ErrorAction Stop } catch { Start-Sleep -Seconds (5 * $try) } }
+    if (Test-Path $work) { Write-Warning "could not remove the temp folder $work (outputs are copied)" }
 }
 "suite MSIs in ${OutDir} (default suite: $default -> $legacy, latest.json):"
 Get-ChildItem $OutDir -File | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.Name }
